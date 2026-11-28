@@ -176,6 +176,18 @@ class IgnoreTrainer(DetectionTrainer):
             print(f"[영역] 학습 그림 {len(ds.im_files)}장 중 {n}장에 영역 파일", flush=True)
         return ds
 
+    def save_model(self):
+        """저장되는 것은 EMA 모델이다 — 그 클래스를 평범한 `DetectionModel` 로 두어 이 스크립트 없이도 열리게 한다(2026-11-28: 처음
+        다섯 fold 의 last.pt 는 `__main__.IgnoreModel` 로 저장돼 다른 곳에서 못 열었다 — runs/ignore_1128/plain_ckpt.py 로 바꿨다).
+        EMA 는 손실을 학습에 쓰지 않는다(검증 손실은 영역이 없는 val 이라 기본 손실과 같다)."""
+        ema = getattr(getattr(self, "ema", None), "ema", None)
+        if ema is not None:
+            if type(ema) is not DetectionModel:
+                ema.__class__ = DetectionModel
+            if getattr(ema, "criterion", None) is not None:
+                ema.criterion = None
+        return super().save_model()
+
     def plot_training_samples(self, batch, ni):
         keep = batch["cls"].view(-1) >= 0                 # 그림에는 영역을 그리지 않는다(클래스 −1 이름이 없다)
         shown = dict(batch)

@@ -141,6 +141,23 @@ def test_only_the_train_dataset_is_swapped(ti, monkeypatch):
     assert type(tr.build_dataset("x", "val")) is YOLODataset
 
 
+def test_saved_model_is_a_plain_detection_model(ti, monkeypatch):
+    """저장 직전에 EMA 를 평범한 DetectionModel 로(손실 객체도 비움) — 이 스크립트 없이 열리게 (2026-11-28 에 겪음)."""
+    from ultralytics.models.yolo.detect import DetectionTrainer
+    from ultralytics.nn.tasks import DetectionModel
+
+    _, _, IgnoreModel, IgnoreTrainer = ti.build_classes()
+    ema_model = IgnoreModel("yolo26n.yaml", nc=3, verbose=False)
+    ema_model.criterion = object()
+    seen = {}
+    monkeypatch.setattr(DetectionTrainer, "save_model", lambda self: seen.update(cls=type(self.ema.ema),
+                                                                                    crit=self.ema.ema.criterion))
+    tr = IgnoreTrainer.__new__(IgnoreTrainer)
+    tr.ema = types.SimpleNamespace(ema=ema_model)
+    tr.save_model()
+    assert seen == {"cls": DetectionModel, "crit": None}
+
+
 def test_parse_hyp(ti):
     assert ti.parse_hyp(["epochs=100", "lr0=0.01", "amp=true", "optimizer=auto"]) == {
         "epochs": 100, "lr0": 0.01, "amp": True, "optimizer": "auto"}
