@@ -1,0 +1,109 @@
+{
+ "n_gt": 1874,
+ "fps": {
+  "0": {
+   "P": 36,
+   "I": 48
+  },
+  "1": {
+   "P": 46,
+   "I": 30
+  },
+  "2": {
+   "P": 35,
+   "I": 26
+  },
+  "3": {
+   "P": 32,
+   "I": 61
+  },
+  "4": {
+   "P": 32,
+   "I": 28
+  }
+ },
+ "by_cat": {
+  "all": {
+   "n": 1874,
+   "found_P": 1526,
+   "found_I": 1533,
+   "right_P": 1410,
+   "right_I": 1410,
+   "mcnemar_found_I_vs_P": {
+    "a_only": 81,
+    "b_only": 74,
+    "p": 0.629998
+   },
+   "mcnemar_right_I_vs_P": {
+    "a_only": 108,
+    "b_only": 108,
+    "p": 1.0
+   }
+  },
+  "partial": {
+   "n": 165,
+   "found_P": 121,
+   "found_I": 125,
+   "right_P": 109,
+   "right_I": 108,
+   "mcnemar_found_I_vs_P": {
+    "a_only": 11,
+    "b_only": 7,
+    "p": 0.480682
+   },
+   "mcnemar_right_I_vs_P": {
+    "a_only": 13,
+    "b_only": 14,
+    "p": 1.0
+   }
+  },
+  "near": {
+   "n": 528,
+   "found_P": 435,
+   "found_I": 432,
+   "right_P": 409,
+   "right_I": 406,
+   "mcnemar_found_I_vs_P": {
+    "a_only": 21,
+    "b_only": 24,
+    "p": 0.765992
+   },
+   "mcnemar_right_I_vs_P": {
+    "a_only": 27,
+    "b_only": 30,
+    "p": 0.791366
+   }
+  },
+  "clear": {
+   "n": 1181,
+   "found_P": 970,
+   "found_I": 976,
+   "right_P": 892,
+   "right_I": 896,
+   "mcnemar_found_I_vs_P": {
+    "a_only": 49,
+    "b_only": 43,
+    "p": 0.602412
+   },
+   "mcnemar_right_I_vs_P": {
+    "a_only": 68,
+    "b_only": 64,
+    "p": 0.794123
+   }
+  }
+ },
+ "map_mean": {
+  "P": 0.5334,
+  "I": 0.5265,
+  "folds": 5
+ },
+ "miss_P": 348,
+ "miss_I": 341,
+ "fp_P": 181,
+ "fp_I": 193,
+ "criteria": {
+  "1_miss": false,
+  "2_fp": true,
+  "3_map": true
+ }
+}

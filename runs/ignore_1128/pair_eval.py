@@ -148,7 +148,8 @@ def main() -> int:
             summary["map_mean"] = {"P": round(mp, 4), "I": round(mi, 4), "folds": len(m["P"])}
             crit["3_map"] = bool(mi >= mp - 0.01)
     summary.update({"miss_P": miss_p, "miss_I": miss_i, "fp_P": fp_p, "fp_I": fp_i, "criteria": crit})
-    with open(Path(args.out).with_suffix(".csv"), "w", encoding="utf-8", newline="") as f:
+    csv_path = SETS / "pair_summary.csv"           # 박스마다(그림 이름이 들어 있다) — 저장소 밖에 둔다
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=list(all_gt[0].keys()))
         wr.writeheader()
         wr.writerows(all_gt)
@@ -160,7 +161,7 @@ def main() -> int:
     print(f"놓침 P {miss_p} / I {miss_i} · 영역 밖 헛 박스 P {fp_p} / I {fp_i}" +
           (f" · mAP50-95 평균 P {summary['map_mean']['P']} / I {summary['map_mean']['I']}" if "map_mean" in summary else ""))
     print("기준:", crit)
-    print(f"썼습니다: {args.out} (+ .csv)")
+    print(f"썼습니다: {args.out} · 박스마다 {csv_path}")
     return 0
 
 
