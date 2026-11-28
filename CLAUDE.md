@@ -366,7 +366,8 @@ docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운�
   1280 b20 · 1600 b11 · 1920 b7 · 2240 b4 · 2560 b3 (n 은 같은 batch 도 장마다 0.5GB 쯤 오르내려 한도 끝은 한두 칸 낮춰 쓸 것). 화면이 붙은 GPU 0 은
   약 1GB 를 덜 쓴다 — s 1280 b10 은 거기서 한도에 닿는다(docs/experiments.md '16GB 에서 1280').
   WSL 도 넘치면 OOM 없이 느려진다(함정 9).
-- 손으로 돌리는 명령(동기화·학습·STOP·`--resume`)은 `wsl/train_wsl.py` 머리말에 있다.
+- 손으로 돌리는 명령(동기화·학습·STOP·`--resume`)은 `wsl/train_wsl.py` 머리말에 있다. `wsl/train_ignore.py`(11-28, Stage 1 실험 —
+  가릴 영역을 칠하지 않고 손실에서 뺌, docs/ignore-loss.md)는 Ultralytics 의 학습기를 이어받아 돌며 이어하기·정지 파일이 없다.
 
 ---
 

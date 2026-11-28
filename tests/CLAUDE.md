@@ -234,5 +234,11 @@
   실제로는 Windows 에서만 도는 길이다), `test_workbatch` 의 `A.JPG`(Windows 만 대소문자를 안 가린다 — `os.path.normcase` 로 기대를 가른다).
   `test_workbatch.wait_job` 은 10초 → 60초(작업이 처음 torch 를 불러 오면 느린 디스크에서 넘쳐, GPU 자리를 쥔 채 다음 테스트까지 409 로 깼다).
   macOS 는 그 PC 가 없어 CI 에서 처음 돈다.
+- `tests/test_train_ignore.py`(11-28)는 `wsl/train_ignore.py`(Stage 1 — 가릴 영역을 칠하지 않고 그 자리의 배경 손실만 뺌,
+  docs/ignore-loss.md)를 본다: 영역 파일 자리(`images` → `ignore_boxes`, 마지막 `images` 만), 영역을 클래스 −1 로 붙이기(꼴이 다르면 멈춤),
+  **가중 0 은 영역 안이고 그 그림의 진짜 박스 밖인 앵커뿐**(다른 그림의 영역은 안 먹는다), RandomPerspective 를 지나도 −1 박스가 따라감,
+  yolo26n(가중치 없이 `yolo26n.yaml`, CPU)의 E2E 손실로 **−1 줄이 배정기에 안 감**(배정기를 엿본다)·같은 예측에서 영역이 있으면 분류
+  손실이 작고 박스 손실은 그대로·호출 뒤 `class_weights` 를 되돌림, 학습 세트만 바꿔 끼움, `--hyp` 읽기. 그날 규칙 넷(진짜 박스 안
+  지키기·−1 걸러내기·훅 되돌리기·학습 세트만)을 하나씩 깨뜨려 전부 실패하는 것을 봤다. **Ultralytics 를 올리면 이 테스트도 볼 것**.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.
