@@ -77,6 +77,14 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
      로 사본에서 다시 미리 돌려(분할이 그때 데이터로 바뀐다 — 위 n1280 의 test 수치는 그 분할과 견주지 않는다) 확인 시트를 새로
      그리고, 사용자가 시트를 본 뒤에 실제 DB 에 쓴다(같은 장소가 갈린 것이 나오면 val·test 쪽을 train 으로). 11-27 의 시트
      (`data/visible/aihub_pm/split_check_20261127_211218_*.jpg`)는 사용자가 아직 보지 않았다.
+     **11-29 — PowerShot V1 으로 걸으며 찍은 사진 33장(카메라 `vid-04` 3장 · `vid-05` 30장, 사용자 촬영, 도메인 비CCTV):** 이미지
+     넣기에서 카메라를 고르지 않아 kind cctv · mount unknown 으로 자동 등록됐고, 같은 날 phone · handheld 로 고쳤다(도메인이 빈
+     8559 도 비CCTV 로). 직접 모은 것(AI Hub 제외)의 라벨 박스가 scooter 5 → 27 · cone 15 → 24 · bicycle 17 → 27 · motorcycle
+     7 → 13 이 됐다. 그날 DB 사본(승인 413장)에서 `ensure_splits` 를 돌리니 그대로면 `vid-05` 30장이 **val** 로 가서 val 의
+     scooter 24개 중 20개 · cone 12개 중 7개 · bicycle 14개 중 9개가 이 걷기 사진이었다(사본 등록에서 train 에 고정하면 val 의
+     scooter 6 · cone 8 은 전부 AI Hub, 비중 최대 어긋남은 둘 다 0.114). 고정을 권했으나 **사용자 결정으로 고정하지 않았다(분할에
+     맡김)** — 이미지가 더 들어오면 분할도 바뀐다. 첫 분할을 쓴 뒤 val · test 의 드문 클래스가 이 사진에 몰렸는지 볼 것(test 점수는
+     `tools/test_baseline.py --domains` 의 비CCTV 로 따로 나온다).
 6. **라벨링 모델을 DetectView 배포 모델과 떼어 무겁게 (11-10 사용자 결정 — 새 데이터의 검수가 쌓이면 준비).** 자동 라벨링·
    P·label_qa 가 쓰는 `best.pt` 는 DetectView(m 640×384 — 그쪽이 `~/rfdetr_work` 에서 따로 학습)에 맞출 필요가 없다. 근거는
    09-18 A40 비교(docs/experiments.md — s640 대조 0.6515 → l960 0.7264·x960 0.7243, 크기와 해상도를 함께 바꿔 어느 쪽 덕인지는 모름).
