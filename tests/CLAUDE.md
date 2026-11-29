@@ -42,6 +42,10 @@
   연결은 브라우저로만 봤다). 대조로 onKeydown 에서 `PAN_LINE`(W·A·S·D 를 받는 줄)을 뺀 꼴도 돌려, 그리는 중의 W·A·S·D 가 도메인·
   예측 받기·건너뛰기·화면 끌기 모드로 새는 것을 이 모의가 실제로 가르는지 본다. 이름이나 그 줄을 바꾸면 `PARTS`·`CONSTS`·
   `PAN_LINE` 도 맞춘다. 그리는 동안 Q·E·T 를 막는 것(`polyKey`)도 여기서 본다 — 그리는 중이 아닐 때 원래 뜻으로 가는 대조와 함께.
+  **2026-11-29 — 가릴 영역 사각형을 끄는 동안(사용자 요청 '사각형 모드에서도')**: `rectDrawing`·`panDrawing`·`drawKeyBlocked` 를
+  함께 떼고, 장면의 `rect` 가 mousedown 이 두는 drag 모양(`mode: "new"`, `mask`)을, 'mouseup' 이 놓기를 흉내 낸다. 대조는 셋째 꼴
+  `norect.js`(`rectDrawing` 몸통을 `return false` 로 — `RECT_BODY`·`RECT_OLD`, 고치기 전의 처리기)로 W·A·S·D 가 원래 뜻으로 새는
+  것을 본다. 새 박스(mask 없음)·다른 이미지의 끌기는 원래 뜻 그대로인지도.
 - `tests/test_tiling.py`(11-17)는 타일 추론의 합치기(`tiling.merge_cross`)를 검출 배열만으로 본다 — 차량 클래스끼리는 클래스가
   달라도 겹치면 하나만 남고, 사람과 탈것·덜 겹친 차는 남는가. 모델·GPU 를 쓰지 않는다. 11-20 부터 통째 자동 라벨링의 같은 정리
   (`cross_class_keep`·`plain_class_iou`)도 본다 — 같은 클래스는 건드리지 않고, 차량 규칙은 merge_cross 에 같은 클래스가 겹칠 수

@@ -127,6 +127,14 @@
       (네이티브 대화상자 등) 이미지 가장자리에서 서고, 그 키를 한 번 눌렀다 떼면 풀린다. `tests/test_js_pan.py`(`pan_harness.js`).
       11-20 에 사본 서버로 확인: 캔버스 280px 에서 D 0.6초 → 170px(예상 171), Shift+A 434px(437), 가장자리에서 정확히 섬,
       blur 뒤 0px — 이 창이 화면에 안 보이면 requestAnimationFrame 이 초당 1번쯤으로 줄어 그때는 16ms 타이머로 갈음해 쟀다.
+      **가릴 영역 사각형을 끄는 동안도 같다 (2026-11-29 사용자 요청 '사각형 모드에서도 wasd로')** — '그리는 중' 은
+      `panDrawing`(다각형 `S.poly` 또는 `rectDrawing`: `drag.mode === "new"` + `drag.mask` + 지금 이미지) 하나로 본다. 끄는 모서리
+      (`drag.cur`)는 `panBy` 가 커서의 화면 자리(`drag.sp` — mousemove 가 둔다, 누르고 안 움직였으면 `sx·sy`)로 다시 센다(자르지
+      않는다 — mouseup 이 자른다). 그래서 사각형 미리 보기는 mousemove 가 아니라 **`draw()` 안의 `drawRectDraft`** 가 그린다(화면만
+      옮겨도 다시 그려야 해서 — 전에는 draw() 가 지웠다). Q·E·T 막기는 `drawKeyBlocked`(polyKey 와 함께 쓴다 — 알림 앞머리만 다르다).
+      **새 박스(B)·SAM 범위(C)를 끄는 동안은 넣지 않았다**(요청 밖 — 넣으려면 `rectDrawing` 의 `drag.mask` 조건). 같은 날 사본
+      서버(캔버스 504×630, 합성 그림)로: D 약 0.65초 → 329px, 모서리 x 1041 → 1593, 모드·도메인 그대로, 화면(847px)보다 넓은
+      888px 사각형이 저장됨, 끄는 중 Q 는 알림만 — 창이 숨어 있어 rAF 는 16ms 타이머로 갈음했고 입력은 DOM 이벤트로 보냈다.
       **그리는 동안 Q·E(도메인)·T(태그) 키는 `polyKey` 가 막는다**(같은 날 사용자 결정 — 정하고 다음 장으로 가 다각형을 버리는데
       W·A·S·D 바로 옆이라). 글자는 keydown 의 switch 와 같은 자모·쌍자음까지, 알림은 누른 첫 입력에만. **키만 막는다** — 도메인·태그
       버튼(`setDomain`·`tagAndNext`)은 그대로(승인은 `setStatus` 가 버튼까지 막는 것과 다르다). B·C(모드 바꾸기 — 다각형을 버림)는
@@ -261,6 +269,14 @@
     표를 써서 손으로 쓴 `tz: KST` 도 읽힌다. CST·IST·BST·AST 는 뜻이 여럿, EST·PST 는 여름에 바뀌어 이유와 함께 거절한다 — 약어를
     더할 때는 뜻이 하나뿐인지 볼 것. 화면 목록의 `tz` 는 `tz_text`).
     장소는 서버 로그에 찍지 않는다.
+    **새로 쓰는 키의 꼴은 `provenance.key_problem` 한 곳 (2026-11-29)** — 등록(`add_camera`)·키 바꾸기(`edit_camera` 의 new_key)·
+    이미지 넣기의 새 카메라가 함께 쓴다: `_KEY` 꼴(fullmatch) + **`ah-` 로 시작하면 `AIHUB_KEY`(`^ah-(\d{4,})$` —
+    `tools/import_aihub_pm.py` 의 `KEY_RE` 와 같다, `tests/test_provenance.py` 가 견준다)**. `ah-101` 같은 키는 그 도구의 겹침 점검·
+    '이미 넣은 그림'·train 고정에서 빠지므로(도구는 알리기만 했다) 새로는 받지 않는다 — 이미 등록된 그런 키는 그대로 읽히고
+    바른 꼴로 바꿀 수 있다(`load_cameras` 는 이 규칙을 안 본다). 화면은 app.js 의 `camKeyProblem`·`camNewSeries`(영상 캡처의
+    `capCamHint`·`capCamSave`·`capCamEditSave` 와 작업 배치의 새 카메라가 함께 — 11-29 전에는 capture.js 의 `CAP_KEY_RE` 였다)가
+    같은 규칙이다(`tests/test_js_work.py` 가 키 스무 개로 서버와 견준다 — **고치면 둘 다**). 밖으로 보내지 않는 규칙
+    (`label_qa_claude.local_only`)은 여전히 `ah-` 로 시작하는 키를 전부 막는다(더 넓게).
   - **카메라 고치기(`고치기…` → `PUT /api/cameras/{key}` → `provenance.edit_camera`, 11-10 사용자 요청).** 보낸 칸만 보고 지금 값과
     **뜻이 같은 칸은 건드리지 않는다**(`_same_value` — mount 없음 = unknown, tz 는 `normalize_tz` 로 견줌, 빈 값 = 없음). 바뀐 칸의 줄만
     고친다: 한 줄 값은 그 줄을 바꾸고(줄 끝 주석은 `_line_comment` — 떼어도 같게 읽히는 첫 ' #'), 없던 칸은 `_FIELD_ORDER` 자리에 넣고,
@@ -476,6 +492,16 @@
     캡처와 같은 줄, 한 장도 못 넣으면 등록을 되돌린다). 이미 있는 그림과 바이트가 같은 파일은 **옮기기 전에** 거른다
     (`dupcheck.DupIndex` — 옮긴 뒤 스캔이 막으면 등록 안 된 사본이 unlabeled 에 남는다). 넣기는 `capman.commit_lock` → `ingest_lock`
     순서·`_capture_blocker` 를 따른다. 서버를 켜면 넣지 않은 세션 폴더는 지운다(그 이름 꼴만).
+    **키를 적은 새 카메라 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `POST /api/upload {new_camera: CameraIn}`(camera 와
+    함께면 400) → `upload.begin` 이 파일을 받기 전에 `provenance.check_new_camera`(add_camera 와 같은 값 검사 + 이미 등록 → 409,
+    쓰지 않는다)와 `_key_in_use`(등록에는 없지만 DB 이미지가 쓰는 키·카메라 폴더에 파일이 있는 키·넣기를 기다리는 다른 묶음의
+    같은 새 키 → 409 — 빈 폴더는 막지 않는다: `taken_camera_keys` 와 다른 점)를 본다. **등록은 넣을 때**(`_register_new` — 넣기
+    잠금 안, 자동 카메라와 같은 자리, 같은 `add_camera`·주석 `… 검수 UI '이미지 넣기' 에서 등록`): 그사이 같은 키가 등록됐으면
+    409(묶음은 열린 채 — 카메라를 바꾸는 길이 없으니 버리고 다시), 한 장도 못 옮기면 `remove_cameras` 로 되돌린다(결과
+    `new_camera` 가 new·dropped). 등록한 뒤에는 `Session.camera` 를 그 키로 바꾼다 — 옮기다 멈춘 넣기를 다시 할 때 같은 키를 또
+    등록하려다 409 가 나지 않게(되돌렸으면 다시 None). 화면은 `work.js` 의 `WK_NEW`(카메라 칸의 '＋ 새 카메라')·`workNewSpec`·
+    `workNewProblem`·`upBeginBody`·`workNewHint`(다음 번호 칩은 `capKeySeries(S.camReg)` — `/api/cameras` 의 `registered` 에
+    `mount` 를 더했다). `tests/test_upload.py`·`tests/test_js_work.py`.
     **쓰는 중인 파일이 있으면 넣지 않는다 (11-25, Gemini 리뷰 묶음 6 — `Session.inflight`, 409).** 자리를 잡은(`reserve`)
     쪽은 어떻게 끝나든 `accept` 나 `reject` 를 부른다 — 서버의 `upload_file` 은 취소·뜻밖의 오류에도 `reject` 한다(안 부르면
     그 이름이 '받는 중' 으로 남아 묶음을 넣을 수 없다). 넣을 목록은 상태를 `committing` 으로 바꾸는 그 잠금 안에서 뜬다

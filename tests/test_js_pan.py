@@ -26,9 +26,12 @@ from test_js_parity import find_node, js_const, js_function
 
 HARNESS = Path(__file__).with_name("pan_harness.js")
 CONSTS = ("PAN_DIR", "PAN_KEY", "PAN_SPEED", "PAN_FAST", "PAN")
-PARTS = ("panCode", "panKeyDown", "panKeyUp", "panStop", "panFrame", "panBy", "panClamp", "polyKey", "clampImg", "toImage",
-         "onKeydown")
+PARTS = ("panCode", "rectDrawing", "panDrawing", "panKeyDown", "panKeyUp", "panStop", "panFrame", "panBy", "panClamp",
+         "polyKey", "drawKeyBlocked", "clampImg", "toImage", "onKeydown")
 PAN_LINE = "  if (panKeyDown(e)) { e.preventDefault(); return; }"    # 고치기 전 꼴 = onKeydown 에서 이 줄을 뺀 것
+# 사각형 전 꼴(2026-11-29 전) = 가릴 영역 사각형을 끄는 중을 '그리는 중' 으로 치지 않는 것
+RECT_BODY = "function rectDrawing() {\n  return !!(drag && drag.mode === \"new\" && drag.mask && S.cur && drag.id === S.cur.id);\n}"
+RECT_OLD = "function rectDrawing() {\n  return false;\n}"
 
 FRAME = 1000 / 60
 REPEAT_DELAY, REPEAT = 500, 33          # 누르고 있으면 500ms 뒤부터 33ms 마다 반복 입력(Windows 기본쯤 — test_js_nav 와 같다)
@@ -38,6 +41,7 @@ BASE = {"W": 2560, "H": 1440, "scale": 2.0, "cw": 1200, "ch": 800, "ox": -1500.0
         "end": 2000}
 ORIGINAL = {"setDomain", "skipOrAdvance", "setMode", "acceptFinding", "setStatus", "step"}    # 키의 원래 뜻
 CODE = {"w": "KeyW", "a": "KeyA", "s": "KeyS", "d": "KeyD"}
+RECT = {"mask": True, "ix": 1000.0, "iy": 500.0, "sx": 500.0, "sy": 0.0, "sp": [900.0, 300.0]}
 
 
 def hold(t, key, ms, *, code=None, shift=False, up=True):
@@ -106,6 +110,19 @@ SCENARIOS = {
                     + tap(400, "ㄸ", "KeyE", shift=True) + tap(500, "ㅅ", "KeyT") + tap(600, "Q", "KeyQ", shift=True)},
     "qet_held": {"events": hold(0, "e", 1000, code="KeyE")},
     "qet_not_drawing": {"drawing": False, "events": tap(0, "q", "KeyQ") + tap(100, "e", "KeyE") + tap(200, "t", "KeyT")},
+    # 가릴 영역 사각형을 마우스로 끄는 중 (2026-11-29 사용자 요청 '사각형 모드에서도') — 다각형은 없다. 누른 점은 이미지
+    # (1000, 500), 커서는 화면 (900, 300)(sp — 누른 뒤 움직였다). mousedown 이 두는 drag 모양 그대로(app.js)
+    "rect_hold_d": {"drawing": False, "rect": RECT, "events": hold(0, "d", 1000) + [mark(1000, "release")]},
+    "rect_no_sp": {"drawing": False, "rect": {k: v for k, v in RECT.items() if k != "sp"}, "events": hold(0, "w", 500)},
+    "rect_release": {"drawing": False, "rect": RECT, "end": 1500,
+                     "events": hold(0, "d", 1000) + [{"t": 400, "type": "mouseup"}, mark(400, "up")] + tap(1200, "d")},
+    "rect_qet": {"drawing": False, "rect": RECT, "events": tap(0, "q", "KeyQ") + tap(100, "ㄷ", "KeyE") + tap(200, "t", "KeyT")},
+    "rect_before_fix": {"drawing": False, "rect": RECT, "code": "norect", "predOn": True,
+                        "events": tap(0, "w") + tap(200, "a") + tap(400, "s") + tap(600, "d")},
+    # 요청 밖 — 새 박스(B)를 끄는 중·다른 이미지에서 시작한 끌기는 원래 뜻 그대로
+    "box_drag": {"drawing": False, "rect": {k: v for k, v in RECT.items() if k != "mask"}, "predOn": True,
+                 "events": tap(0, "w") + tap(200, "a") + tap(400, "s") + tap(600, "d") + tap(800, "q", "KeyQ")},
+    "rect_other_image": {"drawing": False, "rect": {**RECT, "id": 8}, "events": tap(0, "w") + tap(200, "d")},
 }
 
 
@@ -117,12 +134,14 @@ def pan(tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     code = "\n\n".join([*(js_const(app, name) for name in CONSTS), *(js_function(app, name) for name in PARTS)])
     assert PAN_LINE + "\n" in code, "onKeydown 에서 W·A·S·D 를 받는 줄을 찾지 못했습니다 — 바꿨으면 PAN_LINE 을 맞출 것"
+    assert RECT_BODY in code, "rectDrawing 의 몸통을 찾지 못했습니다 — 바꿨으면 RECT_BODY 를 맞출 것"
     d = tmp_path_factory.mktemp("pan")
     (d / "code.js").write_text(code, encoding="utf-8")
     (d / "old.js").write_text(code.replace(PAN_LINE + "\n", ""), encoding="utf-8")
+    (d / "norect.js").write_text(code.replace(RECT_BODY, RECT_OLD), encoding="utf-8")
     (d / "in.json").write_text(json.dumps([{**BASE, **sc} for sc in SCENARIOS.values()]), encoding="utf-8")
-    done = subprocess.run([node, str(HARNESS), str(d / "code.js"), str(d / "old.js"), str(d / "in.json"), str(d / "out.json")],
-                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    done = subprocess.run([node, str(HARNESS), str(d / "code.js"), str(d / "old.js"), str(d / "norect.js"), str(d / "in.json"),
+                           str(d / "out.json")], capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert done.returncode == 0, f"node 실패:\n{done.stderr}"
     return dict(zip(SCENARIOS, json.loads((d / "out.json").read_text(encoding="utf-8"))))
 
@@ -290,3 +309,70 @@ def test_a_stalled_tab_does_not_jump(pan):
     got = pan["stall"]
     moved = BASE["ox"] - got["ox"]
     assert 0.55 * speed(got) <= moved <= 0.62 * speed(got)
+
+
+# ----------------------------------------------------------------- 가릴 영역 사각형을 끄는 중 (2026-11-29)
+
+def test_rectangle_drag_pans_and_its_corner_follows_the_cursor(pan):
+    """M 모드에서 마우스를 누른 채 사각형을 끄는 동안 D 를 누르고 있으면 다각형 때처럼 오른쪽을 보러 간다(사용자 요청 '가릴 영역
+    사각형 모드에서도 wasd로'). 마우스가 그대로여도 커서 밑의 이미지 자리가 바뀌므로 끄는 모서리(drag.cur)가 따라가 — 화면보다 큰
+    사각형을 한 번에 그린다. 원래 뜻(W 비CCTV·S 건너뛰기·D 화면 끌기 모드)으로 새지 않고, 떼면 선다."""
+    got = pan["rect_hold_d"]
+    assert near(BASE["ox"] - got["ox"], speed(got), 1.0)
+    assert got["oy"] == BASE["oy"]
+    assert got["calls"] == [] and got["prevented"] == got["keydowns"]
+    cx, cy = got["drag"]["cur"]
+    assert abs(cx - (RECT["sp"][0] - got["ox"]) / BASE["scale"]) < 1e-9
+    assert abs(cy - (RECT["sp"][1] - got["oy"]) / BASE["scale"]) < 1e-9
+    assert cx - (RECT["sp"][0] - BASE["ox"]) / BASE["scale"] > 100       # 처음 커서 자리보다 오른쪽으로 늘었다
+    assert got["marks"]["release"] == {"ox": got["ox"], "oy": got["oy"]}
+    assert (got["held"], got["rafPending"], got["raf"]) == (0, 0, 0)
+
+
+def test_rectangle_drag_without_moving_the_mouse_uses_the_press_point(pan):
+    """누른 뒤 마우스를 움직이지 않았으면(mousemove 가 sp 를 두기 전) 누른 화면 자리(sx·sy)를 커서로 친다."""
+    got = pan["rect_no_sp"]
+    assert near(got["oy"] - BASE["oy"], speed(got), 0.5) and got["calls"] == []
+    cx, cy = got["drag"]["cur"]
+    assert abs(cx - (RECT["sx"] - got["ox"]) / BASE["scale"]) < 1e-9
+    assert abs(cy - (RECT["sy"] - got["oy"]) / BASE["scale"]) < 1e-9
+
+
+def test_releasing_the_mouse_stops_and_swallows_the_held_key(pan):
+    """D 를 누른 채 마우스를 놓으면(사각형이 만들어진다) 거기서 서고, 그 뒤의 반복 입력은 뗄 때까지 받아 버린다 — 화면 끌기
+    모드로 바뀌지 않는다(다각형을 닫을 때와 같다). 떼고 다시 누른 D 는 원래 뜻이다."""
+    got = pan["rect_release"]
+    assert near(BASE["ox"] - got["ox"], speed(got), 0.4)
+    assert got["marks"]["up"]["ox"] == got["ox"]
+    assert got["drag"] is None
+    assert got["calls"] == [["setMode", "pan"]]
+    assert (got["held"], got["rafPending"]) == (0, 0)
+
+
+def test_q_e_t_are_held_back_while_dragging_a_rectangle(pan):
+    """사각형을 끄는 동안도 W·A·S·D 옆의 Q·E(도메인)·T(태그)는 막는다 — 정하고 다음 장으로 가 끄던 사각형을 버린다(다각형의
+    2026-11-20 결정과 같은 이유). 알림만 띄운다."""
+    got = pan["rect_qet"]
+    lead = "사각형을 그리는 중입니다 — 마우스를 놓은 뒤"
+    assert got["calls"] == [["toast", f"{lead} 도메인을 정하세요"], ["toast", f"{lead} 도메인을 정하세요"],
+                            ["toast", f"{lead} 태그를 붙이세요"]]
+    assert got["prevented"] == got["keydowns"] == 3
+
+
+def test_the_rectangle_bug_before_the_fix(pan):
+    """대조 — 사각형을 끄는 중을 '그리는 중' 으로 치지 않으면(2026-11-29 전) W·A·S·D 가 도메인·예측 받기·건너뛰기·화면 끌기
+    모드로 새고 화면은 그대로다. 이 모의가 그 차이를 실제로 가른다는 확인이다."""
+    got = pan["rect_before_fix"]
+    assert got["calls"] == [["setDomain", "noncctv"], ["acceptFinding"], ["skipOrAdvance"], ["setMode", "pan"]]
+    assert (got["ox"], got["oy"]) == (BASE["ox"], BASE["oy"])
+
+
+def test_box_drag_and_another_image_keep_the_original_meaning(pan):
+    """요청 밖은 그대로 — 새 박스(B 모드, mask 없음)를 끄는 중이거나 끌기가 다른 이미지에서 시작됐으면 W·A·S·D·Q 는 원래 뜻이다."""
+    got = pan["box_drag"]
+    assert got["calls"] == [["setDomain", "noncctv"], ["acceptFinding"], ["skipOrAdvance"], ["setMode", "pan"],
+                            ["setDomain", "cctv"]]
+    assert (got["ox"], got["oy"]) == (BASE["ox"], BASE["oy"])
+    other = pan["rect_other_image"]
+    assert other["calls"] == [["setDomain", "noncctv"], ["setMode", "pan"]]
+    assert (other["ox"], other["oy"]) == (BASE["ox"], BASE["oy"])

@@ -1,17 +1,22 @@
-// tests/test_js_pan.py 가 node 로 돌린다:  node pan_harness.js <app.js 에서 뗀 코드> <고치기 전 꼴의 코드> <입력 json> <출력 json>
+// tests/test_js_pan.py 가 node 로 돌린다:
+//   node pan_harness.js <app.js 에서 뗀 코드> <고치기 전 꼴의 코드> <사각형 전 꼴의 코드> <입력 json> <출력 json>
 //
-// app.js 의 keydown 처리기(onKeydown)와 다각형을 그리는 중의 W·A·S·D 화면 이동(panCode·panKeyDown·panKeyUp·panStop·panFrame·
-// panBy·panClamp)·polyKey·clampImg·toImage 를 고치지 않고 그대로 돌린다. 가짜인 것은 시계(performance.now)·프레임
-// (requestAnimationFrame, 60fps)·키 입력뿐이다 — 시각 순서대로 하나씩 일으키므로 늘 같은 결과가 나온다. 처리기가 부르는 그 밖의
-// 화면 함수는 대역이 받고, '원래 뜻'(도메인·건너뛰기·모드 바꾸기·예측 받기 …)과 다각형 닫기·버리기는 불렸는지만 적는다.
-// keyup 은 app.js 의 keyup 처리기처럼 panKeyUp 으로, 창이 포커스를 잃은 것(blur)은 panStop 으로 보낸다.
+// app.js 의 keydown 처리기(onKeydown)와 가릴 영역을 그리는 중의 W·A·S·D 화면 이동(panCode·rectDrawing·panDrawing·panKeyDown·
+// panKeyUp·panStop·panFrame·panBy·panClamp)·polyKey·drawKeyBlocked·clampImg·toImage 를 고치지 않고 그대로 돌린다. 가짜인 것은
+// 시계(performance.now)·프레임(requestAnimationFrame, 60fps)·키 입력·마우스를 놓는 것뿐이다 — 시각 순서대로 하나씩 일으키므로
+// 늘 같은 결과가 나온다. 처리기가 부르는 그 밖의 화면 함수는 대역이 받고, '원래 뜻'(도메인·건너뛰기·모드 바꾸기·예측 받기 …)과
+// 다각형 닫기·버리기는 불렸는지만 적는다. keyup 은 app.js 의 keyup 처리기처럼 panKeyUp 으로, 창이 포커스를 잃은 것(blur)은
+// panStop 으로 보낸다. sc.rect 가 있으면 다각형 대신 마우스를 누른 채 사각형을 끄는 중이다(app.js mousedown 이 두는 drag 모양
+// — mask 면 가릴 영역, 아니면 새 박스). 'mouseup' 은 놓은 것(mouseup 처리기처럼 drag 를 비운다).
 //
 // 'use strict' 를 쓰지 않는다 — 아래의 with 로, 뗀 함수가 찾는 이름(S·canvas·drag·draw …)을 대역에서 찾게 한다.
 
 const fs = require("fs");
 
-const [codePath, oldPath, inPath, outPath] = process.argv.slice(2);
-const CODES = { new: fs.readFileSync(codePath, "utf8"), old: fs.readFileSync(oldPath, "utf8") };
+const [codePath, oldPath, noRectPath, inPath, outPath] = process.argv.slice(2);
+const CODES = {
+  new: fs.readFileSync(codePath, "utf8"), old: fs.readFileSync(oldPath, "utf8"), norect: fs.readFileSync(noRectPath, "utf8"),
+};
 
 // 무엇을 시키든 조용히 받는 대역 — onKeydown 이 부르는 그 밖의 화면 함수(closeModal·renderMode …) 자리에 선다
 const anything = new Proxy(function () {}, {
@@ -50,7 +55,8 @@ function scenario(sc) {
   };
   const world = {
     S,
-    drag: sc.dragPan ? { mode: "pan", sx: 0, sy: 0, ox: sc.ox, oy: sc.oy } : null,
+    drag: sc.dragPan ? { mode: "pan", sx: 0, sy: 0, ox: sc.ox, oy: sc.oy }
+      : sc.rect ? { mode: "new", id: 7, ...sc.rect } : null,
     canvas: { clientWidth: sc.cw, clientHeight: sc.ch },
     performance: { now: () => now },
     requestAnimationFrame: (fn) => { frames.set(++rafId, fn); return rafId; },
@@ -102,6 +108,8 @@ function scenario(sc) {
       app.panStop();
     } else if (ev.type === "closeByMouse") {           // 첫 점을 눌러 닫았다(polyClick → polyClose)
       S.poly = null;
+    } else if (ev.type === "mouseup") {                // 끄던 사각형을 놓았다(mouseup 처리기가 drag 를 비운다)
+      world.drag = null;
     } else if (ev.type === "mark") {
       marks[ev.name] = { ox: S.view.ox, oy: S.view.oy };
     }
@@ -110,7 +118,7 @@ function scenario(sc) {
     ox: S.view.ox, oy: S.view.oy, marks, calls, keydowns, prevented, draws,
     held: app.PAN.keys.size, rafPending: frames.size, raf: app.PAN.raf,
     poly: S.poly ? { n: S.poly.pts.length, cur: S.poly.cur } : null,
-    drag: world.drag ? { ox: world.drag.ox, oy: world.drag.oy } : null,
+    drag: world.drag ? { ox: world.drag.ox, oy: world.drag.oy, cur: world.drag.cur || null } : null,
     speed: app.PAN_SPEED, fast: app.PAN_FAST,
   };
 }

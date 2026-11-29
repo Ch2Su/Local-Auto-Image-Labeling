@@ -938,10 +938,11 @@ function capClosePreview() {
 /* ───────────────────────── 새 카메라 등록 (provenance.add_camera) ───────────────────────── */
 
 /** 등록된 키를 '접두어 + 번호' 계열로 보고 계열마다 다음 번호(hw-01…hw-09 → hw-10). 공개 데이터셋(kind dataset)만 있는
- *  계열(virat-…)은 새 수집과 상관없어 뺀다. 카메라가 많은 계열부터. */
-function capKeySeries() {
+ *  계열(virat-…)은 새 수집과 상관없어 뺀다. 카메라가 많은 계열부터. cams 는 [{key, kind, mount}] — 작업 배치의 이미지 넣기
+ *  (work.js, 2026-11-29)는 S.camReg 를 넘긴다. */
+function capKeySeries(cams = C.cameras) {
   const by = new Map();
-  for (const c of C.cameras) {
+  for (const c of cams) {
     const m = c.key.match(/^(.*?)(\d+)$/);
     if (!m || !m[1]) continue;
     const e = by.get(m[1]) || { prefix: m[1], max: -1, width: 0, n: 0, last: null, dataset: true };
@@ -955,8 +956,6 @@ function capKeySeries() {
   return [...by.values()].filter((e) => !e.dataset).sort((a, b) => b.n - a.n)
     .map((e) => ({ ...e, next: e.prefix + String(e.max + 1).padStart(e.width, "0") }));
 }
-
-const CAP_KEY_RE = /^[a-z0-9][a-z0-9-]*$/;
 
 /** 등록·고치기 칸을 처음 값으로 (고치던 카메라의 값이 새 카메라에 남지 않게). */
 function capCamFormReset() {
@@ -1041,9 +1040,7 @@ function capCamFormClose() {
 function capCamHint() {
   const key = $("#cc-key").value.trim();
   const editing = C.camMode === "edit" ? $("#cc-target").value : null;
-  let warn = "";
-  if (key && !CAP_KEY_RE.test(key)) warn = "영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자";
-  else if (key && C.cameras.some((c) => c.key === key && c.key !== editing)) warn = "이미 등록된 키입니다";
+  const warn = key ? camKeyProblem(key, C.cameras, editing) : "";     // 키 꼴·'ah-' 규칙·이미 있는 키 (app.js — 서버와 같다)
   const chips = editing ? [] : capKeySeries().slice(0, 4).map((e) => `<button class="btn btn-sm chip" data-key="${esc(e.next)}" `
     + `title="${esc(e.prefix)}… 계열(${e.n}대)의 다음 번호 — 종류·설치도 ${esc(e.last.key)} 를 따라 채웁니다">${esc(e.next)}</button>`);
   const el = $("#cc-key-hint");
@@ -1078,11 +1075,10 @@ async function capCamEditSave() {
   if (!$("#cc-split").disabled) body.split = $("#cc-split").value;
   const newKey = val("#cc-key");
   if (!$("#cc-key").disabled && newKey !== target) {
-    if (!CAP_KEY_RE.test(newKey)) { toast("키는 영문 소문자·숫자·'-' 만 — 예: hw-10", true); $("#cc-key").focus(); return; }
-    if (C.cameras.some((x) => x.key === newKey)) { toast(`카메라 '${newKey}' 는 이미 등록돼 있습니다`, true); return; }
-    const prefix = newKey.replace(/\d+$/, "");
-    const known = new Set(C.cameras.map((x) => x.key.replace(/\d+$/, "")));
-    if (!known.has(prefix) && !confirm(`새 계열 '${prefix || newKey}' 입니다.\n키는 폴더·파일 이름과 문서·커밋 메시지에 그대로 `
+    const why = camKeyProblem(newKey, C.cameras);
+    if (why) { toast(`키 '${newKey}' — ${why} (예: hw-10)`, true); $("#cc-key").focus(); return; }
+    const series = camNewSeries(newKey, C.cameras);
+    if (series && !confirm(`새 계열 '${series}' 입니다.\n키는 폴더·파일 이름과 문서·커밋 메시지에 그대로 `
       + "남습니다 — 지명이 드러나지 않나요? (예: hw-10 처럼 번호로)")) return;
     body.new_key = newKey;
   }
@@ -1147,12 +1143,11 @@ async function capCamSave() {
     split: $("#cc-split").value || null, view: val("#cc-view") || null, resolution: val("#cc-res") || null,
     rights: val("#cc-rights") || null, tz: val("#cc-tz") || null,
   };
-  if (!CAP_KEY_RE.test(key)) { toast("키는 영문 소문자·숫자·'-' 만 — 예: hw-10", true); $("#cc-key").focus(); return; }
-  if (C.cameras.some((c) => c.key === key)) { toast(`카메라 '${key}' 는 이미 등록돼 있습니다`, true); return; }
+  const why = camKeyProblem(key, C.cameras);
+  if (why) { toast(`키 '${key}' — ${why} (예: hw-10)`, true); $("#cc-key").focus(); return; }
   if (!body.place) { toast("장소를 적으세요 — 이 PC 의 cameras.yaml 에만 남습니다", true); $("#cc-place").focus(); return; }
-  const prefix = key.replace(/\d+$/, "");
-  const known = new Set(C.cameras.map((c) => c.key.replace(/\d+$/, "")));
-  if (!known.has(prefix) && !confirm(`새 계열 '${prefix || key}' 입니다.\n키는 폴더·파일 이름과 문서·커밋 메시지에 그대로 `
+  const series = camNewSeries(key, C.cameras);
+  if (series && !confirm(`새 계열 '${series}' 입니다.\n키는 폴더·파일 이름과 문서·커밋 메시지에 그대로 `
     + "남습니다 — 지명이 드러나지 않나요? (예: hw-10 처럼 번호로)")) return;
   if (body.split === "test" && !confirm(`'${key}' 를 test 로 고정할까요?\n이 카메라의 이미지는 평가에만 쓰이고(학습에 안 들어감) `
     + "가릴 영역은 칠하지 않고 채점에서 뺍니다. 나중에 train 으로 옮기면 그때까지 잰 test 점수와 견줄 수 없게 됩니다.")) return;

@@ -12,8 +12,9 @@ from pathlib import Path
 import pytest
 
 from autolabel.capture import frame_name, notime_name
-from autolabel.provenance import (CameraExists, CameraMissing, add_camera, capture_time, edit_camera, load_cameras,
-                                  normalize_tz, parse_tz, remove_cameras, set_splits, tz_text)
+from autolabel.provenance import (AIHUB_KEY, CameraExists, CameraMissing, add_camera, capture_time, check_new_camera,
+                                  edit_camera, key_problem, load_cameras, normalize_tz, parse_tz, remove_cameras, set_splits,
+                                  tz_text)
 
 KST = parse_tz("+09:00")
 
@@ -180,6 +181,10 @@ def test_add_to_a_missing_file_creates_it(tmp_path):
     ("cam-03", {"kind": "cctv", "place": "시험 장소", "split": "holdout"}),
     ("cam-03", {"kind": "cctv", "place": "시험 장소", "tz": "CST"}),
     ("cam-03", {"kind": "cctv", "place": "두 줄\n장소"}),
+    # 'ah-' 는 AI Hub 그림의 카메라 자리 — ah-NNNN(숫자 넷 이상)만 (2026-11-29, key_problem)
+    ("ah-101", {"kind": "dataset", "place": "시험 장소"}),
+    ("ah-0101a", {"kind": "dataset", "place": "시험 장소"}),
+    ("ah-", {"kind": "dataset", "place": "시험 장소"}),
 ])
 def test_a_refused_add_writes_nothing(reg, tmp_path, key, attrs):
     original = reg.read_bytes()
@@ -285,6 +290,7 @@ def test_rename_key_changes_only_the_key_line(reg):
 @pytest.mark.parametrize("values, new_key, error", [
     ({}, "cam-02", CameraExists),
     ({}, "Cam 9", ValueError),
+    ({}, "ah-101", ValueError),                  # 'ah-' 규칙은 키 바꾸기에도 (2026-11-29)
     ({"kind": "tv"}, None, ValueError),
     ({"place": ""}, None, ValueError),
     ({"split": "holdout"}, None, ValueError),
@@ -439,3 +445,45 @@ def test_keys_that_read_the_same_as_text_stop_the_edit(tmp_path):
     with pytest.raises(ValueError):
         set_splits(p, {"hw-01": "train"})
     assert p.read_bytes() == original and not list(tmp_path.glob("*.tmp"))
+
+
+# ----------------------------------------------------------------- 새 키의 꼴·쓰지 않고 확인하기 (2026-11-29)
+
+def test_the_aihub_key_rule_is_the_import_tools(monkeypatch):
+    """'ah-' 로 시작하는 새 키는 tools/import_aihub_pm.py 의 KEY_RE 꼴만 받는다 — 그 도구의 겹침 점검·'이미 넣은 그림'·train 고정이
+    그 꼴만 보므로, 손으로 등록하다 틀린 키(ah-101)는 그 그물에서 빠진다(그 도구는 알리기만 했다). 두 규칙이 어긋나지 않는가."""
+    from helpers import ROOT
+    monkeypatch.syspath_prepend(str(ROOT / "tools"))
+    import import_aihub_pm as ah
+
+    assert AIHUB_KEY.pattern == ah.KEY_RE.pattern
+    for key in ["ah-0001", "ah-0101", "ah-12345", "ah-101", "ah-12", "ah-0101a", "ah-x", "ah-", "ah-00-1"]:
+        assert (key_problem(key) is None) == bool(ah.KEY_RE.match(key)), key
+    assert key_problem("aha-101") is None and key_problem("hw-10") is None       # 'ah-' 로 시작하지 않으면 그 규칙 밖
+    assert "숫자 네 자리" in key_problem("ah-101")
+    assert "영문 소문자" in key_problem("Cam 1") and "영문 소문자" in key_problem("-a")
+
+
+def test_an_odd_aihub_key_already_in_the_file_still_loads_and_can_be_renamed_away(tmp_path):
+    """이미 손으로 등록된 ah-101 은 그대로 읽히고(scan 이 멈추지 않는다), 바른 꼴로 바꿀 수 있다 — 막는 것은 새로 쓰는 키뿐이다."""
+    p = tmp_path / "cameras.yaml"
+    p.write_text("cameras:\n  ah-101:\n    kind: dataset\n    place: 시험 장소\n", encoding="utf-8")
+    assert list(load_cameras(p)) == ["ah-101"]
+    edit_camera(p, "ah-101", {}, new_key="ah-0101")
+    assert list(load_cameras(p)) == ["ah-0101"]
+
+
+def test_checking_a_new_camera_writes_nothing(reg, tmp_path):
+    """check_new_camera 는 add_camera 가 쓰기 전에 보는 것을 쓰지 않고 본다 — 이미지 넣기가 파일을 받기 전에 새 키를 알리려고."""
+    original = reg.read_bytes()
+    assert check_new_camera(reg, " cam-03 ", {"kind": "phone", "place": "시험 장소 C", "tz": "KST"}) == "cam-03"
+    with pytest.raises(CameraExists):
+        check_new_camera(reg, "cam-02", {"kind": "cctv", "place": "시험 장소"})
+    for key, attrs in [("ah-101", {"kind": "dataset", "place": "시험 장소"}), ("cam-03", {"kind": "cctv", "place": ""}),
+                       ("cam-03", {"kind": "cctv", "place": "시험 장소", "tz": "CST"})]:
+        with pytest.raises(ValueError):
+            check_new_camera(reg, key, attrs)
+    assert reg.read_bytes() == original and not (tmp_path / "backups").exists()
+    # 확인을 지난 칸은 그대로 등록된다
+    add_camera(reg, "cam-03", {"kind": "phone", "place": "시험 장소 C", "tz": "KST"})
+    assert load_cameras(reg)["cam-03"].kind == "phone"

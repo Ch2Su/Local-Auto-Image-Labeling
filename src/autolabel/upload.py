@@ -18,6 +18,11 @@
   영상 캡처의 자동 카메라와 같은 번호줄, 장소 '모름 — 이미지 묶음 …'). 묶음 하나가 카메라 하나라, 서로 다른 장소의 그림을
   한 묶음으로 올리면 한 카메라로 묶인다(같은 분할로 간다 — 새는 쪽이 아니라 안전한 쪽). 알게 되면 이미지 보기의
   '옮기기'·영상 캡처 탭의 '고치기…' 로 나눈다.
+- **새 카메라를 키와 함께 적어 넣을 수도 있다 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `begin(new_camera={key,
+  place, kind, …})` 은 영상 캡처의 '＋ 새로' 와 같은 검사(`provenance.check_new_camera` — 키 꼴·`ah-` 규칙·값 규칙·이미 등록된
+  키)에 더해, 등록에는 없지만 DB 이미지·카메라 폴더의 파일이 쓰는 키와 넣기를 기다리는 다른 묶음의 새 키를 파일을 받기 전에
+  막는다(`_key_in_use` — 그 이미지가 새 카메라 것으로 읽히지 않게). 등록은 자동 카메라처럼 **넣을 때** 한다(같은
+  `add_camera` — 버린 묶음이 빈 등록을 남기지 않게, 한 장도 못 옮기면 되돌린다). 그사이 같은 키가 등록됐으면 409.
 - 넣기는 영상 캡처의 넣기·카메라 지우기와 같은 잠금(`commit_lock`)을 쥔 채 스캔 잠금을 쥔다(서버가 `ingest` 로 넘긴다).
   정리·휴지통 비우기가 도는 동안은 넣지 않는다(`blocker`).
 - 같은 이름이 이미 있으면 덮지 않는다. 장소·파일 이름은 서버 로그에 찍지 않는다.
@@ -41,7 +46,7 @@ from PIL import Image
 
 from .capture import MIN_FREE, SID_RE, _rename, _rmtree, next_auto_key, taken_camera_keys
 from .dupcheck import DupIndex
-from .provenance import CameraExists, add_camera, camera_fields, load_cameras, remove_cameras
+from .provenance import CameraExists, add_camera, camera_fields, check_new_camera, load_cameras, remove_cameras
 from .yolo_io import IMG_EXTS, image_size
 
 MAX_FILES = 5000                 # 한 묶음의 최대 장수 — 폴더를 잘못 끌어다 놓은 실수로 디스크를 채우지 않게
@@ -83,11 +88,13 @@ def clean_name(name: str) -> str:
 
 
 class Session:
-    def __init__(self, root: Path, sid: str, camera: str | None, name: str | None):
+    def __init__(self, root: Path, sid: str, camera: str | None, name: str | None, new_camera: dict | None = None):
         self.sid = sid
         self.dir = root / sid
         self.files_dir = self.dir / "files"
-        self.camera = camera               # None = 넣을 때 이 묶음용 카메라를 자동으로 등록한다
+        self.camera = camera               # None = 넣을 때 카메라를 등록한다(new_camera 가 있으면 그것, 없으면 자동 vid-NN)
+        # 넣을 때 등록할 새 카메라 {"key", "attrs"} (2026-11-29) — 등록하면 camera 가 그 키가 되고 이것은 그대로 둔다
+        self.new_camera = new_camera
         self.name = name                   # 작업 배치 이름 (없으면 화면이 종류·시각으로 적는다)
         self.files: list[dict] = []        # 받은 것 [{name, size, width, height}]
         self.reserved: set[str] = set()    # 쓰는 중이거나 받은 이름(소문자) — 같은 이름을 둘이 쓰지 않게
@@ -101,6 +108,7 @@ class Session:
     def summary(self) -> dict:
         with self.lock:
             return {"sid": self.sid, "camera": self.camera, "name": self.name, "state": self.state,
+                    "new_camera": self.new_camera["key"] if self.new_camera else None,
                     "created": self.created.isoformat(timespec="seconds"),
                     "n": len(self.files), "bytes": sum(f["size"] for f in self.files),
                     "receiving": len(self.inflight)}
@@ -187,18 +195,23 @@ class UploadManager:
         except ValueError as exc:
             raise UploadError(400, f"카메라 등록 파일을 읽지 못했습니다:\n{exc}") from exc
 
-    def begin(self, camera: str | None, name: str | None = None) -> dict:
+    def begin(self, camera: str | None, name: str | None = None, new_camera: dict | None = None) -> dict:
         """묶음 하나를 시작한다. camera 는 등록된 키이거나 None(자동 카메라 — 등록은 넣을 때 한다: 버린 묶음이 빈 등록을
-        남기지 않게). 넣을 수 없는 때(정리 중·없는 카메라)는 파일을 받기 전에 여기서 알린다."""
+        남기지 않게). new_camera({key, place, kind, …} — 영상 캡처의 '＋ 새로' 와 같은 칸)를 주면 넣을 때 그 키로 새 카메라를
+        등록한다(2026-11-29 — camera 와 함께 줄 수 없다). 넣을 수 없는 때(정리 중·없는 카메라·쓸 수 없는 새 키)는 파일을 받기
+        전에 여기서 알린다."""
         from .store import clean_work_name
 
         why = self.blocker()
         if why:
             raise UploadError(409, why)
         camera = (camera or "").strip() or None
+        if camera is not None and new_camera is not None:
+            raise UploadError(400, "등록된 카메라와 새 카메라를 함께 줄 수 없습니다 — 하나만 고르세요.")
         if camera is not None and camera not in self._cameras():
             raise UploadError(400, f"카메라 '{camera}' 가 {self.cfg.cameras.name} 에 없습니다 — 먼저 등록하세요"
-                                   " (영상 캡처 탭의 '＋ 새로').")
+                                   " (영상 캡처 탭의 '＋ 새로' 나 이 칸의 '새 카메라').")
+        spec = self._check_new(new_camera) if new_camera is not None else None
         try:
             name = clean_work_name(name)
         except ValueError as exc:
@@ -207,15 +220,74 @@ class UploadManager:
         self._drop_stale()
         for _ in range(20):
             sid = f"{datetime.now():%Y%m%d_%H%M%S}_{secrets.token_hex(2)}"
-            s = Session(self.root, sid, camera, name)
+            s = Session(self.root, sid, camera, name, spec)
             try:
                 s.files_dir.mkdir(parents=True)
             except FileExistsError:
                 continue
             with self._lock:
+                if spec is not None and (why := self._waiting_for(spec["key"])):   # 확인 뒤 그새 같은 키로 시작한 묶음
+                    shutil.rmtree(s.dir, ignore_errors=True)
+                    raise UploadError(409, why)
                 self.sessions[sid] = s
             return {**s.summary(), "limits": {"max_files": MAX_FILES, "max_bytes": MAX_FILE_BYTES}}
         raise UploadError(500, "묶음 폴더를 만들지 못했습니다 — 다시 해 보세요.")
+
+    # ----------------------------------------------------------------- 새 카메라 (2026-11-29)
+
+    def _check_new(self, new_camera: dict) -> dict:
+        """화면이 준 새 카메라 칸을 확인해 {"key", "attrs"} 로 — 영상 캡처의 '＋ 새로'(POST /api/cameras)와 같은 검사
+        (`check_new_camera`)에 더해 `_key_in_use`. 틀리면 UploadError(400 값·409 겹침)."""
+        attrs = {k: v for k, v in dict(new_camera).items() if k != "key" and v is not None}
+        try:
+            key = check_new_camera(self.cfg.cameras, new_camera.get("key"), attrs)
+        except CameraExists as exc:
+            raise UploadError(409, f"{exc} — 카메라 칸의 목록에서 그 카메라를 고르세요.") from None
+        except ValueError as exc:
+            raise UploadError(400, f"새 카메라: {exc}") from None
+        why = self._key_in_use(key)
+        if why:
+            raise UploadError(409, why)
+        return {"key": key, "attrs": attrs}
+
+    def _key_in_use(self, key: str) -> str | None:
+        """등록에는 없지만 이미 쓰이는 키 — DB 이미지(휴지통 포함)·카메라 폴더의 파일·넣기를 기다리는 다른 묶음의 새 키.
+        그런 키로 등록하면 그 이미지·파일이 새 카메라 것으로 읽힌다(자동 카메라 번호가 피하는 것과 같다 — capture.taken_camera_keys
+        는 빈 폴더까지 피하지만, 여기서는 사람이 고른 키라 빈 폴더(카메라를 지우고 남은 것)는 막지 않는다)."""
+        if self.used_cameras is not None and key in self.used_cameras():
+            return (f"카메라 '{key}' 는 등록에는 없지만 DB 이미지가 쓰는 키입니다 — 그 이미지가 새 카메라 것으로 읽히니 다른 키로 "
+                    "하세요(되살리려면 영상 캡처 탭의 '＋ 새로' 로 그 키를 따로 등록).")
+        for d in (self.cfg.unlabeled / key, self.cfg.labeled / "images" / key, self.cfg.labeled / "labels" / key):
+            if d.is_dir() and any(p.is_file() for p in d.rglob("*")):
+                return (f"카메라 '{key}' 는 등록에는 없지만 {d} 에 파일이 있습니다 — 그 파일이 새 카메라 것으로 읽히니 다른 키로 "
+                        "하세요.")
+        with self._lock:
+            return self._waiting_for(key)
+
+    def _waiting_for(self, key: str) -> str | None:
+        """넣기를 기다리는 다른 묶음이 같은 새 키를 쓰나 (self._lock 을 쥔 채 부른다)."""
+        for s in self.sessions.values():
+            if not s.deleted and s.camera is None and s.new_camera and s.new_camera["key"] == key:
+                return f"넣기를 기다리는 다른 묶음이 같은 새 카메라 '{key}' 를 씁니다 — 그 묶음을 넣거나 버린 뒤 하세요."
+        return None
+
+    def _register_new(self, s: Session) -> str:
+        """묶음의 새 카메라를 등록한다(넣기 잠금을 쥔 채 — 자동 카메라와 같은 자리). 그사이 같은 키가 등록됐거나 쓰이기
+        시작했으면 409 — 그 카메라를 골라 다시 넣게 한다(묶음의 카메라를 바꾸는 길은 없다)."""
+        key, attrs = s.new_camera["key"], s.new_camera["attrs"]
+        used = self.used_cameras() if self.used_cameras is not None else set()
+        if key in used:
+            raise UploadError(409, f"그사이 DB 이미지가 카메라 '{key}' 를 쓰기 시작했습니다 — 이 묶음을 버리고 다른 키로 다시 넣으세요.")
+        try:
+            add_camera(self.cfg.cameras, key, attrs, backup_dir=self.cfg.db.parent / "backups",
+                       comment=f"{datetime.now():%Y-%m-%d %H:%M} 검수 UI '이미지 넣기' 에서 등록")
+        except CameraExists:
+            raise UploadError(409, f"그사이 카메라 '{key}' 가 등록됐습니다 — 이 묶음을 버리고 카메라 칸에서 그 카메라를 골라 "
+                                   "다시 넣으세요.") from None
+        except ValueError as exc:
+            raise UploadError(400, f"새 카메라를 등록하지 못했습니다: {exc}") from None
+        print(f"[올리기] 새 카메라 {key} 를 등록 ({self.cfg.cameras.name})")       # 장소는 찍지 않는다
+        return key
 
     def _drop_stale(self) -> None:
         """오래 손대지 않은 열린 세션을 걷어 낸다 — 올리다 창을 닫아 버린 묶음이 서버를 다시 켤 때까지 남지 않게."""
@@ -324,10 +396,11 @@ class UploadManager:
         raise UploadError(409, "이 묶음용 카메라 키를 정하지 못했습니다 — 다시 넣어 보세요.")
 
     def _drop_auto(self, key: str) -> None:
+        """넣기가 등록한 카메라(자동 vid-NN·새 카메라)를 되돌린다 — 옮긴 것이 없을 때."""
         try:
             remove_cameras(self.cfg.cameras, [key], backup_dir=self.cfg.db.parent / "backups")
         except (ValueError, OSError) as exc:
-            print(f"[올리기] 자동 등록한 카메라 {key} 를 되돌리지 못했습니다(빈 등록이 남음): {exc}")
+            print(f"[올리기] 넣기가 등록한 카메라 {key} 를 되돌리지 못했습니다(빈 등록이 남음): {exc}")
 
     def _duplicates(self, s: Session, files: list[dict]) -> dict[str, dict]:
         """받은 파일 가운데 내용(바이트)이 이미 있는 이미지나 같은 묶음의 앞 파일과 같은 것 — {이름: 같은 줄}.
@@ -393,15 +466,32 @@ class UploadManager:
                 raise
             todo = [f for f in files if f["name"] not in dups]
             auto = None
+            new_cam = None                        # 새 카메라(키를 적어 준 것): None · "new" · "dropped"
             if camera is None and todo:
                 try:
-                    camera = self._auto_camera(s, cams, len(todo), todo[0]["name"])
+                    if s.new_camera is not None:
+                        camera = self._register_new(s)
+                    else:
+                        camera = self._auto_camera(s, cams, len(todo), todo[0]["name"])
                 except BaseException:
                     reopen()
                     raise
-                auto = "new"
+                if s.new_camera is not None:
+                    new_cam = "new"
+                    with s.lock:
+                        s.camera = camera         # 옮기다 멈춘 넣기를 다시 할 때 같은 키를 또 등록하려다 막히지 않게
+                else:
+                    auto = "new"
+            created = auto == "new" or new_cam == "new"     # 이 넣기가 등록한 카메라 — 옮긴 것이 없으면 되돌린다
 
-            out: dict = {"camera": camera, "auto": auto, "files": len(files), "moved": 0, "exists": 0, "missing": 0,
+            def drop_created() -> None:
+                self._drop_auto(camera)
+                if new_cam == "new":
+                    with s.lock:
+                        s.camera = None           # 다시 넣으면 새로 등록한다
+
+            out: dict = {"camera": camera, "auto": auto, "new_camera": new_cam, "files": len(files), "moved": 0, "exists": 0,
+                         "missing": 0,
                          "duplicates": len(dups),
                          "duplicate_names": [{"name": n, "same_as": h.get("id")} for n, h in list(dups.items())[:5]]}
             if not todo:                          # 전부 이미 있는 그림이다 — 옮길 것도, 등록할 카메라도 없다
@@ -433,13 +523,13 @@ class UploadManager:
                     moved.append(dst)
                     mine.append(dst)
             except OSError as exc:
-                if auto == "new" and not mine:
-                    self._drop_auto(camera)
+                if created and not mine:
+                    drop_created()
                 reopen()
                 raise UploadError(500, f"{len(moved)}장을 옮긴 뒤 멈췄습니다 ({dest}): {exc} — 다시 넣으면 남은 것만 옮깁니다.") from exc
-            if auto == "new" and not mine:
-                self._drop_auto(camera)           # 옮긴 것이 없다 — 빈 등록을 남기지 않는다
-                out["auto"] = "dropped"
+            if created and not mine:
+                drop_created()                    # 옮긴 것이 없다 — 빈 등록을 남기지 않는다
+                out["auto" if auto == "new" else "new_camera"] = "dropped"
             out.update(moved=len(moved), exists=len(exists), exists_names=exists[:5], dest=str(dest))
 
             if mine:

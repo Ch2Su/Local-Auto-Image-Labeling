@@ -25,6 +25,7 @@ const W = {
 const WK_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".avif"];   // 서버가 알려 주기 전의 기본값 (yolo_io.IMG_EXTS)
 const WK_CAM_KEY = `wkCam:${BASE}`;       // 지난번에 고른 카메라 — 탭(프로젝트)마다 카메라가 따로라 주소별로
 const WK_PICK = "?";                      // 카메라 칸의 '고르세요' — 이 값이면 넣지 않는다
+const WK_NEW = "+new";                    // 카메라 칸의 '새 카메라 — 키를 적어 등록' (2026-11-29) — 키 꼴이라 등록된 키와 겹치지 않는다
 const WK_STATUS = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "데이터셋"],
                    ["skipped", "건너뜀"], ["trashed", "휴지통"]];
 
@@ -363,6 +364,7 @@ function workRenderUp(fresh = false) {
     };
     add(WK_PICK, "카메라를 고르세요");
     add("", "자동 — 이 묶음용 카메라를 새로 등록 (vid-NN)", "출처를 모를 때 — 이 묶음용 카메라를 cameras.yaml 에 등록해 넣습니다(장소 '모름'). 묶음 전체가 한 카메라가 됩니다");
+    add(WK_NEW, "＋ 새 카메라 — 키를 적어 등록", "목록에 없는 카메라 — 키·장소를 적으면 넣을 때 cameras.yaml 에 등록하고 그 카메라로 넣습니다(영상 캡처의 '＋ 새로' 와 같은 등록). 한 장도 못 넣으면 등록하지 않습니다");
     for (const c of cams) {
       add(c.key, camLabel(c, [c.kind, c.split && `${c.split} 고정`].filter(Boolean).join(" · ")),
           [c.place, c.kind, c.split && `split 고정 ${c.split}`, `이미지 ${c.n}장`].filter(Boolean).join(" · "));
@@ -374,9 +376,17 @@ function workRenderUp(fresh = false) {
   const cam = sel.value;
   const note = $("#wk-up-cam-note");
   const hit = cams.find((c) => c.key === cam);
+  const isNew = cam === WK_NEW;
+  $("#wk-up-new").classList.toggle("hidden", !isNew);
+  const typed = isNew ? workNewSpec().key : "";
+  const newKey = typed && !camKeyProblem(typed, cams) ? typed : "";     // 쓸 수 있는 키일 때만 경로를 보인다(틀리면 키 칸 아래에 까닭)
+  if (isNew) workNewHint(cams);
   note.textContent = cam === WK_PICK ? "출처(카메라)를 골라야 넣을 수 있습니다 — 분할이 카메라째로 정해집니다. 모르면 '자동'."
     : cam === "" ? "이 묶음 전체를 새 카메라 하나(vid-NN, 장소 '모름' · cctv)로 등록합니다 — 서로 다른 장소의 그림이 섞여 있으면 "
       + "장소별로 나눠 넣거나, 넣은 뒤 이미지 보기의 '옮기기' 로 나누세요."
+      : isNew ? (newKey ? `→ ${W.unlabeled || "unlabeled"}/${newKey}/ · 넣을 때 ${newKey} 를 cameras.yaml 에 새 카메라로 등록합니다`
+          + "(한 장도 못 넣으면 등록하지 않습니다). 고치려면 넣은 뒤 영상 캡처 탭의 '고치기…'."
+          : typed ? "키를 고치세요 — 까닭은 키 칸 아래에 있습니다." : "새 카메라의 키와 장소를 적으세요.")
       : `→ ${W.unlabeled || "unlabeled"}/${cam}/` + (hit && hit.split ? ` · ${hit.split} 고정 카메라` : "");
   note.classList.toggle("warn", cam === WK_PICK);
   $("#wk-up-go").disabled = up.sending || cam === WK_PICK;
@@ -384,7 +394,65 @@ function workRenderUp(fresh = false) {
   $("#wk-up-cancel").textContent = up.sending ? "멈추기" : "취소";
   sel.disabled = up.sending;
   $("#wk-up-name").disabled = up.sending;
+  for (const id of WK_NEW_FIELDS) $(id).disabled = up.sending;
   $("#wk-up-progress").classList.toggle("hidden", !up.sending);
+}
+
+/* ── 새 카메라 (2026-11-29 사용자 요청 — 자동 vid-NN 은 그대로) ── 카메라 칸에서 '＋ 새 카메라' 를 고르면 키·장소·종류·설치·
+ * 시간대를 적는다. 검사는 영상 캡처의 '＋ 새로' 와 같고(app.js camKeyProblem·camNewSeries — 서버 provenance.key_problem 과 같은
+ * 규칙), 서버(upload.begin)가 파일을 받기 전에 다시 보고 넣을 때(commit) 등록한다. */
+const WK_NEW_FIELDS = ["#wk-new-key", "#wk-new-place", "#wk-new-kind", "#wk-new-mount", "#wk-new-tz"];
+
+/** 새 카메라 칸의 값 — 서버 CameraIn 꼴({key, place, kind, mount, tz}). 빈 시간대는 null(기본 +09:00). */
+function workNewSpec() {
+  const val = (id) => $(id).value.trim();
+  return { key: val("#wk-new-key"), place: val("#wk-new-place"), kind: $("#wk-new-kind").value,
+           mount: $("#wk-new-mount").value, tz: val("#wk-new-tz") || null };
+}
+
+/** 넣기 전에 막을 것(알림 글), 없으면 "" — 키 꼴·'ah-' 규칙·이미 등록된 키, 그리고 장소. 서버가 다시 본다. */
+function workNewProblem(spec, cams) {
+  if (!spec.key) return "새 카메라의 키를 적으세요 (예: hw-10)";
+  const why = camKeyProblem(spec.key, cams);
+  if (why) return `키 '${spec.key}' — ${why}`;
+  if (!spec.place) return "새 카메라의 장소를 적으세요 — 이 PC 의 cameras.yaml 에만 남습니다";
+  return "";
+}
+
+/** POST /api/upload 의 본문 — 고른 카메라(등록된 키 · '' = 자동 vid-NN · WK_NEW = 적은 새 카메라 spec)와 배치 이름. */
+function upBeginBody(cam, spec, name) {
+  if (cam === WK_NEW) return { camera: null, new_camera: spec, name: name || null };
+  return { camera: cam || null, name: name || null };
+}
+
+/** 키 칸 아래 안내 — 잘못된 꼴·이미 있는 키, 계열마다 다음 번호(누르면 채운다 — 영상 캡처의 '＋ 새로' 와 같다), AI Hub 키 안내. */
+function workNewHint(cams) {
+  const key = $("#wk-new-key").value.trim();
+  const warn = key ? camKeyProblem(key, cams) : "";
+  const chips = capKeySeries(cams).slice(0, 4).map((e) => `<button type="button" class="btn btn-sm chip" data-key="${esc(e.next)}" `
+    + `title="${esc(e.prefix)}… 계열(${e.n}대)의 다음 번호 — 종류·설치도 ${esc(e.last.key)} 를 따라 채웁니다">${esc(e.next)}</button>`);
+  const el = $("#wk-new-hint");
+  el.innerHTML = (warn ? `<span class="warn">${esc(warn)}</span><br>` : "")
+    + (chips.length ? `다음 번호: ${chips.join("")}<br>` : "")
+    + (key.startsWith("ah-") && !warn ? "AI Hub 그림이면 넣기 전에 <code>tools/import_aihub_pm.py --check</code> 로 겹침을 재세요(종류는 dataset).<br>" : "")
+    + "지명이 드러나지 않게 번호로 — 키는 폴더·파일 이름과 문서·커밋에 그대로 남습니다.";
+  el.querySelectorAll("[data-key]").forEach((b) => {
+    b.onclick = () => {
+      const e = capKeySeries(cams).find((x) => x.next === b.dataset.key);
+      $("#wk-new-key").value = b.dataset.key;
+      if (e && e.last) { $("#wk-new-kind").value = e.last.kind; $("#wk-new-mount").value = e.last.mount || "unknown"; }
+      workRenderUp();
+      $("#wk-new-place").focus();
+    };
+  });
+  $("#wk-new-key").classList.toggle("bad", !!warn);
+}
+
+function workNewReset() {
+  for (const id of ["#wk-new-key", "#wk-new-place"]) $(id).value = "";
+  $("#wk-new-kind").value = "cctv";
+  $("#wk-new-mount").value = "unknown";
+  $("#wk-new-tz").value = "+09:00";
 }
 
 async function workUpload() {
@@ -392,11 +460,22 @@ async function workUpload() {
   if (!up || up.sending) return;
   const cam = $("#wk-up-camera").value, name = $("#wk-up-name").value.trim();
   if (cam === WK_PICK) { toast("카메라를 고르세요 — 모르면 '자동'", true); return; }
+  let spec = null;
+  if (cam === WK_NEW) {                   // 적은 새 카메라 — 영상 캡처의 '＋ 새로' 와 같은 확인(서버가 다시 본다)
+    spec = workNewSpec();
+    const why = workNewProblem(spec, S.camReg || []);
+    if (why) { toast(why, true); $(why.includes("장소") ? "#wk-new-place" : "#wk-new-key").focus(); return; }
+    const series = camNewSeries(spec.key, S.camReg || []);
+    if (series && !confirm(`새 계열 '${series}' 입니다.\n키는 폴더·파일 이름과 문서·커밋 메시지에 그대로 `
+      + "남습니다 — 지명이 드러나지 않나요? (예: hw-10 처럼 번호로)")) return;
+  }
   const n = up.files.length;
-  if (!confirm(`${n.toLocaleString()}장을 ${W.unlabeled || "unlabeled"}/${cam || "(새 자동 카메라)"}/ 에 넣고 작업 배치 하나로 등록합니다(미라벨).\n`
-    + (cam ? "" : "카메라를 '자동' 으로 두어 이 묶음용 카메라를 cameras.yaml 에 새로 등록합니다(장소 '모름' · cctv — 나중에 영상 캡처 탭의 '고치기…' 로 바꿀 수 있습니다).\n")
+  const where = spec ? spec.key : cam || "(새 자동 카메라)";
+  if (!confirm(`${n.toLocaleString()}장을 ${W.unlabeled || "unlabeled"}/${where}/ 에 넣고 작업 배치 하나로 등록합니다(미라벨).\n`
+    + (spec ? `새 카메라 ${spec.key}(${spec.kind})를 cameras.yaml 에 등록합니다 — 한 장도 못 넣으면 등록하지 않습니다.\n`
+      : cam ? "" : "카메라를 '자동' 으로 두어 이 묶음용 카메라를 cameras.yaml 에 새로 등록합니다(장소 '모름' · cctv — 나중에 영상 캡처 탭의 '고치기…' 로 바꿀 수 있습니다).\n")
     + "이미 있는 이미지와 내용이 같은 파일은 넣지 않습니다. 원본 파일은 그대로입니다.\n\n계속할까요?")) return;
-  try { if (cam) localStorage.setItem(WK_CAM_KEY, cam); } catch { /* 저장 못 해도 그만 */ }
+  try { if (cam && cam !== WK_NEW) localStorage.setItem(WK_CAM_KEY, cam); } catch { /* 저장 못 해도 그만 */ }
   up.sending = true; up.cancel = false; up.done = 0; up.failed = [];
   workRenderUp();
   const bar = $("#wk-up-bar"), text = $("#wk-up-text");
@@ -404,7 +483,7 @@ async function workUpload() {
   let sid = null, result = null, error = null;
   try {
     progress("묶음을 시작하는 중…");
-    sid = up.sid = (await api("/api/upload", { method: "POST", body: { camera: cam || null, name: name || null } })).sid;
+    sid = up.sid = (await api("/api/upload", { method: "POST", body: upBeginBody(cam, spec, name) })).sid;
     for (const f of up.files) {
       if (up.cancel) break;
       progress(`${up.done + 1} / ${n}  ${f.name}`);
@@ -436,6 +515,10 @@ async function workUpload() {
   if (result) {
     W.up = null;
     $("#wk-up-name").value = "";
+    if (result.new_camera === "new") {    // 다음 묶음에서 그 카메라가 먼저 골라지게 — 등록됐으니 목록에 있다
+      workNewReset();
+      try { localStorage.setItem(WK_CAM_KEY, result.camera); } catch { /* 저장 못 해도 그만 */ }
+    }
     try { await loadState(); await loadWorks(); await loadImageList(); } catch { /* 라벨링으로 가면 다시 받는다 */ }
     workShowResult(result, failed);
   } else {
@@ -457,6 +540,8 @@ function workShowResult(r, failed) {
     lines.push("넣은 이미지가 없습니다.");
   }
   if (r.auto === "new") lines.push(`카메라를 '자동' 으로 두어 <b>${esc(r.camera)}</b> 를 새로 등록했습니다(장소 '모름') — 알게 되면 영상 캡처 탭의 '고치기…' 로 바꾸세요.`);
+  if (r.new_camera === "new") lines.push(`새 카메라 <b>${esc(r.camera)}</b> 를 cameras.yaml 에 등록했습니다 — 고치려면 영상 캡처 탭의 '고치기…'.`);
+  if (r.new_camera === "dropped") lines.push(`넣은 그림이 없어 새 카메라 ${esc(r.camera)} 의 등록을 되돌렸습니다.`);
   if (r.duplicates) {
     const ex = (r.duplicate_names || []).map((d) => `${esc(d.name)}${d.same_as ? ` = id ${d.same_as}` : " = 같은 묶음의 앞 파일"}`).join(", ");
     lines.push(`내용이 이미 있는 이미지와 같아 넣지 않음 ${r.duplicates}장` + (ex ? ` (${ex}${r.duplicates > 5 ? " …" : ""})` : "") + ".");
@@ -533,7 +618,11 @@ for (const id of ["#wk-files", "#wk-dir"]) {
     if (files.length) workPick(files);
   });
 }
-$("#wk-up-camera").onchange = () => workRenderUp();
+$("#wk-up-camera").onchange = () => {
+  workRenderUp();
+  if ($("#wk-up-camera").value === WK_NEW) $("#wk-new-key").focus();
+};
+$("#wk-new-key").addEventListener("input", () => workRenderUp());    // 안내·경로 줄을 키에 맞춘다
 $("#wk-up-go").onclick = () => workUpload().catch((err) => toast(err.message, true));
 $("#wk-up-cancel").onclick = workUpCancel;
 $("#wk-up-name").addEventListener("keydown", (e) => {

@@ -200,12 +200,6 @@ class WorkBatchEditIn(BaseModel):
     hold: bool | None = None
 
 
-class UploadBeginIn(BaseModel):
-    # 웹 이미지 올리기 (2026-11-23, upload.py). camera 를 비우면 넣을 때 이 묶음용 카메라를 자동으로 등록한다(vid-NN)
-    camera: str | None = Field(None, max_length=64)
-    name: str | None = Field(None, max_length=200)       # 작업 배치 이름 (없어도 된다)
-
-
 class TrainIn(BaseModel):
     epochs: int | None = None
 
@@ -292,6 +286,14 @@ class CameraIn(BaseModel):
     resolution: str | None = Field(None, max_length=40)
     rights: str | None = Field(None, max_length=200)
     note: str | None = Field(None, max_length=300)
+
+
+class UploadBeginIn(BaseModel):
+    # 웹 이미지 올리기 (2026-11-23, upload.py). camera 를 비우면 넣을 때 이 묶음용 카메라를 자동으로 등록한다(vid-NN)
+    camera: str | None = Field(None, max_length=64)
+    name: str | None = Field(None, max_length=200)       # 작업 배치 이름 (없어도 된다)
+    # 키를 적어 준 새 카메라 (2026-11-29) — 영상 캡처의 '＋ 새로' 와 같은 칸·검사, 등록은 넣을 때(camera 와 함께 줄 수 없다)
+    new_camera: CameraIn | None = None
 
 
 class CameraEditIn(BaseModel):
@@ -730,7 +732,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                   "mount": reg[k].mount if k in reg else None,
                   "split": reg[k].split if k in reg else None}
                 for k, n in sorted((k, n) for k, n in counts.items() if k)]
-        registered = [{"key": k, "n": counts.get(k, 0), "place": c.place, "kind": c.kind, "split": c.split}
+        registered = [{"key": k, "n": counts.get(k, 0), "place": c.place, "kind": c.kind, "mount": c.mount, "split": c.split}
                       for k, c in sorted(reg.items())]
         return {"cameras": cams, "registered": registered, "no_camera": counts.get(None, 0), "none_key": NO_CAMERA,
                 "error": error}
@@ -2004,7 +2006,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     @app.post("/api/upload")
     def upload_begin(payload: UploadBeginIn) -> dict:
-        return _up(upman.begin, payload.camera, payload.name)
+        new = payload.new_camera.model_dump() if payload.new_camera is not None else None
+        return _up(upman.begin, payload.camera, payload.name, new)
 
     @app.post("/api/upload/{sid}/file")
     async def upload_file(request: Request, sid: str, name: str, size: int | None = None) -> dict:

@@ -359,7 +359,33 @@
         <div class="hc-h">이미지 넣기 <span id="wk-up-n" class="dim"></span></div>
         <div id="wk-up-skip" class="cap-note warn"></div>
         <label class="cap-field wk-field"><span>카메라</span><select id="wk-up-camera"
-               title="이 묶음의 출처(카메라) — train·val·test 분할이 카메라째로 정해져서 출처 없이는 넣지 않습니다. 모르면 '자동' 그대로 두면 이 묶음용 카메라를 등록합니다. 새 카메라는 영상 캡처 탭의 '＋ 새로'"></select></label>
+               title="이 묶음의 출처(카메라) — train·val·test 분할이 카메라째로 정해져서 출처 없이는 넣지 않습니다. 모르면 '자동' 그대로 두면 이 묶음용 카메라를 등록합니다. 목록에 없는 카메라는 '＋ 새 카메라' 로 키를 적어 등록합니다"></select></label>
+        <!-- 새 카메라 (2026-11-29 사용자 요청 — 자동 vid-NN 은 그대로): 영상 캡처의 '＋ 새로' 와 같은 칸·검사, 등록은 넣을 때(upload.py) -->
+        <div id="wk-up-new" class="wk-new hidden">
+          <label class="cap-field wk-field"><span>새 키</span><input id="wk-new-key" placeholder="예: hw-10" maxlength="40"
+                 autocomplete="off" spellcheck="false"
+                 title="폴더·파일 이름이 되고 문서·커밋에도 그대로 남습니다 — 영문 소문자·숫자·'-' 만, 지명이 드러나지 않게 번호로"></label>
+          <div id="wk-new-hint" class="dim cap-note"></div>
+          <label class="cap-field wk-field"><span>장소</span><input id="wk-new-place" placeholder="실제 장소 이름 — 이 PC 의 cameras.yaml 에만 남습니다"
+                 maxlength="120" autocomplete="off"></label>
+          <label class="cap-field wk-field"><span>종류</span><select id="wk-new-kind">
+            <option value="cctv">cctv — 고정 카메라</option>
+            <option value="screen">screen — 웹 뷰어 등 화면 캡처</option>
+            <option value="phone">phone — 폰·손으로 찍음</option>
+            <option value="dataset">dataset — 공개 데이터셋 장면</option>
+          </select></label>
+          <label class="cap-field wk-field"><span>설치</span><select id="wk-new-mount">
+            <option value="unknown">unknown — 모름</option>
+            <option value="pole">pole — 기둥</option>
+            <option value="rooftop">rooftop — 옥상</option>
+            <option value="wall">wall — 벽</option>
+            <option value="indoor">indoor — 실내</option>
+            <option value="drone">drone — 드론</option>
+            <option value="handheld">handheld — 손에 듦</option>
+          </select></label>
+          <label class="cap-field wk-field" title="이 카메라 시각의 시간대 — 파일 이름의 시각을 촬영 시각으로 읽을 때 붙입니다. +09:00 꼴이나 KST·UTC·UTC+9. 국내는 +09:00(기본)"><span>시간대</span><input
+                 id="wk-new-tz" value="+09:00" placeholder="+09:00 · KST · UTC" maxlength="20" autocomplete="off"></label>
+        </div>
         <div id="wk-up-cam-note" class="dim cap-note"></div>
         <label class="cap-field wk-field"><span>배치 이름</span><input id="wk-up-name" maxlength="60" autocomplete="off"
                placeholder="비워도 됩니다 — 작업 번호와 넣은 시각으로 보입니다"></label>

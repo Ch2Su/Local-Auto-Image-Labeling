@@ -552,3 +552,189 @@ def test_an_upload_that_dies_midway_gives_its_place_back(client, fail):
     bundle = client.get("/api/upload").json()["sessions"][0]
     assert (bundle["n"], bundle["receiving"]) == (1, 0)
     assert client.post(f"/api/upload/{sid}/commit").json()["moved"] == 1
+
+
+# ================================================================= 키를 적어 준 새 카메라 (2026-11-29 사용자 요청)
+# '자동(vid-NN)' 은 그대로 두고, 사람이 키를 적어 새 카메라를 만들어 넣는다. 영상 캡처의 '＋ 새로'(POST /api/cameras)와 같은 검사·
+# 같은 등록(add_camera)이고, 등록은 자동 카메라처럼 넣을 때 한다(버린 묶음·한 장도 못 넣은 묶음은 빈 등록을 남기지 않는다).
+
+NEW = {"key": "cam-02", "place": "시험 장소 B", "kind": "phone", "mount": "handheld", "tz": "KST"}
+
+
+def begin_new(client, new=None, name=None):
+    return client.post("/api/upload", json={"camera": None, "name": name, "new_camera": {**NEW, **(new or {})}})
+
+
+def entry_lines(text: str, key: str) -> list[str]:
+    """등록 파일에서 그 카메라의 줄(키 줄과 속성 줄) — 위에 붙는 '… 에서 등록' 주석은 뺀다."""
+    lines = text.splitlines()
+    i = lines.index(f"  {key}:")
+    out = [lines[i]]
+    for ln in lines[i + 1:]:
+        if not ln.startswith("    "):
+            break
+        out.append(ln)
+    return out
+
+
+def test_a_typed_key_becomes_a_new_camera_when_the_bundle_is_added(client, cfg, store):
+    """키를 적어 넣으면 넣을 때 그 키로 등록하고 그 카메라로 넣는다 — 영상 캡처의 '＋ 새로' 로 등록한 것과 같은 줄이다
+    (같은 add_camera: 시간대 KST 는 +09:00 이라 적지 않고, split 은 비워 적는다). 넣기 전에는 등록하지 않는다."""
+    r = begin_new(client, name="새 키 묶음")
+    assert r.status_code == 200, r.text
+    sid = r.json()["sid"]
+    assert r.json()["new_camera"] == "cam-02" and r.json()["camera"] is None
+    assert "cam-02" not in load_cameras(cfg.cameras)                                 # 등록은 넣을 때
+    send(client, sid, "a.jpg", jpeg(10))
+    send(client, sid, "b.jpg", jpeg(20))
+    out = client.post(f"/api/upload/{sid}/commit").json()
+    assert (out["camera"], out["new_camera"], out["auto"], out["moved"]) == ("cam-02", "new", None, 2)
+    cam = load_cameras(cfg.cameras)["cam-02"]
+    assert (cam.kind, cam.place, cam.mount) == ("phone", "시험 장소 B", "handheld")
+    assert {im["camera"] for im in images(store)} == {"cam-02"}
+    assert all(Path(im["path"]).parent.parent.name == "cam-02" for im in images(store))
+    assert out["work"]["main"]["n"] == 2
+    text = cfg.cameras.read_text(encoding="utf-8")
+    assert "검수 UI '이미지 넣기' 에서 등록" in text and text.startswith(CAMERAS)          # 있던 줄은 그대로, 끝에 덧붙였다
+    assert list((cfg.db.parent / "backups").glob("cameras_*.yaml"))                    # 쓰기 전 파일
+    # 영상 캡처의 '＋ 새로' 로 같은 칸을 등록한 줄과 같다
+    r = client.post("/api/cameras", json={**NEW, "key": "cam-03"})
+    assert r.status_code == 200, r.text
+    text = cfg.cameras.read_text(encoding="utf-8")
+    assert entry_lines(text, "cam-02")[1:] == entry_lines(text, "cam-03")[1:]
+    assert "tz:" not in "\n".join(entry_lines(text, "cam-02")) and "    split:" in entry_lines(text, "cam-02")
+    assert client.get("/api/upload").json()["sessions"] == []
+
+
+@pytest.mark.parametrize("new, status, words", [
+    ({"key": "Cam 2"}, 400, "영문 소문자"),
+    ({"key": "ah-101"}, 400, "숫자 네 자리"),                     # AI Hub 키는 ah-NNNN 만(겹침 점검이 그 꼴만 본다)
+    ({"key": "cam-01"}, 409, "이미 등록돼 있습니다"),             # 이미 있는 키 — 목록에서 고르면 된다
+    ({"kind": "tv"}, 400, "kind"),
+    ({"tz": "CST"}, 400, "뜻이 여럿"),
+    ({"split": "holdout"}, 400, "split"),
+])
+def test_a_typed_key_is_checked_before_any_file_is_taken(client, cfg, new, status, words):
+    """'＋ 새로' 와 같은 검사를 파일을 받기 전에 한다 — 틀린 키로 수천 장을 올린 뒤에야 막히지 않게. 묶음도 등록도 안 남는다."""
+    before = cfg.cameras.read_bytes()
+    r = begin_new(client, new)
+    assert r.status_code == status and words in r.json()["detail"], r.text
+    assert cfg.cameras.read_bytes() == before
+    assert client.get("/api/upload").json()["sessions"] == []
+    assert not (cfg.db.parent / "upload").exists() or not any((cfg.db.parent / "upload").iterdir())
+
+
+def test_a_typed_key_needs_a_place_and_cannot_come_with_a_picked_camera(client):
+    assert begin_new(client, {"place": ""}).status_code == 422                        # 장소는 '＋ 새로' 처럼 꼭
+    r = client.post("/api/upload", json={"camera": "cam-01", "new_camera": NEW})
+    assert r.status_code == 400 and "함께" in r.json()["detail"]
+
+
+def test_an_aihub_key_in_the_right_shape_is_taken(client, cfg, store):
+    """ah-NNNN 꼴이면 받는다 — 사람이 AI Hub 그림을 손으로 더 넣을 때(겹침 점검이 걸리는 꼴). 그림은 지어낸 JPEG 이다."""
+    r = begin_new(client, {"key": "ah-0201", "kind": "dataset", "mount": "unknown", "tz": None})
+    assert r.status_code == 200, r.text
+    sid = r.json()["sid"]
+    send(client, sid, "a.jpg", jpeg(10))
+    out = client.post(f"/api/upload/{sid}/commit").json()
+    assert out["camera"] == "ah-0201" and load_cameras(cfg.cameras)["ah-0201"].kind == "dataset"
+
+
+def test_a_key_that_unregistered_images_or_files_use_is_refused(client, cfg, store):
+    """등록에는 없지만 DB 이미지나 카메라 폴더의 파일이 쓰는 키 — 그 이미지가 새 카메라 것으로 읽히니 막는다(409). 빈 폴더
+    (카메라를 지우고 남은 것)는 막지 않는다."""
+    sid = begin(client)
+    send(client, sid, "a.jpg", jpeg(10))
+    client.post(f"/api/upload/{sid}/commit")
+    for p in cfg.unlabeled.rglob("*.jpg"):
+        p.unlink()                                             # 폴더의 파일이 아니라 DB 이미지로 막히는지 보려고
+    cfg.cameras.write_text("cameras:\n  cam-05:\n    kind: cctv\n    place: 시험 장소 E\n", encoding="utf-8")   # cam-01 등록만 빠졌다
+    r = begin_new(client, {"key": "cam-01"})
+    assert r.status_code == 409 and "DB 이미지" in r.json()["detail"]
+    stray = cfg.unlabeled / "cam-08" / "x.jpg"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(jpeg(40))
+    r = begin_new(client, {"key": "cam-08"})
+    assert r.status_code == 409 and "파일이 있습니다" in r.json()["detail"]
+    (cfg.unlabeled / "cam-09").mkdir()
+    assert begin_new(client, {"key": "cam-09"}).status_code == 200
+
+
+def test_two_waiting_bundles_cannot_claim_the_same_new_key(client):
+    first = begin_new(client).json()["sid"]
+    r = begin_new(client)
+    assert r.status_code == 409 and "다른 묶음" in r.json()["detail"]
+    client.delete(f"/api/upload/{first}")
+    assert begin_new(client).status_code == 200                                         # 버리면 쓸 수 있다
+
+
+def test_a_new_key_registered_meanwhile_stops_the_commit(client, cfg, store):
+    """받는 사이 같은 키가 '＋ 새로' 로 등록됐다 — 장소가 다를 수 있으니 그 카메라에 넣지 않고 409(파일은 임시 폴더에 그대로)."""
+    sid = begin_new(client).json()["sid"]
+    send(client, sid, "a.jpg", jpeg(10))
+    assert client.post("/api/cameras", json={"key": "cam-02", "place": "다른 장소", "kind": "cctv"}).status_code == 200
+    r = client.post(f"/api/upload/{sid}/commit")
+    assert r.status_code == 409 and "그사이" in r.json()["detail"]
+    assert load_cameras(cfg.cameras)["cam-02"].place == "다른 장소" and images(store) == []
+    assert (cfg.db.parent / "upload" / sid / "files" / "a.jpg").exists()
+    assert client.get("/api/upload").json()["sessions"][0]["state"] == "open"            # 버릴 수 있다
+
+
+def test_a_discarded_or_all_duplicate_bundle_registers_no_new_camera(client, cfg, store):
+    sid = begin_new(client).json()["sid"]
+    send(client, sid, "a.jpg", jpeg(10))
+    client.delete(f"/api/upload/{sid}")
+    assert "cam-02" not in load_cameras(cfg.cameras)
+    sid = begin(client)
+    send(client, sid, "a.jpg", jpeg(10))
+    client.post(f"/api/upload/{sid}/commit")
+    sid = begin_new(client).json()["sid"]
+    send(client, sid, "same.jpg", jpeg(10))                                              # 이미 있는 그림뿐
+    out = client.post(f"/api/upload/{sid}/commit").json()
+    assert (out["moved"], out["camera"], out["new_camera"]) == (0, None, None)
+    assert "cam-02" not in load_cameras(cfg.cameras)
+
+
+def test_a_new_camera_is_taken_back_when_nothing_could_be_moved(cfg, cams, monkeypatch):
+    man = manager(cfg)
+    sid = man.begin(None, new_camera=NEW)["sid"]
+    stage(man, sid, "a.jpg", jpeg(10))
+    real = upload._rename
+
+    def failing(src, dst):
+        raise PermissionError("다른 프로그램이 쓰는 중")
+
+    monkeypatch.setattr(upload, "_rename", failing)
+    with pytest.raises(UploadError):
+        man.commit(sid)
+    assert list(load_cameras(cfg.cameras)) == ["cam-01"]                                 # 빈 등록을 남기지 않는다
+    assert man.get(sid).state == "open" and man.get(sid).camera is None
+    monkeypatch.setattr(upload, "_rename", real)
+    out = man.commit(sid)                                                                # 다시 넣으면 새로 등록한다
+    assert (out["camera"], out["new_camera"], out["moved"]) == ("cam-02", "new", 1)
+
+
+def test_a_new_camera_move_that_stops_halfway_keeps_its_registration(cfg, cams, monkeypatch):
+    """한 장이라도 옮긴 뒤 멈췄으면 등록은 남기고, 다시 넣을 때 같은 키를 또 등록하려다 막히지 않는다(남은 것만 옮긴다)."""
+    asked: list = []
+    man = manager(cfg, asked)
+    sid = man.begin(None, new_camera=NEW)["sid"]
+    for i, name in enumerate(["a.jpg", "b.jpg"]):
+        stage(man, sid, name, jpeg(10 + i))
+    real, moved = upload._rename, []
+
+    def failing(src, dst):
+        if moved:
+            raise PermissionError("다른 프로그램이 쓰는 중")
+        real(src, dst)
+        moved.append(dst)
+
+    monkeypatch.setattr(upload, "_rename", failing)
+    with pytest.raises(UploadError):
+        man.commit(sid)
+    assert "cam-02" in load_cameras(cfg.cameras) and man.get(sid).camera == "cam-02"
+    monkeypatch.setattr(upload, "_rename", real)
+    out = man.commit(sid)
+    assert (out["camera"], out["moved"], out["new_camera"]) == ("cam-02", 1, None)       # 이번 넣기는 등록하지 않았다
+    assert asked == [(["a.jpg", "b.jpg"], "이미지 2장", None)]
+    assert sorted(p.name for p in (cfg.unlabeled / "cam-02").rglob("*.jpg")) == ["a.jpg", "b.jpg"]

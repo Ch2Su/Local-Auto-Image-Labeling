@@ -486,6 +486,7 @@ function draw() {
     if (m.pts) drawPolyHandles(m); else drawHandles(m);
   }
   if (S.poly) drawPolyDraft();
+  if (drag && drag.mode === "new" && drag.cur) drawRectDraft();
 
   if (S.predOn) drawFindings();
 
@@ -597,6 +598,25 @@ function drawPolyDraft() {
     ctx.fillRect(x - r / 2, y - r / 2, r, r);
     ctx.strokeRect(x - r / 2, y - r / 2, r, r);
   });
+  ctx.restore();
+}
+
+/** 끌어서 그리는 중인 사각형(drag.mode "new" — 새 박스·SAM 범위·가릴 영역) — 누른 점(drag.ix·iy)에서 커서(drag.cur)까지.
+ *  가릴 영역은 칠해질 모양(빗금 회색) 그대로. 2026-11-29 에 mousemove 에서 여기로 옮겼다 — 사각형을 끄는 동안 W·A·S·D 로
+ *  화면을 옮기면(panBy) 마우스가 움직이지 않아도 다시 그려야 해서(그 전에는 draw() 가 미리 보기를 지웠다). */
+function drawRectDraft() {
+  const [ix, iy] = drag.cur;
+  const [x1, y1] = toScreen(Math.min(drag.ix, ix), Math.min(drag.iy, iy));
+  const [x2, y2] = toScreen(Math.max(drag.ix, ix), Math.max(drag.iy, iy));
+  ctx.save();
+  if (drag.mask) {
+    ctx.fillStyle = hatchPattern();
+    ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+  }
+  ctx.strokeStyle = drag.mask ? "#ffffff" : classColor(S.curClass);
+  ctx.lineWidth = 2;
+  ctx.setLineDash([5, 3]);
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
   ctx.restore();
 }
 
@@ -982,20 +1002,11 @@ window.addEventListener("mousemove", (e) => {
   }
 
   if (drag.mode === "new") {
+    // 그리는 중인 사각형 미리보기는 draw() 가 그린다(drawRectDraft). 커서의 화면 자리(sp)도 둔다 — 가릴 영역 사각형을 끄는
+    // 동안 W·A·S·D 로 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다 (2026-11-29)
     drag.cur = [ix, iy];
+    drag.sp = [sx, sy];
     draw();
-    // 그리는 중인 사각형 미리보기
-    const [x1, y1] = toScreen(Math.min(drag.ix, ix), Math.min(drag.iy, iy));
-    const [x2, y2] = toScreen(Math.max(drag.ix, ix), Math.max(drag.iy, iy));
-    if (drag.mask) {                  // 가릴 영역은 칠해질 모양(빗금 회색) 그대로 미리 본다
-      ctx.fillStyle = hatchPattern();
-      ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
-    }
-    ctx.strokeStyle = drag.mask ? "#ffffff" : classColor(S.curClass);
-    ctx.lineWidth = 2;
-    ctx.setLineDash([5, 3]);
-    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-    ctx.setLineDash([]);
     return;
   }
 
@@ -1343,13 +1354,20 @@ function polyKey(e) {
   if (k === "Escape") { polyCancel(); return true; }
   if (k === "Backspace" || k === "Delete") { polyBackspace(); return true; }
   if (k === " ") { toast("그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 승인하세요"); return true; }
-  // Q·E(도메인)·T(태그)는 정하고 다음 장으로 넘어가 그리던 다각형을 버린다 — W·A·S·D 로 화면을 옮기는 손 바로 옆이라 잘못 누르기
-  // 쉬워 그리는 동안은 막는다 (2026-11-20 사용자 결정, 키만 — 버튼은 그대로). 글자는 keydown 의 switch 와 같다(자모·Shift 쌍자음)
+  return drawKeyBlocked(e, "그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤");
+}
+
+/** 그리는 동안(다각형·가릴 영역 사각형) 막는 Q·E·T — 받았으면 true. lead 는 알림의 앞머리.
+ *  Q·E(도메인)·T(태그)는 정하고 다음 장으로 넘어가 그리던 것을 버린다 — W·A·S·D 로 화면을 옮기는 손 바로 옆이라 잘못 누르기
+ *  쉬워 그리는 동안은 막는다 (2026-11-20 사용자 결정, 키만 — 버튼은 그대로. 사각형은 11-29 에 W·A·S·D 와 함께). 글자는
+ *  keydown 의 switch 와 같다(자모·Shift 쌍자음). Ctrl·Alt·Cmd 와 함께면 받지 않는다. */
+function drawKeyBlocked(e, lead) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
   const DOMAIN = "도메인을 정하세요", TAG = "태그를 붙이세요";
   const after = { q: DOMAIN, "ㅂ": DOMAIN, "ㅃ": DOMAIN, e: DOMAIN, "ㄷ": DOMAIN, "ㄸ": DOMAIN, t: TAG, "ㅅ": TAG, "ㅆ": TAG };
-  const low = String(k || "").toLowerCase();
+  const low = String(e.key || "").toLowerCase();
   if (Object.hasOwn(after, low)) {
-    if (!e.repeat) toast(`그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 ${after[low]}`);
+    if (!e.repeat) toast(`${lead} ${after[low]}`);
     return true;
   }
   return false;
@@ -1378,10 +1396,13 @@ function deleteVertex(mi, vi) {
   refresh();
 }
 
-/* ───────────── 다각형을 그리는 중의 화면 이동 — W·A·S·D (2026-11-20, 사용자 요청) ─────────────
+/* ───────────── 가릴 영역을 그리는 중의 화면 이동 — W·A·S·D (2026-11-20, 사용자 요청) ─────────────
  * 크게 확대해 넓은 자리를 다각형으로 덮을 때, 꼭짓점을 찍는 마우스는 그대로 두고 화면만 옮기려고. 누르고 있는 동안 그쪽을
  * 보러 간다(W 위·A 왼쪽·S 아래·D 오른쪽 — 이미지는 반대로 움직인다). Shift 를 함께 누르면 PAN_FAST 배. 그리던 다각형·확대는
  * 그대로이고, 마지막 점에서 커서까지의 점선도 커서를 따라온다(S.poly.sp — 커서의 화면 자리).
+ * - **가릴 영역 사각형을 끄는 동안도 같다 (2026-11-29 사용자 요청 '사각형 모드에서도')** — M 모드에서 마우스를 누른 채 끄는
+ *   동안(drag.mode "new" + drag.mask) 화면을 옮기면 끄는 모서리(drag.cur)가 커서 밑의 이미지 자리를 따라가, 화면보다 큰
+ *   사각형을 한 번에 그릴 수 있다. 새 박스(B)·SAM 범위(C)를 끄는 동안은 그대로 원래 뜻이다(요청 밖 — panDrawing).
  * - 그리는 중이 아니면 W·A·S·D 는 원래 뜻 그대로다(W 비CCTV·A 예측 받기·S 건너뛰기·D 화면 끌기 모드). 그리는 동안에는 그 뜻으로
  *   새지 않는다 — 전에는 W 가 도메인을 바꾸고, S 가 건너뛰기를 묻거나 다음 장으로 넘어가고, D 가 모드를 바꿔 그리던 다각형을 버렸다.
  * - 그리는 동안 누르기 시작한 키는 **뗄 때까지** 여기서 받는다 — 누른 채 다각형을 닫아도 그 뒤의 반복 입력이 도메인·모드를 바꾸지
@@ -1402,6 +1423,16 @@ function panCode(e) {
   return PAN_KEY[String(e.key || "").toLowerCase()] || null;
 }
 
+/** 지금 이미지에 가릴 영역 사각형을 끄는 중인가 (M 모드에서 누른 채 끌기 — 놓으면 사각형, 2026-11-29). */
+function rectDrawing() {
+  return !!(drag && drag.mode === "new" && drag.mask && S.cur && drag.id === S.cur.id);
+}
+
+/** W·A·S·D 가 화면을 옮기는 때 — 지금 이미지에 다각형을 그리는 중이거나 가릴 영역 사각형을 끄는 중. */
+function panDrawing() {
+  return !!(S.cur && S.poly && S.poly.id === S.cur.id) || rectDrawing();
+}
+
 /** keydown — 받았으면 true(keydown 이 더 보지 않는다). 그리는 중에 누른 W·A·S·D 는 화면 이동을 시작하고, 누르고 있는 키의
  *  반복 입력은 그리기가 끝났어도 뗄 때까지 받는다. */
 function panKeyDown(e) {
@@ -1409,7 +1440,7 @@ function panKeyDown(e) {
   const code = panCode(e);
   if (!code) return false;
   if (!PAN.keys.has(code)) {
-    if (!S.poly || !S.cur || S.poly.id !== S.cur.id || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (!panDrawing() || e.ctrlKey || e.metaKey || e.altKey) return false;
     PAN.keys.add(code);
   }
   if (!PAN.raf) { PAN.t = performance.now(); PAN.raf = requestAnimationFrame(panFrame); }
@@ -1431,14 +1462,14 @@ function panStop() {
   PAN.raf = 0;
 }
 
-/** 한 프레임 — 누르고 있는 키 쪽으로, 지난 프레임 뒤로 흐른 시간만큼 옮긴다. 다각형을 다 그렸으면(닫음·버림·다른 이미지)
- *  움직이지 않고 키를 뗄 때까지 기다린다. 맞은편 두 키(A+D)는 서로 지운다. 대각선도 빠르기는 같다. */
+/** 한 프레임 — 누르고 있는 키 쪽으로, 지난 프레임 뒤로 흐른 시간만큼 옮긴다. 다 그렸으면(다각형 닫음·버림·다른 이미지,
+ *  사각형은 마우스를 놓음) 움직이지 않고 키를 뗄 때까지 기다린다. 맞은편 두 키(A+D)는 서로 지운다. 대각선도 빠르기는 같다. */
 function panFrame(now) {
   // 한 프레임에 0.1초까지만 — 화면이 잠깐 멈췄다 돌아와도 한 번에 크게 뛰지 않게(그리기가 느려 초당 10장 아래로 떨어지면 그만큼 느려진다)
   const dt = Math.min(0.1, Math.max(0, (now - PAN.t) / 1000));
   PAN.t = now;
   PAN.raf = PAN.keys.size ? requestAnimationFrame(panFrame) : 0;
-  if (!PAN.raf || !S.poly || !S.cur || S.poly.id !== S.cur.id) return;
+  if (!PAN.raf || !panDrawing()) return;
   let dx = 0, dy = 0;
   for (const k of PAN.keys) { dx += PAN_DIR[k][0]; dy += PAN_DIR[k][1]; }
   const len = Math.hypot(dx, dy);
@@ -1448,7 +1479,7 @@ function panFrame(now) {
 }
 
 /** 화면을 (dx, dy) 화면 px 만큼 옮긴다 — 이미지 가장자리가 화면 가운데를 넘어가게는 옮기지 않는다(이미 넘어가 있으면 더
- *  멀어지지만 않게). 끄는 화면 끌기가 있으면 그 출발점도, 커서까지의 점선도 함께 옮긴다. */
+ *  멀어지지만 않게). 끄는 화면 끌기가 있으면 그 출발점도, 커서까지의 점선도, 끄는 사각형의 모서리도 함께 옮긴다. */
 function panBy(dx, dy) {
   const v = S.view, cw = canvas.clientWidth, ch = canvas.clientHeight;
   const mx = panClamp(v.ox, dx, cw / 2 - S.cur.width * v.scale, cw / 2) - v.ox;
@@ -1458,6 +1489,8 @@ function panBy(dx, dy) {
   v.oy += my;
   if (drag && drag.mode === "pan") { drag.ox += mx; drag.oy += my; }
   if (S.poly && S.poly.sp) S.poly.cur = clampImg(toImage(...S.poly.sp));
+  // 끄는 가릴 영역 사각형 — 마우스가 그대로여도 커서 밑의 이미지 자리가 바뀌었다(mousemove 처럼 자르지 않는다 — 놓을 때 자른다)
+  if (rectDrawing()) drag.cur = toImage(...(drag.sp || [drag.sx, drag.sy]));
   draw();
 }
 
@@ -2584,6 +2617,25 @@ function camLabel(cam, tail) {
   const head = Math.floor((CAM_PLACE_MAX - 1) / 2);
   const short = place.length > CAM_PLACE_MAX ? `${place.slice(0, head)}…${place.slice(head + 1 - CAM_PLACE_MAX)}` : place;
   return cam.key + (short ? ` · ${short}` : "") + (tail != null && tail !== "" ? ` (${tail})` : "");
+}
+
+/* ── 새로 쓸 카메라 키 (2026-11-29) ── 영상 캡처의 '＋ 새로'·'고치기…'(키 바꾸기)와 작업 배치의 이미지 넣기(새 카메라)가 함께
+ * 쓴다. 서버 provenance.key_problem 과 같은 규칙이다(tests/test_js_work.py 가 견준다 — 고치면 둘 다). 서버가 다시 본다. */
+const CAM_KEY_RE = /^[a-z0-9][a-z0-9-]*$/;
+const CAM_AIHUB_RE = /^ah-\d{4,}$/;      // AI Hub 그림의 카메라 — tools/import_aihub_pm.py 의 KEY_RE 꼴만(겹침 점검·train 고정이 그 꼴만 본다)
+
+/** 새로 쓸 키의 문제(화면에 적을 글), 없으면 "". cams 는 등록된 카메라 [{key}], except 는 그 가운데 빼고 볼 키(고치는 카메라). */
+function camKeyProblem(key, cams = [], except = null) {
+  if (!CAM_KEY_RE.test(key)) return "영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자";
+  if (key.startsWith("ah-") && !CAM_AIHUB_RE.test(key)) return "'ah-' 는 AI Hub 그림의 카메라 자리 — ah-0101 처럼 'ah-' 뒤에 숫자 네 자리 이상";
+  if (cams.some((c) => c.key === key && c.key !== except)) return "이미 등록된 키입니다";
+  return "";
+}
+
+/** 등록된 카메라에 없는 새 계열(끝 번호를 뗀 앞머리)이면 그 앞머리, 아니면 null — 지명이 드러나지 않는지 한 번 더 묻는다. */
+function camNewSeries(key, cams = []) {
+  const prefix = key.replace(/\d+$/, "");
+  return cams.some((c) => c.key.replace(/\d+$/, "") === prefix) ? null : (prefix || key);
 }
 
 /* ── 카메라(출처) 필터 ── docs/provenance.md
@@ -4676,10 +4728,13 @@ function onKeydown(e) {
     if (e.key === "Control") return;
   }
 
-  // 다각형을 그리는 중의 W·A·S·D 는 화면 이동 (2026-11-20) — 누르고 있는 키의 반복은 다 그린 뒤에도 뗄 때까지 여기서 받는다
+  // 가릴 영역을 그리는 중(다각형 2026-11-20 · 끄는 사각형 11-29)의 W·A·S·D 는 화면 이동 — 누르고 있는 키의 반복은 다 그린 뒤에도
+  // 뗄 때까지 여기서 받는다
   if (panKeyDown(e)) { e.preventDefault(); return; }
   // 다각형을 그리는 중 (2026-11-19) — Enter 닫기·Esc 버리기·Backspace/Del/Ctrl+Z 마지막 점 지우기, Space 는 승인하지 않는다
   if (S.poly && polyKey(e)) { e.preventDefault(); return; }
+  // 가릴 영역 사각형을 끄는 중 (2026-11-29) — 다각형처럼 W·A·S·D 옆의 Q·E·T 는 막는다(정하고 다음 장으로 가 끄던 사각형을 버린다)
+  if (rectDrawing() && drawKeyBlocked(e, "사각형을 그리는 중입니다 — 마우스를 놓은 뒤")) { e.preventDefault(); return; }
 
   // 한글 입력 상태면 e.key 가 'ㅋ' 이다 (이미지 보기의 Ctrl+'ㅁ' 와 같다, 2026-11-05)
   if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "z" || e.key === "ㅋ" || e.code === "KeyZ")) {

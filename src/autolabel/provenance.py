@@ -36,6 +36,9 @@ SPLITS = ("train", "val", "test")
 DEFAULT_TZ = "+09:00"
 
 _KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# AI Hub 그림의 카메라 키 (2026-11-22, tools/import_aihub_pm.py 의 KEY_RE 와 같다 — tests/test_provenance.py 가 견준다). 그 도구의
+# 겹침 점검·'이미 넣은 그림'·train 고정이 이 꼴만 보므로 `ah-` 로 시작하는 새 키는 이 꼴만 받는다(key_problem — 2026-11-29)
+AIHUB_KEY = re.compile(r"^ah-(\d{4,})$")
 _OFFSET = re.compile(r"^([+-])(\d{1,2})(?::?(\d{2}))?$")      # +09:00 · +0900 · +09 · +9 · +9:30
 _PREFIXED = re.compile(r"^(?:UTC|GMT)\s*([+-]\s*[\d:]+)$", re.IGNORECASE)   # UTC+9 · GMT-05:00 (사람이 쓰는 뜻 그대로)
 # 뜻이 하나뿐인 약어·서머타임 없는 이름 → 오프셋. 'Etc/GMT+9' 는 부호가 거꾸로라(UTC-9) 받지 않는다(tzdata 도 없다).
@@ -195,19 +198,26 @@ _EDIT_LOCK = threading.Lock()          # 등록 파일을 고치는 add_camera·
 _TOP_CAMERAS = re.compile(r"^cameras\s*:\s*(#.*)?$")
 
 
-def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = None,
-               comment: str | None = None) -> Camera:
-    """cameras.yaml 의 `cameras:` 묶음 끝에 카메라 하나를 더한다 (2026-11-10, 검수 UI '영상 캡처' 의 새 카메라).
+def key_problem(key: str) -> str | None:
+    """새로 쓸 카메라 키의 꼴이 틀린 까닭, 맞으면 None — 등록(add_camera)·키 바꾸기(edit_camera)·이미지 넣기의 새 카메라
+    (upload.py)가 함께 쓴다. 화면의 `camKeyProblem`(app.js)이 같은 규칙이다(tests/test_js_work.py 가 견준다).
+    - 영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자(폴더 이름이 된다 — load_cameras 와 같다).
+    - `ah-` 로 시작하면 `ah-` + 숫자 네 자리 이상(AIHUB_KEY — 2026-11-29). `ah-101` 같은 키는 AI Hub 겹침 점검·train 고정에서
+      빠진다(tools/import_aihub_pm.py 는 알리기만 한다). 이미 등록된 그런 키는 그대로 읽고, 다른 키로 바꾸는 것도 막지 않는다."""
+    if not _KEY.fullmatch(key):              # fullmatch — '$' 는 끝의 줄바꿈 앞에서도 맞는다(화면의 정규식과 같게)
+        return f"키 '{key}' — 영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자(폴더 이름이 된다)"
+    if key.startswith("ah-") and not AIHUB_KEY.fullmatch(key):
+        return (f"키 '{key}' — 'ah-' 는 AI Hub 그림의 카메라 자리라 ah-0101 처럼 'ah-' 뒤에 숫자 네 자리 이상만 받습니다"
+                "(겹침 점검·train 고정이 그 꼴만 봅니다)")
+    return None
 
-    사람이 손으로 쓰는 파일이라(묶음마다 설명 주석·순서·`crop` 같은 다른 속성) 통째로 다시 쓰지 않고 **글자로 덧붙인다**.
-    쓰기 전에 붙인 결과를 다시 읽어 '기존 카메라는 속성까지 그대로이고 새 키 하나만 늘었다' 가 아니면 아무것도 쓰지 않는다.
-    등록 파일이 이미 깨져 있으면(load_cameras 의 ValueError) 손대지 않는다. 쓰기 전 파일은 backup_dir 에
-    `cameras_<시각>.yaml` 로 남기고, 바꿔 끼우기는 한 번에 한다(scan 이 반쯤 쓴 파일을 읽지 않게).
-    값 규칙은 load_cameras 와 같다(키 꼴·kind·mount·split·place·tz). 수정·삭제는 하지 않는다 — 파일을 손으로 고친다.
-    """
+
+def _new_camera_fields(key: str, attrs: dict) -> tuple[str, dict]:
+    """새 카메라의 키와 등록 파일에 적을 칸 — 값 규칙은 load_cameras 와 같다(키 꼴·kind·mount·split·place·tz). 틀리면 ValueError."""
     key = str(key or "").strip()
-    if not _KEY.match(key):
-        raise ValueError(f"키 '{key}' — 영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자(폴더 이름이 된다)")
+    why = key_problem(key)
+    if why:
+        raise ValueError(why)
     fields: dict = {}
     for name in _FIELD_ORDER:
         v = attrs.get(name)
@@ -231,7 +241,31 @@ def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = N
     parse_tz(fields["tz"] or DEFAULT_TZ)               # 못 풀면 ValueError
     if fields["tz"] == DEFAULT_TZ:
         fields["tz"] = None                            # 기본값은 적지 않는다(지금 파일의 카메라들처럼)
-    written = {k: v for k, v in fields.items() if v is not None or k == "split"}
+    return key, {k: v for k, v in fields.items() if v is not None or k == "split"}
+
+
+def check_new_camera(path: Path, key: str, attrs: dict) -> str:
+    """add_camera 가 쓰기 전에 보는 것을 쓰지 않고 본다 — 값 규칙(ValueError)·등록 파일이 읽히는가(ValueError)·이미 있는
+    키인가(CameraExists). 다듬은 키를 돌려준다. 이미지 넣기가 파일을 받기 전에 새 키를 알리려고 쓴다(upload.begin, 2026-11-29) —
+    넣을 때 add_camera 가 같은 것을 다시 본다(그사이 같은 키가 등록될 수 있다)."""
+    key, _ = _new_camera_fields(key, attrs)
+    if key in load_cameras(path):
+        raise CameraExists(f"카메라 '{key}' 는 이미 등록돼 있습니다")
+    return key
+
+
+def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = None,
+               comment: str | None = None) -> Camera:
+    """cameras.yaml 의 `cameras:` 묶음 끝에 카메라 하나를 더한다 (2026-11-10, 검수 UI '영상 캡처' 의 새 카메라).
+
+    사람이 손으로 쓰는 파일이라(묶음마다 설명 주석·순서·`crop` 같은 다른 속성) 통째로 다시 쓰지 않고 **글자로 덧붙인다**.
+    쓰기 전에 붙인 결과를 다시 읽어 '기존 카메라는 속성까지 그대로이고 새 키 하나만 늘었다' 가 아니면 아무것도 쓰지 않는다.
+    등록 파일이 이미 깨져 있으면(load_cameras 의 ValueError) 손대지 않는다. 쓰기 전 파일은 backup_dir 에
+    `cameras_<시각>.yaml` 로 남기고, 바꿔 끼우기는 한 번에 한다(scan 이 반쯤 쓴 파일을 읽지 않게).
+    값 규칙은 load_cameras 와 같다(키 꼴·kind·mount·split·place·tz) — 키는 그에 더해 `ah-` 규칙(key_problem, 2026-11-29).
+    수정·삭제는 하지 않는다 — 파일을 손으로 고친다.
+    """
+    key, written = _new_camera_fields(key, attrs)
 
     with _EDIT_LOCK:
         # read_text 는 CRLF 를 LF 로 바꿔 읽는다 — 바이트로 읽어야 다시 쓸 때 기존 줄끝이 그대로 남는다
@@ -435,8 +469,8 @@ def edit_camera(path: Path, key: str, values: dict, *, new_key: str | None = Non
     new_key = str(new_key).strip() if new_key else None
     if new_key == key:
         new_key = None
-    if new_key is not None and not _KEY.match(new_key):
-        raise ValueError(f"키 '{new_key}' — 영문 소문자·숫자·'-' 만, 첫 글자는 영문·숫자(폴더 이름이 된다)")
+    if new_key is not None and (why := key_problem(new_key)):
+        raise ValueError(why)
     with _EDIT_LOCK:
         if not path.exists():
             raise CameraMissing(f"등록 파일이 없습니다: {path}")

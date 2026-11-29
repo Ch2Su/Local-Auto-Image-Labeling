@@ -1061,6 +1061,10 @@ body:not(.view-work) #work { display: none; }
   padding: 4px 6px; font: inherit; min-width: 0; width: 100%;
 }
 .work .cap-result, .work #wk-left { font-size: 12px; }
+/* 이미지 넣기의 새 카메라 칸 (2026-11-29) — 카메라 칸 아래에 들여 붙인다 */
+.wk-new { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--line); }
+.wk-new input.bad { border-color: var(--err); }
+#wk-new-hint .chip { padding: 0 6px; margin: 0 3px 2px 0; font-size: 11px; }
 /* 라벨링 목록 위의 머리줄 — 목록이 작업 배치 하나로 걸러져 있을 때 (app.js renderWorkBar) */
 .work-bar {
   flex: none; padding: 6px 9px; display: flex; flex-direction: column; gap: 4px;

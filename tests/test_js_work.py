@@ -23,7 +23,7 @@ import pytest
 
 from autolabel.upload import UploadError, clean_name
 from helpers import WEB, run_node
-from test_js_parity import find_node, js_function
+from test_js_parity import find_node, js_const, js_function
 
 APP_PARTS = ("approveTarget", "approveText", "workLabel", "workTodo", "setStatus", "setStatusNow", "nextAfter")
 OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters")
@@ -353,3 +353,97 @@ def test_the_fallback_list_of_formats_matches_the_server(node):
     html = (WEB / "index.html").read_text(encoding="utf-8")
     accept = re.search(r'<input id="wk-files"[^>]*accept="([^"]+)"', html, flags=re.S).group(1)
     assert sorted(a for a in accept.split(",") if a.startswith(".")) == sorted(IMG_EXTS)
+
+
+# ----------------------------------------------------------------- 새 카메라 키 (2026-11-29 사용자 요청)
+# 이미지 넣기의 '＋ 새 카메라' 와 영상 캡처의 '＋ 새로'·'고치기…' 가 같은 화면 검사(app.js camKeyProblem·camNewSeries)를 쓰고,
+# 그 규칙은 서버(provenance.key_problem)와 같아야 한다 — 화면이 받아 보낸 키를 서버가 거절하거나, 화면이 막은 키를 서버가 받으면
+# 안 된다. 서버는 다시 본다.
+
+KEYS = ["hw-10", "cam-01", "0cam", "a", "ah-0101", "ah-12345", "ah-101", "ah-12", "ah-0101a", "ah-", "ah-x", "aha-101",
+        "Cam-1", "cam 1", "-cam", "cam_1", "캠-1", "", "ah-0101\n", "hw-10 ", "vid-07"]
+CAM_PARTS = ("CAM_KEY_RE", "CAM_AIHUB_RE")
+REG = [{"key": "hw-01", "kind": "cctv", "mount": "pole"}, {"key": "hw-09", "kind": "cctv", "mount": "pole"},
+       {"key": "vid-03", "kind": "cctv"}]
+
+
+@pytest.fixture(scope="module")
+def keys(node, tmp_path_factory) -> dict:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    capture = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        *(js_const(app, name) for name in CAM_PARTS),
+        js_function(app, "camKeyProblem"), js_function(app, "camNewSeries"),
+        js_const(work, "WK_NEW"), js_function(work, "workNewProblem"), js_function(work, "upBeginBody"),
+        "const C = { cameras: [] };",
+        js_function(capture, "capKeySeries"),
+        f"const KEYS = {json.dumps(KEYS, ensure_ascii=False)}, REG = {json.dumps(REG)};",
+        "console.log(JSON.stringify({",
+        "  bare: KEYS.map((k) => camKeyProblem(k)),",
+        "  taken: ['hw-01', 'hw-10'].map((k) => camKeyProblem(k, REG)),",
+        "  except: camKeyProblem('hw-01', REG, 'hw-01'),",
+        "  series: ['hw-10', 'hw-1', 'vid-04', 'pk-01', 'lot', 'ah-0101'].map((k) => camNewSeries(k, REG)),",
+        "  next: capKeySeries(REG).map((e) => [e.next, e.last.kind, e.last.mount || null]),",
+        "  problems: [",
+        "    workNewProblem({ key: '', place: '곳' }, REG),",
+        "    workNewProblem({ key: 'ah-101', place: '곳' }, REG),",
+        "    workNewProblem({ key: 'hw-09', place: '곳' }, REG),",
+        "    workNewProblem({ key: 'hw-10', place: '' }, REG),",
+        "    workNewProblem({ key: 'hw-10', place: '곳' }, REG),",
+        "  ],",
+        "  bodies: [",
+        "    upBeginBody(WK_NEW, { key: 'hw-10', place: '곳', kind: 'cctv', mount: 'pole', tz: null }, '묶음'),",
+        "    upBeginBody('', null, ''),",
+        "    upBeginBody('hw-01', null, '묶음'),",
+        "  ],",
+        "}));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("keys"))
+
+
+def test_the_page_checks_a_new_key_by_the_servers_rule(keys):
+    """화면의 키 검사(camKeyProblem)가 서버(provenance.key_problem)와 같은 키를 받고 같은 키를 막는다 — 꼴·'ah-' 규칙
+    (AI Hub 그림의 카메라는 ah-NNNN 만 — 겹침 점검이 그 꼴만 본다). 서버는 앞뒤 빈칸을 떼고 보므로 견주기 전에 뗀다(화면은
+    workNewSpec·capCamSave 가 trim 한 값을 넘긴다) — 끝의 줄바꿈은 떼지 않은 채로도 견준다."""
+    from autolabel.provenance import key_problem
+
+    got = [not p for p in keys["bare"]]
+    assert got == [key_problem(k) is None for k in KEYS]
+    assert got[:6] == [True] * 6 and got[6:11] == [False] * 5 and got[11] is True        # aha-101 은 'ah-' 규칙 밖
+    assert "숫자 네 자리" in keys["bare"][KEYS.index("ah-101")]
+
+
+def test_a_registered_key_is_refused_except_the_one_being_edited(keys):
+    assert keys["taken"] == ["이미 등록된 키입니다", ""]
+    assert keys["except"] == ""                                       # 고치기 — 그 카메라 자신의 키는 겹침이 아니다
+
+
+def test_a_new_series_is_asked_about_and_the_next_numbers_are_offered(keys):
+    """등록된 계열(hw-·vid-)의 키는 묻지 않고, 처음 보는 앞머리는 지명이 드러나지 않는지 한 번 더 묻는다(앞머리를 돌려준다).
+    다음 번호 칩은 계열마다 — 작업 배치의 넣기는 S.camReg 를 넘긴다(capKeySeries 의 cams)."""
+    assert keys["series"] == [None, None, None, "pk-", "lot", "ah-"]
+    assert keys["next"] == [["hw-10", "cctv", "pole"], ["vid-04", "cctv", None]]
+
+
+def test_the_upload_form_needs_a_good_key_and_a_place(keys):
+    p = keys["problems"]
+    assert "키를 적으세요" in p[0] and "숫자 네 자리" in p[1] and "이미 등록된" in p[2] and "장소" in p[3]
+    assert p[4] == ""
+
+
+def test_the_upload_request_carries_the_new_camera_only_when_asked(keys):
+    """'＋ 새 카메라' 면 camera 없이 new_camera 를, '자동'·등록된 키는 전처럼 camera 만 보낸다(서버 UploadBeginIn)."""
+    new, auto, picked = keys["bodies"]
+    assert new == {"camera": None, "new_camera": {"key": "hw-10", "place": "곳", "kind": "cctv", "mount": "pole", "tz": None},
+                   "name": "묶음"}
+    assert auto == {"camera": None, "name": None} and picked == {"camera": "hw-01", "name": "묶음"}
+
+
+def test_the_new_camera_option_cannot_be_a_registered_key():
+    """카메라 칸의 '새 카메라' 값(WK_NEW)은 키 꼴이 아니다 — 같은 이름의 카메라를 등록해도 겹치지 않는다."""
+    from autolabel.provenance import key_problem
+
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    value = json.loads(js_const(work, "WK_NEW").split("=", 1)[1].split(";")[0].strip())
+    assert key_problem(value) is not None
