@@ -89,6 +89,36 @@
   `config.inside`(링크·`..` 를 푼 자리). 받은 DB 의 `images.path` 는 아무 절대경로나 가리킬 수 있다(`_relocate` 는 path 의 파일이 있는 행을
   건드리지 않는다). 서버는 403(있는지도 안 알림), 휴지통 비우기는 파일·행을 그대로 두고 `PurgeReport.outside`, 정리는 글자로만 미라벨
   아래인 것을 `TidyReport.outside`. **파일을 열어 내주거나 지우거나 옮기는 새 길도 `inside(path, cfg.image_roots())` 를 거칠 것.**
+- **Gemini 4 Neon 리뷰 (2026-11-29·30 — 커밋 aa03583·3dc90c7·f69ab0c·5736740·af5b310·0a97d6a·8dfdd02) 로 생긴 규칙.** 이유는 각
+  코드의 주석, 재현은 그 커밋의 테스트다(전부 고치기 전 코드로 돌려 실패하는 것을 봤다).
+  - 서버가 내주거나 휴지통 비우기가 지우는 파일은 `Config.image_file_ok` 로 본다 — 그림 폴더 안 + `IMG_EXTS` + DB 폴더의 `backups`·
+    `thumbs`·`capture`·`upload`·`autocapture` 밖. 바깥 디스크의 그림 폴더는 설정 `data.image_roots`(목록)로 더한다. **학습 세트
+    만들기(`build_dataset`)·템플릿 비율(`_display_ratio`)은 이 검사를 하지 않는다**(일부러 — DB 사본 실험이 원래 그림을 가리킨다).
+  - 되돌리기(`POST …/restore`)도 `rev` 를 싣는다(다르면 409). 없는 이미지의 `set_boxes_rev`·`set_status` 는 LookupError → 404. 같은 자리
+    일괄 수정은 미리 본 id(`expect`)와 다르면 `BulkChanged` → 409.
+  - 작업 상태(끝남·오류)는 GPU 자리를 놓은 **뒤에** 적는다 — 화면이 '끝남' 을 보고 곧바로 다음 작업을 걸어도 409 가 안 나게. 작업이
+    돌지 않을 때만 할 일은 `with jobs.idle():`(돌면 `JobBusy` → 409 — 시작 모델 바꾸기는 그 안에서 `class_lock` 까지 쥐고, 계획한 뒤 DB
+    클래스가 바뀌었으면 `ConfigChanged`). 클래스 더하기·목록 바꾸기도 `class_lock`.
+  - 학습 세트·내보내기는 승인 이미지와 영역을 `store.approved_snapshot()` 한 읽기로 뜬다 — 따로 읽으면 그사이 승인한 장의 영역이 빠진다.
+  - `split --reset` 은 승인 안 된 이미지의 옛 분할도 비운다(`report.cleared`) — 남기면 카메라 고정 검사가 유령 분할을 봤다.
+  - 도구가 부르는 store 의 쓰기(`set_masks`·`apply_mask_template`·`replace_file`·`revert_batch`)는 `BEGIN IMMEDIATE` 안에서 '본 값'(rev
+    정수, 옛 도구는 updated_at 글자 — `_as_expected`)과 견준다. 새 쓰기 메서드도 그렇게.
+  - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
+    (예측은 `_model`·`_key` 비우기)로 바로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
+  - 다각형 넓이(`masks.poly_area` ↔ app.js `polyAreaPx`)는 홀짝 규칙이다(덮는 몫과 같은 `_slab_union`·`maskSlabs` — 꼬인 8자를 버리지
+    않는다). 고치면 둘 다(`tests/test_js_parity.py`).
+  - 분할 비율이 0 인 val 도 test 처럼 뺀다(`split._ratios` ↔ `health.used_splits`) — val 이미지가 있는 채 0 으로 바꾸면 쓰기 전에 멈춘다.
+    음수·숫자 아닌 비율도 멈춘다.
+  - 이미지 올리기 묶음의 폴더는 `up<세션 id 전체>`(`upload._bundle_dir` — 같은 초의 두 묶음이 한 폴더에 섞였다). 영상 캡처 넣기는
+    지문을 세는 사이 다시 뽑으면 409, 지운 세션은 뽑지 않는다. 자동 카메라 번호(`capture.next_auto_key`)는 대소문자를 안 가린다.
+    카메라 키를 바꿀 때 캡처·올리기 세션의 키도 넣기 잠금 안에서 바꾼다(`server._rename_sessions`).
+  - 몇 장만 옮기기(`camera_move`)는 링크로 카메라 폴더 밖을 가리키는 파일과, 파일 없는 행의 새 자리에 이미 있는 파일을 막는다. 키
+    바꾸기 계획은 파일 없는 행끼리의 새 경로 겹침도 막는다(409 — 전에는 DB 트랜잭션이 UNIQUE 로 실패했다).
+  - 스캔은 미라벨 폴더 밖을 가리키는 링크를 넣지 않고 알린다. `seed_coco` 가 json 파일 하나면 그 그림 폴더(`coco_io._image_dirs`)를
+    시드로 친다(`ingest._seed_roots`). 중복 검사(`dupcheck.DupIndex`)는 못 읽는 파일을 짝 없음으로 둔다.
+  - 프로젝트 목록 파일(`projects_added.yaml`)에 같은 이름이 있으면 갈음한다. 체크포인트 캐시는 `_info_lock` 을 쥔다.
+  - 화면: 목록 받기는 `S.listSeq` 로 마지막 것만, 상태·태그·도메인으로 넘기기는 기다린 뒤 지금 이미지가 그대로일 때만, 영상 캡처
+    폴링은 그 보기가 보일 때만(`C.shown`)·비우기는 `C.seq` 를 올려 도는 응답을 버린다(`tests/test_js_ui_races.py`).
 - **저장은 한 번에 하나만 돈다**(`S.saving`·`S.rev`). 저장이 실패하면 이미지를 넘기거나 승인하지 않는다(`saveBeforeLeaving`).
   응답을 기다리는 곳(SAM·예측·이미지 로드·변경 내역)은 **요청한 이미지 id 를 붙잡아 두고 바뀌었으면 결과를 버린다** — 새
   비동기 호출을 넣을 때도 그렇게 할 것.

@@ -317,5 +317,17 @@
   `anonymize` 는 새 카메라 키(지명의 줄임말 — git 에 넣지 않는다)만 `cNN` 으로 바꾸고 `ah-`·`vid-`·`virat-`·`hw-` 와 '(출처 없음)' 은
   그대로 두는지, 대응을 이어 쓰는지. DINOv2 쪽은 timm 이 `.venv` 에 없어 돌리지 않는다(건너뛰는 테스트를 두지 않으려고 — CI 는
   건너뜀을 실패로 친다).
+- **Gemini 4 Neon 리뷰 (2026-11-29·30)** — 고친 것마다 테스트를 남겼고 전부 고치기 전 코드(`git stash` 로 그 파일만 되돌려)로 돌려
+  실패하는 것을 봤다(몇은 고치기 전에도 통과하는 지킴 테스트다 — 사각형 끄기 대조처럼). 새 파일: `test_export_guards.py`·
+  `test_coco_seed.py`·`test_trainer_edges.py`·`test_tools_edges.py`·`test_js_domain.py`·`test_js_jobs.py`·`test_js_ui_races.py`·
+  `test_camera_rename.py`·`test_dupcheck.py`·`test_one_model_in_memory.py`, 나머지는 기존 파일 끝에 더했다. 지킬 것:
+  - `cfg` 는 `data.image_roots` 에 tmp/img 를 등록한다(`add_image` 의 기본 자리). 원본·썸네일을 받아 보는 테스트는 `add_image(folder=…)`
+    로 DB 폴더 안에, 밖의 파일을 시험하면 tmp/secret 같은 다른 자리를 쓴다.
+  - **경합은 틈을 넓혀 정해진 순서로 만든다** — 무작위 반복으로 잡지 말 것. 느린 가짜(`time.sleep` 하는 `ultralytics` 대역을
+    `sys.modules` 에, pop 이 느린 사전 `SlowDict`)와 스레드 둘, `join(timeout=…)` 뒤 '멈췄다' 단언. 서버 경합은 대역이 Event 로
+    멈춰 있는 사이 둘째 요청을 보낸다.
+  - 폴더 링크는 `test_image_relpath.dir_link`(Windows 는 정션 — 건너뛰지 않게)를 가져다 쓴다(`test_camera_move.py`).
+  - 화면 함수를 새로 떼면 그 파일의 `PARTS`·하네스의 대역도 맞춘다 — `polyAreaPx` 는 이제 `ptsBox`·`maskSlabs` 를 부른다
+    (`test_js_parity.py` 의 하네스에 함께 뗐다).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

@@ -33,3 +33,16 @@
 | `tools/eval_refiner.py` | VehicleRefiner 1단계 평가. `a0` — 운영 가중치를 크롭 세트의 그림마다 통째로(1280 · conf 0.25 · NMS IoU 0.6 · 차량 겹침 정리 0.6 — 자동 라벨링과 같다) 돌려 GT 박스와 IoU 0.45 이상 1:1 로 짝짓고 그 클래스를 `<crops>/runs/a0_<가중치>_<입력>/a0.csv` 에 (그림 크기가 목록과 다르면 건너뜀). `report` — OOF 로 정확도·macro-F1·혼동표·pickup 낀 틀림·크기별·ECE·NLL(보정 β 는 **다른 fold 로 맞춰** 그 fold 에 — cross-fit), `--baseline` 이면 A0 가 찾은 크롭에서 A0 와 견주고 설계의 통과 기준 셋을 판정, `--compare a:b` 는 정확 McNemar + 카메라 그룹 부트스트랩. 실행마다 `runs/refiner/results.jsonl`(수치만)에 한 줄. **A0b**(같은 데이터로 배운 검출기 — 설계 4.2): `a0 --only-fold N --tag …` 로 fold 마다 그 fold 를 안 본 가중치로 짝짓고 `merge --parts … --tag a0b` 로 합친다(같은 크롭이 두 조각에 있으면 멈춤, 견줄 클래스는 모든 조각이 아는 것). 그 검출기 학습은 `runs/a0b_1128/`(`make_folds.py` → `train_folds.sh`). **앙상블**(11-29): `ensemble --runs a b --tag ens_…` 가 실행들의 OOF 를 크롭마다 softmax 평균(같은 가중 — OOF 로 가중을 고르지 말 것)으로 합쳐 새 실행 폴더에 쓰고 `report` 가 그대로 읽는다(크롭 세트 `crops_made_at`·크롭·fold·정답이 다르면 멈춤, 클래스는 이름으로 맞춤, OOF 만). `tests/test_refiner.py` `ensemble` 은 옆의 새 폴더에 다 쓴 뒤 자리를 바꾼다(`swap_in`, 2026-11-29) — `--overwrite` 로 학습 실행 폴더를 덮어도 옛 `final.pt`·`test_preds.csv`·`log.jsonl` 이 남지 않고, 도중에 멈추면 옛 폴더가 그대로다. `--tag` 가 합칠 실행 이름이면 멈춘다. |
 | `tools/scheduled_stop.py` | 정해진 시각에 웹 UI 학습을 정상 중단(탭 서버에서는 `/api/projects` 로 학습 중인 프로젝트를 찾는다) |
 | `tools/work_batch.py` | 이미 있는 이미지를 작업 배치 하나로 묶는다(2026-11-23 — 배치 기능 전에 넣은 것·`tools/import_*` 가 넣은 것은 '배치 없음'. src/autolabel/CLAUDE.md '작업 배치'). `--source`·`--camera`·`--camera-prefix`(글자 그대로 — LIKE 가 아니다)·`--status`·`--ids`(`8327-8426`) 로 고르고 `--name`·`--hold`. **기본은 보기만이고 DB 를 읽기 전용으로 연다** — 옛 DB 에 열을 더하지도 사본을 뜨지도 않는다. `--apply` 는 `Store` 를 열어(옛 DB 면 그때 직전 사본을 뜨고 열을 더한다) 배치 한 줄과 고른 이미지의 `work_batch` 만 쓴다 — 상태·박스·`updated_at` 은 그대로. 이미 다른 배치에 든 이미지는 `--move` 없이 건드리지 않는다. `--dissolve <번호> --apply` 는 배치만 지운다(이미지는 '배치 없음'). 검수 서버가 켜져 있어도 된다 |
+
+**Gemini 4 Neon 리뷰로 바뀐 것 (2026-11-29, 커밋 f69ab0c·af5b310 — 이유는 각 도구의 주석, 재현은 `tests/test_tools_edges.py` 등):**
+- `mask_images`·`crop_images`·`import_virat` — 그사이 바뀐 이미지를 편집 버전(`rev`)으로 가려낸다(옛 updated_at 비교는 같은 초를 못 갈랐다).
+- `train_refiner` — 학습할 줄이 없는 fold 는 멈춘다, 표준화는 `std(unbiased=False)`, `--overwrite` 는 옆의 임시 폴더에 다 쓴 뒤 바꿔
+  끼운다(`swap_in` — 여기서 정의하고 `eval_refiner` 가 가져다 쓴다). ConvNeXt 지도에는 LayerNorm 까지 들어간다.
+- `eval_refiner` — `--tag` 는 `runs/` 바로 아래 이름만, A0 의 놓침은 견줄 클래스 안에서만 세고 밖은 `a0_out_of_scope`, 검출이 없는
+  결과(`res.boxes` None)를 견딘다.
+- `label_qa`(화면 `computeFindings` 도) — 같은 클래스 짝을 먼저 고른 뒤 다른 클래스, 클래스가 하나도 안 이어지면 멈춘다. DB 는 `as_uri` 로 연다(경로의 `#`·`?` — `domain_review` 도).
+- `build_subset_dataset` — `--path-map` 은 줄마다 한 번(미리 보기와 같게)이고 `rel` 도 고친다. `build_vehicle_crops` — 기준 세트에서
+  그림 확장자만 읽고 표식 파일은 남긴다.
+- `domain_review` — k 를 이미지 수로 자르고 표가 0 인 이웃은 건너뛴다. `merge_class` — 보기만은 읽기 전용 사본으로.
+  `work_batch` — 다른 배치에 든 이미지는 `--move` 없이 안 옮긴다(`store.set_work_batch(only_unbatched=)` — 그사이 다른 배치가 가져간 장도).
+  `wsl/probe_vram.py` — 걸음 수는 2 이상.

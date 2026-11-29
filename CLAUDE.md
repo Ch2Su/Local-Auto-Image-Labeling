@@ -186,7 +186,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 회귀 테스트
 
 `tests/`(2026-11-12 — 표·사용법은 README '회귀 테스트'). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
-(11-29 까지 1,018개·85~115초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
+(11-30 까지 1,121개·150초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만
   건너뛴다 — **건너뛴 테스트가 있으면 화면 코드를 확인한 것이 아니니 그렇게 보고할 것**(집 데스크탑은 그 전까지 38개가 늘 건너뛰어졌다).
@@ -357,8 +357,9 @@ docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운�
 
 버튼의 흐름(데이터셋 → 복사 → 학습 → 승격)·[중단] 은 `wsl_train.py` 머리말, 설정은 `config.yaml` 의 `wsl:`.
 - **WSL 버튼은 Windows 학습 버튼과 같은 인자로 학습한다**(`trainer.train_args(cfg)` → `train_wsl.py --bare --hyp KEY=VALUE`,
-  `--dry-run` 으로 확인). `train_wsl.py` 는 Windows 프로젝트 코드를 import 하지 않는다. `wsl.exe` 가 명령줄을 bash 로 넘기므로
-  값은 영숫자와 `_ . + - =` 만 넘긴다(`wsl_train.hyp_tokens`).
+  `--dry-run` 으로 확인). `train_wsl.py` 는 Windows 프로젝트 코드를 import 하지 않는다. 11-29 부터 `wsl.exe -d <배포판> --exec`
+  로 **셸 없이** 부른다(Gemini 리뷰 묶음 2 — 전에는 bash 가 명령줄을 다시 읽었다). 값은 그대로 영숫자와 `_ . + - =` 만 넘긴다
+  (`wsl_train.hyp_tokens`).
 - **DB 는 WSL 로 가져가지 않는다** — `/mnt/e` 로는 SQLite 잠금이 안 먹어 검수 서버와 함께 쓰면 손상될 수 있다. 이미지·라벨(과 test 의
   `ignore/` 그림 — 11-25 부터)만 복사한다. 프로젝트를 늘리면 WSL 데이터셋 폴더를 **반드시 다르게** 둘 것(`--delete` 동기화가 서로 덮는다).
 - **서버를 죽여도 WSL 학습은 계속 돈다** — 그때는 STOP 파일을 직접 만든다. `--stop-at N` 은 N epoch 을 마치면 정지 파일처럼
@@ -471,7 +472,8 @@ docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운�
 박스 저장·가릴 영역·검수 서버를 건드리면 먼저 읽을 것). 늘 알아야 할 것만:
 - **편집은 0.6초 뒤 자동 저장된다** — UI 를 시험하면 실제 작업물이 바뀐다. 시험은 **DB 복사본** 서버에서, `backup.keep: 0` 으로.
   **같은 이미지를 두 탭에서 고치면 나중 저장이 409(충돌)로 막히고 그린 것은 화면에 남는다**(11-29, 편집 버전 `images.rev`). 서버는
-  프로젝트 그림 폴더(`Config.image_roots`) 밖의 파일을 내주거나 지우지 않는다 — 둘 다 규칙은 src/autolabel/CLAUDE.md.
+  프로젝트 그림 폴더(`Config.image_roots` — 바깥 디스크의 그림 폴더는 설정 `data.image_roots` 목록으로 더한다) 밖의 파일을 내주거나
+  지우지 않는다 — 둘 다 규칙은 src/autolabel/CLAUDE.md.
 - **박스를 바꾸는 길은 전부 `store._replace_boxes` 를 지난다**(변경 이력). 그림 파일을 바꿀 때는 `store.replace_file` —
   가릴 영역이 있는 이미지는 `masks=` 를 줘야 한다. 이력의 박스·영역 목록은 11-11 부터 `hist_lists` 에 한 번만 두고
   `box_history` 는 `#id` 로 가리킨다 — 도구에서 before·after 를 SQL 로 바로 읽지 말고 `store.box_history`·`history_entry` 로.
