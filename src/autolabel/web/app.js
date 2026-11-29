@@ -734,17 +734,18 @@ function renderMode() {
     : "crosshair";
   renderDrawState();
 
-  const el = $("#mode-badge");
-  if (!el) return;
-  el.textContent = S.samBusy && eff === "sam" ? "SAM…"
-    : eff === "mask" && S.poly ? `가릴 영역 · 다각형 ${S.poly.pts.length}점` : MODE_LABEL[eff];
-  el.className = "mode-badge " + eff + (S.ctrl ? " temp" : "");
-  el.title = S.ctrl
-    ? "Ctrl 을 누르고 있는 동안 임시로 바뀐 상태입니다"
-    : eff === "mask"
-      ? "가릴 영역 — 끌면 사각형, 누르기만 하면 다각형 꼭짓점(첫 점·마지막 점 한 번 더·Enter 로 닫기, Esc 버리기, Backspace 한 점 지우기,"
-        + " 그리는 동안 W·A·S·D 를 누르고 있으면 화면 이동 — Shift 와 함께면 빠르게)"
-      : "B = 새 박스, C = SAM 클릭, M = 가릴 영역, D = 화면 끌기 (Ctrl 을 누르면 잠시 화면 끌기로)";
+  // 캔버스 위의 그리는 도구 (2026-11-29 재배치 — GPT-6.2 Astra 제안 1번, 사용자 '위 줄 하나로'. 전에는 아래 줄의 '모드 표시'
+  // #mode-badge 가 글자로 알렸다): 지금 도구에 on, Ctrl 로 잠시 바뀐 동안은 그 도구에 temp(점선), SAM 이 답을 기다리는 동안은 busy
+  document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {
+    const on = b.dataset.mode === eff;
+    b.classList.toggle("on", on);
+    b.classList.toggle("temp", on && S.ctrl);
+    b.classList.toggle("busy", b.dataset.mode === "sam" && !!S.samBusy);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  // 다각형의 꼭짓점 수 — 모드 표시에 있던 것을 그리는 중 안내 띠로
+  const n = $("#poly-n");
+  if (n && S.poly) n.textContent = String(S.poly.pts.length);
 }
 
 /* ───────────────────────────── SAM ───────────────────────────── */
@@ -3819,6 +3820,8 @@ function renderImgMeta(meta) {
     // 출처(docs/provenance.md): 시각은 카메라 현지 시각 그대로(시간대 표기는 뗀다)
     (meta.camera ? ` · 카메라 ${meta.camera}${meta.camera_place ? `(${meta.camera_place})` : ""}` +
       (meta.captured_at ? ` ${meta.captured_at.replace("T", " ").slice(0, 19)}` : " · 촬영 시각 모름") : "");
+  // 위 줄에 그리는 도구가 온 뒤(2026-11-29) 좁은 창에서는 정보 줄이 줄임표로 잘린다 — 전체는 마우스를 올리면
+  $("#img-meta").title = $("#img-meta").textContent;
 }
 
 // 이미지를 다시 열지 않고 맞추는 정보 칸 — 박스·영역·상태가 아닌 것(refreshCurMeta·syncCurrentAfterJob 이 함께 쓴다)
@@ -4246,6 +4249,7 @@ function clearCurrent() {
   $("#img-name").textContent = "";
   $("#img-name").title = "";
   $("#img-meta").textContent = "";
+  $("#img-meta").title = "";
   $("#save-state").textContent = "";
   $("#save-state").className = "save-state";
   $("#empty-hint").classList.remove("hidden");
@@ -4482,8 +4486,11 @@ $("#btn-purge").onclick = () => {
   if (confirm(msg)) startJob("purge", {});
 };
 $("#btn-skip").onclick = () => skipOrAdvance();
-$("#btn-sam").onclick = () => setMode(S.mode === "sam" ? "box" : "sam");
-$("#btn-mask").onclick = () => setMode(S.mode === "mask" ? "box" : "mask");
+// 그리는 도구 (2026-11-29 재배치) — 누른 도구로 간다(이미 그 도구면 그대로 — 전의 SAM·가릴 영역 단추는 다시 누르면 새 박스로
+// 돌아갔는데, 이제 새 박스 단추가 따로 있다). 포커스를 놓는다 — 남으면 Space 가 승인 대신 이 단추를 또 누를 수 있다
+document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {
+  b.onclick = (e) => { e.currentTarget.blur(); setMode(b.dataset.mode); };
+});
 $("#btn-prev").onclick = () => step(-1);
 $("#btn-fit").onclick = fitView;
 

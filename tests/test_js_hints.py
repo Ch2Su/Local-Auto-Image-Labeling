@@ -328,3 +328,112 @@ def test_the_hint_is_refreshed_where_the_reason_can_change(app):
         assert "renderEmptyHint();" in js_function(app, fn), fn
     empty_branch = js_function(app, "renderImageList").split("S.chunks.forEach")[0]
     assert 'li.className = "list-empty";' in empty_branch and "renderEmptyHint();" in empty_branch
+
+
+# ----------------------------------------------------------------- 캔버스 위 = 그리는 도구, 아래 = 끝내는 동작 (같은 날 재배치)
+
+TOOL_KEYS = {"box": "B", "sam": "C", "mask": "M", "pan": "D"}
+
+
+def _bars() -> tuple[str, str]:
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    head = html[html.index('<div class="stage-head">'):html.index('<div class="canvas-wrap"')]
+    foot = html[html.index('<div class="stage-foot">'):]
+    return head, foot[:foot.index("</section>")]
+
+
+def test_tools_sit_above_the_canvas_and_finishing_actions_below(app):
+    """Astra 제안 1번(사용자 '위 줄 하나로') — 위 줄은 그리는 도구와 예측 비교, 아래 줄은 이전·건너뛰기·승인·저장 상태·도메인
+    순서로 늘 같은 자리, 휴지통은 맨 오른쪽(승인에서 떨어져)."""
+    head, foot = _bars()
+    tools = re.findall(r'<button[^>]*class="btn btn-sm tool" data-mode="(\w+)"[^>]*>[^<]*<kbd>(\w)</kbd>', head)
+    assert tools == list(TOOL_KEYS.items())                       # 새 박스·SAM·가릴 영역·화면 끌기, 단추마다 그 키
+    assert 'id="btn-pred"' in head and 'class="tool-bar"' in head
+    for later in ('class="domain-bar"', 'id="save-state"', 'id="btn-approve"', 'id="btn-trash"'):
+        assert later not in head, later
+    order = ['id="btn-prev"', 'id="btn-skip"', 'id="btn-approve"', 'id="save-state"', 'class="domain-bar"',
+             'id="hints-idle"', 'id="btn-trash"']
+    at = [foot.index(x) for x in order]
+    assert at == sorted(at), dict(zip(order, at))
+    assert "tool-bar" not in foot and "btn-pred" not in foot
+    css = re.sub(r"\s+", " ", (WEB / "style.css").read_text(encoding="utf-8"))
+    assert re.search(r"\.stage-foot #btn-trash, \.stage-foot #btn-purge \{ margin-left: auto;", css)   # 맨 오른쪽
+    # 좁은 창(1180px 아래): 단추의 키 표시를 빼고, 그래도 넘치면 아래 줄은 둘째 줄로 — 1100px 에서 두 줄이 가운데 폭을 넘었다
+    narrow = css[css.index("@media (max-width: 1180px)"):]
+    narrow = narrow[:narrow.index("} }") + 3]
+    assert ".stage-head .btn kbd, .stage-foot .btn kbd { display: none; }" in narrow
+    assert re.search(r"\.stage-foot \{ flex-wrap: wrap;", narrow)
+    assert re.search(r"\.stage-head \.img-name \{ flex-shrink: 0; max-width: 30%; \}", css)       # 이름은 지킨다
+    # 전의 모드 표시는 남지 않았다(주석의 옛 이름은 괜찮다)
+    assert '$("#mode-badge")' not in app and 'id="mode-badge"' not in head + foot and ".mode-badge" not in css
+
+
+def test_each_tool_button_means_the_same_mode_as_its_key(app):
+    """단추의 data-mode 가 app.js 의 모드이고, 단추에 적은 키가 keydown 에서 그 모드로 간다 — 단추를 누르면 그 모드로(포커스를 놓고)."""
+    modes = js_const(app, "MODE_LABEL")
+    keydown = js_function(app, "onKeydown")
+    for mode, key in TOOL_KEYS.items():
+        assert f"{mode}:" in modes
+        assert re.search(rf'case "{key.lower()}": case "{key}":[^\n]*setMode\("{mode}"\)', keydown), (mode, key)
+    wiring = app[app.index('document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {\n  b.onclick'):]
+    wiring = wiring[:wiring.index("});")]
+    assert "e.currentTarget.blur(); setMode(b.dataset.mode);" in wiring
+
+
+MODE_CASES = {
+    "box": {"mode": "box"},
+    "sam_waiting": {"mode": "sam", "samBusy": True},
+    "mask_poly": {"mode": "mask", "poly": 3},
+    "ctrl_from_box": {"mode": "box", "ctrl": True},              # Ctrl 을 누른 동안 화면 끌기
+    "ctrl_from_pan": {"mode": "pan", "ctrl": True},              # 화면 끌기에서는 반대로 새 박스
+}
+
+
+@pytest.fixture(scope="module")
+def modes(node, app, tmp_path_factory) -> dict:
+    script = "\n".join([
+        f"const CASES = {json.dumps(MODE_CASES)};",
+        "let S, drag = null;",
+        "const canvas = { style: {} };",
+        "const mk = (mode) => { const c = new Set(); return { dataset: { mode }, attrs: {},",
+        "  classList: { toggle(n, on) { if (on) c.add(n); else c.delete(n); } , list: c },",
+        "  setAttribute(k, v) { this.attrs[k] = v; } }; };",
+        "const BTNS = ['box', 'sam', 'mask', 'pan'].map(mk);",
+        "const polyN = { textContent: '' };",
+        "const bodyCls = new Set();",
+        "const document = { body: { classList: { toggle(n, on) { if (on) bodyCls.add(n); else bodyCls.delete(n); } } },",
+        "  querySelectorAll: (sel) => (sel === '.tool-bar [data-mode]' ? BTNS : []) };",
+        "const $ = (sel) => (sel === '#poly-n' ? polyN : null);",
+        *(js_function(app, n) for n in ("effectiveMode", "rectDrawing", "drawingKind", "renderDrawState", "renderMode")),
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) {",
+        "  S = { mode: c.mode, ctrl: !!c.ctrl, samBusy: !!c.samBusy, cur: { id: 1 },",
+        "        poly: c.poly ? { id: 1, pts: Array.from({ length: c.poly }, () => [0, 0]) } : null };",
+        "  polyN.textContent = '';",
+        "  renderMode();",
+        "  out[name] = { buttons: Object.fromEntries(BTNS.map((b) => [b.dataset.mode,",
+        "    { cls: [...b.classList.list].sort(), pressed: b.attrs['aria-pressed'] }])), polyN: polyN.textContent,",
+        "    body: [...bodyCls].sort() };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("modes"))
+
+
+@pytest.mark.parametrize("name, lit, extra", [
+    ("box", "box", []), ("sam_waiting", "sam", []), ("mask_poly", "mask", []),
+    ("ctrl_from_box", "pan", ["temp"]), ("ctrl_from_pan", "box", ["temp"]),
+])
+def test_render_mode_lights_the_current_tool(modes, name, lit, extra):
+    got = modes[name]["buttons"]
+    for mode, b in got.items():
+        want = (["on", *extra] if mode == lit else []) + (["busy"] if mode == "sam" and name == "sam_waiting" else [])
+        assert b["cls"] == sorted(want), (mode, b)
+        assert b["pressed"] == ("true" if mode == lit else "false")
+
+
+def test_the_polygon_point_count_moves_to_the_drawing_banner(modes):
+    assert modes["mask_poly"]["polyN"] == "3" and modes["mask_poly"]["body"] == ["drawing", "drawing-poly"]
+    assert modes["box"]["polyN"] == ""                             # 그리는 중이 아니면 건드리지 않는다
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert '<span id="poly-n">' in _between(html, "hints-poly")

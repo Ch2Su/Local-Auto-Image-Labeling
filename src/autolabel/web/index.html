@@ -178,13 +178,16 @@
       <span id="img-meta" class="img-meta"></span>
       <span id="img-tags" class="img-tags"></span>
       <span class="spacer"></span>
-      <!-- 도메인 정하기 (2026-11-03). 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
-      <span class="domain-bar" title="이 이미지의 촬영 형태를 정하고 다음 이미지로 넘어갑니다. 이미 그 값이어도 풀리지 않습니다 — 바꾸려면 다른 버튼을 누르세요.">
-        <button class="btn btn-sm" data-domain="cctv">CCTV <kbd>Q</kbd></button>
-        <button class="btn btn-sm" data-domain="noncctv">비CCTV <kbd>W</kbd></button>
-        <button class="btn btn-sm" data-domain="drone">드론 <kbd>E</kbd></button>
+      <!-- 그리는 도구 (2026-11-29 재배치 — GPT-6.2 Astra 제안 1번, 사용자 '위 줄 하나로'): 캔버스 위에는 그리는 도구, 아래 줄에는 한
+           장을 끝내는 동작. 도구는 하나만 켜진다(지금 모드 — app.js renderMode 가 on 을 단다, 전의 '모드 표시' 를 갈음). 키는 그대로
+           B·C·M·D. 예측 비교(P)는 어느 도구와도 함께 켜 둘 수 있어 따로 둔다 -->
+      <span class="tool-bar" role="group" aria-label="그리는 도구">
+        <button class="btn btn-sm tool" data-mode="box" title="새 박스 (B). 빈 곳을 끌어 박스를 그리고, 박스를 눌러 고르거나 끌어 옮깁니다">새 박스 <kbd>B</kbd></button>
+        <button id="btn-sam" class="btn btn-sm tool" data-mode="sam" title="SAM 클릭 모드 (C). 객체를 한 번 찍으면 박스가 생기고, 끌면 그 범위를 다듬습니다. 이 모드에서는 모든 좌클릭이 SAM 으로 갑니다 — 박스를 고르거나 옮기려면 B 모드나 오른쪽 목록을 쓰세요. R = 고른 박스를 SAM 으로 다듬기">SAM 클릭 <kbd>C</kbd></button>
+        <button id="btn-mask" class="btn btn-sm tool" data-mode="mask" title="가릴 영역 (M). 사람을 포함해 라벨하기 애매한 물체(가를 수 없는 무리·조각만 보이는 사람 등)를 덮으면, 학습 세트를 만들 때만 그 자리를 회색으로 칠합니다(원본 그림은 그대로). 끌면 사각형, 누르기만 하면 다각형 꼭짓점입니다 — 첫 점을 누르거나 마지막 점을 한 번 더 누르거나 Enter 로 닫고, Esc 로 버리고, Backspace 로 한 점 지웁니다. 그리는 동안 W·A·S·D 를 누르고 있으면 그쪽으로 화면이 옮겨 갑니다(Shift 와 함께면 빠르게). 그리는 동안 Q·E(도메인)·T(태그) 키는 막힙니다. 반 넘게 가려진 박스는 학습 라벨에서 빠집니다. 라벨된 박스와 조금 겹치는 것은 괜찮지만, 물체를 크게 덮으면 그 물체에 회색 조각이 붙은 채로 배웁니다. 이 모드에서는 영역만 고르고 옮깁니다(우클릭·Del = 지우기, 고른 다각형은 꼭짓점 끌기·변 가운데 끌어 더하기·꼭짓점 우클릭 지우기). test 이미지에도 둡니다 — 그림은 칠하지 않고, 그 자리의 라벨과 예측을 채점에서 뺍니다.">가릴 영역 <kbd>M</kbd></button>
+        <button class="btn btn-sm tool" data-mode="pan" title="화면 끌기 (D). 끌어서 화면을 옮깁니다. 다른 도구에서도 Ctrl 을 누르고 있는 동안은 잠시 화면 끌기가 됩니다(그동안 이 단추 테두리가 점선) — Ctrl 을 누른 채 화면 끌기에서는 반대로 새 박스">화면 끌기 <kbd>D</kbd></button>
       </span>
-      <span id="save-state" class="save-state"></span>
+      <button id="btn-pred" class="btn btn-sm" title="예측 비교 (P). 운영 모델을 이 이미지에 돌려, 라벨과 다르게 본 곳을 점선으로 겹쳐 보여 줍니다. 어느 도구와도 함께 켜 둘 수 있습니다. 오른쪽 목록에서 받아들이거나 무시합니다. A = 맨 위 항목 받기">예측 비교 <kbd>P</kbd></button>
       <button id="btn-fit" class="linkbtn" title="화면에 맞추기 (F)">맞춤</button>
     </div>
     <div class="canvas-wrap" id="canvas-wrap">
@@ -198,7 +201,7 @@
            drawing-poly 가 아님)에 하나만 뜬다 — 그리는 동안은 같은 키가 다른 일을 한다(W 는 화면 이동, Enter 는 닫기). body 의
            두 이름은 app.js 의 renderDrawState 가 단다. 아래 줄은 버튼으로 차 있어(1920 화면에서도) 캔버스 위쪽에 띄운다 -->
       <div class="draw-hints" id="hints-poly">
-        <b>다각형 그리는 중</b> — 첫 점·<kbd>Enter</kbd> 닫기 · <kbd>Backspace</kbd> 한 점 지우기 · <kbd>Esc</kbd> 버리기 ·
+        <b>다각형 <span id="poly-n">1</span>점</b> — 첫 점·<kbd>Enter</kbd> 닫기 · <kbd>Backspace</kbd> 한 점 지우기 · <kbd>Esc</kbd> 버리기 ·
         <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 화면 이동(<kbd>Shift</kbd> 빠르게) · 승인·<kbd>Q</kbd><kbd>E</kbd><kbd>T</kbd> 는 끝낸 뒤
       </div>
       <div class="draw-hints" id="hints-rect">
@@ -207,24 +210,27 @@
       </div>
     </div>
     <div class="stage-foot">
+      <!-- 한 장을 끝내는 동작 (2026-11-29 재배치): 이전·건너뛰기·승인을 늘 같은 자리에, 그 옆에 저장 상태, 그다음 도메인(정하고
+           다음 장으로 — 위 줄에서 내려왔다). 휴지통은 잘못 누르지 않게 승인에서 떼어 맨 오른쪽에 둔다(키가 없어 메뉴에 넣지 않았다) -->
       <button id="btn-prev"    class="btn" title="이전 이미지 (↑). 다음은 ↓">↑ 이전</button>
       <button id="btn-skip"    class="btn">건너뛰기 <kbd>S</kbd></button>
       <button id="btn-approve" class="btn btn-primary">승인 후 다음 <kbd>Space</kbd></button>
-      <button id="btn-trash"   class="btn btn-danger" title="휴지통으로 보냅니다. 되돌릴 수 있습니다.">휴지통</button>
       <button id="btn-to-pending" class="btn hidden" title="승인됨·검수 끝·건너뜀·휴지통 이미지를 검수 대기로 되돌리고 다음 이미지로 넘어갑니다. 박스는 그대로이고, 승인됨이었으면 다시 승인할 때까지 학습에서 빠집니다. 누르면 한 번 묻습니다.">검수 대기로</button>
-      <button id="btn-purge"   class="btn btn-danger hidden" title="휴지통을 비웁니다. 원본 파일까지 영구 삭제됩니다.">휴지통 비우기</button>
-      <button id="btn-sam" class="btn" title="SAM 클릭 모드 (C). 객체를 한 번 찍으면 박스가 생기고, 끌면 그 범위를 다듬습니다. 이 모드에서는 모든 좌클릭이 SAM 으로 갑니다 — 박스를 고르거나 옮기려면 B 모드나 오른쪽 목록을 쓰세요.">SAM 클릭 <kbd>C</kbd></button>
-      <button id="btn-mask" class="btn" title="가릴 영역 (M). 사람을 포함해 라벨하기 애매한 물체(가를 수 없는 무리·조각만 보이는 사람 등)를 덮으면, 학습 세트를 만들 때만 그 자리를 회색으로 칠합니다(원본 그림은 그대로). 끌면 사각형, 누르기만 하면 다각형 꼭짓점입니다 — 첫 점을 누르거나 마지막 점을 한 번 더 누르거나 Enter 로 닫고, Esc 로 버리고, Backspace 로 한 점 지웁니다. 그리는 동안 W·A·S·D 를 누르고 있으면 그쪽으로 화면이 옮겨 갑니다(Shift 와 함께면 빠르게). 그리는 동안 Q·E(도메인)·T(태그) 키는 막힙니다. 반 넘게 가려진 박스는 학습 라벨에서 빠집니다. 라벨된 박스와 조금 겹치는 것은 괜찮지만, 물체를 크게 덮으면 그 물체에 회색 조각이 붙은 채로 배웁니다. 이 모드에서는 영역만 고르고 옮깁니다(우클릭·Del = 지우기, 고른 다각형은 꼭짓점 끌기·변 가운데 끌어 더하기·꼭짓점 우클릭 지우기). test 이미지에도 둡니다 — 그림은 칠하지 않고, 그 자리의 라벨과 예측을 채점에서 뺍니다.">가릴 영역 <kbd>M</kbd></button>
-      <button id="btn-pred" class="btn" title="예측 비교 (P). 운영 모델을 이 이미지에 돌려, 라벨과 다르게 본 곳을 점선으로 겹쳐 보여 줍니다. 오른쪽 목록에서 받아들이거나 무시합니다. A = 맨 위 항목 받기">예측 비교 <kbd>P</kbd></button>
-      <span class="spacer"></span>
-      <span id="mode-badge" class="mode-badge box">새 박스</span>
-      <!-- 평소의 단축키 줄. 가릴 영역을 그리는 동안(body.drawing)은 숨고 캔버스 위쪽의 그리는 중 안내(hints-poly·hints-rect)가
-           대신 뜬다 (2026-11-29) -->
-      <span class="hints" id="hints-idle">
-        <kbd>B</kbd>=새 박스 · <kbd>C</kbd>=SAM 클릭 · <kbd>R</kbd>=선택 박스 SAM 으로 다듬기 · <kbd>M</kbd>=가릴 영역(끌면 사각형·누르면 다각형, 그리는 중 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>=화면 이동) ·
-        <kbd>D</kbd>=화면 끌기 · <kbd>Ctrl</kbd>=누른 동안 화면 끌기 ·
-        <kbd>Del</kbd>=삭제 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Ctrl+Z</kbd>=되돌리기 · 휠=확대
+      <span id="save-state" class="save-state"></span>
+      <!-- 도메인 정하기 (2026-11-03). 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
+      <span class="domain-bar" title="이 이미지의 촬영 형태를 정하고 다음 이미지로 넘어갑니다. 이미 그 값이어도 풀리지 않습니다 — 바꾸려면 다른 버튼을 누르세요.">
+        <button class="btn btn-sm" data-domain="cctv">CCTV <kbd>Q</kbd></button>
+        <button class="btn btn-sm" data-domain="noncctv">비CCTV <kbd>W</kbd></button>
+        <button class="btn btn-sm" data-domain="drone">드론 <kbd>E</kbd></button>
       </span>
+      <!-- 평소의 단축키 줄(남는 폭만큼 — 줄임표로 줄어든다). 가릴 영역을 그리는 동안(body.drawing)은 숨고 캔버스 위쪽의 그리는 중
+           안내(hints-poly·hints-rect)가 대신 뜬다 (2026-11-29) -->
+      <span class="hints" id="hints-idle">
+        <kbd>↓</kbd>=다음 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Del</kbd>=삭제 · <kbd>Ctrl+Z</kbd>=되돌리기 · <kbd>R</kbd>=고른 박스 SAM 으로 다듬기 ·
+        <kbd>Ctrl</kbd>=누른 동안 화면 끌기 · 휠=확대 · <kbd>F</kbd>=맞춤
+      </span>
+      <button id="btn-trash"   class="btn btn-danger" title="휴지통으로 보냅니다. 되돌릴 수 있습니다.">휴지통</button>
+      <button id="btn-purge"   class="btn btn-danger hidden" title="휴지통을 비웁니다. 원본 파일까지 영구 삭제됩니다.">휴지통 비우기</button>
     </div>
   </section>
 

@@ -545,6 +545,18 @@
     바꾸거나 작업 배치의 마지막 장을 승인해 목록이 비어도 가운데에는 보던 이미지가 남아 가운데 안내가 숨기 때문이다(브라우저로 봄).
     부르는 곳: `loadImageList`·`renderImageList`(빈 목록)·`clearCurrent`·`loadWorks`(배치 장수가 목록보다 늦게 온다). 글은 글자로만(배치
     이름은 사람이 적는다). 상태 이름 표 `EMPTY_STATUS` 는 상태 칸(#filter-status)의 글과 같아야 한다(테스트). `tests/test_js_hints.py`.
+  - **캔버스 위 줄 = 그리는 도구, 아래 줄 = 한 장을 끝내는 동작 (같은 날 재배치 — Astra 제안 1번, 사용자 '위 줄 하나로').** 위 줄
+    (`stage-head`)의 `.tool-bar` 단추 넷(`data-mode` box·sam·mask·pan — `#btn-sam`·`#btn-mask` 의 id 는 그대로)이 전의 '모드 표시'
+    `#mode-badge` 를 갈음한다: `renderMode` 가 지금 도구(`effectiveMode`)에 `on`·Ctrl 반전이면 `temp`·SAM 이 기다리면 `busy` 를 단다.
+    누르면 그 도구로(전의 SAM·가릴 영역 단추는 다시 누르면 새 박스로 돌아갔다 — 이제 새 박스 단추가 있다), 누른 뒤 포커스를 놓는다.
+    다각형 꼭짓점 수는 그리는 중 띠의 `#poly-n`. 예측 비교 `#btn-pred` 는 위 줄 따로. 아래 줄(`stage-foot`)은 이전·건너뛰기·승인·
+    검수 대기로·저장 상태(`#save-state` — 위 줄에서 내려옴)·도메인 `.domain-bar`(Q/W/E — 정하고 다음 장으로 가는 동작이라 위 줄에서
+    내려옴)·평소 단축키 줄(남는 폭)·휴지통(맨 오른쪽, `margin-left: auto` — 키가 없어 메뉴에 넣지 않았다). 키는 하나도 안 바뀌었다.
+    위 줄에서는 이름을 30% 까지 지키고(`.stage-head .img-name` — 안 그러면 1400px 창에서 19px 로 줄었다) 정보 줄이 먼저 줄어들며,
+    잘린 정보 줄은 `title` 로 본다(`renderImgMeta`). 1180px 아래(평소 단축키 줄도 숨는 폭)에서는 두 줄 단추의 `<kbd>` 를 빼고 간격을
+    줄이며, 그래도 넘치면 아래 줄만 둘째 줄로 감긴다(1100px 창: 위 619·아래 692px → 580px 안, 승인된 장의 '검수 대기로' 까지면 아래
+    줄이 두 줄). 넓이를 바꾸는 단추를 두 줄에 더하면 1100·1400px 창에서 `scrollWidth` 가 `clientWidth` 를 넘지 않는지 볼 것.
+    `tests/test_js_hints.py` 가 두 줄의 자리·도구 단추와 키·`renderMode` 의 표시·좁은 창 규칙을 본다.
 - **화면 구성(11-04 개편)** — 작업 버튼은 상단 `데이터`·`모델` 메뉴(`.menu-item`, id 는 그대로라 onclick 도 그대로),
   왼쪽 필터는 접히는 `필터` 칸(`renderFilterSummary` 가 한 줄 요약 — 새 필터를 넣으면 거기도 넣을 것), 태그 필터는
   여러 개 넣고(포함) 빼는(제외) 찾기 칸(`makeTagFilter`, 11-04 — select 가 아니고 상태는 `S.tagF` 하나다. 코드로 바꾸면
