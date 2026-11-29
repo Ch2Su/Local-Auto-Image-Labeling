@@ -91,7 +91,7 @@ Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.212)�
 ## git
 
 **2026-10-02 에 저장소로 만들었다**(브랜치 `main`, `core.autocrlf=false` — 파일을 바이트 그대로 둔다). **데이터와 DB 는 git 이 아니라 백업으로 지킨다**(빼는 것은 `.gitignore`).
-- **원격은 GitHub `Ch2Su/Local-Auto-Labeling` — public 이다(11-02).** **push 하는 순간 누구나 본다** — 올리기 전에 담긴
+- **원격은 GitHub `Ch2Su/Local-Auto-Image-Labeling` — public 이다(11-02, 이름은 11-30 부터 — 아래).** **push 하는 순간 누구나 본다** — 올리기 전에 담긴
   내용을 볼 것. **올린 커밋은 다시 쓰지 말 것**(amend·rebase 뒤 force push 금지 — 칠판이 커밋을 해시로 가리킨다). 11-02 에
   커밋 메일을 감추느라 이력을 한 번 다시 쓴 것(사용자 결정)만 예외다. 그 옛 이력은 로컬 `refs/archive/pre-noreply/main` 에
   있다 — **이 ref 는 push 하지 말 것**(옛→새 해시 대응표 `.git/noreply-rewrite-20261102.map`, 옛 저장소
@@ -99,6 +99,8 @@ Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.212)�
   남는다**(11-02 에 새 저장소로 옮긴 이유) — 키·개인정보가 올라갔으면 지워졌다고 여기지 말고 바로 사용자에게 알릴 것.
   11-08 에 GitHub 계정 이름이 `chisu0208` → `Ch2Su` 로 바뀌어(id 42445310 그대로) origin 주소도 바꿨다(사용자 결정). 옛 주소는
   아직 리다이렉트되지만 옛 이름을 남이 가져가 같은 이름의 저장소를 만들면 끊긴다 — 다른 클론도 `git remote set-url` 할 것.
+  11-30 에는 저장소 이름이 `Local-Auto-Labeling` → `Local-Auto-Image-Labeling` 으로 바뀐 것을 push 할 때 GitHub 이 알려 origin 을
+  `https://github.com/Ch2Su/Local-Auto-Image-Labeling.git` 으로 바꿨다(사용자 결정 — 옛 주소도 같은 이유로 리다이렉트에 기댄다).
 - **실제 장소 이름은 git 에 넣지 말 것 — 문서·코드 주석·커밋 메시지 모두.** `cameras.yaml` 의 `place`(도로·교량·휴게소·IC·
   지사 이름, 화면에 찍힌 지명 글자)는 카메라 키(`hw-04` 처럼)로 쓴다. 11-09 에 안 올린 커밋 16개 중 13개에서 이것을 빼느라
   이력을 다시 썼다(사용자 요청 — 올리기 전이라 가능했다). 빼기 전 이력은 로컬 `refs/archive/pre-placename/main` 에 있다 —

@@ -54,7 +54,7 @@ roadplus = ["imageio-ffmpeg"]
 labeler = "autolabel.cli:main"
 
 [project.urls]
-Repository = "https://github.com/Ch2Su/Local-Auto-Labeling"
+Repository = "https://github.com/Ch2Su/Local-Auto-Image-Labeling"
 
 [tool.setuptools.packages.find]
 where = ["src"]

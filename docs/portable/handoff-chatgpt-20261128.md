@@ -9,7 +9,7 @@
 ## 1. 프로젝트 개요
 
 - 프로젝트명: **Local-Auto-Labeling**
-- GitHub: <https://github.com/Ch2Su/Local-Auto-Labeling>
+- GitHub: <https://github.com/Ch2Su/Local-Auto-Image-Labeling> (11-30 에 이름이 바뀌었다 — 이 문서를 쓸 때는 `Local-Auto-Labeling`)
 - 기존 목적: 개발자 본인이 사용하는 로컬 이미지 자동 라벨링 및 YOLO 학습 도구
 - 확정된 장기 목적: **다른 사용자도 다운로드해 사용할 수 있는 크로스 플랫폼 포터블 데스크톱 프로그램으로 발전**
 - 사용자와 합의한 배포 형태: **압축 파일을 풀고 바로 실행하는 포터블 배포**

@@ -60,7 +60,7 @@ powercfg /change hibernate-timeout-ac 0
 저장소는 **`C:\local_auto_labeling`** 에 둔다. OneDrive·문서 폴더 아래는 피한다(동기화가 SQLite 파일을 건드린다).
 
 ```powershell
-git clone https://github.com/Ch2Su/Local-Auto-Labeling.git C:\local_auto_labeling
+git clone https://github.com/Ch2Su/Local-Auto-Image-Labeling.git C:\local_auto_labeling
 ```
 
 ```powershell
