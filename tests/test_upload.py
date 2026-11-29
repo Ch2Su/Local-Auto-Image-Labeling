@@ -400,6 +400,7 @@ def test_an_auto_camera_is_taken_back_when_nothing_could_be_moved(cfg, cams, mon
     man = manager(cfg)
     sid = man.begin(None)["sid"]
     stage(man, sid, "a.jpg", jpeg(10))
+    real = upload._rename
 
     def failing(src, dst):
         raise PermissionError("다른 프로그램이 쓰는 중")
@@ -408,7 +409,39 @@ def test_an_auto_camera_is_taken_back_when_nothing_could_be_moved(cfg, cams, mon
     with pytest.raises(UploadError):
         man.commit(sid)
     assert list(load_cameras(cfg.cameras)) == ["cam-01"]                            # 빈 등록을 남기지 않는다
-    assert man.get(sid).state == "open"
+    assert man.get(sid).state == "open" and man.get(sid).camera is None
+    monkeypatch.setattr(upload, "_rename", real)
+    out = man.commit(sid)                                                           # 다시 넣으면 새로 등록한다
+    assert out["auto"] == "new" and out["moved"] == 1 and out["camera"] in load_cameras(cfg.cameras)
+
+
+def test_an_auto_camera_move_that_stops_halfway_is_finished_under_the_same_key(cfg, cams, monkeypatch):
+    """자동 vid-NN 으로 한 장이라도 옮긴 뒤 멈췄으면, 다시 넣을 때 같은 키로 남은 것을 옮기고 앞에서 옮긴 것도 넘긴다
+    (2026-11-29 — 전에는 다시 넣을 때 다음 번호를 또 등록해 앞에서 옮긴 그림이 스캔에서 빠지고 'missing' 으로 셌다)."""
+    asked: list = []
+    man = manager(cfg, asked)
+    sid = man.begin(None, "묶음")["sid"]
+    for i, name in enumerate(["a.jpg", "b.jpg"]):
+        stage(man, sid, name, jpeg(10 + i))
+    real, moved = upload._rename, []
+
+    def failing(src, dst):
+        if moved:
+            raise PermissionError("다른 프로그램이 쓰는 중")
+        real(src, dst)
+        moved.append(dst)
+
+    monkeypatch.setattr(upload, "_rename", failing)
+    with pytest.raises(UploadError):
+        man.commit(sid)
+    auto = man.get(sid).camera
+    assert auto is not None and auto.startswith("vid-") and auto in load_cameras(cfg.cameras)
+    monkeypatch.setattr(upload, "_rename", real)
+    out = man.commit(sid)
+    assert (out["camera"], out["auto"], out["moved"], out["missing"]) == (auto, None, 1, 0)   # 이번 넣기는 등록하지 않았다
+    assert asked == [(["a.jpg", "b.jpg"], "이미지 2장", "묶음")]
+    assert sorted(load_cameras(cfg.cameras)) == ["cam-01", auto]                    # 번호를 또 쓰지 않았다
+    assert sorted(p.name for p in (cfg.unlabeled / auto).rglob("*.jpg")) == ["a.jpg", "b.jpg"]
 
 
 def test_a_bundle_has_a_size_limit(cfg, cams, monkeypatch):

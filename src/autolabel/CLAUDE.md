@@ -489,7 +489,8 @@
     없다**(폴더 스캔에 엉뚱한 배치로 걸리지 않게). 이름은 `clean_name`(경로 조각·Windows 금지 글자·장치 이름, 확장자는 `IMG_EXTS`
     — 화면 `upExtOk`·`WK_EXTS` 와 같아야 한다, `tests/test_js_work.py`), 세션 id 는 `capture.SID_RE`, 파일은 `xb` 로 쓴다.
     **카메라 없이는 넣지 않는다**(등록 키 또는 None = 자동 `vid-NN` — 번호는 `capture.taken_camera_keys`·`next_auto_key` 로 영상
-    캡처와 같은 줄, 한 장도 못 넣으면 등록을 되돌린다). 이미 있는 그림과 바이트가 같은 파일은 **옮기기 전에** 거른다
+    캡처와 같은 줄, 한 장도 못 넣으면 등록을 되돌린다 — 등록한 키는 `Session.camera` 에 적어 옮기다 멈춘 넣기를 다시 하면 같은
+    키로 잇는다: 11-29 전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서 빠졌다). 이미 있는 그림과 바이트가 같은 파일은 **옮기기 전에** 거른다
     (`dupcheck.DupIndex` — 옮긴 뒤 스캔이 막으면 등록 안 된 사본이 unlabeled 에 남는다). 넣기는 `capman.commit_lock` → `ingest_lock`
     순서·`_capture_blocker` 를 따른다. 서버를 켜면 넣지 않은 세션 폴더는 지운다(그 이름 꼴만).
     **키를 적은 새 카메라 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `POST /api/upload {new_camera: CameraIn}`(camera 와

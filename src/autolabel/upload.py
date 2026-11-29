@@ -17,7 +17,9 @@
 - **출처(카메라) 없이는 넣지 않는다** — 분할이 카메라째라서다. 모르면 이 묶음용 카메라를 자동으로 등록한다(`vid-NN` —
   영상 캡처의 자동 카메라와 같은 번호줄, 장소 '모름 — 이미지 묶음 …'). 묶음 하나가 카메라 하나라, 서로 다른 장소의 그림을
   한 묶음으로 올리면 한 카메라로 묶인다(같은 분할로 간다 — 새는 쪽이 아니라 안전한 쪽). 알게 되면 이미지 보기의
-  '옮기기'·영상 캡처 탭의 '고치기…' 로 나눈다.
+  '옮기기'·영상 캡처 탭의 '고치기…' 로 나눈다. 등록한 키는 그 묶음(`Session.camera`)에 적어 두어, 옮기다 멈춘 넣기를
+  다시 하면 같은 키로 잇는다(2026-11-29 — 전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서
+  빠졌다). 한 장도 못 옮겨 등록을 되돌리면 다시 None 이다.
 - **새 카메라를 키와 함께 적어 넣을 수도 있다 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `begin(new_camera={key,
   place, kind, …})` 은 영상 캡처의 '＋ 새로' 와 같은 검사(`provenance.check_new_camera` — 키 꼴·`ah-` 규칙·값 규칙·이미 등록된
   키)에 더해, 등록에는 없지만 DB 이미지·카메라 폴더의 파일이 쓰는 키와 넣기를 기다리는 다른 묶음의 새 키를 파일을 받기 전에
@@ -478,17 +480,19 @@ class UploadManager:
                     raise
                 if s.new_camera is not None:
                     new_cam = "new"
-                    with s.lock:
-                        s.camera = camera         # 옮기다 멈춘 넣기를 다시 할 때 같은 키를 또 등록하려다 막히지 않게
                 else:
                     auto = "new"
+                # 옮기다 멈춘 넣기를 다시 할 때 같은 카메라로 잇게 묶음에 적어 둔다 — 새 카메라는 같은 키를 또 등록하려다
+                # 막히고, 자동 카메라는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서 빠졌다
+                # (2026-11-29 고침)
+                with s.lock:
+                    s.camera = camera
             created = auto == "new" or new_cam == "new"     # 이 넣기가 등록한 카메라 — 옮긴 것이 없으면 되돌린다
 
             def drop_created() -> None:
                 self._drop_auto(camera)
-                if new_cam == "new":
-                    with s.lock:
-                        s.camera = None           # 다시 넣으면 새로 등록한다
+                with s.lock:
+                    s.camera = None               # 다시 넣으면 새로 등록한다
 
             out: dict = {"camera": camera, "auto": auto, "new_camera": new_cam, "files": len(files), "moved": 0, "exists": 0,
                          "missing": 0,
