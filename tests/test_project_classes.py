@@ -600,7 +600,8 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
     assert cur["editable"] and cur["base"] == "weights/yolo26m-objv1-150.pt" and not cur["trained"]
     assert cur["class_map"] == {"Traffic cone": "cone"} and cur["classes"] == ["person", "cone", "helmet"]
     vis = multi.get("/p/visible/api/model").json()
-    assert not vis["editable"] and "config.yaml" in vis["why"]
+    assert not vis["editable"] and "config.yaml" in vis["why"] and vis["classes"] == ["car", "person"]
+    assert vis["base_exists"] is False          # weights/yolo26m.pt 는 사용자 데이터에 없다(서버를 켠 폴더 기준으로 찾지 않는다)
     assert "weights/yolo26n.pt" in [w["path"] for w in multi.get("/p/cones/api/model/weights").json()["weights"]]
 
     plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()

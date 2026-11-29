@@ -51,6 +51,22 @@
     — 프로젝트 앱이 아니라서 화면은 `rootApi`(BASE 없이)로 부른다. 만들면 `root.mount` 로 그 자리에서 붙인다(`--config` 단일 서버에는 없음).
   - 만드는 것은 `data/<이름>/`(설정 `project.yaml`·DB·classes.txt·unlabeled)·`models/<이름>/start.pt`(시작 가중치가 `weights/` 밖일 때만
     복사)·`data/projects_added.yaml` 한 줄이다. 실패하면 이번에 만든 폴더만 지운다(이미 있던 폴더·이름은 409 로 먼저 거절).
+  - **시작 모델 바꾸기 (같은 날 사용자 요청 — `classmap.plan_model_change`·`projects.plan_change`·`change_model`, 프로젝트 앱의 `GET /api/model`·
+    `GET /api/model/weights`·`POST /api/model/plan`·`PUT /api/model`, 화면 `project.js` 의 `mc*`).** 지금 클래스 번호는 그대로이고 새 클래스만
+    뒤에 붙는다 — 박스는 손대지 않는다(바꿀 것이 없다: 모델 번호를 저장하지 않으므로). 이름이 같은 모델 클래스는 잠기고, 새 클래스에는 만들
+    때의 규칙을 그대로 건다. 예전 `class_map` 가운데 키가 새 모델에 있는 것은 고른 것이 정하고, 없는 것은 남긴다(`drop_aliases` 로 지움).
+    **규칙은 서버 한 곳이다** — 화면은 고칠 때마다 `plan` 을 물어 그대로 그린다(`npPlan` 처럼 JS 로 옮겨 두지 않았다. 체크포인트는
+    `read_info_cached` 가 파일(자리·크기·수정 시각)마다 한 번만 읽는다). 지킬 것:
+    - **설정 파일을 다시 쓰는 것은 `project.yaml`(+ `project.created`)뿐이다**(`editable_problem`) — 사람이 쓰는 config.yaml 은 주석이 지워지니
+      `config_snippet` 으로 적을 내용만 낸다(409). 디스크의 설정이 메모리(`cfg.raw`)와 다르면 쓰지 않는다(`ConfigChanged` — 409).
+    - 쓴 뒤 **`cfg.raw` 를 통째로 바꿔 끼운다** — 서버의 모든 곳(작업·예측 비교·`alias_key_block`)이 같은 `Config` 를 쥔다. 예측 비교는 가중치
+      경로가 키라 다시 올리고, `AutoLabeler` 는 작업마다 새로 만든다. 학습·자동 라벨링이 도는 동안(`jobs.busy`)은 409.
+    - 클래스 목록은 `current_classes`(DB 와 설정 중 긴 쪽 — 앞부분이 다르면 멈춤). 쓰는 순서는 가중치 복사(`start_<sha 12>.pt`) → DB 클래스
+      (붙이기만) → classes.txt → 설정. 기록은 `project.model_history`.
+    - 상대경로 가중치는 `resolve` 로 사용자 데이터 기준으로 본다 — `Path(cfg.base_weights)` 그대로 보면 서버를 켠 폴더 기준이 된다
+      (`pretrained_path` 가 못 찾으면 적힌 글자를 그대로 돌려준다. 시험 서버에서 저장소의 weights/ 를 '있다' 고 보였다).
+    - 자동 라벨링이 바뀌는 것은 학습 전뿐이다(`active_weights` — 학습한 `model.weights` 가 있으면 그것). 학습한 뒤에도 다른 모델로 라벨링하는
+      길은 없다(만들지 않았다 — 운영 가중치 자리를 바꾸면 학습이 끝날 때 그 파일을 덮는다, `trainer.promote_if_finished`).
 - **이 폴더를 고친 뒤에는 회귀 테스트를 돌릴 것**(2026-11-12, `tests/` — `.venv\Scripts\python.exe -m pytest`, 루트 CLAUDE.md
   '회귀 테스트'). 아래의 '고치면 둘 다' 가운데 `maskCover`·`maskSlabs`·`sameRect`·`applyMaskTemplate`·`capNoTimeName`·`MASK_MAX`·
   `MASK_SAME`·`MASK_MAX_PTS` 는 `tests/test_js_parity.py` 가 화면과 서버를 대조한다.

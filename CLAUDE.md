@@ -164,6 +164,9 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   않는다(규칙·이유는 `classmap.py` 머리말). 클래스 번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로 부를 것. 만들 때
   '프로젝트 클래스 이름이 모델에도 있으면 그 모델 클래스를 그 이름 그대로' 를 지키고(`plan_classes` ↔ 화면 `npPlan` — 고치면 둘 다),
   만든 뒤 `class_map` 키와 같은 이름의 클래스 추가는 서버가 400 으로 막는다. `class_map` 이 없는 기존 설정(가시광)은 전과 같다.
+  **이미 있는 프로젝트는 '모델 → 시작 모델 바꾸기…' 로 `model.base`·`class_map` 을 바꾼다(같은 날 — `projects.change_model`, README
+  '시작 모델 바꾸기').** 클래스 번호는 그대로이고 새 클래스만 뒤에 붙는다. 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이다 — 사람이
+  쓰는 config.yaml(git 이 담는다)은 주석이 지워지니 적을 내용만 보여 준다. 규칙·지킬 것은 src/autolabel/CLAUDE.md.
 - 다른 명령은 `labeler.py --config <설정> scan` 처럼 고른다(`--config` 는 하위 명령 **앞**). 새 프로젝트의 클래스는 첫 `scan`
   때 DB 에 들어간다. 새 프로젝트는 `data:`·`model.weights`·`train.overrides.name`·`wsl.dataset`·`wsl.name` 을 **전부** 새
   이름으로 — 하나라도 겹치면 가중치·학습 폴더·WSL 데이터셋을 서로 덮는다.
@@ -183,7 +186,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 회귀 테스트
 
 `tests/`(2026-11-12 — 표·사용법은 README '회귀 테스트'). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
-(11-29 까지 957개·85~110초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
+(11-29 까지 NNN개·85~110초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만
   건너뛴다 — **건너뛴 테스트가 있으면 화면 코드를 확인한 것이 아니니 그렇게 보고할 것**(집 데스크탑은 그 전까지 38개가 늘 건너뛰어졌다).

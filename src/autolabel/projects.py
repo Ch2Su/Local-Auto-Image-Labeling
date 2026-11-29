@@ -445,7 +445,7 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         picks = _classmap.default_picks(info["names"], classes, aliases)
     plan = _classmap.plan_model_change(info["names"], classes, aliases, picks, drop_aliases)
     rel = _rel_to_root(src)
-    same = _same_file(src, Path(cfg.base_weights))
+    same = _same_file(src, resolve(cfg.base_weights))
     if same:
         base, copy_to = str(cfg.get("model.base")), None
     elif rel is not None and rel.split("/", 1)[0] == "weights":

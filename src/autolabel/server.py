@@ -1428,14 +1428,18 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         from . import projects as _projects
 
         why = _projects.editable_problem(cfg)
-        classes = store.get_classes()
         try:
             aliases, bad = cfg.class_map, None
         except ValueError as exc:
             aliases, bad = {}, str(exc)
+        try:
+            classes = _projects.current_classes(cfg, store)       # 미리 보기(plan_change)와 같은 목록
+        except ValueError as exc:
+            classes, bad = store.get_classes(), (bad or str(exc))
         return {
-            "base": str(cfg.get("model.base") or ""), "base_exists": Path(cfg.base_weights).is_file(),
-            "weights": _rel(cfg.weights), "trained": cfg.weights.exists(), "active": _rel(Path(cfg.active_weights())),
+            # 상대경로는 사용자 데이터 기준으로 본다(resolve) — Path 그대로면 서버를 켠 폴더 기준이 된다
+            "base": str(cfg.get("model.base") or ""), "base_exists": resolve(cfg.base_weights).is_file(),
+            "weights": _rel(cfg.weights), "trained": cfg.weights.exists(), "active": _rel(resolve(cfg.active_weights())),
             "classes": classes, "class_map": aliases, "class_map_error": bad,
             "alias_problems": alias_conflicts(aliases, classes),
             "editable": why is None, "why": why, "config": _rel(cfg.path),

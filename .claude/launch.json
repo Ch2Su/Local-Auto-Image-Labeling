@@ -4,8 +4,21 @@
     {
       "name": "review-test",
       "runtimeExecutable": ".venv/Scripts/python.exe",
-      "runtimeArgs": ["labeler.py", "review", "--port", "7861"],
+      "runtimeArgs": [
+        "labeler.py",
+        "review",
+        "--port",
+        "7861"
+      ],
       "port": 7861
+    },
+    {
+      "name": "np-test",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "C:\\Users\\chisu\\AppData\\Local\\Temp\\claude\\3b97b6605d596f29\\d5de0f9a-4903-42a3-a51c-1806f06886ff\\scratchpad\\run_np_server.py"
+      ],
+      "port": 7893
     }
   ]
 }
