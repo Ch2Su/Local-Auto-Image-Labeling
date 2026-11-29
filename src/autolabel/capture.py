@@ -839,9 +839,15 @@ def _path_key(path: str | Path) -> str:
 
 def _rename(src: Path, dst: Path, tries: int = 20) -> None:
     """os.rename — Windows 에서 화면이 그 프레임을 받아 가는 중(파일이 열려 있다)이면 잠깐 기다렸다 다시 한다.
-    미라벨 폴더가 DB 와 다른 드라이브면(설정으로 가능하다) 복사한 뒤 지운다 — 그때도 있는 파일은 덮지 않는다."""
+    미라벨 폴더가 DB 와 다른 드라이브면(설정으로 가능하다) 복사한 뒤 지운다 — 그때도 있는 파일은 덮지 않는다.
+
+    **있는 파일은 어느 OS 에서든 덮지 않는다**(FileExistsError) — Linux·macOS 의 rename 은 조용히 덮는다(2026-11-29, Gemini 리뷰 #7).
+    다른 드라이브로 복사한 뒤 원본을 끝내 못 지우면 복사본을 지우고 예외를 낸다 — 전에는 원본 지우기가 재시도도 정리도 없이
+    예외로 빠져, 복사본이 미라벨 폴더에 고아로 남고 부르는 쪽이 자동 카메라 등록을 되돌려 '등록 안 된 카메라 폴더' 가 됐다."""
     for k in range(tries):
         try:
+            if os.path.lexists(dst):
+                raise FileExistsError(errno.EEXIST, "이미 있는 파일은 덮지 않습니다", str(dst))
             os.rename(src, dst)
             return
         except FileExistsError:
@@ -861,7 +867,17 @@ def _rename(src: Path, dst: Path, tries: int = 20) -> None:
             except BaseException:
                 dst.unlink(missing_ok=True)
                 raise
-            os.unlink(src)
+            for j in range(tries):            # 원본 지우기 — rename 처럼 열려 있으면 잠깐 기다렸다 다시
+                try:
+                    os.unlink(src)
+                    return
+                except FileNotFoundError:
+                    return
+                except PermissionError:
+                    if j == tries - 1:
+                        dst.unlink(missing_ok=True)       # 옮기지 못했다 — 복사본을 남기지 않는다
+                        raise
+                    time.sleep(0.05)
             return
 
 

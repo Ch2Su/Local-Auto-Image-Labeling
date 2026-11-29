@@ -83,3 +83,29 @@ def test_cancel_reports_the_flag_and_refuses_finished_jobs():
     wait(job)
     assert seen == [True] and man.cancel(job.id) is False and man.cancel(999) is False
     assert job.log.count(NOTICE) == 1
+
+
+def test_idle_refuses_while_a_job_runs_and_holds_new_jobs_back():
+    """JobManager.idle (2026-11-29, Gemini 리뷰 #11) — 도는 작업이 있으면 JobBusy(그 종류), 없으면 들어가고 그 안에 있는 동안 새 작업은
+    기다린다(시작 모델을 바꾸는 사이 자동 라벨링이 옛 가중치·새 class_map 을 섞어 읽지 않게)."""
+    import pytest
+
+    from autolabel.jobs import JobBusy
+
+    man = JobManager()
+    gate = threading.Event()
+    job = man.start("predict", lambda j: gate.wait(5) and {})
+    with pytest.raises(JobBusy, match="predict"):
+        with man.idle():
+            pass
+    gate.set()
+    wait(job)
+    started = []
+    with man.idle():
+        t = threading.Thread(target=lambda: started.append(man.start("scan", lambda j: {})))
+        t.start()
+        t.join(0.3)
+        assert not started                                              # 바꾸는 동안은 시작하지 못하고 기다린다
+    t.join(5)
+    assert started and started[0].kind == "scan"
+    wait(started[0])

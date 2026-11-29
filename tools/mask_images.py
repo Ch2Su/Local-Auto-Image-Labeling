@@ -152,7 +152,7 @@ def main() -> int:
     ids = sorted(wanted)
     with store.connect() as con:
         q = ",".join("?" * len(ids))
-        rows = con.execute(f"SELECT id, path, status, updated_at, camera, split FROM images WHERE id IN ({q}) ORDER BY id",
+        rows = con.execute(f"SELECT id, path, status, updated_at, rev, camera, split FROM images WHERE id IN ({q}) ORDER BY id",
                            ids).fetchall()
     missing = sorted(set(ids) - {r["id"] for r in rows})
     if missing:
@@ -199,7 +199,7 @@ def main() -> int:
     print(f"\nDB 를 떠 두었다: {bak}")
     done, changed = 0, []
     for r, new in plan:
-        if store.set_masks(r["id"], new, expect=(r["status"], r["updated_at"]), source="mask"):
+        if store.set_masks(r["id"], new, expect=(r["status"], r["rev"]), source="mask"):
             done += 1
         else:
             changed.append(r["id"])

@@ -41,6 +41,9 @@ def cfg(tmp_path: Path) -> Config:
             "db": str(d / "labeling.db"),
             "cameras": str(d / "cameras.yaml"),
             "classes_txt": str(d / "classes.txt"),
+            # add_image 의 기본 자리(tmp/img)는 DB 폴더 밖이라 바깥 그림 폴더로 등록한다(Config.image_roots — 원본 보기·내보내기가
+            # 그 밖의 파일은 다루지 않는다, 2026-11-29). 밖의 파일을 시험하는 테스트는 tmp/secret 처럼 다른 자리를 쓴다
+            "image_roots": [str(tmp_path / "img")],
         },
         "model": {"weights": str(tmp_path / "models" / "best.pt")},
         "train": {"val_ratio": 0.2, "test_ratio": 0.15},

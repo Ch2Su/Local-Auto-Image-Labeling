@@ -104,9 +104,20 @@ def _resolve_image(base: Path, file_name: str) -> Path | None:
     for d in _image_dirs(base):
         for name in names:
             path = d / name
-            if path.exists():
+            # 그 폴더 아래의 **파일**만 (2026-11-29, Gemini 리뷰 #3-3) — file_name 이 `../../밖`·절대경로(C:/…)면 시드 폴더 밖 파일을,
+            # 빈 이름·`.` 이면 폴더를 승인 이미지로 넣었다
+            if path.is_file() and _below(path, d):
                 return path
     return None
+
+
+def _below(path: Path, folder: Path) -> bool:
+    """path(링크·`..` 를 푼 자리)가 folder 아래인가."""
+    try:
+        path.resolve().relative_to(folder.resolve())
+        return True
+    except (ValueError, OSError):
+        return False
 
 
 def category_names(files: list[Path]) -> list[str]:
@@ -157,7 +168,10 @@ def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord]
             if path is None:
                 report.missing_images.append(im["file_name"])
                 continue
-            w, h = int(im["width"]), int(im["height"])
+            w, h = int(im.get("width") or 0), int(im.get("height") or 0)
+            if w <= 0 or h <= 0:                       # 크기가 0·없음이면 좌표를 나눌 수 없다(전에는 ZeroDivisionError 로 스캔이 멈췄다)
+                report.missing_images.append(f"{im['file_name']} (크기 {w}×{h})")
+                continue
             boxes: list[Box] = []
             for cls, bbox in by_image.get(im["id"], []):  # type: ignore[misc]
                 x, y, bw, bh = (float(v) for v in bbox)

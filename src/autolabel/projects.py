@@ -531,7 +531,12 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
         # 새로 붙이는 것이 없어도 DB·classes.txt 를 마지막 목록에 맞춘다 (2026-11-29, GPT-6.2 Astra 리뷰) — 설정에만 있던 클래스
         # (손으로 더한 것 — current_classes 가 긴 쪽을 고른다)가 전에는 응답·설정에만 들고 DB 에 없어, 그 클래스의 예측이 저장되지
         # 않았다. set_classes 는 뒤에 붙이기만 하니 앞의 번호(박스가 가리키는 것)는 그대로다.
-        if [str(c) for c in store.get_classes()] != list(classes):
+        now = [str(c) for c in store.get_classes()]
+        if now != list(classes)[:len(now)]:
+            # 계획한 뒤 DB 의 클래스가 바뀌었다(다른 프로세스·탭이 더함) — 계획한 목록으로 쓰면 그 자리의 이름을 덮어 박스 번호의 뜻이
+            # 바뀐다(2026-11-29, Gemini 리뷰 #11). 가중치 복사만 했고 DB·설정은 그대로다
+            raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다 — 다시 열어 고른 뒤 하세요")
+        if now != list(classes):
             store.set_classes(classes)
         names = [str(c) for c in store.get_classes()]
         txt = "\n".join(names) + "\n"

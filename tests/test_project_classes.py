@@ -689,3 +689,26 @@ def test_change_model_syncs_db_classes_even_when_nothing_is_added(root, template
     second = new_image(store, root, "second.jpg")
     _, saved = label_with(cfg, store, FakeModel(COCO, [[*far(0), 0.9, 5], [*far(1), 0.8, 2]]), second)
     assert saved == [(1, 0.8), (2, 0.9)]                                 # bus 가 저장된다
+
+
+def test_change_model_refuses_when_classes_changed_after_planning(root, template, monkeypatch, tmp_path):
+    """시작 모델 바꾸기가 계획한 뒤 DB 의 클래스가 바뀌었으면(다른 탭·프로세스가 'bus' 를 더함) 쓰지 않는다 (2026-11-29, Gemini 리뷰
+    #11) — 전에는 계획한 목록으로 set_classes 해 그 자리의 bus 를 새 이름으로 덮었다(박스 번호의 뜻이 바뀜). 서버는 그 사이를
+    클래스 잠금으로 막고, 이것은 다른 프로세스까지 막는 마지막 확인이다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    real = projects.plan_change
+
+    def plan_then_someone_adds(*a, **kw):
+        out = real(*a, **kw)
+        store.add_class("bus")                                              # 계획한 바로 뒤
+        return out
+
+    monkeypatch.setattr(projects, "plan_change", plan_then_someone_adds)
+    before = project.cfg.path.read_bytes()
+    with pytest.raises(projects.ConfigChanged, match="그사이 바뀌었습니다"):
+        projects.change_model(project.cfg, store, weights=str(o365),
+                              picks=[{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}])
+    assert store.get_classes() == ["walker", "car", "bus"] and project.cfg.path.read_bytes() == before

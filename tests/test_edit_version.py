@@ -271,3 +271,18 @@ def test_same_place_bulk_change_checks_the_boxes_it_found(store, add_image):
     assert [b.cls for b in store.get_boxes(i)] == [2] and [b.cls for b in store.get_boxes(j)] == [0]
     assert store.set_class_bulk({i: [bi]}, 5, batch="t2", expect={bi: found[bi]}) == 1
     assert [b.cls for b in store.get_boxes(i)] == [5]
+
+
+def test_tool_writes_compare_the_edit_version_too(store, add_image, same_second):
+    """도구가 쓰는 길(set_masks — mask_images, replace_file — crop_images·import_virat)도 (상태, 편집 버전) 을 견준다 (2026-11-29,
+    Gemini 리뷰 #10). 같은 초에 검수 화면이 고친 장을 updated_at 으로는 못 가려 덮었다. 옛 꼴(updated_at 문자열)도 받는다."""
+    i = add_image("a.jpg", status="pending", boxes=[box()])
+    seen = store.get_image(i)
+    store.set_boxes(i, [box(cx=0.3)])                                          # 같은 초에 사람이 고쳤다
+    assert store.get_image(i)["updated_at"] == seen["updated_at"]
+    assert store.set_masks(i, [(0.0, 0.0, 0.1, 0.1)], expect=(seen["status"], seen["rev"])) is False
+    assert store.get_masks(i) == [] and keys(store.get_boxes(i)) == keys([box(cx=0.3)])
+    now = store.get_image(i)
+    assert store.set_masks(i, [(0.0, 0.0, 0.1, 0.1)], expect=(now["status"], now["rev"])) is True
+    assert store.replace_file(i, now["path"], 10, 10, [box()], expect=(now["status"], now["rev"]),
+                              uncertainty=0.1, model_version="m", masks=[(0.0, 0.0, 0.1, 0.1)]) is False   # 영역을 넣어 버전이 올랐다

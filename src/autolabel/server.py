@@ -50,7 +50,7 @@ from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
 from .ingest import discover_classes
-from .jobs import JobManager
+from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
 from .masks import clean as clean_masks
@@ -616,6 +616,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             high=float(cfg.get("review.high_band", 0.80)),
             empty=float(cfg.get("review.empty_score", 0.60)),
         )
+
+    # 클래스 목록을 바꾸는 길(클래스 추가·고치기·시작 모델 바꾸기)을 한 줄로 세운다 — 시작 모델 바꾸기가 계획한 목록으로 쓰는 사이
+    # 더한 클래스가 덮이지 않게(2026-11-29, Gemini 리뷰 #11)
+    class_lock = threading.Lock()
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
                    masks: list | None = None, expect_rev: int | None = None):
@@ -1359,6 +1363,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, f"없는 클래스 인덱스입니다: {payload.cls}")
 
         path = Path(row["path"])
+        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다(Gemini 리뷰 #3)
         if not path.exists():
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
 
@@ -1392,6 +1397,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if row is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         path = Path(row["path"])
+        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다(Gemini 리뷰 #3)
         if not path.exists():
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
         try:
@@ -1444,7 +1450,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def add_class(payload: ClassIn) -> dict:
         alias_key_block([payload.name])
         try:
-            idx = store.add_class(payload.name)
+            with class_lock:                    # 시작 모델 바꾸기와 겹치지 않게(Gemini 리뷰 #11)
+                idx = store.add_class(payload.name)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         classes = store.get_classes()
@@ -1465,7 +1472,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 400,
                 f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
             )
-        store.set_classes(names, drop_extra=True)
+        with class_lock:                        # 시작 모델 바꾸기와 겹치지 않게(Gemini 리뷰 #11)
+            store.set_classes(names, drop_extra=True)
         cfg.classes_txt.write_text("\n".join(names) + "\n", encoding="utf-8")
         return {"classes": store.get_classes()}
 
@@ -1523,14 +1531,16 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
         if payload.picks is None:
             raise HTTPException(400, "고른 클래스(picks)가 없습니다 — 미리 보기는 POST /api/model/plan")
-        if jobs.busy:                  # 학습·자동 라벨링이 설정을 읽는 중에 바꾸지 않는다
-            job = jobs.current()
-            what = _JOB_NAMES.get(job.kind, job.kind) if job else "다른"
-            raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요")
         try:
-            summary = _projects.change_model(cfg, store, weights=payload.weights,
-                                             picks=[p.model_dump() for p in payload.picks],
-                                             drop_aliases=payload.drop_aliases)
+            # 작업이 돌지 않을 때만, 바꾸는 동안은 새 작업도 클래스 추가도 못 끼게(Gemini 리뷰 #11 — 전에는 busy 를 잠금 없이 보고,
+            # 클래스 추가와도 겹쳐 그 사이 더한 클래스를 계획한 목록이 덮었다)
+            with jobs.idle(), class_lock:
+                summary = _projects.change_model(cfg, store, weights=payload.weights,
+                                                 picks=[p.model_dump() for p in payload.picks],
+                                                 drop_aliases=payload.drop_aliases)
+        except JobBusy as exc:
+            what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
+            raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc
         except (_projects.NotEditable, _projects.ConfigChanged) as exc:
             raise HTTPException(409, str(exc)) from exc
         except FileNotFoundError as exc:

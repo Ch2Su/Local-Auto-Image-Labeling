@@ -115,3 +115,26 @@ def test_the_old_set_comes_back_when_the_swap_fails(cfg, store, photos, monkeypa
         build_dataset(cfg, store)
     monkeypatch.setattr(Path, "rename", real)
     assert files(root) == before and leftovers(root) == []
+
+
+def test_an_image_unapproved_while_the_set_is_being_built_is_left_out(cfg, store, photos, monkeypatch):
+    """세트를 만들기 시작한 뒤(옛 학습 캐시를 지우는 몇 초) 승인을 풀거나 박스·가릴 영역을 고친 이미지 (2026-11-29, Gemini 리뷰 #15) —
+    전에는 분할 전에 읽은 행으로 써서 `assign[id]` KeyError 로 학습이 멈췄고, 고친 이미지는 옛 박스 + 새 영역으로 들어갔다. 이제는
+    분할을 마친 뒤 행·박스·영역을 한 시점으로 다시 읽는다."""
+    from autolabel import trainer
+
+    real = trainer._drop_caches
+
+    def meanwhile(root):
+        real(root)
+        store.set_status(photos["val"], "pending")                                         # 승인을 풀었다
+        store.set_boxes(photos["train"], [box(CAR, cx=0.2), box(CAR, cx=0.8)])             # 박스를 고쳤다
+        store.set_masks(photos["train"], [(0.7, 0.0, 1.0, 1.0)])                           # 영역을 더했다(cx 0.8 을 덮는다)
+
+    monkeypatch.setattr(trainer, "_drop_caches", meanwhile)
+    rep = build_dataset(cfg, store)
+    assert not any("val.jpg" in f or "val__" in f for f in files(cfg.dataset) if f.startswith("images/val/"))
+    (label,) = [p for p in (cfg.dataset / "labels" / "train").iterdir() if p.stem.startswith("train")]
+    rows = label.read_text(encoding="utf-8").split("\n")
+    assert len([r for r in rows if r.strip()]) == 1 and rows[0].split()[1].startswith("0.2")   # 새 박스, 덮인 것은 빠짐
+    assert rep.masked == 1

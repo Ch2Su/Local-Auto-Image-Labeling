@@ -673,3 +673,28 @@ def test_ensemble_tag_must_be_one_new_folder_under_runs(tmp_path, monkeypatch, t
             ev.main()
     assert (crops / "runs" / "a" / "final.pt").read_bytes() == b"keep me"
     assert not (tmp_path / "c" / "escape").exists()
+
+
+def test_convnext_backbone_keeps_its_pretrained_final_layernorm(tmp_path, monkeypatch):
+    """tv:convnext_tiny 는 torchvision 과 같은 차례로 특징 → 전체 평균 → 사전학습 LayerNorm2d(classifier[0]) 까지 낸다 (2026-11-29,
+    Gemini 리뷰 #17 — 전에는 features 만 내 그 정규화가 빠졌다). 가중치는 내려받지 않고 같은 꼴의 무작위 모델을 쓴다."""
+    import torch
+    import torchvision
+
+    torch.manual_seed(0)
+    ref = torchvision.models.convnext_tiny(weights=None).eval()
+    with torch.no_grad():
+        ref.classifier[0].weight.mul_(2.0).add_(0.1)                           # 기본(1·0)과 달라야 빠진 것이 보인다
+        ref.classifier[0].bias.add_(0.3)
+    marker = tmp_path / "convnext.pth"
+    marker.write_bytes(b"x")
+    monkeypatch.setattr(tr, "tv_cached_file", lambda name: marker)
+    monkeypatch.setattr(torch, "load", lambda *a, **k: ref.state_dict())
+    net, c, norm = tr.make_backbone("tv:convnext_tiny")
+    assert (c, norm) == (768, "imagenet")
+    x = torch.randn(2, 3, 64, 64)
+    with torch.no_grad():
+        got = net.eval()(x)
+        want = ref.classifier[0](ref.avgpool(ref.features(x)))
+    assert got.shape == (2, 768, 1, 1) and torch.allclose(got, want, atol=1e-5)
+    assert torch.allclose(got.mean((2, 3)), got.flatten(1))                    # 뒤의 전체 평균은 그대로다

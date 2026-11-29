@@ -212,3 +212,38 @@ def test_a_broken_camera_file_stops_the_split(cfg, store, add_image, singles):
     with pytest.raises(RuntimeError):
         ensure_splits(cfg, store)
     assert set(db_splits(store).values()) == {None}
+
+
+# ───────────── 2026-11-29 Gemini 리뷰 #6 ─────────────
+
+def test_a_camera_keeps_its_split_while_its_only_approved_image_is_unapproved(cfg, store, add_image, singles):
+    """카메라의 유일한 승인 이미지(train)를 잠시 검수 대기로 내린 사이 같은 카메라의 새 이미지를 승인해 분할하면, 그 새 이미지도 그
+    카메라의 분할(train)로 간다(고치기 전 코드는 이 입력에서 test 로 보냈다) — 승인 이미지만 보던 때는 다른 분할로 가 다시 승인하면 한 카메라가 두 분할로 갈렸다."""
+    singles(20)
+    h = far_hashes(2, seed=7)
+    first = add_image("x1.jpg", camera="cam-x", boxes=[box(cls=2)], dhash=h[0])
+    ensure_splits(cfg, store)
+    store.set_splits([(first, "train")])                                     # 그 카메라는 train 에 있다
+    store.set_status(first, "pending")                                       # 잠시 내렸다
+    second = add_image("x2.jpg", camera="cam-x", boxes=[box(cls=2)], dhash=h[1])
+    assign, rep = ensure_splits(cfg, store)
+    assert assign[second] == "train"
+    store.set_status(first, "approved")
+    assign, rep = ensure_splits(cfg, store)
+    assert assign[first] == assign[second] == "train" and rep.cameras["cam-x"] == {"train": 2}
+
+
+def test_reset_also_clears_unapproved_images(cfg, store, add_image, singles):
+    """다시 나누기(reset)는 승인 아닌 이미지의 옛 분할·묶음도 비운다 — 남으면 다시 승인할 때 리셋 전 분할이 섞였고, 없앤 분할(test_ratio
+    0)이 남아 있으면 그 뒤 분할이 '비율 설정에 없는 분할' 로 멈췄다."""
+    ids = singles(30)
+    ensure_splits(cfg, store)
+    old_test = next(i for i, s in db_splits(store).items() if s == "test")
+    store.set_status(old_test, "pending")
+    cfg.raw["train"]["test_ratio"] = 0
+    _, rep = ensure_splits(cfg, store, reset=True)
+    assert rep.cleared >= 1 and db_splits(store)[old_test] is None and db_groups(store)[old_test] is None
+    store.set_status(old_test, "approved")
+    assign, _ = ensure_splits(cfg, store)                                    # 전에는 여기서 멈췄다
+    assert assign[old_test] in ("train", "val") and set(assign.values()) <= {"train", "val"}
+    assert len(assign) == len(ids)

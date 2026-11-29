@@ -538,6 +538,17 @@ BEGIN UPDATE images SET rev = rev + 1 WHERE id IN (OLD.image_id, NEW.image_id); 
 """
 
 
+def _as_expected(row, expect: tuple) -> bool:
+    """행이 부르는 쪽이 본 (상태, 편집 버전 rev) 또는 옛 꼴 (상태, updated_at) 그대로인가 — 둘째 값이 정수면 rev 로 견준다
+    (2026-11-29: updated_at 은 초 단위라 같은 초의 수정을 못 가렸다. 도구들은 rev 를 넘긴다)."""
+    status, mark = expect
+    if row["status"] != status:
+        return False
+    if isinstance(mark, int) and not isinstance(mark, bool):
+        return int(row["rev"]) == mark
+    return row["updated_at"] == mark
+
+
 class BulkChanged(RuntimeError):
     """같은 자리 일괄 수정 — 찾은(미리 본) 박스가 적용하기 전에 바뀌었다. 아무것도 바꾸지 않았다(store.set_class_bulk 의 expect)."""
 
@@ -1614,8 +1625,9 @@ class Store:
         """
         rects = clean_masks(masks)
         with _write_lock, self.connect() as con:
-            row = con.execute("SELECT status, updated_at FROM images WHERE id=?", (image_id,)).fetchone()
-            if row is None or (expect is not None and (row["status"], row["updated_at"]) != tuple(expect)):
+            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게(2026-11-29, Gemini 리뷰 #10)
+            row = con.execute("SELECT status, updated_at, rev FROM images WHERE id=?", (image_id,)).fetchone()
+            if row is None or (expect is not None and not _as_expected(row, expect)):
                 return False
             boxes = [Box(**dict(r)) for r in con.execute(
                 "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id", (image_id,))]
@@ -1700,6 +1712,7 @@ class Store:
         rects = clean_masks(rects)
         out = {"changed": 0, "unchanged": 0, "full": 0, "missing": 0}
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")      # 읽은 박스·영역으로 쓰는 사이 다른 프로세스가 끼지 않게(Gemini 리뷰 #10)
             now = _now()
             for image_id in dict.fromkeys(image_ids):          # 같은 id 가 두 번 와도 한 번만
                 row = con.execute("SELECT split, camera FROM images WHERE id=?", (image_id,)).fetchone()
@@ -1875,8 +1888,9 @@ class Store:
         """
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
-            row = con.execute("SELECT status, updated_at FROM images WHERE id=?", (image_id,)).fetchone()
-            if row is None or (row["status"], row["updated_at"]) != tuple(expect):
+            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게(Gemini 리뷰 #10)
+            row = con.execute("SELECT status, updated_at, rev FROM images WHERE id=?", (image_id,)).fetchone()
+            if row is None or not _as_expected(row, expect):
                 return False
             if masks is None and con.execute("SELECT 1 FROM masks WHERE image_id=? LIMIT 1", (image_id,)).fetchone():
                 raise ValueError(f"{image_id}: 가릴 영역이 있는 이미지다 — 새 그림 기준으로 옮긴 영역(masks)을 함께 줘야 한다")
@@ -2040,6 +2054,7 @@ class Store:
         """
         skipped = 0
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")      # 그 뒤 고친 것을 보는 확인과 되돌리기 사이(Gemini 리뷰 #10)
             rows = con.execute(
                 "SELECT image_id, before, after, masks_before, masks_after FROM box_history"
                 " WHERE batch=? AND source='bulk' ORDER BY id", (batch,),
@@ -2380,6 +2395,24 @@ class Store:
         """같은 장면 묶음 키를 저장한다 (grouping.py)."""
         self._set_column("grp", pairs)
 
+    def unapproved_camera_splits(self) -> dict[str, dict[str, int]]:
+        """승인이 아닌데 분할이 남아 있는 이미지의 {카메라: {분할: 장수}} — 승인을 잠시 풀었던 이미지의 분할도 그 카메라의 것이다
+        (split.ensure_splits, 2026-11-29 Gemini 리뷰 #6: 카메라의 유일한 승인 이미지를 내린 사이 같은 카메라의 새 이미지가 다른
+        분할로 갔고, 다시 승인하면 한 카메라가 train·test 로 갈렸다)."""
+        out: dict[str, dict[str, int]] = {}
+        with self.connect() as con:
+            for r in con.execute("SELECT camera, split, COUNT(*) AS n FROM images WHERE status <> 'approved'"
+                                 " AND split IS NOT NULL AND camera IS NOT NULL GROUP BY camera, split"):
+                out.setdefault(r["camera"], {})[r["split"]] = int(r["n"])
+        return out
+
+    def clear_unapproved_splits(self) -> int:
+        """승인이 아닌 이미지의 분할·묶음을 비운다(분할 다시 나누기 `--reset` 때) — 남겨 두면 나중에 다시 승인할 때 리셋 전 분할이
+        섞였다(Gemini 리뷰 #6). 비운 장수."""
+        with _write_lock, self.connect() as con:
+            return con.execute("UPDATE images SET split=NULL, grp=NULL WHERE status <> 'approved'"
+                               " AND (split IS NOT NULL OR grp IS NOT NULL)").rowcount
+
     def set_dhashes(self, pairs: list[tuple[int, str]]) -> None:
         """이미지 dHash 를 저장한다. 한 번 구하면 다시 계산하지 않는다."""
         self._set_column("dhash", pairs)
@@ -2405,3 +2438,30 @@ class Store:
                 d = dict(r)
                 boxes.setdefault(int(d.pop("image_id")), []).append(Box(**d))
         return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs]
+
+    def approved_snapshot(self, statuses: tuple[str, ...] = ("approved",)) -> tuple[list[tuple[dict, list[Box]]], dict[int, list]]:
+        """(`approved_with_boxes` 의 행·박스, 그 이미지들의 가릴 영역 {id: [영역]}) — **한 읽기 트랜잭션에서** 같은 시점으로
+        (2026-11-29, Gemini 리뷰 #15: 학습 세트가 행·박스와 영역을 따로 읽어, 그 사이 고친 이미지는 옛 박스 + 새 영역으로 들어갔다)."""
+        if not statuses:
+            return [], {}
+        marks = ",".join("?" * len(statuses))
+        with self.connect() as con:
+            con.execute("BEGIN")
+            imgs = con.execute(f"SELECT * FROM images WHERE status IN ({marks}) ORDER BY id", list(statuses)).fetchall()
+            boxes: dict[int, list[Box]] = {}
+            for r in con.execute(
+                "SELECT b.image_id AS image_id, b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h,"
+                " b.conf AS conf, b.origin AS origin FROM boxes b JOIN images i ON i.id = b.image_id"
+                f" WHERE i.status IN ({marks}) ORDER BY b.image_id, b.id",
+                list(statuses),
+            ):
+                d = dict(r)
+                boxes.setdefault(int(d.pop("image_id")), []).append(Box(**d))
+            masks: dict[int, list] = {}
+            for r in con.execute(
+                f"SELECT m.image_id, {', '.join('m.' + c.strip() for c in _MASK_COLS.split(','))} FROM masks m"
+                f" JOIN images i ON i.id = m.image_id WHERE i.status IN ({marks}) ORDER BY m.image_id, m.id",
+                list(statuses),
+            ):
+                masks.setdefault(int(r[0]), []).append(from_row(*tuple(r)[1:]))
+        return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs], masks

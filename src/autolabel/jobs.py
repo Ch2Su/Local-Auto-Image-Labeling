@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import re
 import sys
@@ -159,6 +160,10 @@ class Job:
         }
 
 
+class JobBusy(RuntimeError):
+    """JobManager.idle — 도는 작업이 있다. 인자는 그 작업의 종류(kind)."""
+
+
 class JobManager:
     def __init__(self, label: str = "이 프로젝트") -> None:
         # 첫 작업이 아니라 지금 설치한다. 서버의 다른 경로(예: /api/resume-point)가
@@ -174,6 +179,16 @@ class JobManager:
     @property
     def busy(self) -> bool:
         return self._current is not None and self._current.status == "running"
+
+    @contextlib.contextmanager
+    def idle(self):
+        """도는 작업이 없을 때만 들어가고, 그 안에 있는 동안 새 작업을 시작하지 못하게 한다(start 가 기다린다). 도는 작업이 있으면
+        RuntimeError(그 작업). 시작 모델 바꾸기처럼 작업이 읽는 설정을 바꾸는 일에 쓴다 — 전에는 `busy` 를 잠금 없이 보고 바꿔, 그
+        사이 시작한 자동 라벨링이 옛 가중치와 새 class_map 을 섞어 읽을 수 있었다(2026-11-29, Gemini 리뷰 #11)."""
+        with self._lock:
+            if self.busy:
+                raise JobBusy(self._current.kind if self._current is not None else "다른")
+            yield
 
     def current(self) -> Job | None:
         return self._current

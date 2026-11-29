@@ -71,3 +71,18 @@ def test_a_tidy_style_hashed_name_does_not_get_overwritten(cfg, store, tmp_path)
     val = (out / "val.txt").read_text(encoding="utf-8").split()
     assert len(train) == 2 and len(val) == 1 and not set(train) & set(val)
     assert {a, b, c}
+
+
+def test_export_with_images_leaves_out_files_outside_the_picture_folders(cfg, store, tmp_path):
+    """이미지를 함께 내보낼 때 그림 폴더(Config.image_roots) 밖의 path 는 복사하지 않고 빼고 알린다 (2026-11-29, Gemini 리뷰 #3-2 —
+    내보내기는 밖으로 나가는 길이라 받은 DB 가 가리키는 아무 파일이나 실어 보내지 않는다). 설정 data.image_roots 에 적으면 나간다."""
+    inside = approved(store, jpeg(cfg.unlabeled / "a.jpg", (255, 0, 0)), "train", 0)
+    secret = approved(store, jpeg(tmp_path / "secret" / "s.jpg", (0, 255, 0)), "train", 0)
+    rep = export_yolo(cfg, store, tmp_path / "out", with_images=True)
+    assert rep.images == 1 and rep.outside == [str(tmp_path / "secret" / "s.jpg")]
+    assert sorted(p.stem for p in (tmp_path / "out" / "images").iterdir()) == ["a"]
+    assert "data.image_roots" in rep.summary()
+    cfg.raw["data"]["image_roots"] = [*cfg.raw["data"]["image_roots"], str(tmp_path / "secret")]
+    rep = export_yolo(cfg, store, tmp_path / "out", with_images=True)
+    assert rep.images == 2 and rep.outside == []
+    assert {inside, secret}

@@ -173,7 +173,7 @@ def main() -> int:
     names = store.get_classes()
     with store.connect() as con:
         q = ",".join("?" * len(ids))
-        rows = con.execute(f"SELECT id, path, name, status, updated_at, width, height, camera, model_version"
+        rows = con.execute(f"SELECT id, path, name, status, updated_at, rev, width, height, camera, model_version"
                            f" FROM images WHERE id IN ({q}) ORDER BY id", ids).fetchall()
     missing = sorted(set(ids) - {r["id"] for r in rows})
     other = [r["id"] for r in rows if r["camera"] != a.camera]
@@ -255,7 +255,7 @@ def main() -> int:
         new.write_bytes(buf.tobytes())
         score = image_uncertainty([b.conf for b in after], low=low, high=high, empty=empty)
         if not store.replace_file(r["id"], str(new.resolve()), part.shape[1], part.shape[0], after,
-                                  expect=(r["status"], r["updated_at"]), uncertainty=score,
+                                  expect=(r["status"], r["rev"]), uncertainty=score,
                                   model_version=r["model_version"] or "", keep_status=True, source="crop",
                                   masks=new_masks):
             new.unlink(missing_ok=True)      # 도는 사이 검수 화면에서 바뀌었다 — 옛 파일·행 그대로

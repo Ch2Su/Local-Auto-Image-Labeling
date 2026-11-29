@@ -136,6 +136,10 @@ class Config:
         coco = self.seed_coco
         if coco is not None:
             roots.append(coco.parent if coco.suffix.lower() == ".json" else coco)
+        # 그 밖에 그림이 있는 폴더를 사람이 적어 둔 것(`data.image_roots: [폴더, …]`) — DB 사본만 다른 폴더에 두고 원래 그림을
+        # 가리키는 시험 서버 같은 쓰임(2026-11-29)
+        extra = self.get("data.image_roots") or []
+        roots += [resolve(p) for p in ([extra] if isinstance(extra, str) else extra) if p]
         return roots
 
     def image_file_ok(self, path: str | Path) -> bool:

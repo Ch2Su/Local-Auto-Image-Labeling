@@ -246,7 +246,22 @@ def make_backbone(spec: str):
         model.load_state_dict(torch.load(f, map_location="cpu", weights_only=True))
         if name == "resnet18":
             return nn.Sequential(*list(model.children())[:-2]), 512, "imagenet"
-        return model.features, 768, "imagenet"
+        feats, norm = model.features, model.classifier[0]
+
+        class ConvNeXtMap(nn.Module):
+            """ConvNeXt 의 특징 + 사전학습된 마지막 LayerNorm2d(`classifier[0]`) — torchvision 과 같은 차례로 전체 평균 뒤에 건다(1×1
+            지도로 내니 뒤의 평균은 그대로). 전에는 `features` 만 내 그 정규화가 빠졌다 — 얼린 특징(--freeze)·kNN 의 코사인이
+            채널 크기·치우침에 흔들렸다(2026-11-29, Gemini 리뷰 #17. ConvNeXt 로 돌린 실행은 아직 없어 지난 결과는 그대로다)."""
+
+            def __init__(self):
+                super().__init__()
+                self.features = feats
+                self.norm = norm
+
+            def forward(self, x):
+                return self.norm(self.features(x).mean((2, 3), keepdim=True))
+
+        return ConvNeXtMap(), 768, "imagenet"
     if spec.startswith("dino:"):
         # DINOv2 (2026-11-29, 사용자 'VehicleRefiner B3 DINOv2 갈래' — 설계 문서의 B3 는 ResNet-18 이라 B5 로 적는다). timm 이
         # 있어야 하고(이 PC 의 `.venv` 에는 없다), **내려받지 않는다** — tv: 와 같은 약속으로 Hugging Face 캐시에 없으면 멈춘다

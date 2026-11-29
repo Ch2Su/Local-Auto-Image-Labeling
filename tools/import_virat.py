@@ -590,7 +590,7 @@ def recrop(args, cfg: Config, store: Store, lab: Labeler, scenes: set[str] | Non
                 fails.append(f"{clip} f{frame} (JPEG)")
                 continue
             new.write_bytes(buf.tobytes())
-            if store.replace_file(r["id"], str(new.resolve()), w, h, boxes, expect=(r["status"], r["updated_at"]),
+            if store.replace_file(r["id"], str(new.resolve()), w, h, boxes, expect=(r["status"], r["rev"]),
                                   uncertainty=score, model_version=version):
                 if new.resolve() != old.resolve():
                     old.unlink(missing_ok=True)

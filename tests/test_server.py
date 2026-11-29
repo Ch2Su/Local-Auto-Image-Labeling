@@ -557,3 +557,19 @@ def test_db_folder_meta_files_and_folders_are_not_served(client, cfg, store, tmp
     again = Store(cfg.db)
     assert store.get_image(gone)["path"] == str(tmp_path / "moved-away" / "x.jpg")
     assert again.relocated and again.relocated["bad"] == 1
+
+
+def test_sam_and_live_prediction_do_not_open_files_outside_the_project(client, store, tmp_path):
+    """SAM(점·박스로 박스 만들기)과 예측 비교(P)도 그림 폴더 밖·그림 아닌 path 는 열지 않는다(403, Gemini 리뷰 #3-2) — 모델을 올리기
+    전에 막는다."""
+    from PIL import Image
+
+    p = tmp_path / "secret" / "s.jpg"
+    p.parent.mkdir(parents=True)
+    Image.new("RGB", (8, 8)).save(p)
+    store.ingest_batch([{"path": str(p), "source": "collected", "width": 8, "height": 8, "status": "pending",
+                         "boxes": [], "camera": None}])
+    with store.connect() as con:
+        i = int(con.execute("SELECT id FROM images WHERE path=?", (str(p),)).fetchone()[0])
+    assert client.get(f"/api/images/{i}/predict").status_code == 403
+    assert client.post(f"/api/images/{i}/segment", json={"point": [0.5, 0.5], "cls": 0}).status_code == 403

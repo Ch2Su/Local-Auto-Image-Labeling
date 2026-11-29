@@ -56,6 +56,7 @@ class SplitReport:
     # cameras.yaml 의 split: 고정과 다른 분할에 이미 있어 그대로 둔 이미지 {묶음: {split: 장수}}
     pin_kept: dict[str, dict[str, int]] = field(default_factory=dict)
     reset: bool = False
+    cleared: int = 0         # reset 때 분할·묶음을 비운 승인 아닌 이미지 (Gemini 리뷰 #6)
     ratios: dict[str, float] = field(default_factory=dict)
     shares: dict[str, dict[str, float]] = field(default_factory=dict)  # split -> 클래스 -> 비중
 
@@ -336,13 +337,27 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     fixed: dict[str, str] = {}
     pinned: dict[int, str] = {}
     if not reset:
+        # 승인을 잠시 푼 이미지의 분할도 그 카메라의 것이다 (2026-11-29, Gemini 리뷰 #6) — 승인 이미지만 보던 때는 카메라의 유일한 승인
+        # 이미지를 내린 사이 같은 카메라의 새 이미지가 다른 분할로 가고, 다시 승인하면 한 카메라가 두 분할로 갈렸다(묶음 키가 이미 있어
+        # mixed 알림도 없었다). 승인 이미지에 분할이 없는 묶음은 그 카메라들의 남은 분할을 따르고, 둘이 다르면 mixed 로 알린다.
+        held = store.unapproved_camera_splits()
         for g, members in groups.items():
             have = Counter(it["split"] for it in members if it["split"] in ratios)
+            ghost = Counter()
+            for cam in {it.get("camera") for it in members if it.get("camera")}:
+                ghost.update({s: n for s, n in held.get(cam, {}).items() if s in ratios})
             if have:
                 fixed[g] = have.most_common(1)[0][0]
-                if len(have) > 1:
-                    report.mixed[g] = dict(have)
+            elif ghost:
+                fixed[g] = ghost.most_common(1)[0][0]
+            both = have + ghost
+            if len(both) > 1:
+                report.mixed[g] = dict(both)
         pinned = {it["id"]: it["split"] for it in items if it["split"] in ratios}
+    else:
+        # 다시 나누면 승인이 아닌 이미지의 옛 분할·묶음도 비운다 — 남으면 나중에 승인할 때 리셋 전 분할이 섞이고, 없앤 분할(test_ratio 0)이
+        # 남아 있으면 그 뒤 학습·분할이 위의 '비율 설정에 없는 분할' 로 멈췄다(Gemini 리뷰 #6)
+        report.cleared = store.clear_unapproved_splits()
     # cameras.yaml 의 split: 은 다수결보다 앞선다 — 새 이미지는 그리로 간다. 이미 다른 분할에 있던 이미지는
     # 위의 pinned 규칙대로 제자리에 두고 알리기만 한다.
     for g, s in pins.items():

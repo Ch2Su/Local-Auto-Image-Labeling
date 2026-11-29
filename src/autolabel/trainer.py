@@ -46,6 +46,7 @@ class BuildReport:
     classes: list[str] = field(default_factory=list)                    # DB 의 클래스 목록(박스가 없는 클래스도 알리려고)
     per_split: dict[str, dict[str, int]] = field(default_factory=dict)  # 클래스 → {train, val, test} 라벨 파일에 쓴 박스 수
     val_borrowed: bool = False  # val 이 비어 train 한 장을 빌려 썼다(아래 build_dataset) — val 에 없는 클래스는 따지지 않는다
+    late: int = 0               # 분할을 정한 뒤 만드는 사이 승인돼 분할이 없는 이미지 — 이번 세트에서 뺐다(다음 학습이 넣는다)
 
     def class_gaps(self) -> list[str]:
         """학습 전에 눈여겨볼 것 (2026-11-16) — **분할마다 박스가 하나도 없는 클래스**. 숫자로 확인되는 것만 적는다.
@@ -88,6 +89,8 @@ class BuildReport:
         ]
         if self.missing:
             lines.append(f"  원본이 사라진 이미지 {len(self.missing)}장은 건너뜀")
+        if self.late:
+            lines.append(f"  만드는 사이 승인돼 분할이 아직 없는 이미지 {self.late}장은 이번 세트에서 뺐습니다(다음 학습이 넣습니다)")
         if self.masked or self.masked_test:
             lines.append(f"가릴 영역: {self.masked}장을 회색(114)으로 칠해 썼고, 반 넘게 가려진 박스 "
                          f"{self.mask_dropped}개는 라벨에서 뺐습니다 (DB 박스는 그대로)")
@@ -202,17 +205,26 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
     # train/val 배정은 DB 에 고정돼 있다. 새로 승인된 것만 계층화로 채운다(split.py).
     assign, split_report = ensure_splits(cfg, store)
     report.split = split_report
-    masks = store.masks_by_image()          # 가릴 영역이 있는 이미지만 (masks.py)
+    # 배정을 마친 **뒤에** 행·박스·가릴 영역을 한 시점으로 다시 읽는다(2026-11-29, Gemini 리뷰 #15) — 전에는 분할 전에 읽은 행에 분할
+    # 뒤 따로 읽은 영역을 붙여, 그 사이(옛 학습 캐시를 지우는 몇 초) 승인을 푼 이미지에서 `assign[id]` KeyError 로 학습이 멈추거나,
+    # 고친 이미지가 옛 박스 + 새 영역으로 들어갔다. 분할은 그 시점의 행에 적힌 것(없으면 방금 배정한 것), 둘 다 없으면 그사이 승인된
+    # 것이라 이번 세트에서 뺀다(다음 학습이 넣는다).
+    records, masks = store.approved_snapshot()
     root.mkdir(parents=True, exist_ok=True)
 
     for row, boxes in records:
+        split = row.get("split") or assign.get(row["id"])
+        if split is None:
+            report.late += 1
+            continue
         src = Path(row["path"])
+        # 그림 폴더 검사(Config.image_file_ok)는 여기서 하지 않는다 — 학습 세트는 이 PC 에 머물고, DB 사본만 다른 폴더에 두고 원래
+        # 그림을 가리키는 쓰임(실험 스크립트의 fold 세트 — runs/a0b_1128)이 있다(2026-11-29, Gemini 리뷰 #3-2 를 대조하고 정함)
         if not src.exists():
             report.missing.append(str(src))
             continue
 
         stem = dataset_stem(src)
-        split = assign[row["id"]]
 
         rects = masks.get(row["id"])
         if rects:

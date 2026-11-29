@@ -158,3 +158,61 @@ def test_a_commit_refused_before_moving_leaves_the_saved_state_alone(cfg, sessio
     assert err.value.status == 400
     assert json.loads((session / "session.json").read_text(encoding="utf-8"))["state"] == "done"
     assert man.sessions[SID].state == "done"
+
+
+# ───────────── 2026-11-29 Gemini 리뷰 #7 — 옮기기(capture._rename) ─────────────
+
+def _cross_drive(monkeypatch):
+    """os.rename 이 '다른 드라이브' 로 실패하게 — 복사한 뒤 지우는 길로 간다."""
+    import errno
+    import os
+
+    def no_rename(src, dst):
+        raise OSError(errno.EXDEV, "다른 드라이브")
+
+    monkeypatch.setattr(capture.os, "rename", no_rename)
+    return os
+
+
+def test_cross_drive_move_retries_a_busy_original_and_never_leaves_a_copy_behind(tmp_path, monkeypatch):
+    """다른 드라이브로 옮길 때 원본이 열려 있으면(화면이 받아 가는 중) 잠깐 기다렸다 다시 지운다. 끝내 못 지우면 복사본을 지우고
+    예외를 낸다 — 전에는 재시도 없이 예외로 빠져 미라벨 폴더에 복사본이 고아로 남았다."""
+    os_mod = _cross_drive(monkeypatch)
+    real_unlink = os_mod.unlink
+    src, dst = tmp_path / "a.jpg", tmp_path / "out" / "a.jpg"
+    dst.parent.mkdir()
+    src.write_bytes(b"frame")
+    calls = []
+
+    def busy_twice(p):
+        calls.append(p)
+        if len(calls) <= 2:
+            raise PermissionError("열려 있음")
+        real_unlink(p)
+
+    monkeypatch.setattr(capture.os, "unlink", busy_twice)
+    monkeypatch.setattr(capture.time, "sleep", lambda s: None)
+    capture._rename(src, dst)
+    assert dst.read_bytes() == b"frame" and not src.exists() and len(calls) == 3
+
+    src.write_bytes(b"frame2")
+    dst2 = tmp_path / "out" / "b.jpg"
+    def always_busy(p):                                                 # 원본만 늘 열려 있다(복사본은 지울 수 있다)
+        if Path(p) == src:
+            raise PermissionError("늘 열려 있음")
+        real_unlink(p)
+
+    monkeypatch.setattr(capture.os, "unlink", always_busy)
+    with pytest.raises(PermissionError):
+        capture._rename(src, dst2)
+    assert src.read_bytes() == b"frame2" and not dst2.exists()
+
+
+def test_moving_onto_an_existing_file_never_overwrites_it(tmp_path):
+    """있는 파일 위로는 옮기지 않는다 — Linux·macOS 의 rename 은 조용히 덮는다(Windows 는 원래 FileExistsError)."""
+    src, dst = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    src.write_bytes(b"new")
+    dst.write_bytes(b"old")
+    with pytest.raises(FileExistsError):
+        capture._rename(src, dst)
+    assert dst.read_bytes() == b"old" and src.read_bytes() == b"new"

@@ -57,6 +57,7 @@ class ExportReport:
     mask_dropped: int = 0       # 그 영역에 반 넘게 가려져 라벨에서 뺀 박스
     masked_raw: int = 0         # 영역이 있지만 칠하지 않고 DB 박스 그대로 쓴 train·val 이미지 (라벨만 내보냄)
     masked_test: int = 0        # 영역이 있는 test 이미지 — 칠하지 않고 반 넘게 가려진 박스만 뺐다(그 자리는 ignore/, 11-24)
+    outside: list[str] = field(default_factory=list)       # 그림 폴더 밖·그림 아닌 path — 그림을 내보내지 않고 뺐다(Gemini 리뷰 #3)
 
     def summary(self) -> str:
         lines = [
@@ -65,6 +66,9 @@ class ExportReport:
         ]
         if self.copied_images:
             lines.append(f"복사한 이미지: {self.copied_images}장")
+        if self.outside:
+            lines.append(f"  프로젝트 데이터 폴더 밖이거나 그림이 아닌 경로 {len(self.outside)}장은 뺐습니다 "
+                         f"(그 폴더를 설정 data.image_roots 에 적으면 함께 나갑니다. 예: {self.outside[:2]})")
         if self.missing:
             lines.append(f"  원본이 없어 뺀 이미지 {len(self.missing)}장 — 라벨도 쓰지 않았습니다 (예: {self.missing[:2]})")
         if self.splits:
@@ -194,6 +198,11 @@ def export_yolo(
     # 박스는 연결 하나로 한꺼번에 읽는다 — 예전에는 이미지마다 get_boxes() 가 연결을 새로 열었다(2026-11-05).
     for row, boxes in store.approved_with_boxes(tuple(statuses)):
         src = Path(row["path"])
+        # 그림을 내보내거나 읽는 장은 그림 폴더 안의 그림만(Config.image_file_ok) — 내보내기는 밖으로 나가는 길이라, 받은 DB 의 path 가
+        # 가리키는 아무 파일이나 복사하지 않는다(2026-11-29, Gemini 리뷰 #3-2)
+        if (with_images or masks.get(row["id"])) and not cfg.image_file_ok(src):
+            report.outside.append(str(src))
+            continue
         if with_images and not src.exists():
             report.missing.append(str(src))
             continue
