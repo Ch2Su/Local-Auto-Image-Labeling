@@ -1889,6 +1889,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     report = apply_rename(cfg, store, plan, edit_yaml=lambda: _edit_camera(key, values, new_key))
                     box["renamed"] = True
                     cam, changed = report.pop("yaml")
+                    _rename_sessions(key, cam.key)              # 같은 잠금 안에서(Gemini 리뷰 — 아래 change_camera)
                     recalculated = _recount_times(cam) if "tz" in changed else 0
             except HTTPException as exc:
                 box["http"] = exc
@@ -1922,6 +1923,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(504, "아직 바꾸는 중입니다(10분 넘게) — 끝나면 라벨링 화면의 작업 칸에 뜹니다. 그 뒤 새로 고치세요.")
         return box["out"]
 
+    def _rename_sessions(old: str, new: str) -> None:
+        """넣기 전인 영상 캡처 세션·이미지 올리기 묶음이 고른 카메라 키를 새 키로 — **넣기와 같은 잠금(commit_lock) 안에서** 부를 것
+        (2026-11-29, Gemini 리뷰: 잠금을 푼 뒤 바꾸던 때는 그 사이 넣기가 옛 키로 돌아 '등록에 없는 카메라' 로 깨졌다)."""
+        capman.rename_camera(old, new)
+        upman.rename_camera(old, new)       # 넣기 전인 이미지 올리기 묶음도 새 키로
+
     @app.put("/api/cameras/{key}")
     def change_camera(key: str, payload: CameraEditIn) -> dict:
         """등록된 카메라를 고친다 (영상 캡처 탭의 '고치기…', 2026-11-10). 보낸 칸만 보고 그 줄만 고친다(provenance.edit_camera).
@@ -1944,12 +1951,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 _rename_plan(key, new_key)
             else:
                 cam, changed = _edit_camera(key, values, new_key)
+                if "key" in changed:
+                    _rename_sessions(key, cam.key)
                 recalculated = _recount_times(cam) if "tz" in changed and use["db"] else 0
         if moving:
             cam, changed, recalculated, report = _rename_with_files(key, new_key, values)
-        if "key" in changed:
-            capman.rename_camera(key, cam.key)
-            upman.rename_camera(key, cam.key)       # 넣기 전인 이미지 올리기 묶음도 새 키로
         if changed:
             print(f"[{label}] 카메라 고침: {key}{f' -> {cam.key}' if cam.key != key else ''} ({', '.join(changed)})"
                   + (f", 파일 {report['files']}개·DB {report['db_camera']}장 함께" if report else "")

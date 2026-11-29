@@ -50,15 +50,20 @@ class DupIndex:
 
     def __init__(self, rows: list[dict]):
         self.by_size: dict[int, list[dict]] = defaultdict(list)
-        self._md5: dict[str, str] = {}
+        self._md5: dict[str, str | None] = {}
         for r in rows:
             s = _size(r["path"])
             if s is not None:
                 self.by_size[s].append(r)
 
-    def md5(self, path: str) -> str:
+    def md5(self, path: str) -> str | None:
+        """그 파일의 md5 — 읽을 수 없으면(다른 프로그램이 잠금·권한·그새 지워짐) None (2026-11-29, Gemini 리뷰: 전에는 OSError 가
+        스캔·이미지 넣기 전체를 멈췄다. 못 읽는 파일은 누구와도 '같다' 고 하지 않는다)."""
         if path not in self._md5:
-            self._md5[path] = file_md5(path)
+            try:
+                self._md5[path] = file_md5(path)
+            except OSError:
+                self._md5[path] = None
         return self._md5[path]
 
     def find(self, path: str) -> dict | None:
@@ -69,7 +74,10 @@ class DupIndex:
         for r in self.by_size[s]:
             if os.path.normcase(r["path"]) == os.path.normcase(path):
                 continue
-            if self.md5(r["path"]) == self.md5(path):
+            mine = self.md5(path)
+            if mine is None:
+                return None
+            if self.md5(r["path"]) == mine:
                 return r
         return None
 
@@ -127,7 +135,9 @@ def find_duplicates(rows: list[dict]) -> list[list[dict]]:
             continue
         by_hash: dict[str, list[dict]] = defaultdict(list)
         for r in same_size:
-            by_hash[idx.md5(r["path"])].append(r)
+            h = idx.md5(r["path"])
+            if h is not None:                       # 못 읽는 파일은 묶지 않는다
+                by_hash[h].append(r)
         groups += [g for g in by_hash.values() if len(g) > 1]
     groups.sort(key=lambda g: min(r["id"] for r in g))
     return groups

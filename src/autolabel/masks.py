@@ -120,14 +120,15 @@ def _clean_rect(r) -> Rect | None:
 
 
 def poly_area(pts) -> float:
-    """다각형의 넓이(신발끈 공식, 부호 없음). 꼬인 다각형은 실제 덮는 넓이와 다르다 — 크기 하한을 보는 데만 쓴다."""
-    s = 0.0
-    n = len(pts)
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        s += x1 * y2 - x2 * y1
-    return abs(s) / 2
+    """다각형이 실제로 덮는 넓이 — 안은 홀짝 규칙(칠하기·덮는 몫·화면 그림과 같다). 화면 app.js 의 polyAreaPx 와 같은 식이다.
+
+    2026-11-29 (Gemini 리뷰) 전에는 신발끈 공식이라 꼬인 다각형(8자)은 두 고리의 부호가 서로 지워져 0 에 가까웠고, `clean` 이
+    '점 하나 크기' 로 버리고 화면은 닫지도 못했다(덮는 몫·칠하기는 두 고리를 다 칠하는데). 이제 덮는 몫과 같은 `_slab_union`.
+    """
+    x1, y1, x2, y2 = bbox(pts)
+    if not (x2 > x1 and y2 > y1):
+        return 0.0
+    return _slab_union(x1, y1, x2, y2, [], [pts])
 
 
 def _clean_poly(m) -> Poly | None:

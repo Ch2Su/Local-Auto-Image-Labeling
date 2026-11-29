@@ -207,7 +207,9 @@ def main() -> int:
         full = side >= W and side >= H
         if out is None:
             return None, dt + dt2, False, full
-        touch = out[0] <= 2 or out[1] <= 2 or out[2] >= side - 2 or out[3] >= side - 2
+        # 칸 가장자리라도 그림 가장자리와 겹치면 세지 않는다(2026-11-29 — segmenter.crop_cut 과 같은 규칙, 그 전 측정은 셌다)
+        touch = ((out[0] <= 2 and x0 > 0) or (out[1] <= 2 and y0 > 0)
+                 or (out[2] >= side - 2 and x0 + side < W) or (out[3] >= side - 2 and y0 + side < H))
         return (out[0] + x0, out[1] + y0, out[2] + x0, out[3] + y0), dt + dt2, touch, full
 
     with gzip.open(path, "wt", encoding="utf-8") as f:

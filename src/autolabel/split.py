@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from collections import Counter
 from dataclasses import dataclass, field
@@ -119,11 +120,21 @@ class SplitReport:
 # ------------------------------------------------------------------ 내부 계산
 
 def _ratios(cfg: Config) -> dict[str, float]:
-    val = float(cfg.get("train.val_ratio", 0.2))
-    test = float(cfg.get("train.test_ratio", 0.0))
+    """쓰는 분할과 비율. 비율이 0 인 val·test 는 뺀다 — 데이터 점검(`health.used_splits`)과 같다 (2026-11-29, Gemini 리뷰: 전에는
+    val 은 0 이어도 남아, `split: val` 로 고정한 카메라가 비율 0 인 val 로 들어가고 val 이미지가 있는 채 val_ratio 를 0 으로 바꿔도
+    test 와 달리 멈추지 않았다). 음수·숫자가 아닌 비율은 멈춘다(전에는 train 이 1 을 넘는 비율로 돌았다)."""
+    try:
+        val = float(cfg.get("train.val_ratio", 0.2))
+        test = float(cfg.get("train.test_ratio", 0.0))
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("config.yaml 의 train.val_ratio·test_ratio 는 숫자여야 합니다.") from exc
+    if not (math.isfinite(val) and math.isfinite(test)) or val < 0 or test < 0:
+        raise RuntimeError(f"config.yaml 의 train.val_ratio({val})·test_ratio({test}) 는 0 이상이어야 합니다.")
     if val + test >= 1.0:
         raise RuntimeError("config.yaml 의 train.val_ratio + test_ratio 가 1 이상입니다.")
-    out = {"train": 1.0 - val - test, "val": val}
+    out = {"train": 1.0 - val - test}
+    if val > 0:
+        out["val"] = val
     if test > 0:
         out["test"] = test
     return out

@@ -85,9 +85,18 @@ def clean_name(name: str) -> str:
     if not dot or ("." + ext.lower()) not in IMG_EXTS:
         raise UploadError(415, f"받지 않는 형식입니다: {base[:80] or '(이름 없음)'} — 이미지({' '.join(sorted(IMG_EXTS))})만 넣을 수 있습니다.")
     stem = stem.strip().rstrip(". ")[:NAME_MAX].rstrip(". ") or "image"
-    if stem.lower() in _RESERVED:
+    # Windows 장치 이름은 첫 점 앞(끝 빈칸 뗌)으로 본다 — 'CON.foo.jpg'·'AUX .bar.jpg' 도 못 쓰는 이름이다(2026-11-29, Gemini 리뷰 —
+    # 전에는 점 앞 전체만 보고 놓쳐 쓰기가 실패했다)
+    if stem.split(".")[0].rstrip(" ").lower() in _RESERVED:
         stem = "_" + stem
     return f"{stem}.{ext}"
+
+
+def _bundle_dir(sid: str) -> str:
+    """묶음을 넣을 카메라 폴더 아래의 폴더 이름 — 묶음 번호 **전체**(`up<시각>_<난수 4자>`). 전에는 시각까지만(`sid[:15]`) 써서 같은 초에
+    같은 카메라로 연 두 묶음이 한 폴더로 합쳐졌고, 이름이 같고 내용이 다른 파일이 '이미 있음' 으로 건너뛰어진 뒤 버려졌다
+    (2026-11-29, Gemini 리뷰)."""
+    return f"up{sid}"
 
 
 class Session:
@@ -507,7 +516,7 @@ class UploadManager:
 
             try:
                 # 카메라가 정해져 있으면 앞선 넣기가 옮기다 멈춘 파일이 아래 dest 와 같은 자리에 있을 수 있다
-                prior = self.cfg.unlabeled / camera / f"up{sid[:15]}" if camera is not None else None
+                prior = self.cfg.unlabeled / camera / _bundle_dir(sid) if camera is not None else None
                 dups = self._duplicates(s, files, prior)
             except BaseException:
                 reopen()
@@ -554,7 +563,7 @@ class UploadManager:
                 out["left"] = self.discard(sid, force=True)
                 return out
 
-            dest = self.cfg.unlabeled / camera / f"up{sid[:15]}"
+            dest = self.cfg.unlabeled / camera / _bundle_dir(sid)
             moved: list[Path] = []
             mine: list[Path] = []                 # 이번 묶음의 파일 — 옮긴 것 + 앞선 넣기가 옮기다 멈춘 것
             exists: list[str] = []

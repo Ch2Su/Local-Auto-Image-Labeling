@@ -154,6 +154,13 @@ def poly_cover_cases() -> list[tuple[dict, list]]:
     return out
 
 
+def poly_area_cases() -> list[list]:
+    """넓이를 견줄 다각형 — 첫째는 두 고리가 같은 8자(신발끈 공식으로는 0), 나머지는 덮는 몫의 다각형들."""
+    figure_eight = [[0.1, 0.1], [0.5, 0.5], [0.5, 0.1], [0.1, 0.5]]
+    polys = [m for _, ms in poly_cover_cases() for m in ms if masks.is_poly(m)]
+    return [figure_eight] + polys[:300]
+
+
 def poly_same_pairs() -> list[tuple[list, list, float]]:
     """다각형끼리의 '같은 자리' 쌍 (a, b, 한 좌표에 더한 값) — 꼭짓점 하나의 x 나 y 를 옮긴다. 점 수가 다른 것·사각형과
     견주는 것도 넣는다(늘 다르다 — 그때 값은 nan)."""
@@ -262,7 +269,8 @@ def js(node, tmp_path_factory) -> dict:
         js_const(app, "maskFromXyxy"), js_const(app, "maskToXyxy"), js_const(app, "MASK_DROP"), js_const(app, "MASK_MAX"),
         js_const(app, "MASK_MAX_PTS"), js_function(app, "ptsBox"), js_function(app, "polyMask"),
         js_function(app, "maskFromWire"), js_function(app, "maskToWire"),
-        js_function(app, "maskCover"), js_function(app, "maskSlabs"), js_const(app, "MASK_SAME"),
+        js_function(app, "maskCover"), js_function(app, "maskSlabs"), js_function(app, "polyAreaPx"),
+        js_const(app, "MASK_SAME"),
         js_function(app, "sameRect"), js_function(app, "applyMaskTemplate"),
         js_function(cap, "capName"), js_function(cap, "capNoTimeName"),
         'const input = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));',
@@ -284,6 +292,7 @@ def js(node, tmp_path_factory) -> dict:
         "  screen_xyxy: input.cover.map(([b, rects]) => rects.map((r) => maskToXyxy(maskFromXyxy(r)))),",
         "  pcover: input.pcover.map(([b, ms]) => maskCover(b, ms.map(maskFromWire))),",
         "  pscreen: input.pcover.map(([b, ms]) => ms.map((w) => maskToWire(maskFromWire(w)))),",
+        "  parea: input.parea.map((pts) => polyAreaPx(pts)),",
         "  same: input.pairs.map(([a, b]) => sameRect(a, b)),",
         "  psame: input.ppairs.map(([a, b]) => sameRect(a, b)),",
         "  pixel: input.pixel.map((r) => { const back = maskToXyxy(maskFromXyxy(r));",
@@ -299,6 +308,7 @@ def js(node, tmp_path_factory) -> dict:
     data = {
         "cover": cover_cases(),
         "pcover": poly_cover_cases(),
+        "parea": poly_area_cases(),
         "pairs": [[a, b] for a, b, _ in same_place_pairs()],
         "ppairs": [[a, b] for a, b, _ in poly_same_pairs()],
         "pixel": pixel_rects(W, H, 2000) + pixel_rects(1280, 720, 2000),
@@ -343,6 +353,17 @@ def test_polygon_cover_is_the_same_formula(js):
         hidden += want >= masks.DROP
         part += 0.01 <= want < masks.DROP
     assert hidden > 50 and part > 50                              # 빠지는 박스·일부만 가려지는 박스가 둘 다 넉넉하다
+
+
+def test_polygon_area_is_the_same_formula_and_counts_both_loops_of_a_figure_eight(js):
+    """다각형의 넓이(크기 하한·고르기) — masks.poly_area ↔ app.js polyAreaPx 가 끝자리까지 같다(2026-11-29, Gemini 리뷰). 꼬인 8자는
+    두 고리를 다 센다 — 전의 신발끈 공식은 0 이라 서버는 버리고 화면은 닫지 못했다."""
+    cases = poly_area_cases()
+    assert len(js["parea"]) == len(cases)
+    for pts, got in zip(cases, js["parea"]):
+        assert got == masks.poly_area([tuple(p) for p in pts]) * 2560 * 1440, pts
+    assert js["parea"][0] == pytest.approx(0.08 * 2560 * 1440)          # 8자: 고리 둘 × 0.04
+    assert masks.clean([cases[0]]) == [tuple(tuple(p) for p in cases[0])]   # 서버도 버리지 않는다
 
 
 def test_same_place_for_polygons_is_the_same_rule(js):

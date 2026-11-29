@@ -10,6 +10,7 @@ import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from .coco_io import _image_dirs
 from .config import Config
 from .provenance import Camera, camera_key, capture_time, load_cameras
 from .store import Store
@@ -290,8 +291,23 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
     return rest()
 
 
-def _seed_root(cfg: Config):
-    return (cfg.seed_coco or cfg.seed_images).resolve()
+def _seed_roots(cfg: Config) -> list[Path]:
+    """시드 그림이 있을 수 있는 폴더들 — 미라벨 스캔(카메라 확인 포함)이 건너뛴다.
+
+    seed_coco 가 json **파일** 하나면 그 파일이 아니라 그 그림을 찾는 폴더들이다(`coco_io._image_dirs` — json 옆·`images/`·위의
+    `images/`). 2026-11-29 (Gemini 리뷰) 전에는 파일 경로를 폴더로 견줘 아무것도 걸리지 않아, 미라벨 폴더 안에 둔 시드 그림이
+    첫 스캔의 카메라 확인에서 '등록 안 된 카메라' 로 스캔 전체를 멈췄다. 미라벨 폴더 자체나 그 위 폴더는 넣지 않는다(미라벨
+    전부를 건너뛰게 된다).
+    """
+    seed = (cfg.seed_coco or cfg.seed_images).resolve()
+    if not (seed.is_file() or seed.suffix.lower() == ".json"):
+        return [seed]
+    root = cfg.unlabeled.resolve()
+    return [d.resolve() for d in _image_dirs(seed.parent) if not (d.resolve() == root or d.resolve() in root.parents)]
+
+
+def _under_seed(path: Path, seed_roots: list[Path]) -> bool:
+    return any(s in path.parents for s in seed_roots)
 
 
 def _plan_cameras(cfg: Config, images: list, known: set[str]) -> dict[str, Camera]:
@@ -302,11 +318,11 @@ def _plan_cameras(cfg: Config, images: list, known: set[str]) -> dict[str, Camer
     는 걸리지 않는다.
     """
     root = cfg.unlabeled.resolve()
-    seed_root = _seed_root(cfg)
+    seed_roots = _seed_roots(cfg)
     keys: dict[str, int] = {}
     for img in images:
         r = img.resolve()
-        if seed_root in r.parents or _key(str(r)) in known or root not in r.parents:
+        if _under_seed(r, seed_roots) or _key(str(r)) in known or root not in r.parents:
             continue                     # 밖을 가리키는 링크는 넣는 쪽(_ingest_unlabeled)이 알리고 건너뛴다
         k = camera_key(r, root)
         if k:
@@ -382,11 +398,11 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
 def _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard,
                       images, cameras, work=None) -> "IngestReport":
     # --- 미라벨: 아직 추론 전 ---
-    seed_root = _seed_root(cfg)
+    seed_roots = _seed_roots(cfg)
     root = cfg.unlabeled.resolve()
     for img in images:
         resolved_path = img.resolve()
-        if seed_root in resolved_path.parents:
+        if _under_seed(resolved_path, seed_roots):
             continue  # 시드 폴더가 미라벨 폴더 안에 있는 경우 중복 방지
         if root not in resolved_path.parents:
             # 미라벨 폴더 안의 링크가 밖을 가리킨다 — 넣지 않고 알린다(2026-11-29, Gemini 리뷰: 전에는 카메라 키를 구하다 ValueError 로

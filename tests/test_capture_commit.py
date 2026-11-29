@@ -216,3 +216,37 @@ def test_moving_onto_an_existing_file_never_overwrites_it(tmp_path):
     with pytest.raises(FileExistsError):
         capture._rename(src, dst)
     assert dst.read_bytes() == b"old" and src.read_bytes() == b"new"
+
+
+def test_a_reextract_that_ran_while_fingerprinting_stops_the_commit(cfg, session):
+    """넣기가 영상 지문을 세는 사이 다시 뽑기가 시작해 끝났으면 (2026-11-29, Gemini 리뷰) — 상태만 보던 때는 지나가 새 프레임에 앞
+    뽑기의 시각을 붙여 넣었다. 뽑기 번호가 달라졌으면 409 로 멈추고 아무것도 옮기지 않는다. 닫힌 세션에 다시 뽑기는 404."""
+    from autolabel.capture import CaptureError
+
+    man = manager(cfg)
+    s = man.get(SID)
+
+    def tag_while_someone_reextracts(sess):
+        with sess.lock:
+            sess.run += 1                                                   # 그 사이 다시 뽑아 끝났다(상태는 done 그대로)
+        return "ab12"
+
+    man.video_tag = tag_while_someone_reextracts
+    with pytest.raises(CaptureError) as err:
+        man.commit(SID, "cam-01", None, [0, 1])
+    assert err.value.status == 409 and not cfg.unlabeled.exists() or not any(cfg.unlabeled.rglob("*.jpg"))
+    with s.lock:
+        s.deleted = True
+    with pytest.raises(CaptureError) as err:
+        man.start_extract(SID, 1.0)
+    assert err.value.status == 404
+
+
+def test_the_next_auto_camera_skips_numbers_taken_in_another_case(cfg):
+    """자동 카메라 번호는 대소문자를 가리지 않고 피한다 (2026-11-29, Gemini 리뷰) — Windows·macOS 는 폴더 이름의 대소문자를 안 가려,
+    손으로 만든 `VID-03` 폴더가 있을 때 `vid-03` 을 고르면 같은 폴더에 섞였다(대문자 번호는 '가장 큰 번호' 에도 안 들었다)."""
+    assert capture.next_auto_key({"vid-01", "vid-02", "VID-03"}) == "vid-04"
+    assert capture.next_auto_key({"vid-01", "Vid-07"}) == "vid-08"
+    (cfg.unlabeled / "VID-02").mkdir(parents=True)
+    taken = capture.taken_camera_keys(cfg, {"vid-01": object()}, {}, set())
+    assert capture.next_auto_key(taken) == "vid-03"

@@ -138,6 +138,21 @@ def test_result_touching_the_crop_edge_falls_back_to_the_whole_picture(seg):
     assert px(box) == (600, 340, 650, 360) and score == pytest.approx(0.9)
 
 
+def test_an_object_cut_by_the_picture_edge_keeps_the_crop_result(seg):
+    """그림 끝에 걸친 물체는 칸 끝(= 그림 끝)에 닿아도 칸 결과를 쓴다 (2026-11-29, Gemini 리뷰) — 칸은 그림 안으로 밀리므로 그
+    가장자리는 칸이 자른 것이 아니다. 전에는 버리고 작게 나온 통째 결과로 돌아갔다. 반대쪽(그림 안쪽의 칸 끝)에 닿으면 여전히 버린다."""
+    s, path, install = seg
+    install(full=(0, 300, 8, 310), crop=(0, 298, 30, 322))                   # 왼쪽 끝에 걸친 물체 — 칸은 (0, …) 에서 시작
+    box, score = s.segment(path, point=(4, 305))
+    assert px(box) == (0, 298, 30, 322) and score == pytest.approx(0.8)
+    install(full=(1272, 712, 1280, 720), crop=(1250, 690, 1280, 720))        # 오른쪽 아래 구석
+    box, _ = s.segment(path, point=(1276, 716))
+    assert px(box) == (1250, 690, 1280, 720)
+    install(full=(0, 300, 8, 310), crop=(0, 298, 600, 322))                   # 칸(0–512)의 오른쪽 끝까지 번짐 — 칸이 자름
+    box, _ = s.segment(path, point=(4, 305))
+    assert px(box) == (0, 300, 8, 310)
+
+
 def test_no_mask_on_the_whole_picture_still_tries_the_crop(seg):
     s, path, install = seg
     install(full=None, crop=(605, 345, 615, 356))

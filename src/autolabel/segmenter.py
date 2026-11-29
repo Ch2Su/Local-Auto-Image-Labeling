@@ -72,9 +72,25 @@ def crop_window(cx: float, cy: float, side: float, width: int, height: int) -> t
     y0 = int(round(min(max(cy - side / 2, 0), height - side)))
     return x0, y0, side
 
+def crop_cut(x1, y1, x2, y2, x0, y0, side, W, H) -> bool:
+    """잘라 낸 칸(원본의 (x0, y0) 부터 side)에서 나온 결과(칸 좌표)가 칸 가장자리에 닿아 물체가 칸에 잘렸나.
+
+    **그림 가장자리와 겹치는 칸 가장자리는 세지 않는다** (2026-11-29, Gemini 리뷰) — 칸은 그림 안으로 밀리므로(`crop_window`) 그림
+    끝에 걸친 물체는 늘 칸 끝에 닿는데, 그것은 칸이 자른 것이 아니라 그림이 자른 것이다. 전에는 그런 결과를 버리고 통째 결과
+    (작게 나와 다시 물은 것)로 돌아갔다. 측정 `runs/sam_click_bench/bench.py` 의 thybrid 도 같은 규칙이다 — 고치면 둘 다.
+    """
+    return ((x1 <= CROP_EDGE and x0 > 0) or (y1 <= CROP_EDGE and y0 > 0)
+            or (x2 >= side - CROP_EDGE and x0 + side < W) or (y2 >= side - CROP_EDGE and y0 + side < H))
+
+
 # 프로세스에 올라와 있는 SAM 하나. 프로젝트 탭마다 Segmenter 가 있어도 VRAM 에는
 # 하나만 둔다 (2026-09-21). `_load` 가 새로 올리기 전에 이전 것을 내린다.
 _active: "Segmenter | None" = None
+# 모든 Segmenter(프로젝트 탭마다 하나)가 함께 쥐는 잠금 (2026-11-29, Gemini 리뷰). 전에는 Segmenter 마다 잠금이 따로라
+# 두 탭이 동시에 처음 C 를 누르면 둘 다 `_active` 를 None 으로 보고 SAM 을 하나씩 올렸고(하나만 둔다는 약속이 깨짐),
+# 다른 탭 것을 내리려고 그 잠금을 기다리는 동안 그 탭도 이쪽을 기다리면 멈출 수 있었다. SAM 이 하나뿐이니 클릭도
+# 프로세스에서 한 번에 하나다 — 다른 탭 것은 같은 잠금 아래서 `_unload` 로 바로 내린다.
+_SAM_LOCK = threading.Lock()
 
 
 class SegmenterUnavailable(RuntimeError):
@@ -91,7 +107,7 @@ class Segmenter:
         self._device: str | None = None               # 지금 올라가 있는 장치
         self._cur: tuple[str, float] | None = None   # (경로, mtime) — 인코딩해 둔 이미지 (잘라 넣으면 None)
         self._arr: tuple[tuple[str, float], object] | None = None  # ((경로, mtime), BGR 배열) — 잘라 낼 그림
-        self._lock = threading.Lock()
+        self._lock = _SAM_LOCK                       # 모든 탭이 같은 잠금 (위 `_SAM_LOCK`)
         self._failed: str | None = None              # 로드 실패 사유를 기억해 재시도 폭주를 막는다
 
     # ------------------------------------------------------------------ 설정
@@ -148,7 +164,8 @@ class Segmenter:
         # 프로젝트 탭마다 Segmenter 가 따로 있다. 8GB 카드에서 SAM 을 여러 개 물고 있을
         # 이유가 없으므로(하나에 0.55GB) 새로 올리기 전에 다른 프로젝트 것을 내린다.
         if _active is not None and _active is not self:
-            _active.release()
+            _active._unload()                        # 같은 잠금을 이미 쥐고 있다 — release() 를 부르면 멈춘다
+            _active = None
         try:
             from ultralytics import SAM  # 임포트가 느려서 실제 사용 시점에 로드
 
@@ -241,16 +258,16 @@ class Segmenter:
         if hit is None:
             return None
         x1, y1, x2, y2, score, _ = hit
-        if x1 <= CROP_EDGE or y1 <= CROP_EDGE or x2 >= side - CROP_EDGE or y2 >= side - CROP_EDGE:
+        if crop_cut(x1, y1, x2, y2, x0, y0, side, W, H):
             return None
         return x1 + x0, y1 + y0, x2 + x0, y2 + y0, score, (int(H), int(W))
 
     def release(self) -> None:
         """VRAM 을 돌려준다. 학습을 시작하기 전에 부르면 좋다."""
         global _active
-        if _active is self:
-            _active = None
         with self._lock:
+            if _active is self:
+                _active = None
             self._unload()
 
     def _unload(self) -> None:

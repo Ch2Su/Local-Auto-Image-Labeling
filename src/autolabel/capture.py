@@ -132,10 +132,12 @@ def find_auto_camera(fields: dict[str, dict], tag: str) -> str | None:
 
 
 def next_auto_key(taken) -> str:
-    """vid-01, vid-02 … 의 다음 번호(가장 큰 번호 + 1, 쓰인 키는 건너뛴다)."""
-    nums = [int(m.group(1)) for k in taken if (m := _AUTO_KEY.match(k))]
+    """vid-01, vid-02 … 의 다음 번호(가장 큰 번호 + 1, 쓰인 키는 건너뛴다). 대소문자는 가리지 않는다 (2026-11-29, Gemini 리뷰) —
+    Windows·macOS 는 폴더 이름의 대소문자를 안 가려, 손으로 만든 `VID-03` 폴더가 있는데 `vid-03` 을 고르면 같은 폴더에 섞였다."""
+    low = {str(k).lower() for k in taken}
+    nums = [int(m.group(1)) for k in low if (m := _AUTO_KEY.match(k))]
     n = max(nums, default=0) + 1
-    while f"vid-{n:02d}" in taken:
+    while f"vid-{n:02d}" in low:
         n += 1
     return f"vid-{n:02d}"
 
@@ -480,6 +482,8 @@ class CaptureManager:
                 raise CaptureError(400, f"약 {est}장이 나옵니다 — 한 번에 {MAX_FRAMES}장까지입니다. 간격을 늘리거나 구간을 "
                                         "줄이세요.")
         with s.lock:
+            if s.deleted:                # 닫기·넣기와 겹쳤다 — 지운 폴더를 다시 만들지 않는다(2026-11-29, Gemini 리뷰)
+                raise CaptureError(404, "이 영상은 이미 넣었거나 닫았습니다.")
             if s.state == "uploading":
                 raise CaptureError(409, "아직 올리는 중입니다.")
             if s.state == "committing":
@@ -679,6 +683,7 @@ class CaptureManager:
                 if s.state in RUNNING or s.state == "uploading":
                     raise CaptureError(409, "뽑는 중입니다 — 끝나거나 멈춘 뒤 넣으세요.")
                 frames = list(s.frames)
+                run0 = s.run             # 이 프레임 목록을 만든 뽑기 — 아래에서 그대로인지 다시 본다
             why = self.blocker()
             if why:
                 raise CaptureError(409, why)
@@ -703,7 +708,10 @@ class CaptureManager:
             # 지문은 시각 없이 넣을 때(이름)와 카메라를 고르지 않았을 때(자동 카메라 찾기)만 — 옛 세션이면 여기서 센다
             tag = self.video_tag(s) if t0 is None or camera is None else None
             with s.lock:
-                if s.deleted or s.state in RUNNING or s.state in ("uploading", "committing"):
+                # 지문을 세는 사이 다시 뽑기가 시작해 **끝났을** 수도 있다 — 상태만 보면 지나가 새 프레임에 앞 뽑기의 시각을 붙였다
+                # (2026-11-29, Gemini 리뷰). 뽑기 번호(run)가 그대로인지도 본다
+                if (s.deleted or s.run != run0 or s.state in RUNNING
+                        or s.state in ("uploading", "committing")):
                     raise CaptureError(409, "그사이 다시 뽑기를 시작했거나 닫았습니다 — 화면을 새로 고치세요.")
                 before, s.state = s.state, "committing"   # 그동안 다시 뽑기·닫기가 프레임을 지우지 않게
             # 'committing' 을 파일에도 남긴다 — 프레임을 옮기는 도중 서버가 꺼지면 다시 켤 때 _load 가 이 상태를 보고

@@ -204,6 +204,43 @@ def test_an_existing_file_or_row_at_the_new_path_blocks(cfg, store, cams, frame)
     assert unchanged(store, go, before) and taken.read_bytes() == b"other"
 
 
+def test_a_row_without_its_file_does_not_take_over_an_unregistered_file(cfg, store, cams, frame):
+    """파일이 없는 행도 새 자리에 DB 에 없는 파일이 있으면 막는다 (2026-11-29, Gemini 리뷰) — 전에는 파일이 있는 행만 디스크를
+    봐서, 그 자리의 남의 파일에 이 행의 라벨·분할이 씌워졌다(행이 그 경로를 가리키게 됐다)."""
+    go = frame("cam-01")
+    Path(row(store, go)["path"]).unlink()                      # 파일이 사라진 행
+    before = row(store, go)
+    taken = cfg.unlabeled / "cam-02" / "20261115" / "cam-02_20261115_164534_000.jpg"
+    taken.parent.mkdir(parents=True)
+    taken.write_bytes(b"other")
+    with pytest.raises(MoveBlocked, match="DB 에 없는 파일"):
+        plan_move(cfg, store, [go], "cam-02", cams)
+    assert row(store, go) == before and taken.read_bytes() == b"other"
+
+
+def test_a_file_reached_through_a_link_that_leads_outside_is_not_moved(cfg, store, cams, tmp_path):
+    """카메라 폴더 안의 링크(정션)가 밖으로 이어지면 그 너머의 파일은 옮기지 않는다 — 옮기면 바깥 파일이 지워진다(Gemini 리뷰)."""
+    from test_image_relpath import dir_link
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    far = outside / "cam-01_20261115_164534_000.jpg"
+    far.write_bytes(b"far away")
+    link = cfg.unlabeled / "cam-01" / "20261115"
+    link.parent.mkdir(parents=True)
+    dir_link(link, outside)
+    p = str(link / far.name)                                   # 글자로는 카메라 폴더 안
+    store.ingest_batch([{"path": p, "source": "collected", "width": 1920, "height": 1080, "status": "pending",
+                         "boxes": [box()], "camera": "cam-01", "captured_at": "2026-11-15T16:45:34+09:00"}])
+    with store.connect() as con:
+        go = int(con.execute("SELECT id FROM images WHERE path=?", (p,)).fetchone()[0])
+    before = row(store, go)
+    with pytest.raises(MoveBlocked, match="링크"):
+        plan_move(cfg, store, [go], "cam-02", cams)
+    assert unchanged(store, go, before) and far.read_bytes() == b"far away"
+    assert not (cfg.unlabeled / "cam-02").exists()
+
+
 def test_same_moment_frames_from_two_cameras_collide(cfg, store, cams, frame):
     a, b = frame("cam-01"), frame("cam-04")
     with pytest.raises(MoveBlocked, match="겹칩니다"):

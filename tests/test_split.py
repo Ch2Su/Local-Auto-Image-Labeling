@@ -136,6 +136,35 @@ def test_without_test_ratio_only_train_and_val(cfg, store, singles):
     assert set(assign.values()) == {"train", "val"}
 
 
+def test_a_zero_val_ratio_drops_val_like_test(cfg, store, singles):
+    """val_ratio 0 이면 val 을 쓰지 않는다 — 데이터 점검(`health.used_splits`)·test_ratio 0 과 같다 (2026-11-29, Gemini 리뷰). 전에는
+    val 이 비율 0 으로 남아, val 이미지가 있는 채 0 으로 바꿔도 멈추지 않았다."""
+    cfg.raw["train"].update(val_ratio=0, test_ratio=0.2)
+    singles(30)
+    assign, _ = ensure_splits(cfg, store)
+    assert set(assign.values()) == {"train", "test"}
+
+
+def test_dropping_val_from_the_ratios_also_stops_before_writing(cfg, store, singles):
+    singles(40)
+    ensure_splits(cfg, store)
+    before = db_splits(store)
+    assert "val" in before.values()
+    cfg.raw["train"]["val_ratio"] = 0
+    with pytest.raises(RuntimeError, match="비율 설정에 없는 분할"):
+        ensure_splits(cfg, store)
+    assert db_splits(store) == before
+
+
+@pytest.mark.parametrize("val, test", [(-0.1, 0.2), (0.2, -0.05), (float("nan"), 0.1), ("abc", 0.1)])
+def test_negative_or_non_numeric_ratios_stop(cfg, store, singles, val, test):
+    singles(10)
+    cfg.raw["train"].update(val_ratio=val, test_ratio=test)
+    with pytest.raises(RuntimeError, match="val_ratio"):
+        ensure_splits(cfg, store)
+    assert set(db_splits(store).values()) <= {None}
+
+
 def test_boxes_under_a_masking_region_do_not_steer_the_split(cfg, store, add_image):
     """가릴 영역이 반 넘게 덮은 박스는 라벨 파일에 없다 — 계층화가 그 박스로 클래스 비중을 맞추면 안 된다 (2026-11-25,
     Gemini 리뷰 묶음 6).

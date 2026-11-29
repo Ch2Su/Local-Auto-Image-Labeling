@@ -179,7 +179,7 @@ def test_commit_moves_the_files_and_makes_one_batch(client, cfg, store):
     out = r.json()
     main = out["work"]["main"]
     assert (out["camera"], out["auto"], out["moved"], out["duplicates"], out["registered"], main["n"]) == ("cam-01", None, 3, 0, 3, 3)
-    dest = cfg.unlabeled / "cam-01" / f"up{sid[:15]}"
+    dest = cfg.unlabeled / "cam-01" / f"up{sid}"
     assert sorted(p.name for p in dest.iterdir()) == ["a.jpg", "b.jpg", "hw_20261123_120000_000.jpg"]
     assert not (cfg.db.parent / "upload" / sid).exists()                            # 넣으면 임시 폴더를 지운다
     got = images(store)
@@ -385,7 +385,7 @@ def test_a_move_that_stops_halfway_can_be_finished_by_committing_again(cfg, cams
         man.commit(sid)
     assert err.value.status == 500 and "1장을 옮긴 뒤 멈췄습니다" in str(err.value)
     assert man.get(sid).state == "open" and asked == []                             # 스캔은 부르지 않았다
-    dest = cfg.unlabeled / "cam-01" / f"up{sid[:15]}"
+    dest = cfg.unlabeled / "cam-01" / f"up{sid}"
     assert sorted(p.name for p in dest.iterdir()) == ["a.jpg"]
 
     monkeypatch.setattr(upload, "_rename", real)
@@ -417,7 +417,7 @@ def test_a_duplicate_skipped_before_a_halted_move_stays_out_when_committing_agai
     monkeypatch.setattr(upload, "_rename", failing)
     with pytest.raises(UploadError):
         man.commit(sid)                                                             # a 를 옮긴 뒤 c 에서 멈춤
-    dest = cfg.unlabeled / "cam-01" / f"up{sid[:15]}"
+    dest = cfg.unlabeled / "cam-01" / f"up{sid}"
     assert sorted(p.name for p in dest.iterdir()) == ["a.jpg"]
 
     monkeypatch.setattr(upload, "_rename", real)
@@ -567,7 +567,7 @@ def test_a_file_that_finishes_just_before_the_commit_starts_is_in_it(cfg, cams):
     armed.append(sid)
     out = man.commit(sid)
     assert out["moved"] == 2 and asked[0][0] == ["a.jpg", "b.jpg"]
-    dest = cfg.unlabeled / "cam-01" / f"up{sid[:15]}"
+    dest = cfg.unlabeled / "cam-01" / f"up{sid}"
     assert sorted(p.name for p in dest.iterdir()) == ["a.jpg", "b.jpg"]
 
 
@@ -943,3 +943,54 @@ def test_removing_cameras_refuses_malformed_keys_before_looking_at_folders(clien
     for key in ("../secret", str(outside)):
         r = client.post("/api/cameras/remove", json={"keys": [key]})
         assert r.status_code == 400 and "secret" not in r.json()["detail"].replace(key, ""), key
+
+
+def test_two_bundles_opened_in_the_same_second_keep_their_own_files(client, cfg, store, monkeypatch):
+    """같은 초에 같은 카메라로 연 두 묶음 (2026-11-29, Gemini 리뷰) — 넣을 폴더가 묶음 번호의 시각까지만(`up<시각>`)이라 한 폴더로
+    합쳐졌고, 이름이 같고 내용이 다른 파일이 '이미 있음' 으로 건너뛰어진 뒤 버려졌다. 이제 묶음 번호 전체로 갈린다."""
+    from datetime import datetime as real_dt
+
+    from autolabel import upload
+
+    class Frozen(real_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return real_dt(2026, 11, 29, 12, 0, 0)
+
+    monkeypatch.setattr(upload, "datetime", Frozen)
+    a, b = begin(client), begin(client)
+    assert a[:15] == b[:15] and a != b
+    send(client, a, "frame.jpg", jpeg(10))
+    send(client, b, "frame.jpg", jpeg(200))
+    for sid in (a, b):
+        assert client.post(f"/api/upload/{sid}/commit").status_code == 200
+    rows = [r for r in images(store) if r["name"] == "frame.jpg"]
+    assert len(rows) == 2 and len({r["path"] for r in rows}) == 2
+
+
+@pytest.mark.parametrize("name, want", [("CON.foo.jpg", "_CON.foo.jpg"), ("aux .bar.png", "_aux .bar.png"),
+                                        ("console.jpg", "console.jpg")])
+def test_windows_device_names_before_the_first_dot_are_renamed(name, want):
+    """Windows 장치 이름은 첫 점 앞으로 본다 — 'CON.foo.jpg' 도 못 쓰는 이름이었다(점 앞 전체만 보던 때는 놓쳤다)."""
+    assert clean_name(name) == want
+
+
+def test_session_camera_keys_are_renamed_while_commits_are_held_back(client, cfg, monkeypatch):
+    """카메라 키를 바꿀 때 넣기 전인 세션·묶음의 키도 **넣기 잠금을 쥔 채** 바꾼다 (2026-11-29, Gemini 리뷰) — 잠금을 푼 뒤 바꾸던
+    때는 그 사이 기다리던 넣기가 옛 키로 돌아 '등록에 없는 카메라' 로 깨졌다."""
+    from autolabel.capture import CaptureManager
+
+    held = []
+    real = CaptureManager.rename_camera
+
+    def watch(self, old, new):
+        held.append(self.commit_lock.locked())
+        return real(self, old, new)
+
+    monkeypatch.setattr(CaptureManager, "rename_camera", watch)
+    sid = begin(client)
+    send(client, sid, "a.jpg", jpeg(10))
+    r = client.put("/api/cameras/cam-01", json={"new_key": "cam-09"})
+    assert r.status_code == 200, r.text
+    assert held == [True]
+    assert client.post(f"/api/upload/{sid}/commit").status_code == 200      # 묶음은 새 키로 넣는다

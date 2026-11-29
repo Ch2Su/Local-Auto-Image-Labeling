@@ -130,9 +130,16 @@ def plan_rename(cfg, store, old: str, new: str) -> RenamePlan:
         taken[k] = str(src)
     moving = {i for i, _, _ in plan.moves}
     others = {_nk(p) for i, p, _ in rows if i not in moving}
+    seen: dict[str, int] = {}
     for i, _, dst in plan.moves:
-        if _nk(dst) in others:
+        k = _nk(dst)
+        if k in others:
             raise RenameBlocked(f"새 경로를 DB 의 다른 이미지가 이미 씁니다: {dst} (id {i} 를 옮길 자리)")
+        if k in seen:
+            # 파일이 없는 행끼리도 새 경로가 겹치면 막는다 (2026-11-29, Gemini 리뷰) — 파일 겹침만 봐서, 둘이 같은 경로가 되면 DB 를
+            # 바꾸는 한 트랜잭션이 UNIQUE 로 실패한 뒤에야 되돌렸다(409 가 아니라 작업 오류)
+            raise RenameBlocked(f"새 이름이 겹칩니다: id {seen[k]} 와 id {i} → {Path(dst).name}")
+        seen[k] = i
     return plan
 
 

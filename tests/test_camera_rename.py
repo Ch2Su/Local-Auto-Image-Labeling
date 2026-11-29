@@ -1,0 +1,33 @@
+"""카메라 키 바꾸기의 계획 (camera_rename.plan_rename) — 파일이 없는 행끼리 새 경로가 겹치면 아무것도 바꾸기 전에 막는다
+(2026-11-29, Gemini 리뷰). 전에는 파일 겹침만 봐서, 두 행이 같은 경로가 되면 DB 를 바꾸는 트랜잭션이 UNIQUE 로 실패한 뒤에야
+되돌렸다. 키 바꾸기 전체(링크·DB·등록 파일)는 tests/test_image_relpath.py 와 서버 테스트가 본다.
+"""
+from __future__ import annotations
+
+import pytest
+
+from autolabel.camera_rename import RenameBlocked, plan_rename
+
+
+def put(store, path) -> int:
+    store.ingest_batch([{"path": str(path), "source": "collected", "width": 1920, "height": 1080, "status": "pending",
+                         "boxes": [], "camera": "cam-01"}])
+    with store.connect() as con:
+        return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+
+
+def test_two_rows_without_files_that_would_get_the_same_new_path_block(cfg, store):
+    day = cfg.unlabeled.resolve() / "cam-01" / "20261129"
+    a = put(store, day / "cam-01_120000_000.jpg")    # 앞머리 cam-01_ → cam-09_
+    b = put(store, day / "cam-09_120000_000.jpg")    # 앞머리가 이미 새 키 — 이름 그대로
+    with pytest.raises(RenameBlocked, match="겹칩니다") as e:
+        plan_rename(cfg, store, "cam-01", "cam-09")
+    assert f"id {a}" in str(e.value) and f"id {b}" in str(e.value)
+
+
+def test_rows_without_files_still_get_new_paths(cfg, store):
+    day = cfg.unlabeled.resolve() / "cam-01" / "20261129"
+    i = put(store, day / "cam-01_120000_000.jpg")
+    plan = plan_rename(cfg, store, "cam-01", "cam-09")
+    assert plan.moves == [(i, str(day / "cam-01_120000_000.jpg"),
+                           str(cfg.unlabeled.resolve() / "cam-09" / "20261129" / "cam-09_120000_000.jpg"))]

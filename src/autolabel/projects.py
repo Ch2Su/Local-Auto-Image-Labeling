@@ -292,6 +292,9 @@ def _register(added: Path, name: str, title: str, cfg_rel: str) -> None:
     if added.exists():
         raw = yaml.safe_load(added.read_text(encoding="utf-8")) or {}
         items = list(raw.get("projects") or []) if isinstance(raw, dict) else []
+    # 같은 이름의 옛 줄은 뺀다 (2026-11-29, Gemini 리뷰) — 폴더를 손으로 지워 탭에서 빠진(설정이 없어 건너뛰는) 프로젝트를 같은
+    # 이름으로 다시 만들면 줄이 둘이 되고, 읽을 때는 앞의 옛 줄(옛 제목)이 이겼다
+    items = [it for it in items if not (isinstance(it, dict) and str(it.get("name") or "") == name)]
     items.append({"name": name, "title": title, "config": cfg_rel})
     head = ("# 검수 UI '새 프로젝트' 로 만든 프로젝트 목록 (src/autolabel/projects.py). projects.yaml 뒤에 탭으로 붙는다.\n"
             "# 항목을 지우면 탭에서만 빠진다 — 데이터 폴더(data/<이름>/)·가중치(models/<이름>/)는 그대로 남는다.\n")
@@ -392,6 +395,7 @@ class ConfigChanged(RuntimeError):
 
 _change_lock = threading.Lock()
 _info_cache: dict[tuple, dict] = {}
+_info_lock = threading.Lock()                          # 캐시 사전 — 요청 스레드 여럿이 함께 고친다(2026-11-29, Gemini 리뷰)
 
 
 def editable_problem(cfg: Config) -> str | None:
@@ -411,12 +415,14 @@ def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None)
         key = (fn, os.path.normcase(str(src.resolve())), st.st_size, st.st_mtime_ns)
     except OSError:
         return fn(src)                                  # 없는 파일 — 읽는 쪽이 FileNotFoundError 를 낸다
-    hit = _info_cache.get(key)
+    with _info_lock:
+        hit = _info_cache.get(key)
     if hit is None:
-        hit = fn(src)
-        while len(_info_cache) >= 4:
-            _info_cache.pop(next(iter(_info_cache)))
-        _info_cache[key] = hit
+        hit = fn(src)                                   # 읽기는 잠금 밖 — 느린 체크포인트가 다른 파일의 미리 보기를 막지 않게
+        with _info_lock:                                # 전에는 두 스레드가 같은 첫 키를 골라 둘째가 KeyError 를 냈다
+            while len(_info_cache) >= 4 and key not in _info_cache:
+                _info_cache.pop(next(iter(_info_cache)))
+            _info_cache[key] = hit
     return hit
 
 

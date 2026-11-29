@@ -307,6 +307,9 @@ class AutoLabeler:
 # 프로세스에 올라와 있는 '예측 비교' 모델 하나. 프로젝트 탭마다 LiveDetector 가 있어도
 # 메모리에는 하나만 둔다 (segmenter._active 와 같은 이유).
 _live_active: "LiveDetector | None" = None
+# 모든 LiveDetector 가 함께 쥐는 잠금 (2026-11-29, Gemini 리뷰 — segmenter._SAM_LOCK 과 같은 이유: 탭마다 잠금이 따로면 두 탭이
+# 동시에 처음 P 를 눌렀을 때 모델이 둘 올라갔다). 다른 탭 것은 같은 잠금 아래서 바로 내린다.
+_LIVE_LOCK = threading.Lock()
 
 
 class LiveDetector:
@@ -327,7 +330,7 @@ class LiveDetector:
         self.cfg = cfg
         self._model = None
         self._key: tuple | None = None
-        self._lock = threading.Lock()
+        self._lock = _LIVE_LOCK                      # 모든 탭이 같은 잠금 (위 `_LIVE_LOCK`)
 
     def _load(self, device):
         global _live_active
@@ -336,7 +339,8 @@ class LiveDetector:
         key = (w, p.stat().st_mtime if p.exists() else 0.0, str(device))
         if self._model is None or self._key != key:
             if _live_active is not None and _live_active is not self:
-                _live_active.release()
+                _live_active._model = _live_active._key = None   # 같은 잠금을 이미 쥐고 있다 — release() 를 부르면 멈춘다
+                _live_active = None
             import numpy as np
             from ultralytics import YOLO
 
@@ -353,9 +357,9 @@ class LiveDetector:
 
     def release(self) -> None:
         global _live_active
-        if _live_active is self:
-            _live_active = None
         with self._lock:
+            if _live_active is self:
+                _live_active = None
             self._model = None
             self._key = None
         try:

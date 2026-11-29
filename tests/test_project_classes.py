@@ -290,6 +290,62 @@ def test_create_project_writes_config_db_and_registry(root, template, monkeypatc
     assert listed[1].cfg.class_map == {"Traffic cone": "cone"}
 
 
+def test_recreating_a_project_whose_folder_was_removed_replaces_its_old_registry_line(root, template, monkeypatch):
+    """폴더를 손으로 지워 탭에서 빠진 프로젝트를 같은 이름으로 다시 만들면 목록 파일의 옛 줄을 갈음한다 (2026-11-29, Gemini 리뷰) —
+    전에는 줄이 둘이 되고 읽을 때 앞의 옛 줄(옛 제목)이 이겼다."""
+    added = root / "data" / "projects_added.yaml"
+    added.parent.mkdir(parents=True, exist_ok=True)
+    added.write_text(yaml.safe_dump({"projects": [{"name": "cones", "title": "옛 제목", "config": "data/cones/project.yaml"},
+                                                  {"name": "other", "title": "남의 것", "config": "data/other/project.yaml"}]},
+                                    allow_unicode=True), encoding="utf-8")
+    make_o365_project(root, template, monkeypatch)
+    items = yaml.safe_load(added.read_text(encoding="utf-8"))["projects"]
+    assert [(it["name"], it["title"]) for it in items] == [("other", "남의 것"), ("cones", "라바콘")]
+    listed = load_projects(root / "projects.yaml")
+    assert [(p.name, p.title) for p in listed] == [("visible", "가시광"), ("cones", "라바콘")]
+
+
+def test_the_checkpoint_info_cache_survives_two_requests_evicting_at_once(tmp_path, monkeypatch):
+    """미리 보기 캐시(`read_info_cached`)는 요청 스레드 여럿이 고친다 — 둘이 같은 첫 키를 내보내려 하면 전에는 둘째가 KeyError
+    (2026-11-29, Gemini 리뷰). 사전의 pop 을 느리게 해 그 틈을 넓힌다."""
+    import threading
+    import time
+
+    from autolabel import projects as projects_mod
+
+    class SlowDict(dict):
+        def pop(self, *a):
+            time.sleep(0.2)
+            return super().pop(*a)
+
+    monkeypatch.setattr(projects_mod, "_info_cache", SlowDict({("old", i): {} for i in range(4)}))
+    files = []
+    for i in range(2):
+        f = tmp_path / f"m{i}.pt"
+        f.write_bytes(bytes([i]))
+        files.append(f)
+    errors, calls = [], []
+
+    def reader(p):                                     # 캐시 키에 읽는 함수도 든다 — 같은 함수로 다시 물어야 캐시가 맞는다
+        calls.append(p.name)
+        return {"names": {0: p.name}}
+
+    def read(f):
+        try:
+            projects_mod.read_info_cached(f, reader)
+        except Exception as exc:                       # noqa: BLE001 — 스레드 안의 예외를 밖으로
+            errors.append(exc)
+
+    ts = [threading.Thread(target=read, args=(f,)) for f in files]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=10)
+    assert not errors and len(projects_mod._info_cache) == 4
+    assert all(projects_mod.read_info_cached(f, reader)["names"] == {0: f.name} for f in files)
+    assert sorted(calls) == ["m0.pt", "m1.pt"]                      # 둘 다 캐시에 들어 다시 읽지 않았다
+
+
 def test_weights_outside_the_weights_folder_are_copied(root, template, monkeypatch, tmp_path):
     src = tmp_path / "elsewhere" / "best.pt"
     src.parent.mkdir()

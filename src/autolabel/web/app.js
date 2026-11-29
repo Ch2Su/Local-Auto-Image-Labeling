@@ -850,12 +850,11 @@ function inPoly(ix, iy, pts) {
 
 /** 다각형의 넓이(이미지 픽셀², 신발끈) — 고르기에서 작은 것을 먼저, 너무 작은 다각형 막기. */
 function polyAreaPx(pts) {
-  let s = 0;
-  for (let i = 0; i < pts.length; i++) {
-    const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length];
-    s += x1 * y2 - x2 * y1;
-  }
-  return Math.abs(s) / 2 * S.cur.width * S.cur.height;
+  // 홀짝 규칙으로 실제 덮는 넓이 (2026-11-29, Gemini 리뷰) — 신발끈 공식은 꼬인 다각형(8자)에서 두 고리가 지워져 0 에 가까웠고
+  // 닫지도 못했다. 서버 masks.poly_area 와 같은 식(덮는 몫의 maskSlabs) — 고치면 둘 다(tests/test_js_parity.py).
+  const [x1, y1, x2, y2] = ptsBox(pts);
+  if (!(x2 > x1 && y2 > y1)) return 0;
+  return maskSlabs(x1, y1, x2, y2, [], [pts]) * S.cur.width * S.cur.height;
 }
 
 /** 누른 자리의 가릴 영역 번호(겹치면 가장 작은 것) — 다각형은 **안쪽**을 눌렀을 때만(바깥 사각형이 아니라: 대각선 영역의

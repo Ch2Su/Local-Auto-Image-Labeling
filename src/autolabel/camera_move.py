@@ -40,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .camera_rename import _link_or_copy, _nk, _unlink, camera_roots, new_name
+from .config import inside
 from .provenance import capture_time
 
 LOG_NAME = "camera_moves.jsonl"
@@ -142,6 +143,9 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
             continue
         dst, lbl_src, lbl_dst = got
         has_file = Path(r["path"]).is_file()
+        if has_file and not inside(r["path"], list(camera_roots(cfg, r["camera"]))):
+            # 글자로는 카메라 폴더 안인데 링크·정션을 풀면 밖이다 — 옮기면 바깥 파일을 옮기거나 지운다(2026-11-29, Gemini 리뷰)
+            raise MoveBlocked(f"카메라 폴더 밖을 가리키는 링크 너머의 파일입니다(id {r['id']}): {r['path']}")
         plan.items.append(MoveItem(r["id"], r["camera"], r["path"], str(dst), r["captured_at"], r["grp"], has_file=has_file))
         plan.renamed += dst.name != Path(r["path"]).name
         if has_file:
@@ -171,6 +175,9 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
             raise MoveBlocked(f"새 경로를 DB 의 다른 이미지가 이미 씁니다: {it.dst} (id {it.id} 를 옮길 자리)")
         if k in seen:
             raise MoveBlocked(f"새 이름이 겹칩니다: id {seen[k]} 와 id {it.id} → {Path(it.dst).name}")
+        if not it.has_file and os.path.lexists(it.dst):
+            # 파일이 없는 행도 새 자리에 DB 에 없는 파일이 이미 있으면 막는다 — 전에는 그 파일에 이 행의 라벨·분할이 씌워졌다(Gemini 리뷰)
+            raise MoveBlocked(f"새 경로에 이미 파일이 있습니다(DB 에 없는 파일): {it.dst} (id {it.id} 를 옮길 자리)")
         seen[k] = it.id
     return plan
 
