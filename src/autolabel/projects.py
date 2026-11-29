@@ -262,13 +262,19 @@ def project_config(template: Config, *, name: str, title: str, base: str, classe
     return raw
 
 
-_CONFIG_HEAD = """\
-# 검수 UI '새 프로젝트' 로 만든 설정 ({when}). 첫 프로젝트의 설정({template})을 본떠 데이터·가중치 자리와
-# classes·class_map·model.base 만 바꿨다(src/autolabel/projects.py 머리말 — 주석은 옮기지 않았다).
+_CONFIG_LEGEND = """\
 #   classes   순서 = 프로젝트 클래스 번호(박스가 이 번호를 든다). 뒤에만 붙일 것.
 #   class_map 모델 클래스 이름 → 프로젝트 클래스 이름 — 시작 모델에서 이름을 바꿔 가져온 것만(이름이 같은 것은 저절로 이어진다).
 #             모델 출력 번호는 적지 않는다 — 가중치를 바꾸면 그 모델의 names 로 다시 잇는다(src/autolabel/classmap.py).
 """
+_CONFIG_HEAD = """\
+# 검수 UI '새 프로젝트' 로 만든 설정 ({when}). 첫 프로젝트의 설정({template})을 본떠 데이터·가중치 자리와
+# classes·class_map·model.base 만 바꿨다(src/autolabel/projects.py 머리말 — 주석은 옮기지 않았다).
+""" + _CONFIG_LEGEND
+_CONFIG_HEAD_CHANGED = """\
+# 검수 UI '새 프로젝트' 로 만든 설정 ({created}). '모델 → 시작 모델 바꾸기' 로 {when} 에 다시 썼다 — 이 파일은 그때마다
+# 통째로 다시 쓰므로 손으로 단 주석은 남지 않는다(src/autolabel/projects.py 의 change_model).
+""" + _CONFIG_LEGEND
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -360,3 +366,189 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
         "copied": not in_weights, "start_weights": record["start_weights"],
     }
     return project, summary
+
+
+# ───────────────────────────── 시작 모델 바꾸기 ─────────────────────────────
+# 이미 있는 프로젝트의 시작 모델(model.base)과 class_map 을 검수 UI '모델 → 시작 모델 바꾸기…' 에서 바꾼다 (2026-11-29). 클래스 규칙은
+# classmap.plan_model_change — 지금 클래스 번호는 그대로이고 새 클래스만 뒤에 붙는다. 박스는 손대지 않는다(모델 출력 번호를 저장하지
+# 않으므로 바꿀 것이 없다). 자동 라벨링은 학습한 가중치(model.weights)가 있으면 그것이고 없으면 시작 모델이다(Config.active_weights).
+# - **설정 파일을 다시 쓰는 것은 '새 프로젝트' 로 만든 `data/<이름>/project.yaml` 뿐이다**(`editable_problem`). 사람이 주석을 달아 쓰는
+#   config.yaml(이 저장소에서는 git 이 담는다)은 다시 쓰면 주석이 지워지므로, 화면이 그 파일에 적을 내용(`config_snippet`)만 보인다.
+# - 서버를 켠 뒤 설정 파일이 바뀌었으면(손으로 고침) 쓰지 않는다(`ConfigChanged`) — 메모리의 옛 값으로 덮지 않게.
+# - 시작 가중치가 weights/ 밖이면 만들 때처럼 복사한다 — `models/<이름>/start_<sha256 12자>.pt`(같은 파일이면 다시 복사하지 않는다,
+#   전의 start*.pt 는 지우지 않는다 — 그 모델로 돌아갈 수 있게). 바꾼 기록은 설정의 `project.model_history`.
+
+class NotEditable(RuntimeError):
+    """화면에서 다시 쓰지 않는 설정 파일."""
+
+
+class ConfigChanged(RuntimeError):
+    """서버를 켠 뒤 설정 파일이 바뀌었다."""
+
+
+_change_lock = threading.Lock()
+_info_cache: dict[tuple, dict] = {}
+
+
+def editable_problem(cfg: Config) -> str | None:
+    """화면에서 이 프로젝트의 설정 파일을 다시 쓸 수 없으면 그 이유."""
+    if cfg.path.name == PROJECT_CONFIG and cfg.get("project.created"):
+        return None
+    rel = _rel_to_root(cfg.path) or str(cfg.path)
+    return (f"이 프로젝트의 설정({rel})은 사람이 주석을 달아 쓰는 파일이라 화면에서 다시 쓰지 않습니다 — 아래 내용을 그 파일에 "
+            "직접 적고 서버를 다시 켜세요")
+
+
+def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None) -> dict:
+    """`read_model_info` 를 파일(자리·크기·수정 시각)마다 한 번만 — 고르는 동안 미리 보기가 체크포인트를 거듭 읽지 않게."""
+    fn = read_info or _classmap.read_model_info
+    try:
+        st = src.stat()
+        key = (fn, os.path.normcase(str(src.resolve())), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return fn(src)                                  # 없는 파일 — 읽는 쪽이 FileNotFoundError 를 낸다
+    hit = _info_cache.get(key)
+    if hit is None:
+        hit = fn(src)
+        while len(_info_cache) >= 4:
+            _info_cache.pop(next(iter(_info_cache)))
+        _info_cache[key] = hit
+    return hit
+
+
+def current_classes(cfg: Config, store) -> list[str]:
+    """지금 프로젝트 클래스 — DB 와 설정의 classes 중 긴 쪽(검수 UI 로 더한 클래스는 DB 에만, 손으로 더한 것은 설정에만 있을 수
+    있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다."""
+    db = [str(c) for c in store.get_classes()]
+    conf = [str(c) for c in (cfg.get("classes") or [])]
+    n = min(len(db), len(conf))
+    if [c.strip() for c in db[:n]] != [c.strip() for c in conf[:n]]:
+        raise ValueError("설정의 classes 와 DB 의 클래스 목록이 앞에서부터 다릅니다 — '데이터 → 폴더 스캔' 으로 맞춘 뒤 하세요")
+    return db if len(db) >= len(conf) else conf
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.is_file() and b.is_file() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = None,
+                drop_aliases: Iterable[str] = (), read_info: Callable[[Path], dict] | None = None) -> dict:
+    """시작 모델을 바꾸면 어떻게 되는지 — 쓰지 않는다. picks 가 None 이면 지금 class_map 으로 고른 것(`default_picks`)."""
+    src = weights_path(weights)
+    info = read_info_cached(src, read_info)            # FileNotFoundError·ValueError
+    classes = current_classes(cfg, store)
+    aliases = cfg.class_map
+    if picks is None:
+        picks = _classmap.default_picks(info["names"], classes, aliases)
+    plan = _classmap.plan_model_change(info["names"], classes, aliases, picks, drop_aliases)
+    rel = _rel_to_root(src)
+    same = _same_file(src, Path(cfg.base_weights))
+    if same:
+        base, copy_to = str(cfg.get("model.base")), None
+    elif rel is not None and rel.split("/", 1)[0] == "weights":
+        base, copy_to = rel, None
+    elif rel is not None and src.name.startswith("start") and _same_file(src.parent, cfg.weights.parent):
+        base, copy_to = rel, None                      # 이 프로젝트가 전에 복사해 둔 시작 가중치 — 그대로 다시 쓴다
+    else:
+        base, copy_to = None, (_rel_to_root(cfg.weights.parent) or str(cfg.weights.parent))
+    why = editable_problem(cfg)
+    trained = cfg.weights.exists()
+    w_rel = _rel_to_root(cfg.weights) or str(cfg.weights)
+    effect = (f"학습한 가중치({w_rel})가 있어 자동 라벨링은 그것으로 합니다 — 바꾸는 시작 모델은 다음 학습의 출발점이 됩니다"
+              if trained else "학습한 가중치가 아직 없어 자동 라벨링이 이 모델로 돕니다")
+    ok_picks = []
+    for p in picks:
+        try:
+            ok_picks.append({"model": int(p.get("model")), "name": str(p.get("name") or "")})
+        except (TypeError, ValueError):
+            pass
+    out = {
+        "path": rel or str(src), "file": src.name, "size": src.stat().st_size,
+        "task": info.get("task"), "arch": info.get("arch", ""), "nc": len(info["names"]),
+        "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())],
+        "picks": ok_picks, **plan,
+        "base": base, "copy_to": copy_to, "same": same, "trained": trained, "effect": effect,
+        "editable": why is None, "why": why,
+    }
+    if why:
+        out["snippet"] = config_snippet(cfg, base or rel or str(src), plan)
+    return out
+
+
+def config_snippet(cfg: Config, base: str, plan: dict) -> str:
+    """손으로 쓰는 설정 파일에 적을 내용."""
+    parts = [yaml.safe_dump({"model": {"base": base}}, allow_unicode=True, sort_keys=False).rstrip()]
+    if plan["aliases"]:
+        parts.append(yaml.safe_dump({"class_map": plan["aliases"]}, allow_unicode=True, sort_keys=False).rstrip())
+    elif cfg.get("class_map"):
+        parts.append("# class_map: 키를 지운다")
+    if plan["added"]:
+        start = len(plan["classes"]) - len(plan["added"])
+        parts.append(f"# classes 목록 끝에 붙인다(번호 {start}부터 — 중간에 끼우지 말 것):\n"
+                     + "\n".join(f"#   - {n}" for n in plan["added"]))
+    return "\n".join(parts) + "\n"
+
+
+def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_aliases: Iterable[str] = (),
+                 read_info: Callable[[Path], dict] | None = None) -> dict:
+    """시작 모델과 class_map 을 바꾸고(새 클래스는 뒤에 붙인다) 설정 파일을 다시 쓴다. `cfg.raw` 도 바꿔 끼워 서버가 곧바로 쓴다.
+
+    못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정 → ConfigChanged, 틀린 고르기 → ValueError, 없는 파일 → FileNotFoundError —
+    어느 것이든 아무것도 쓰지 않는다. 쓰는 순서: 가중치 복사 → DB 클래스(뒤에 붙이기만 — 도중에 멈춰도 남는 것은 검수 UI 의 '클래스
+    추가' 와 같은 꼴) → classes.txt → 설정 파일.
+    """
+    with _change_lock:
+        why = editable_problem(cfg)
+        if why:
+            raise NotEditable(why)
+        disk = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
+        if disk != cfg.raw:
+            raise ConfigChanged(f"설정 파일({cfg.path.name})이 서버를 켠 뒤 바뀌었습니다 — 서버를 다시 켠 뒤 하세요")
+        plan = plan_change(cfg, store, weights=weights, picks=picks, drop_aliases=drop_aliases, read_info=read_info)
+        if plan["problems"]:
+            raise ValueError("\n".join(plan["problems"]))
+        src = weights_path(weights)
+        sha = _sha256(src)
+        base, copied = plan["base"], False
+        if base is None:
+            dest = cfg.weights.parent / f"start_{sha[:12]}.pt"
+            if not (dest.is_file() and _sha256(dest) == sha):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(dest.name + ".tmp")
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dest)
+                copied = True
+            base = _rel_to_root(dest) or str(dest)
+
+        classes = plan["classes"]
+        if plan["added"]:
+            store.set_classes(classes)
+            cfg.classes_txt.write_text("\n".join(store.get_classes()) + "\n", encoding="utf-8")
+
+        when = datetime.now().astimezone().isoformat(timespec="seconds")
+        raw = copy.deepcopy(disk)
+        old_base = str((raw.get("model") or {}).get("base") or "")
+        model = dict(raw.get("model") or {})
+        model["base"] = base
+        raw["model"] = model
+        raw["classes"] = list(classes)
+        raw.pop("class_map", None)
+        if plan["aliases"]:
+            raw["class_map"] = dict(plan["aliases"])
+        project = dict(raw.get("project") or {})
+        history = list(project.get("model_history") or [])
+        history.append({"at": when, "from": old_base, "base": base, "weights": plan["path"], "sha256": sha,
+                        "classes": plan["nc"], "added": list(plan["added"])})
+        project["model_history"] = history
+        raw["project"] = project
+        created = str(project.get("created") or "")[:10] or "?"
+        _write_text(cfg.path, _CONFIG_HEAD_CHANGED.format(created=created, when=when[:10])
+                    + yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+        # 바꿔 끼운다(한 번에) — 서버의 모든 곳이 같은 Config 를 쥐고 있다. 예측 비교는 가중치 경로가 바뀌면 다시 올린다
+        cfg.raw = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
+    return {"base": base, "copied": copied, "classes": classes, "added": plan["added"], "class_map": plan["aliases"],
+            "removed": plan["removed"], "kept": plan["kept"], "trained": plan["trained"], "effect": plan["effect"],
+            "config": _rel_to_root(cfg.path) or str(cfg.path)}

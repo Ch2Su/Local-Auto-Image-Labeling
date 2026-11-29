@@ -232,7 +232,11 @@
   car 하나만(정리를 끄면 앞의 pickup 과 짝이 되게 순서를 두었다)·`report` 끝까지(jsonl 한 줄). 그날 규칙 아홉(test 새기·내려받기 막기·pad
   막기·cross-fit·McNemar 양쪽·1:1·차량 정리·크기 확인·car 기준)을 메모리에서만 끄고 돌려 전부 실패하는 것을 봤다. 두 도구는 YOLO 를
   올리므로 `tests/test_yolo_io.py` 의 모델 도구 목록에 넣었다. 같은 날 A0b 용 `a0 --only-fold`·`--tag`·`merge` 도 본다(그 fold 의 크롭만,
-  없는 fold 는 멈춤, 합칠 때 같은 크롭 두 번이면 멈춤, 견줄 클래스는 조각들의 교집합).
+  없는 fold 는 멈춤, 합칠 때 같은 크롭 두 번이면 멈춤, 견줄 클래스는 조각들의 교집합). 11-29 의 B5(DINOv2)용: kNN 머리 — 특징을 평균 색으로
+  바꾼 백본(`mean_color_backbone`)으로 은행을 손으로 정해 '유사도 1 한 표 대 0.9 두 표' 가 T 0.07 이면 한 표·T 1 이면 두 표 쪽, 은행보다 큰
+  k, 교차 검증·final 끝까지 · `dino:` — `sys.modules['timm']` 을 None(없음)·가짜로 갈아 끼워 멈춤 문구·`HF_HUB_OFFLINE=1`·[CLS ; 패치
+  평균](앞 토큰 수만큼 뺌)을 본다(진짜 timm·가중치는 안 쓴다) · `report` 기록에 kNN 의 head·k·T. 규칙 넷(온도·앞 토큰·오프라인·k 자르기)을
+  사본에서 하나씩 끄고 돌려 전부 실패하는 것을 봤다.
 - `tests/test_deps.py`(11-28, 포터블 앱 7단계)는 `pyproject.toml`·`locks/*.txt`·`requirements.txt` 를 읽어 견주기만 한다(네트워크·설치
   없음 — `tomllib`·`packaging`, `packaging` 이 없으면 건너뛴다). 패키지(src/autolabel)·tests·wsl·tools 의 바깥 import 를 ast 로 모아 범위에
   있는지 보는데, import 이름과 배포 이름이 다른 것은 `DIST`(PIL→pillow 등), 일부러 뺀 것은 `ELSEWHERE`(transformers — ovd_propose 의 다른

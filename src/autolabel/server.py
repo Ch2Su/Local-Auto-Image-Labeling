@@ -203,6 +203,18 @@ class ProjectIn(BaseModel):
     classes: list[ProjectClassIn] = Field(max_length=2000)
 
 
+class ModelPickIn(BaseModel):
+    model: int                         # 새 시작 모델의 출력 번호
+    name: str = Field(max_length=200)  # 받을 프로젝트 클래스 — 지금 클래스면 그리로, 아니면 뒤에 붙는 새 클래스
+
+
+class ModelChangeIn(BaseModel):
+    """시작 모델 바꾸기 (2026-11-29, projects.change_model). picks 가 없으면(미리 보기만) 지금 class_map 으로 고른 것."""
+    weights: str = Field(max_length=1024)
+    picks: list[ModelPickIn] | None = Field(default=None, max_length=5000)
+    drop_aliases: list[str] = Field(default_factory=list, max_length=2000)
+
+
 class PredictIn(BaseModel):
     # 이미 검수 대기(pending)인 것까지 다시 돌릴지 여부
     include_pending: bool = False
@@ -1406,6 +1418,74 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         store.set_classes(names, drop_extra=True)
         cfg.classes_txt.write_text("\n".join(names) + "\n", encoding="utf-8")
         return {"classes": store.get_classes()}
+
+    # ------------------------------------------------------------ 시작 모델
+    # '모델 → 시작 모델 바꾸기…' (2026-11-29, projects.change_model·classmap.plan_model_change, 화면 web/project.js 의 mc*).
+    # 프로젝트 앱에 둔다 — `--config` 로 하나만 띄운 서버에서도 된다(새 프로젝트 만들기는 루트 앱).
+
+    @app.get("/api/model")
+    def get_model() -> dict:
+        from . import projects as _projects
+
+        why = _projects.editable_problem(cfg)
+        classes = store.get_classes()
+        try:
+            aliases, bad = cfg.class_map, None
+        except ValueError as exc:
+            aliases, bad = {}, str(exc)
+        return {
+            "base": str(cfg.get("model.base") or ""), "base_exists": Path(cfg.base_weights).is_file(),
+            "weights": _rel(cfg.weights), "trained": cfg.weights.exists(), "active": _rel(Path(cfg.active_weights())),
+            "classes": classes, "class_map": aliases, "class_map_error": bad,
+            "alias_problems": alias_conflicts(aliases, classes),
+            "editable": why is None, "why": why, "config": _rel(cfg.path),
+            "history": cfg.get("project.model_history") or [],
+        }
+
+    @app.get("/api/model/weights")
+    def model_weights() -> dict:
+        from . import projects as _projects
+
+        here = _projects.Project("", label, cfg.path, cfg)
+        return {"weights": _projects.weight_candidates([here])}
+
+    @app.post("/api/model/plan")
+    def model_plan(payload: ModelChangeIn) -> dict:
+        """바꾸면 어떻게 되는지 — 쓰지 않는다. 고르는 동안 화면이 거듭 부른다(체크포인트는 파일마다 한 번만 읽는다)."""
+        from . import projects as _projects
+
+        picks = None if payload.picks is None else [p.model_dump() for p in payload.picks]
+        try:
+            return _projects.plan_change(cfg, store, weights=payload.weights, picks=picks,
+                                         drop_aliases=payload.drop_aliases)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.put("/api/model")
+    def model_change(payload: ModelChangeIn) -> dict:
+        from . import projects as _projects
+
+        if payload.picks is None:
+            raise HTTPException(400, "고른 클래스(picks)가 없습니다 — 미리 보기는 POST /api/model/plan")
+        if jobs.busy():                # 학습·자동 라벨링이 설정을 읽는 중에 바꾸지 않는다
+            job = jobs.current()
+            what = _JOB_NAMES.get(job.kind, job.kind) if job else "다른"
+            raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요")
+        try:
+            summary = _projects.change_model(cfg, store, weights=payload.weights,
+                                             picks=[p.model_dump() for p in payload.picks],
+                                             drop_aliases=payload.drop_aliases)
+        except (_projects.NotEditable, _projects.ConfigChanged) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        added = f", 새 클래스 {', '.join(summary['added'])}" if summary["added"] else ""
+        print(f"[{label}] 시작 모델을 바꿨습니다: {summary['base']}{added} — class_map {len(summary['class_map'])}개")
+        return summary
 
     # ------------------------------------------------------------------ 작업
 

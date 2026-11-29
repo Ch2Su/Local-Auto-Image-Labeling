@@ -126,6 +126,11 @@ FLOPs 는 `torch.utils.flop_counter.FlopCounterMode`(곱셈·덧셈을 따로 �
 | B2b | 같은 구조 | 옛 데이터 10클래스(11-24, responder·cone 을 배운 것) | 10.35M | 4.81 | 512×7×7 | 있음(사본 폴더) |
 | B3 | ResNet-18 | ImageNet-1k | 11.7M | 3.63 | 512×7×7 | torch 캐시에 있음 |
 | B4 | ConvNeXt-Tiny | ImageNet-1k | 28.6M | 8.91 | 768×7×7 | **내려받기 필요(약 110MB) — 사용자 허락** |
+| B5 | DINOv2 ViT-S/14(timm `vit_small_patch14_dinov2.lvd142m`) | 자기지도 LVD-142M | 22.1M | 12.25 | 768 = [CLS ; 패치 평균] | Hugging Face 캐시(11-29 사용자 허락으로 받음) |
+
+- **B5 는 11-29 에 더했다**(사용자 'VehicleRefiner B3 DINOv2 갈래' — 그 제안의 'B3' 는 이 표의 B3(ResNet-18)와 다른 것이라 B5 로 적는다).
+  timm 이 있는 `C:\venvs\lal-dino` 로 돌고(`.venv` 에는 timm 이 없다), 얼린 선형 탐침·kNN(`--head knn`)·전부 학습 셋을 견준다.
+  FLOPs 는 같은 셈법(224, 패치 256개 + CLS).
 
 - 160·288 입력이면 B1 은 2.45·7.95 GFLOPs 다(R5).
 - **B1·B2 는 내려받을 것이 없고, 검출기와 같은 층이라 공부 거리가 된다**: '일반 사진(ImageNet) 대 검출(COCO) 대 우리 CCTV 로

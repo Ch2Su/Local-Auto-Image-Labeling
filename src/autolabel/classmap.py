@@ -176,6 +176,141 @@ def plan_classes(model_names: Any, picks: list[dict]) -> tuple[list[str], dict[s
     return classes, aliases
 
 
+def default_picks(model_names: Any, classes: list[str], aliases: Mapping[str, str] | None = None) -> list[dict]:
+    """기존 프로젝트에서 시작 모델을 바꿀 때 화면이 처음 보일 고른 것 — 지금 `class_map` 이 이 모델의 클래스를 받고 있으면 그대로.
+
+    이름이 프로젝트 클래스와 같은 모델 클래스는 넣지 않는다(고르지 않아도 늘 이어진다 — `plan_model_change`).
+    """
+    have = {norm(c): c for c in classes}
+    alias = {norm(k): v for k, v in (aliases or {}).items()}
+    out = []
+    for mid, mname in names_dict(model_names).items():
+        key = norm(mname)
+        if key in have:
+            continue
+        t = alias.get(key)
+        if t is not None and norm(t) in have:
+            out.append({"model": mid, "name": have[norm(t)]})
+    return out
+
+
+def plan_model_change(model_names: Any, classes: list[str], aliases: Mapping[str, str] | None,
+                      picks: list[dict], drop_aliases: Iterable[str] = ()) -> dict:
+    """이미 있는 프로젝트의 시작 모델을 바꿀 때의 클래스와 `class_map` (2026-11-29). 틀린 곳은 raise 하지 않고 problems 에 모은다
+    (화면이 고르는 동안 미리 보려고 — 쓰는 쪽 `projects.change_model` 이 problems 가 있으면 멈춘다).
+
+    - **지금 클래스의 번호는 그대로다** — 박스가 그 번호를 든다. 새 모델에서 받을 새 클래스만 뒤에 붙인다.
+    - 프로젝트 클래스와 이름이 같은 모델 클래스는 고르지 않아도 그 클래스로 이어진다(`build_class_map` 1번 — 막을 길이 없다). 다른
+      클래스로 보내려 하면 문제로 낸다.
+    - picks — `{"model": 모델 출력 번호, "name": 받을 프로젝트 클래스 이름}`. 이름이 지금 클래스면 그리로(이름이 다르면 별칭), 아니면 새
+      클래스로 뒤에 붙는다(처음 나온 표기로, 모델 번호 순). 고르지 않은 모델 클래스는 버린다.
+    - 새로 붙는 클래스 이름이 새 모델에도 있으면 그 모델 클래스를 그 이름 그대로 골라야 한다 — 만들 때의 규칙(`plan_classes`)과 같다.
+    - 옛 `class_map` 가운데 키가 새 모델에 있는 것은 picks 가 정한다(빠지면 지운다). 새 모델에 없는 것은 남긴다 — 그 모델로
+      돌아가면 다시 먹고, 지금 모델에는 아무 일도 안 한다. `drop_aliases`(키) 로 지운다.
+
+    돌려주는 것: classes(지금 것 + 붙일 것), added(붙일 것), aliases(새 class_map), kept(남긴 옛 별칭 키), removed(지운 옛 별칭 키),
+    rows(모델 클래스마다 `{model, name, to, id, fixed, added}` — to·id 는 잇는 프로젝트 클래스, 버리면 None), problems.
+    """
+    names = names_dict(model_names)
+    by_norm: dict[str, list[int]] = {}
+    for mid, mname in names.items():
+        by_norm.setdefault(norm(mname), []).append(mid)
+    have = {norm(c): c for c in classes}
+    old = dict(aliases or {})
+    drop = {norm(k) for k in drop_aliases}
+
+    problems: list[str] = []
+    want: dict[str, str] = {}                   # norm(모델 클래스 이름) → 받을 이름(사람이 적은 그대로)
+    seen_mid: set[int] = set()
+    for pick in picks:
+        mid = pick.get("model")
+        try:
+            mid = int(mid)
+        except (TypeError, ValueError):
+            problems.append(f"모델 클래스 번호 {mid!r} 가 숫자가 아닙니다")
+            continue
+        if mid not in names:
+            problems.append(f"모델에 {mid}번 클래스가 없습니다")
+            continue
+        if mid in seen_mid:
+            problems.append(f"모델의 {mid}번 '{names[mid]}' 을 두 번 골랐습니다")
+            continue
+        seen_mid.add(mid)
+        name = str(pick.get("name") or "").strip()
+        why = name_problem(name)
+        if why:
+            problems.append(why)
+            continue
+        mkey = norm(names[mid])
+        if mkey in have:
+            if norm(name) != mkey:
+                problems.append(f"모델의 '{names[mid]}' 은 프로젝트 클래스 '{have[mkey]}' 와 이름이 같아 늘 그 클래스로 이어집니다 — "
+                                f"'{name}' 로 보낼 수 없습니다")
+            continue
+        if mkey in want and norm(want[mkey]) != norm(name):
+            problems.append(f"모델에 '{names[mid]}' 이 여럿입니다 — 같은 이름은 한 클래스로만 보낼 수 있습니다")
+            continue
+        want[mkey] = name
+
+    # 붙일 클래스 — 모델 번호 순으로 처음 나온 표기
+    added: list[str] = []
+    spelled: dict[str, str] = {}                # norm(받을 이름) → 프로젝트에서 쓸 표기
+    for mid in sorted(names):
+        t = want.get(norm(names[mid]))
+        if t is None:
+            continue
+        tk = norm(t)
+        if tk in have:
+            spelled[tk] = have[tk]
+        elif tk not in spelled:
+            spelled[tk] = t
+            added.append(t)
+    for a in added:
+        ak = norm(a)
+        for mid in by_norm.get(ak, []):
+            got = want.get(ak)
+            if got is None:
+                problems.append(f"새 클래스 '{a}' 는 모델에도 있는 이름입니다(모델의 {mid}번) — 모델의 '{names[mid]}' 을 함께 고르세요. "
+                                "고르지 않으면 그 예측이 이 클래스로 들어옵니다")
+            elif norm(got) != ak:
+                problems.append(f"새 클래스 '{a}' 는 모델에도 있는 이름입니다(모델의 {mid}번) — 모델의 '{names[mid]}' 을 '{got}' 로 "
+                                f"바꾸면서 '{a}' 를 새 클래스로 둘 수 없습니다(프로젝트로 학습한 모델의 '{a}' 와 갈립니다)")
+    new_classes = list(classes) + added
+    new_names = {norm(c) for c in new_classes}
+
+    new_aliases: dict[str, str] = {}
+    for mid in sorted(names):
+        mkey = norm(names[mid])
+        t = want.get(mkey)
+        if t is not None and norm(t) != mkey and not any(norm(k) == mkey for k in new_aliases):
+            new_aliases[names[mid]] = spelled[norm(t)]
+    kept: list[str] = []
+    removed: list[str] = []
+    for k, v in old.items():
+        kk = norm(k)
+        if kk in by_norm or kk in drop:
+            if not any(norm(n) == kk for n in new_aliases):
+                removed.append(k)
+            continue
+        if kk in new_names:
+            problems.append(f"예전 class_map 의 '{k}' → '{v}' 는 키가 프로젝트 클래스 이름과 같아 먹지 않습니다 — 지우세요")
+        elif norm(v) not in new_names:
+            problems.append(f"예전 class_map 의 '{k}' → '{v}': 프로젝트에 '{v}' 클래스가 없습니다 — 지우세요")
+        new_aliases[k] = v
+        kept.append(k)
+
+    cmap = build_class_map(names, new_classes, new_aliases)
+    if not cmap:
+        problems.append("이 모델의 클래스가 프로젝트 클래스에 하나도 이어지지 않습니다 — 자동 라벨링이 아무것도 넣지 못합니다")
+    rows = []
+    for mid in sorted(names):
+        p = cmap.get(mid)
+        rows.append({"model": mid, "name": names[mid], "to": None if p is None else new_classes[p], "id": p,
+                     "fixed": norm(names[mid]) in have, "added": p is not None and p >= len(classes)})
+    return {"classes": new_classes, "added": added, "aliases": new_aliases, "kept": kept, "removed": removed,
+            "rows": rows, "problems": list(dict.fromkeys(problems))}
+
+
 def read_model_info(path: str | Path) -> dict:
     """체크포인트에서 클래스 이름을 읽는다 — 모델을 올리지 않고, pickle 코드를 돌리지 않는다(머리말).
 

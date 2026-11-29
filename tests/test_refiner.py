@@ -2,7 +2,8 @@
 
 본다 — 학습 쪽: 목록 거르기, 주변 사각형이 크롭 안에 남는가(흔들린 박스가 밖으로 나가도 1px), '1280 시야' 배율, 표본 크기·기하,
 클래스 가중 평균 1, **torchvision 가중치가 캐시에 없으면 내려받지 않고 멈춘다**, 작은 CNN 으로 CPU 에서 교차 검증을 끝까지
-(test fold 는 학습·OOF 에 안 들어가고 final 만 예측), 크롭보다 넓은 --pad 는 멈춤, 있는 결과 폴더는 안 덮음.
+(test fold 는 학습·OOF 에 안 들어가고 final 만 예측), 크롭보다 넓은 --pad 는 멈춤, 있는 결과 폴더는 안 덮음. kNN 머리(11-29)가
+온도로 이웃을 가중하는가·교차 검증을 끝까지, `dino:` 백본이 timm 없이는 멈추고 Hugging Face 를 오프라인으로 두는가(가짜 timm).
 평가 쪽: 1:1 짝짓기, 정확 McNemar 값, β 맞추기가 참값 근처, ECE, cross-fit 보정이 그 fold 의 예측을 안 쓰는가, A0 대비 통과
 기준(pickup 을 고친 경우 통과·car 재현율을 깎은 경우 미달), `a0` 를 가짜 YOLO 로(크기 다른 그림 건너뛰기·차량 겹침 정리·짝짓기),
 `report` 를 끝까지(jsonl 한 줄).
@@ -147,6 +148,102 @@ def test_geometry_branch_and_freeze_build(tmp_path):
     assert out.shape == (2, 5)
     m2 = tr.build_model("tinycnn", 5, geom=False)
     assert m2(torch.zeros(1, 3, 32, 32), torch.zeros(1, 4)).shape == (1, 5) and m2.geom is None
+
+
+def mean_color_backbone(spec):
+    """특징 = 그림의 평균 색(B×3×1×1) — kNN 이 무엇을 이웃으로 고르는지 손으로 정할 수 있게."""
+    from torch import nn
+
+    return nn.AdaptiveAvgPool2d(1), 3, "unit"
+
+
+def test_knn_head_weights_neighbours_by_temperature(tmp_path, monkeypatch):
+    """--head knn (2026-11-29, B5) — 학습 없이 특징 은행을 쌓고, 가까운 k 개를 exp(유사도/T) 로 가중해 클래스별로 더한다.
+    한 표(유사도 1, 클래스 1) 대 두 표(유사도 0.9, 클래스 0): T 0.07 이면 가까운 한 표가, T 1 이면 수가 이긴다."""
+    import torch
+
+    monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
+    crops = make_crops(tmp_path / "c")
+    args = tr.parser().parse_args(["--crops", str(crops), "--name", "k", "--head", "knn", "--device", "cpu",
+                                   "--imgsz", "32", "--batch", "8", "--knn-k", "3"])
+    rows = tr.read_manifest(crops, args.classes)
+    cv = [r for r in rows if r["fold"] != "test"]
+    logs = []
+    model = tr.train_one(cv, tr.load_images(crops, rows), args, 0, torch.device("cpu"), logs.append)
+    assert logs == [{"knn_bank": len(cv), "k": 3, "t": 0.07}] and model.bank.shape == (len(cv), 3)
+    assert not any(p.requires_grad for p in model.parameters())          # 학습할 것이 없다
+    s = math.sqrt(1 - 0.81)
+    model.bank = torch.tensor([[1.0, 0, 0], [0.9, s, 0], [0.9, 0, s]])
+    model.labels = torch.tensor([1, 0, 0])
+    x = torch.zeros(1, 3, 4, 4)
+    x[:, 0] = 1.0                                                          # 평균 색 (1, 0, 0) → 첫 은행 줄과 유사도 1
+    z = model(x, torch.zeros(1, 4))
+    assert z.shape == (1, 5) and z.exp().sum().item() == pytest.approx(1.0, abs=1e-3)
+    assert z.argmax().item() == 1
+    args.knn_t = 1.0
+    assert model(x, torch.zeros(1, 4)).argmax().item() == 0
+    args.knn_k = 1000                                                      # 은행보다 큰 k 도 된다
+    assert model(x, torch.zeros(1, 4)).shape == (1, 5)
+
+
+def test_knn_cross_validation_end_to_end(tmp_path, monkeypatch):
+    """kNN 도 교차 검증·final·test 예측을 그대로 지난다 — 색이 같은 크롭이 다른 fold 에 있으니 OOF 가 전부 맞는다."""
+    monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
+    crops = make_crops(tmp_path / "c")
+    out = tr.run(tr.parser().parse_args(["--crops", str(crops), "--name", "k", "--head", "knn", "--device", "cpu",
+                                         "--imgsz", "32", "--batch", "8", "--knn-k", "2", "--save-final", "--quiet"]))
+    with open(out / "oof.csv", encoding="utf-8", newline="") as f:
+        oof = list(csv.DictReader(f))
+    assert len(oof) == 30 and all(r["pred"] == r["cls"] for r in oof)
+    with open(out / "test_preds.csv", encoding="utf-8", newline="") as f:
+        assert all(r["pred"] == r["cls"] for r in csv.DictReader(f))
+    assert (out / "final.pt").exists()
+    assert json.loads((out / "config.json").read_text(encoding="utf-8"))["head"] == "knn"
+
+
+def test_dino_backbone_needs_timm_and_never_downloads(monkeypatch):
+    """dino: (2026-11-29, B5) — timm 이 없으면 어느 python 으로 돌릴지 알리며 멈추고, Hugging Face 는 오프라인으로 둔다(캐시에 없으면
+    내려받지 않고 멈춘다). 특징은 [CLS ; 패치 토큰 평균] 이고 앞 토큰(num_prefix_tokens)은 평균에서 뺀다."""
+    import os
+
+    import torch
+    from torch import nn
+
+    monkeypatch.setitem(sys.modules, "timm", None)
+    with pytest.raises(SystemExit, match="timm"):
+        tr.make_backbone("dino:vit_small_patch14_dinov2.lvd142m")
+
+    seen = {}
+
+    class FakeViT(nn.Module):
+        num_features, num_prefix_tokens = 4, 2                         # CLS + 레지스터 하나
+
+        def __init__(self):
+            super().__init__()
+            self.lin = nn.Linear(1, 1)
+
+        def forward_features(self, x):                                 # B×(2+3)×4 — 토큰 i 의 값은 모두 i
+            return torch.arange(5.0).view(1, 5, 1).expand(x.shape[0], 5, 4)
+
+    def create_model(name, pretrained, num_classes, dynamic_img_size):
+        seen.update(name=name, offline=os.environ.get("HF_HUB_OFFLINE"), pretrained=pretrained)
+        if name == "없는":
+            raise RuntimeError("cache miss")
+        return FakeViT()
+
+    monkeypatch.setitem(sys.modules, "timm", types.SimpleNamespace(create_model=create_model))
+    monkeypatch.setenv("HF_HUB_OFFLINE", "x")
+    monkeypatch.delenv("HF_HUB_OFFLINE")                               # 끝나면 원래대로(없었으면 없게)
+    with pytest.raises(SystemExit, match="내려받지 않고"):
+        tr.make_backbone("dino:없는")
+    assert seen["offline"] == "1" and seen["pretrained"] is True
+    net, c, norm = tr.make_backbone("dino:vit_small_patch14_dinov2.lvd142m")
+    assert (c, norm) == (8, "imagenet") and seen["name"] == "vit_small_patch14_dinov2.lvd142m"
+    f = net(torch.zeros(2, 3, 28, 28))
+    assert f.shape == (2, 8, 1, 1)
+    assert f[0, :, 0, 0].tolist() == [0.0] * 4 + [3.0] * 4             # CLS = 토큰 0, 패치 평균 = (2+3+4)/3
+    m = tr.build_model("dino:vit_small_patch14_dinov2.lvd142m", 5, geom=True)
+    assert m(torch.zeros(2, 3, 28, 28), torch.zeros(2, 4)).shape == (2, 5)
 
 
 # ---------------------------------------------------------------- 평가 쪽
@@ -383,3 +480,11 @@ def test_report_end_to_end(tmp_path, monkeypatch, capsys):
     (rec,) = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
     assert rec["run"] == "r1" and rec["n"] == 30 and rec["vs_a0"]["pickup_errors_a0"] == 6
     assert rec["vs_a0"]["pickup_errors_refiner"] == 0 and rec["vs_a0"]["S_mcnemar"]["p"] == 0.03125
+    assert "head" not in rec["train"]                                    # 선형 머리(전부터의 실행)는 기록이 그대로
+    (run_dir / "config.json").write_text(json.dumps({"backbone": "dino:x", "head": "knn", "knn_k": 20, "knn_t": 0.07}),
+                                         encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "report", "--crops", str(crops), "--runs", "r1",
+                                      "--jsonl", str(jsonl), "--boot", "50"])
+    assert ev.main() == 0
+    rec2 = json.loads(jsonl.read_text(encoding="utf-8").splitlines()[-1])
+    assert (rec2["train"]["head"], rec2["train"]["knn_k"], rec2["train"]["knn_t"]) == ("knn", 20, 0.07)  # kNN 은 k·T 까지

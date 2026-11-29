@@ -49,6 +49,9 @@
         <button id="btn-resume"     class="menu-item hidden" title="중단된 학습을 이어서 진행">이어서 학습</button>
         <button id="btn-train-wsl"  class="menu-item" title="WSL(Linux)에서 학습합니다. 같은 설정에서 epoch 258초 → 62초로 약 4배 빠릅니다.">WSL 학습</button>
         <button id="btn-resume-wsl" class="menu-item hidden" title="WSL 에서 중단된 학습을 이어서 진행">WSL 이어하기</button>
+        <div class="menu-sep"></div>
+        <!-- 시작 모델 바꾸기 (2026-11-29, project.js 의 mc*) — 클래스 번호·박스는 그대로, 새 클래스만 뒤에 붙는다 -->
+        <button id="btn-model-change" class="menu-item" title="시작 모델(Ultralytics 검출 가중치)을 바꾸고 그 모델의 클래스를 이 프로젝트 클래스와 잇습니다 — 지금 클래스 번호와 박스는 그대로이고, 새 모델에서 받을 새 클래스만 뒤에 붙습니다. 학습 전이면 자동 라벨링이 이 모델로 돌고, 학습한 뒤면 다음 학습의 출발점이 됩니다">시작 모델 바꾸기…</button>
       </div>
     </div>
     <button id="btn-audit" class="btn" title="최근 박스 변경을 이미지를 가로질러 봅니다. 여러 장을 고친 뒤 박스가 사라진 곳이 없는지 확인할 때 씁니다.">변경 기록</button>

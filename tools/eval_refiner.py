@@ -329,7 +329,8 @@ def cmd_report(args) -> int:
         rec = {"at": datetime.now().isoformat(timespec="seconds"), "run": name, "crops": crops.name,
                "crops_made_at": cfg.get("crops_made_at"), "min_long": args.min_long,
                "train": {k: cfg.get(k) for k in ("backbone", "imgsz", "pad", "view", "geom", "freeze", "balance", "epochs",
-                                                  "batch", "lr", "head_lr", "wd", "smooth", "seed", "minutes")}, **m}
+                                                  "batch", "lr", "head_lr", "wd", "smooth", "seed", "minutes")
+                         + (("head", "knn_k", "knn_t") if cfg.get("head") == "knn" else ())}, **m}
         print(show(name, m))
         if a0 is not None:
             v = versus_a0(rows, a0, a0_classes)

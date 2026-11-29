@@ -14,7 +14,14 @@ Linear 5. 백본(`--backbone`):
   `yolo:models/best_y26m_8cls.pt`(운영 m) · B2b 옛 데이터 10클래스 가중치. 입력은 0–1 RGB(Ultralytics 와 같다).
 - `tv:resnet18`·`tv:convnext_tiny` — torchvision ImageNet 가중치. **내려받지 않는다** — torch 캐시(`torch.hub.get_dir()/checkpoints`)
   에 파일이 없으면 멈춘다(ConvNeXt 는 약 110MB — 사용자 허락을 받고 따로 받을 것). 입력은 ImageNet 평균·표준편차로 맞춘다.
+- `dino:<timm 이름>` — DINOv2 같은 timm ViT(B5 `dino:vit_small_patch14_dinov2.lvd142m`, 2026-11-29). 특징은 [CLS ; 패치 토큰 평균]
+  (ViT-S 면 768). **timm 이 있어야 한다** — 이 PC 의 `.venv` 에는 없어 `C:\\venvs\\lal-dino` 의 python 으로 돈다(tools/CLAUDE.md 의
+  embed_overlap 줄). **내려받지 않는다** — `HF_HUB_OFFLINE=1` 로 Hugging Face 캐시에 없으면 멈춘다. 입력은 ImageNet 맞춤.
 - `tinycnn` — 사전학습 없는 작은 합성곱(테스트·연기 시험용, 비교에 쓰지 말 것).
+
+**머리(`--head`).** `linear`(위) · `knn` — 학습하지 않고 얼린 백본 특징(증강 없이, L2 정규화)을 학습 fold 로 은행에 쌓아, 코사인으로
+가까운 `--knn-k`(20)개를 exp(유사도/`--knn-t` 0.07)로 가중해 더한 클래스 확률의 log 를 logits 자리에 쓴다(DINO 논문의 kNN 평가).
+기하 가지·epoch·lr 은 안 쓴다.
 
 **학습.** AdamW(백본 `--lr`, 머리·기하 `--head-lr`), weight decay `--wd`, warmup 2 epoch + cosine, `--epochs`, `--batch`, CUDA 면
 bf16 autocast, 교차 엔트로피 + label smoothing `--smooth`. 불균형 `--balance`: `sampler`(클래스 빈도의 제곱근 역수로 뽑기, 기본) ·
@@ -240,7 +247,36 @@ def make_backbone(spec: str):
         if name == "resnet18":
             return nn.Sequential(*list(model.children())[:-2]), 512, "imagenet"
         return model.features, 768, "imagenet"
-    raise SystemExit(f"[중단] 백본 꼴을 모릅니다: {spec} (yolo:<가중치> · tv:resnet18 · tv:convnext_tiny · tinycnn)")
+    if spec.startswith("dino:"):
+        # DINOv2 (2026-11-29, 사용자 'VehicleRefiner B3 DINOv2 갈래' — 설계 문서의 B3 는 ResNet-18 이라 B5 로 적는다). timm 이
+        # 있어야 하고(이 PC 의 `.venv` 에는 없다), **내려받지 않는다** — tv: 와 같은 약속으로 Hugging Face 캐시에 없으면 멈춘다
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        try:
+            import timm
+        except ImportError:
+            raise SystemExit("[중단] dino: 백본은 timm 이 있어야 합니다 — 이 PC 에서는 C:\\venvs\\lal-dino 의 python 으로 돌릴 것"
+                             "(tools/CLAUDE.md 의 embed_overlap 줄)") from None
+        name = spec[5:]
+        try:
+            vit = timm.create_model(name, pretrained=True, num_classes=0, dynamic_img_size=True)
+        except Exception as exc:  # noqa: BLE001 — 캐시에 없거나 이름이 틀렸다
+            raise SystemExit(f"[중단] {name} 을 만들지 못했습니다(가중치가 Hugging Face 캐시에 없으면 내려받지 않고 멈춘다 — "
+                             f"사용자 허락을 받고 따로 받을 것): {type(exc).__name__}: {exc}") from None
+        skip = int(getattr(vit, "num_prefix_tokens", 1))
+
+        class DinoMap(nn.Module):
+            """B×3×H×W → B×2C×1×1 — [CLS ; 패치 토큰 평균](DINOv2 선형 탐침의 꼴). 모델의 GAP(.mean((2, 3)))는 그대로 지나간다."""
+
+            def __init__(self):
+                super().__init__()
+                self.vit = vit
+
+            def forward(self, x):
+                t = self.vit.forward_features(x)
+                return torch.cat([t[:, 0], t[:, skip:].mean(1)], 1)[:, :, None, None]
+
+        return DinoMap(), 2 * int(vit.num_features), "imagenet"
+    raise SystemExit(f"[중단] 백본 꼴을 모릅니다: {spec} (yolo:<가중치> · tv:resnet18 · tv:convnext_tiny · dino:<timm 이름> · tinycnn)")
 
 
 def build_model(spec: str, n_cls: int, geom: bool, dropout: float = 0.2):
@@ -289,13 +325,65 @@ def to_batch(samples):
     return x, g
 
 
-def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> object:
-    """rows 로 모델 하나를 학습해 돌려준다(정해 둔 epoch 끝까지)."""
+def build_knn(rows: list[dict], images: dict, args, device, log):
+    """`--head knn` — 학습하지 않는다. 얼린 백본의 특징(증강 없이, L2 정규화)을 rows 로 은행에 쌓고, 예측은 코사인으로 가까운 k 개를
+    exp(유사도/T) 로 가중해 클래스별로 더한 확률의 log 를 낸다(DINO 논문의 kNN 평가 — k 20, T 0.07). 기하 가지는 쓰지 않는다. 돌려주는
+    모듈은 `predict` 가 그대로 부른다(model(x, g) → logits)."""
     import torch
     from torch import nn
 
-    rng = random.Random(seed)
+    backbone, _, norm = make_backbone(args.backbone)
+    mean, std = (IMAGENET_MEAN, IMAGENET_STD) if norm == "imagenet" else ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    n_cls = len(args.classes)
+
+    class KNN(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.backbone = backbone
+            self.register_buffer("px_mean", torch.tensor(mean).view(1, 3, 1, 1))
+            self.register_buffer("px_std", torch.tensor(std).view(1, 3, 1, 1))
+            self.register_buffer("bank", torch.zeros(0))
+            self.register_buffer("labels", torch.zeros(0, dtype=torch.long))
+
+        def feats(self, x):
+            f = self.backbone((x - self.px_mean) / self.px_std).mean((2, 3))
+            return nn.functional.normalize(f.float(), dim=1)
+
+        def forward(self, x, g):
+            f = self.feats(x)
+            with torch.autocast(f.device.type, enabled=False):
+                s = f.float() @ self.bank.float().T
+                top, idx = s.topk(min(args.knn_k, s.shape[1]), dim=1)
+                w = (top / args.knn_t).exp()
+                votes = torch.zeros(s.shape[0], n_cls, device=s.device).scatter_add_(1, self.labels[idx], w)
+                return (votes / votes.sum(1, keepdim=True)).clamp_min(1e-4).log()
+
+    model = KNN().to(device).eval()
+    for p in model.parameters():
+        p.requires_grad_(False)
+    feats = []
+    amp = device.type == "cuda"
+    with torch.no_grad():
+        for i in range(0, len(rows), args.batch):
+            x, _ = to_batch([make_sample(images[r["crop"]], r, imgsz=args.imgsz, pad=args.pad, view=args.view, train=False,
+                                         rng=random.Random(0)) for r in rows[i:i + args.batch]])
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
+                feats.append(model.feats(x.to(device)))
+    model.bank = torch.cat(feats)
+    model.labels = torch.tensor([r["y"] for r in rows], device=device)
+    log({"knn_bank": len(rows), "k": args.knn_k, "t": args.knn_t})
+    return model
+
+
+def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> object:
+    """rows 로 모델 하나를 학습해 돌려준다(정해 둔 epoch 끝까지). `--head knn` 이면 학습 없이 kNN(build_knn)."""
+    import torch
+    from torch import nn
+
     torch.manual_seed(seed)
+    if args.head == "knn":
+        return build_knn(rows, images, args, device, log)
+    rng = random.Random(seed)
     n_cls = len(args.classes)
     model = build_model(args.backbone, n_cls, args.geom).to(device)
     if args.geom:
@@ -452,6 +540,10 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--view", choices=["native", "1280"], default="native")
     ap.add_argument("--geom", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--freeze", action="store_true")
+    ap.add_argument("--head", choices=["linear", "knn"], default="linear",
+                    help="linear = 지금까지의 머리 · knn = 얼린 백본 특징의 kNN(학습 없음 — build_knn)")
+    ap.add_argument("--knn-k", type=int, default=20)
+    ap.add_argument("--knn-t", type=float, default=0.07)
     ap.add_argument("--balance", choices=["sampler", "loss", "none"], default="sampler")
     ap.add_argument("--min-long", type=float, default=48.0)
     ap.add_argument("--epochs", type=int, default=40)

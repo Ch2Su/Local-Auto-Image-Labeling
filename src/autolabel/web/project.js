@@ -359,3 +359,334 @@ async function npCreate() {
 }
 
 $("#btn-new-project")?.addEventListener("click", () => { closeMenus(); openNewProject(); });
+
+
+/* 시작 모델 바꾸기 — 이미 있는 프로젝트 (2026-11-29, projects.change_model·classmap.plan_model_change).
+ *
+ * '모델 → 시작 모델 바꾸기…'. 지금 프로젝트의 클래스 번호는 그대로이고(박스가 그 번호를 든다) 새 모델에서 받을 새 클래스만 뒤에
+ * 붙는다. 모델 클래스 → 프로젝트 클래스 잇기는 이름으로 한다 — 이름이 프로젝트 클래스와 같은 모델 클래스는 늘 이어져 고칠 수 없고,
+ * 나머지는 골라서 받을 이름을 적는다(지금 클래스면 그리로, 아니면 새 클래스). 바꾼 이름은 class_map 에 남는다.
+ * - 이 주소들은 **프로젝트 앱**의 것이다(`api()` — BASE 를 붙인다). 새 프로젝트 만들기(루트 앱)와 다르다.
+ * - 규칙은 서버 한 곳이다 — 고칠 때마다 `POST model/plan` 이 미리 보기를 돌려준다(화면은 그것을 그리기만 한다. 같은 규칙을 JS 로
+ *   옮겨 두지 않았다). 늦게 온 옛 응답은 버린다(`MC.seq`).
+ * - 설정 파일을 다시 쓰는 것은 '새 프로젝트' 로 만든 프로젝트뿐이다. 손으로 쓰는 config.yaml 은 그 파일에 적을 내용만 보인다.
+ */
+
+const MC = {
+  cur: null,            // GET model — 지금 시작 모델·클래스·class_map
+  names: [],            // 고른 가중치의 모델 클래스 [{id, name}]
+  fixed: new Set(),     // 프로젝트 클래스와 이름이 같아 늘 이어지는 모델 번호
+  sel: new Map(),       // 고른 모델 번호 → 받을 프로젝트 클래스 이름
+  drop: new Set(),      // 지울 옛 별칭 키(이 모델에 없는 것)
+  weights: "",          // 읽은 가중치 경로(서버가 돌려준 대로)
+  plan: null,           // 마지막 미리 보기
+  seq: 0,               // 마지막 미리 보기 요청
+  pending: false,       // 고친 뒤 아직 미리 보기를 못 받았다
+  timer: 0,
+  busy: false,
+};
+
+/** 서버에 보낼 고른 것 — 고정(이름이 같은 것)은 뺀다(서버가 저절로 잇는다). */
+function mcPicks(names, sel, fixed) {
+  const out = [];
+  for (const n of names) {
+    if (!fixed.has(n.id) && sel.has(n.id)) out.push({ model: n.id, name: sel.get(n.id) });
+  }
+  return out;
+}
+
+/** 미리 보기의 프로젝트 클래스 줄 — 번호마다 이어지는 모델 클래스 이름과 새로 붙는지. rows 는 plan.rows. */
+function mcGroups(classes, nOld, rows) {
+  const from = classes.map(() => []);
+  for (const r of rows) {
+    if (r.id != null && r.id >= 0 && r.id < classes.length) from[r.id].push(r.name);
+  }
+  return classes.map((name, id) => ({ id, name, from: from[id], added: id >= nOld }));
+}
+
+async function openModelChange() {
+  Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "",
+                      plan: null, pending: false, busy: false });
+  MC.seq++;
+  clearTimeout(MC.timer);
+  openModal("시작 모델 바꾸기", `
+    <div class="np mc">
+      <div id="mc-cur" class="dim np-info">지금 설정을 받는 중…</div>
+      <div class="np-grid">
+        <label for="mc-weights">모델</label>
+        <div class="np-line"><select id="mc-weights"><option value="">가중치 목록을 받는 중…</option></select></div>
+        <label for="mc-path">파일</label>
+        <div class="np-line"><input id="mc-path" placeholder="Ultralytics 검출 가중치(.pt) 경로 — 위에서 고르거나 직접 적기" autocomplete="off">
+          <button id="mc-read" class="btn btn-sm">클래스 읽기</button></div>
+      </div>
+      <div id="mc-info" class="dim np-info"></div>
+      <div class="np-cols hidden" id="mc-cols">
+        <div class="np-col">
+          <div class="np-head"><b>모델 클래스</b><span id="mc-count" class="dim"></span><span class="spacer"></span>
+            <input id="mc-find" placeholder="찾기" autocomplete="off"></div>
+          <div id="mc-list" class="np-list"></div>
+          <div class="dim np-tip">프로젝트 클래스와 이름이 같은 모델 클래스는 늘 그 클래스로 이어집니다(잠김). 나머지는 고른 것만 받고,
+            오른쪽 칸에 적은 이름이 지금 클래스면 그리로, 아니면 새 클래스로 뒤에 붙습니다. 지금 클래스의 번호는 바뀌지 않습니다.</div>
+        </div>
+        <div class="np-col">
+          <div class="np-head"><b>프로젝트 클래스</b><span class="dim">번호 = 박스가 가리키는 번호</span></div>
+          <ol id="mc-preview" class="np-preview"></ol>
+          <div id="mc-aliases" class="mc-aliases"></div>
+          <div id="mc-problems" class="np-problems"></div>
+        </div>
+      </div>
+      <pre id="mc-snippet" class="mc-snippet hidden"></pre>
+      <div class="np-foot"><span id="mc-note" class="dim"></span>
+        <button id="mc-apply" class="btn btn-primary" disabled>바꾸기</button></div>
+    </div>`);
+  $("#mc-weights").onchange = () => {
+    const v = $("#mc-weights").value;
+    if (!v) return;
+    $("#mc-path").value = v;
+    mcRead();
+  };
+  $("#mc-read").onclick = () => mcRead();
+  $("#mc-path").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") mcRead();
+  });
+  $("#mc-find").addEventListener("input", mcRenderList);
+  $("#mc-list").addEventListener("change", mcListChange);
+  $("#mc-list").addEventListener("input", mcListInput);
+  $("#mc-aliases").addEventListener("change", (e) => {
+    const k = e.target.dataset?.alias;
+    if (k == null) return;
+    if (e.target.checked) MC.drop.add(k); else MC.drop.delete(k);
+    mcSchedule();
+  });
+  $("#mc-apply").onclick = mcApply;
+
+  try {
+    MC.cur = await api("/api/model");
+  } catch (err) {
+    if ($("#mc-cur")) $("#mc-cur").innerHTML = `<span class="err">지금 설정을 받지 못했습니다: ${esc(err.message)}</span>`;
+    return;
+  }
+  if (!$("#mc-cur")) return;                          // 그 사이 닫았다
+  const c = MC.cur;
+  const aliases = Object.entries(c.class_map || {}).map(([k, v]) => `${k} → ${v}`);
+  $("#mc-cur").innerHTML =
+    `지금 시작 모델 <b>${esc(c.base || "(없음)")}</b>${c.base_exists ? "" : ` <span class="err">— 파일이 없습니다</span>`}` +
+    ` · 자동 라벨링 가중치 <b>${esc(c.active)}</b>${c.trained ? " (학습한 것)" : " (학습 전 — 시작 모델)"}` +
+    ` · 클래스 ${c.classes.length}개` + (aliases.length ? ` · class_map ${esc(aliases.join(", "))}` : "") +
+    (c.class_map_error ? `<div class="err">${esc(c.class_map_error)}</div>` : "") +
+    (c.alias_problems?.length ? `<div class="err">${c.alias_problems.map(esc).join("<br>")}</div>` : "");
+  if (c.base_exists) {                                 // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
+    $("#mc-path").value = c.base;
+    mcRead();
+  } else {
+    $("#mc-info").textContent = "모델을 고르면 그 체크포인트의 클래스(model.names)를 읽어 지금 프로젝트 클래스와 이어 봅니다.";
+  }
+  try {
+    const data = await api("/api/model/weights");
+    const sel = $("#mc-weights");
+    if (!sel) return;
+    const opts = (data.weights || []).map((w) => {
+      const uses = w.uses && w.uses.length ? ` · ${w.uses.join(", ")}` : "";
+      return `<option value="${esc(w.path)}">${esc(w.path)} (${npMB(w.size)}${esc(uses)})</option>`;
+    });
+    sel.innerHTML = `<option value="">${opts.length ? "목록에서 고르기…" : "weights/·models/ 에 가중치가 없습니다 — 아래에 경로를 적으세요"}</option>` + opts.join("");
+  } catch (err) {
+    const sel = $("#mc-weights");
+    if (sel) sel.innerHTML = `<option value="">목록을 받지 못했습니다 — 아래에 경로를 적으세요</option>`;
+  }
+}
+
+/** 고른 가중치를 읽는다 — 서버가 지금 class_map 으로 처음 고른 것까지 돌려준다(picks 없이 묻기). */
+async function mcRead() {
+  const path = ($("#mc-path")?.value || "").trim();
+  if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
+  const seq = ++MC.seq;
+  clearTimeout(MC.timer);
+  MC.pending = true;
+  $("#mc-info").textContent = "클래스를 읽는 중… (처음에는 몇 초 걸립니다)";
+  $("#mc-read").disabled = true;
+  mcRenderFoot();
+  try {
+    const r = await api("/api/model/plan", { method: "POST", body: { weights: path } });
+    if (seq !== MC.seq || !$("#mc-info")) return;
+    MC.names = r.names || [];
+    MC.fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
+    MC.sel = new Map((r.picks || []).map((p) => [p.model, p.name]));
+    MC.drop = new Set();
+    MC.weights = r.path;
+    MC.plan = r;
+    MC.pending = false;
+    const arch = r.arch ? ` · ${r.arch}` : "";
+    $("#mc-info").innerHTML = `<b>${esc(r.file)}</b> — 검출 모델${esc(arch)} · 클래스 ${r.nc}개 (체크포인트의 model.names) · ${npMB(r.size)}` +
+      (r.same ? " · <b>지금 시작 모델</b>" : "");
+    $("#mc-cols").classList.remove("hidden");
+    $("#mc-find").value = "";
+    mcRenderList();
+    mcRenderPlan();
+  } catch (err) {
+    if (seq !== MC.seq || !$("#mc-info")) return;
+    MC.names = []; MC.plan = null; MC.weights = ""; MC.pending = false;
+    $("#mc-info").innerHTML = `<span class="err">읽지 못했습니다: ${esc(err.message)}</span>`;
+    $("#mc-cols").classList.add("hidden");
+    $("#mc-snippet").classList.add("hidden");
+    mcRenderFoot();
+  } finally {
+    if (seq === MC.seq && $("#mc-read")) $("#mc-read").disabled = false;
+  }
+}
+
+/** 고친 뒤 미리 보기를 다시 받는다(0.2초 모아서). */
+function mcSchedule() {
+  if (!MC.weights) return;
+  MC.pending = true;
+  mcRenderFoot();
+  clearTimeout(MC.timer);
+  MC.timer = setTimeout(async () => {
+    const seq = ++MC.seq;
+    try {
+      const r = await api("/api/model/plan", { method: "POST",
+        body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
+      if (seq !== MC.seq || !$("#mc-preview")) return;
+      MC.plan = r;
+      MC.pending = false;
+      mcRenderPlan();
+    } catch (err) {
+      if (seq !== MC.seq || !$("#mc-preview")) return;
+      MC.pending = false;
+      MC.plan = null;
+      $("#mc-problems").innerHTML = `<div>미리 보기를 받지 못했습니다: ${esc(err.message)}</div>`;
+      mcRenderFoot();
+    }
+  }, 200);
+}
+
+function mcVisible() {
+  const q = npNorm($("#mc-find")?.value);
+  return MC.names.filter((n) => !q || npNorm(n.name).includes(q) || String(n.id) === q);
+}
+
+/** 왼쪽 목록. 줄의 '→ 프로젝트 클래스' 는 미리 보기를 받을 때마다 mcRenderPlan 이 채운다(이름 칸의 포커스를 지키려고 따로). */
+function mcRenderList() {
+  const box = $("#mc-list");
+  if (!box) return;
+  box.innerHTML = mcVisible().map((n) => {
+    const fixed = MC.fixed.has(n.id);
+    const on = fixed || MC.sel.has(n.id);
+    const as = fixed ? n.name : (MC.sel.get(n.id) ?? n.name);
+    return `<div class="np-row mc-row${on ? " on" : ""}${fixed ? " fixed" : ""}" data-id="${n.id}">
+      <input type="checkbox" ${on ? "checked" : ""} ${fixed ? "disabled" : ""} aria-label="${esc(n.name)} 받기">
+      <span class="np-mid">${n.id}</span><span class="np-mname" title="${esc(n.name)}">${esc(n.name)}</span>
+      <input class="np-as" value="${esc(as)}" maxlength="64" ${on && !fixed ? "" : "disabled"} aria-label="${esc(n.name)} 를 받을 프로젝트 클래스" autocomplete="off">
+      <span class="mc-to" data-to="${n.id}"></span>
+    </div>`;
+  }).join("") || `<div class="dim np-empty">맞는 클래스가 없습니다</div>`;
+  mcRenderTo();
+}
+
+function mcRenderTo() {
+  const rows = new Map((MC.plan?.rows || []).map((r) => [r.model, r]));
+  for (const el of document.querySelectorAll("#mc-list .mc-to")) {
+    const r = rows.get(Number(el.dataset.to));
+    el.textContent = !r ? "" : r.id == null ? "버림" : `→ ${r.id} ${r.to}${r.added ? " (새)" : ""}`;
+    el.classList.toggle("drop", !!r && r.id == null);
+    el.classList.toggle("new", !!r && !!r.added);
+  }
+  if ($("#mc-count")) {
+    const n = (MC.plan?.rows || []).filter((r) => r.id != null).length;
+    $("#mc-count").textContent = `${n} / ${MC.names.length} 받음`;
+  }
+}
+
+function mcListChange(e) {
+  const row = e.target.closest(".mc-row");
+  if (!row || e.target.type !== "checkbox") return;
+  const id = Number(row.dataset.id);
+  if (MC.fixed.has(id)) return;
+  const name = MC.names.find((n) => n.id === id)?.name ?? "";
+  const as = row.querySelector(".np-as");
+  if (e.target.checked) MC.sel.set(id, as.value.trim() || name);
+  else { MC.sel.delete(id); as.value = name; }
+  as.disabled = !e.target.checked;
+  row.classList.toggle("on", e.target.checked);
+  mcSchedule();
+}
+
+function mcListInput(e) {
+  if (!e.target.classList.contains("np-as")) return;
+  const id = Number(e.target.closest(".mc-row").dataset.id);
+  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); mcSchedule(); }
+}
+
+/** 오른쪽 미리 보기·별칭·문제·설정에 적을 내용 — 서버가 돌려준 plan 을 그대로 그린다. */
+function mcRenderPlan() {
+  const p = MC.plan;
+  const out = $("#mc-preview");
+  if (!out || !p) { mcRenderFoot(); return; }
+  const nOld = p.classes.length - p.added.length;
+  out.innerHTML = mcGroups(p.classes, nOld, p.rows).map((g) => {
+    const renamed = g.from.some((m) => npNorm(m) !== npNorm(g.name));
+    const tag = g.added ? `<span class="np-tag">새로 붙음</span>` : "";
+    const src = g.from.length ? `<span class="np-from">← ${esc(g.from.join(", "))}</span>${g.from.length > 1 ? `<span class="np-tag">합침</span>` : renamed ? `<span class="np-tag">이름 바꿈</span>` : ""}`
+      : `<span class="np-from">이 모델에서 받지 않음</span>`;
+    return `<li class="${g.from.length ? "" : "mc-none"}"><span class="np-pid">${g.id}</span><span class="np-pname">${esc(g.name)}</span>${src}${tag}</li>`;
+  }).join("");
+  const old = MC.cur?.class_map || {};
+  const kept = (p.kept || []).map((k) => `<label title="이 모델에는 '${esc(k)}' 가 없어 아무 일도 하지 않습니다 — 그 모델로 돌아가면 다시 먹습니다">
+      <input type="checkbox" data-alias="${esc(k)}" ${MC.drop.has(k) ? "checked" : ""}> 지우기 <span class="dim">${esc(k)} → ${esc(old[k] ?? "")}</span></label>`);
+  const dropped = [...MC.drop].filter((k) => !(p.kept || []).includes(k) && k in old);
+  const removed = (p.removed || []).filter((k) => !MC.drop.has(k));
+  $("#mc-aliases").innerHTML =
+    (kept.length || dropped.length ? `<div class="dim">이 모델에 없는 예전 class_map — 그대로 둡니다:</div>${kept.join("")}` +
+      dropped.map((k) => `<label><input type="checkbox" data-alias="${esc(k)}" checked> 지우기 <span class="dim">${esc(k)} → ${esc(old[k])}</span></label>`).join("") : "") +
+    (removed.length ? `<div class="dim">빠지는 예전 class_map: ${removed.map((k) => esc(`${k} → ${old[k] ?? ""}`)).join(", ")} (이 모델의 그 클래스를 받지 않음)</div>` : "");
+  $("#mc-problems").innerHTML = (p.problems || []).map((x) => `<div>${esc(x)}</div>`).join("");
+  const snip = $("#mc-snippet");
+  if (p.snippet) {
+    snip.textContent = `${p.why}\n\n${p.snippet}`;
+    snip.classList.remove("hidden");
+  } else snip.classList.add("hidden");
+  mcRenderTo();
+  mcRenderFoot();
+}
+
+function mcRenderFoot() {
+  const btn = $("#mc-apply");
+  if (!btn) return;
+  const p = MC.plan;
+  let note = "";
+  if (p) {
+    const where = p.base ? p.base : `${p.copy_to}/start_….pt 로 복사`;
+    note = `${p.effect}. 시작 모델 → ${where}` + (p.added.length ? ` · 새 클래스 ${p.added.length}개를 뒤에 붙입니다` : "");
+  }
+  $("#mc-note").textContent = note;
+  btn.disabled = MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length > 0;
+  btn.textContent = p && !p.editable ? "설정 파일에 직접 적으세요" : "바꾸기";
+}
+
+async function mcApply() {
+  const p = MC.plan;
+  if (MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length) return;
+  const renamed = Object.entries(p.aliases).map(([m, t]) => `${m} → ${t}`);
+  const msg = `시작 모델을 바꿉니다.\n\n모델: ${MC.weights}\n` +
+    (p.added.length ? `뒤에 붙는 새 클래스: ${p.added.map((a, i) => `${p.classes.length - p.added.length + i} ${a}`).join(", ")}\n` : "") +
+    (renamed.length ? `class_map: ${renamed.join(", ")}\n` : "class_map: 없음\n") +
+    `\n지금 클래스 번호와 박스는 그대로입니다. ${p.effect}.`;
+  if (!confirm(msg)) return;
+  MC.busy = true;
+  mcRenderFoot();
+  try {
+    const r = await api("/api/model", { method: "PUT",
+      body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
+    toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`);
+    closeModal();
+    loadState();
+  } catch (err) {
+    MC.busy = false;
+    toast(`바꾸지 못했습니다: ${err.message}`, true);
+    mcRenderFoot();
+    if ($("#mc-problems")) $("#mc-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
+  }
+}
+
+$("#btn-model-change")?.addEventListener("click", () => { closeMenus(); openModelChange(); });

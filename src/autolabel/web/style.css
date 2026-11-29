@@ -644,6 +644,17 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .np-tip { font-size: 12px; }
 .np-foot { display: flex; align-items: center; gap: 10px; }
 .np-foot .dim { flex: 1; font-size: 12px; }
+/* 시작 모델 바꾸기 (2026-11-29, project.js 의 mc*) — 새 프로젝트 대화상자의 칸을 그대로 쓰고 줄 끝에 '→ 프로젝트 클래스' 를 더한다 */
+.mc-row { grid-template-columns: 18px 34px minmax(0, 1fr) minmax(0, 1fr) minmax(0, .9fr); }
+.mc-row.fixed { background: var(--bg-2); }
+.mc-to { font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-to.new { color: var(--warn); }
+.mc-to.drop { opacity: .5; }
+.np-preview li.mc-none .np-pname { opacity: .6; }
+.mc-aliases { font-size: 12px; max-height: 10vh; overflow-y: auto; }
+.mc-aliases label { display: block; }
+.mc-snippet { margin: 0; padding: 8px; font-size: 12px; white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line);
+  border-radius: 4px; max-height: 18vh; overflow-y: auto; user-select: text; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tbl th, .tbl td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--bg-3); white-space: nowrap; }
 .tbl th { color: var(--fg-dim); font-weight: 600; position: sticky; top: 0; background: var(--bg-2); }
