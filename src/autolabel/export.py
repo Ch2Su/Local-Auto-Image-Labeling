@@ -28,7 +28,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import Config, resolve
+from .config import Config, inside, resolve
 from .paths import APP
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SPLITS
@@ -91,6 +91,21 @@ def _same_file(a: str | Path, b: str | Path) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def project_overlap(out_dir: Path, cfg: Config) -> Path | None:
+    """out_dir 가 프로젝트 데이터 폴더(그림 폴더 `image_roots` — DB 폴더·미라벨·정리·시드 — 와 학습 세트)와 같거나 그 안·그 위면 그
+    폴더(아니면 None). 2026-11-29 Gemini 리뷰 #3: 새 프로젝트의 빈 `labeled/` 로 한 번 내보내면 표식이 생기고, 정리가 원본을 그
+    아래 `images/<카메라>/` 로 옮긴 뒤 다시 같은 곳으로 내보내면 `_prepare` 가 `images/` 를 통째로 지워 원본이 사라졌다."""
+    base = cfg.db.parent
+    for root in [*cfg.image_roots(), cfg.dataset]:
+        if inside(root, [out_dir]):                       # 내보낼 폴더가 그 폴더를 품는다(같은 자리 포함)
+            return root
+        # 그 폴더 안 — DB 폴더만은 예외: 그림은 그 아래 미라벨·정리·시드에만 있고(그 셋은 따로 본다), DB 폴더 안의 새 폴더
+        # (data/<프로젝트>/labels_only 같은)로 내보내는 것은 원본을 건드리지 않는다
+        if root != base and inside(out_dir, [root]):
+            return root
+    return None
+
+
 def _prepare(out_dir: Path, cfg: Config) -> bool:
     """쓸 폴더를 준비하고 표식을 먼저 남긴다. 지난번 내보내기를 비웠으면 True.
 
@@ -99,6 +114,11 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
     첫 내보내기가 도중에 죽었을 때 표식 없는 폴더가 남아 다음 내보내기가 거절된다.
     """
     cleared = False
+    clash = project_overlap(out_dir, cfg)
+    if clash:
+        raise RuntimeError(
+            f"{out_dir} 는 프로젝트 데이터 폴더({clash})와 겹쳐 내보내지 않습니다 — 내보내기는 다시 쓸 때 images/·labels/ 를 "
+            "통째로 비우므로, 정리(labeled)·미라벨·DB 폴더와 겹치면 원본이 지워질 수 있습니다. 다른 폴더를 고르세요.")
     if out_dir.exists() and any(out_dir.iterdir()):
         marker = out_dir / MARKER
         if not marker.exists():
@@ -180,7 +200,13 @@ def export_yolo(
         stem = src.stem
         # Windows 는 파일 이름의 대소문자를 가리지 않는다 — IMG_1 과 img_1 은 같은 .txt 다.
         if stem.lower() in seen:
-            stem = f"{stem}__{hashlib.sha1(str(src).encode()).hexdigest()[:8]}"
+            # 해시를 붙인 이름도 이미 있을 수 있다 — 정리(tidy._free_name)가 같은 공식으로 붙인 `frame__<해시>` 가 앞에 나왔으면
+            # 같은 자리를 다시 거친 새 frame.jpg 의 이름이 그것과 같아 앞의 그림·라벨·ignore 를 덮었다(2026-11-29, Gemini 리뷰 #5)
+            base = f"{stem}__{hashlib.sha1(str(src).encode()).hexdigest()[:8]}"
+            stem, k = base, 1
+            while stem.lower() in seen:
+                k += 1
+                stem = f"{base}_{k}"
 
         suffix = src.suffix
         rects = masks.get(row["id"])

@@ -30,7 +30,7 @@ from .masks import MAX_MASKS, as_mask, drops, from_row, is_poly, row_values, sam
 from .masks import clean as clean_masks
 from .masks import merge as merge_masks
 from .masks import subtract as subtract_masks
-from .yolo_io import Box
+from .yolo_io import IMG_EXTS, Box
 
 STATUSES = ("unlabeled", "pending", "reviewed", "approved", "skipped", "trashed")
 
@@ -538,6 +538,10 @@ BEGIN UPDATE images SET rev = rev + 1 WHERE id IN (OLD.image_id, NEW.image_id); 
 """
 
 
+class BulkChanged(RuntimeError):
+    """같은 자리 일괄 수정 — 찾은(미리 본) 박스가 적용하기 전에 바뀌었다. 아무것도 바꾸지 않았다(store.set_class_bulk 의 expect)."""
+
+
 class EditConflict(Exception):
     """저장하려는 쪽이 본 편집 버전(expect_rev)과 지금 DB 의 버전이 다르다 — 그 사이 다른 탭·작업이 이 이미지를 바꿨다.
     아무것도 쓰지 않았다. rev 는 지금 버전."""
@@ -800,11 +804,15 @@ class Store:
         내주고, 휴지통 비우기가 지울 수 있었다. 빈 조각·`.`·`..`·`\\`·`:`(드라이브·NTFS 스트림)가 든 조각을 받지 않고, 풀어 본
         자리(심볼릭 링크 포함)가 DB 폴더 아래인지(rel_path) 한 번 더 본다."""
         parts = rel.split("/")
-        if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+        if any(p in ("", ".", "..") or "\\" in p or ":" in p or "\x00" in p for p in parts):
+            return None
+        # 그림 확장자만 (2026-11-29, Gemini 리뷰 #2) — rel 이 `cameras.yaml`·`labeling.db`·`backups/…` 처럼 DB 폴더의 메타 파일을
+        # 가리키면 그 자리로 path 를 고쳐 원본 보기·휴지통 비우기가 닿았다
+        if Path(parts[-1]).suffix.lower() not in IMG_EXTS:
             return None
         try:
             resolved = self.base.joinpath(*parts).resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return None
         return resolved if self.rel_path(resolved) is not None else None
 
@@ -1006,16 +1014,17 @@ class Store:
             raise ValueError(f"알 수 없는 상태: {status}")
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            if expect_rev is not None:
-                cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
-                if cur is not None and int(cur["rev"]) != int(expect_rev):
-                    raise EditConflict(image_id, int(cur["rev"]))
+            cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+            if cur is None:                      # 그새 지워졌다 — 전에는 '200, rev 0' 으로 성공한 척했다 (Gemini 리뷰 #9)
+                raise LookupError(f"이미지 {image_id} 가 없습니다")
+            if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
+                raise EditConflict(image_id, int(cur["rev"]))
             con.execute(
                 "UPDATE images SET status=?, updated_at=? WHERE id=?",
                 (status, _now(), image_id),
             )
             row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
-        return int(row["rev"]) if row else 0
+        return int(row["rev"])
 
     def counts(self) -> dict[str, int]:
         with self.connect() as con:
@@ -1753,10 +1762,13 @@ class Store:
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
-            if expect_rev is not None:
-                cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
-                if cur is not None and int(cur["rev"]) != int(expect_rev):
-                    raise EditConflict(image_id, int(cur["rev"]))
+            cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+            if cur is None:
+                # 그새 지워졌다(휴지통 비우기·prune) — 전에는 박스가 있으면 FOREIGN KEY 오류(500), 없으면 거짓 성공이었다
+                # (2026-11-29, Gemini 리뷰 #9). 부르는 쪽(서버)이 404 로
+                raise LookupError(f"이미지 {image_id} 가 없습니다")
+            if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
+                raise EditConflict(image_id, int(cur["rev"]))
             n_old = self._replace_boxes(con, image_id, new, source=source, batch=batch,
                                         masks=None if masks is None else clean_masks(masks))
             fields = ["updated_at=?"]
@@ -1959,7 +1971,8 @@ class Store:
         return {"grp": grp, "group_size": int(size), "matches": matches}
 
     def set_class_bulk(self, box_ids: dict[int, list[int]], to_cls: int, *, batch: str,
-                       score: Callable[[list[Box]], float] | None = None) -> int:
+                       score: Callable[[list[Box]], float] | None = None,
+                       expect: dict[int, tuple] | None = None) -> int:
         """{이미지 id: [박스 행 id, ...]} 의 박스 클래스를 한 트랜잭션으로 바꾼다.
 
         사람이 정한 것이므로 origin='human', conf=NULL 로 둔다(검수 UI 에서 클래스를 바꿀 때와
@@ -1969,16 +1982,26 @@ class Store:
         박스 행 id 는 **그 이미지의 것만** 바꾼다 (2026-11-05) — 예전에는 `WHERE id=?` 뿐이라 다른 이미지의 박스 id 가
         섞이면 그 이미지가 이력 없이 바뀌었다. score 를 주면 바뀐 이미지의 검수 우선순위(uncertainty)를 새 박스로
         다시 매긴다 — 서버의 `save_boxes` 와 같은 식(scoring)을 서버가 넘긴다(설정값이 서버에 있다).
+
+        expect 를 주면({박스 행 id: (cls, cx, cy, w, h)} — 찾을 때 본 값) **같은 트랜잭션 안에서** 그 박스가 아직 그 이미지에 그 값
+        그대로인지 보고, 하나라도 다르면 아무것도 바꾸지 않고 `BulkChanged` (2026-11-29, Gemini 리뷰 #9 — boxes.id 는
+        AUTOINCREMENT 가 아니라, 찾은 뒤 다른 탭이 그 박스를 지우고 새 박스를 그리면 같은 id 가 다른 물체에 붙어 그 클래스를 바꿨다).
         """
         now = _now()
         changed = 0
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")              # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
             for image_id, ids in box_ids.items():
                 target = set(ids)
                 old = con.execute(
                     "SELECT id, cls, cx, cy, w, h, conf, origin FROM boxes"
                     " WHERE image_id=? ORDER BY id", (image_id,),
                 ).fetchall()
+                if expect is not None:
+                    now_rows = {int(r["id"]): (int(r["cls"]), r["cx"], r["cy"], r["w"], r["h"]) for r in old}
+                    gone = [i for i in target if now_rows.get(i) != tuple(expect.get(i, ()))]
+                    if gone:
+                        raise BulkChanged(f"이미지 {image_id} 의 박스가 찾은 뒤로 바뀌었습니다(박스 행 {gone[:3]})")
                 new = [Box(to_cls, r["cx"], r["cy"], r["w"], r["h"], None, "human")
                        if r["id"] in target else
                        Box(r["cls"], r["cx"], r["cy"], r["w"], r["h"], r["conf"], r["origin"])

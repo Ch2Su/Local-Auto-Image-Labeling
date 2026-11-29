@@ -601,9 +601,22 @@ def promote_weights(best: Path, cfg: Config) -> Path | None:
     prev = None
     if out.exists() and not _same_file(out, best):
         prev = out.with_name(f"{out.stem}.prev{out.suffix}")
-        shutil.copy2(out, prev)
-    shutil.copy2(best, out)
+        _copy_atomic(out, prev)
+    _copy_atomic(best, out)
     return prev
+
+
+def _copy_atomic(src: Path, dst: Path) -> None:
+    """dst 옆 임시 파일에 다 복사한 뒤 바꿔 끼운다(`os.replace`) — 운영 가중치를 그 자리에 바로 덮으면(\\\\wsl.localhost 로
+    수십 MB) 도중에 끊길 때 반쯤 쓴 best.pt 가 남고, 그 사이 예측 비교(P)가 수정 시각이 바뀐 것을 보고 반쯤 쓴 파일을 읽었다
+    (2026-11-29, Gemini 리뷰 #16). 실패하면 임시 파일을 지우고 dst 는 그대로다."""
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def stopped_note(best: Path | str, cfg: Config, promoted: bool = False) -> str:

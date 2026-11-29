@@ -123,12 +123,13 @@ def purge_trashed(
     # 쓰기 잠금 안에서 '아직 휴지통인가' 를 보고 파일과 행을 함께 지운다(store.purge_row, 2026-11-27 — 전에는 처음 읽은
     # 목록 그대로 파일을 지우고 끝에 id 로만 행을 지워, 되살린 이미지의 원본·라벨이 사라졌다).
     total = len(rows)
-    roots = cfg.image_roots()
     for n, row in enumerate(rows, 1):
         src = Path(row["path"])
         if progress:
             progress(n, total, src.name)
-        if delete_files and not inside(src, roots):
+        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님(Config.image_file_ok — Gemini 리뷰 #2: DB 폴더의 cameras.yaml·
+        # labeling.db·backups 를 가리키는 행도 막는다). 폴더를 가리키는 행도 지우지 않는다
+        if delete_files and (not cfg.image_file_ok(src) or src.is_dir()):
             # 받은 DB 의 path 는 프로젝트 밖의 아무 파일이나 가리킬 수 있다 — 우리 파일이 아니니 지우지 않고, 원본과 함께 지우는
             # 것이 휴지통 비우기라 행도 남긴다(2026-11-29, GPT-6.2 Astra 리뷰)
             report.outside.append(str(src))

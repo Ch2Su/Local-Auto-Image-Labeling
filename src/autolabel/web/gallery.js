@@ -59,7 +59,7 @@ function fillCell(el, im) {
   el.classList.toggle("sel", G.sel.has(im.id));
   el.classList.toggle("focus", Number(el.dataset.idx) === G.focus);
   el.querySelector(".g-meta").innerHTML = `<span class="g-id">${im.id}</span>`
-    + `<span class="dom${im.domain ? ` dom-${im.domain}` : ""}">${im.domain ? DOMAIN_NAME[im.domain] || im.domain : "미분류"}</span>`
+    + domainBadge(im.domain, "미분류")          // 아는 값만 class 로, 글자는 이스케이프 (app.js, Gemini 리뷰 #4)
     + (im.split === "test" || im.split === "val" ? `<span class="spl spl-${im.split}">${im.split}</span>` : "")
     + `<span class="nb" title="박스 수">${im.n_boxes}</span>`;
   const names = tagNames(im);

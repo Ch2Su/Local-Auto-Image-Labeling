@@ -48,7 +48,8 @@ const S = {
   rev: 0,             // 수정할 때마다 1 씩. 저장하는 사이에 또 고쳤는지 가린다 (서버의 편집 버전은 S.cur.rev — 다른 것)
   saving: null,       // 진행 중인 저장 요청(Promise). 저장은 한 번에 하나만 돈다
   conflict: null,     // {id, rev} — 다른 탭·작업이 먼저 바꿔 저장이 409 로 막혔다. 풀 때까지 저절로 저장하지 않는다(resolveConflict)
-  jobPoll: null,
+  jobPoll: null,      // 작업 칸 감시 타이머 — 멈추면 늘 null 로(stopJobPoll)
+  jobWatch: 0,        // 작업 칸 감시 번호(watchJob) — 늦은 tick 을 버린다
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
   listAt: null,       // 지금 목록을 받았을 때의 상태·필터·정렬·묶음 크기 (listControls — reloadList 가 칸을 되돌릴 때 쓴다)
   filterClasses: new Set(),   // 클래스 필터: 고른 것을 **전부** 가진 이미지만 (교집합)
@@ -1547,6 +1548,13 @@ function panClamp(o, d, lo, hi) {
 function markDirty() {
   S.dirty = true;
   S.rev += 1;
+  // 충돌한 채 또 고치면 '충돌' 표시를 그대로 두고 저절로 보내지 않는다 — 전에는 '수정됨' 이 덮어써 충돌 표시가 사라진 채 저장도
+  // 안 되고 넘어가지도 못했다(Gemini 리뷰 #8a). 풀기는 그 표시를 눌러서(resolveConflict)
+  if (S.conflict && S.cur && S.conflict.id === S.cur.id) {
+    clearTimeout(S._saveTimer);
+    showConflictLabel();
+    return;
+  }
   const el = $("#save-state");
   el.textContent = "수정됨";
   el.className = "save-state dirty";
@@ -1644,13 +1652,18 @@ function isConflict(err) {
   return !!err && err.status === 409 && !!err.data && err.data.conflict === true && Number.isInteger(err.data.rev);
 }
 
-/** 충돌 표시 — 저장 칸에 남기고(누르면 resolveConflict) 한 번 알린다. 그린 것은 화면에 그대로다. */
-function showConflict() {
+/** 저장 칸의 충돌 표시(누르면 resolveConflict). markDirty 도 충돌 중이면 이것으로 둔다. */
+function showConflictLabel() {
   const el = $("#save-state");
   el.textContent = "충돌 · 저장 안 됨";
   el.className = "save-state conflict";
   el.title = "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다. 그린 것은 화면에 남아 있고 저장하지 않았습니다 — 눌러서 고르세요"
     + "(내 것으로 덮기 / 서버의 것 다시 읽기).";
+}
+
+/** 충돌 표시 — 저장 칸에 남기고 한 번 알린다. 그린 것은 화면에 그대로다. */
+function showConflict() {
+  showConflictLabel();
   toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다. "
     + "아래 '충돌' 표시를 눌러 고르세요", true);
 }
@@ -1671,8 +1684,14 @@ async function resolveConflict() {
   }
   if (confirm("서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)")) {
     S.conflict = null;
-    S.dirty = false;
-    await loadImage(c.id);
+    S.dirty = false;          // 다시 읽기 전의 저장(saveBeforeLeaving)이 그린 것을 보내지 않게
+    try {
+      await loadImage(c.id);
+    } catch (err) {
+      // 받지 못했다 — 그린 것은 아직 화면에 있다. 충돌 상태로 되돌려 다시 고를 수 있게(전에는 표시만 남고 누름이 먹지 않았다)
+      if (S.cur && S.cur.id === c.id) { S.conflict = c; S.dirty = true; showConflictLabel(); }
+      toast(`다시 읽지 못했습니다: ${err.message}`, true);
+    }
   }
 }
 
@@ -1803,6 +1822,7 @@ function renderBoxList() {
       }
     }
     li.onclick = (e) => {
+      if (!S.cur || S.imgId !== S.cur.id) return;      // 사진이 뜨기 전 — 이 줄이 어느 이미지 것인지 모른다(#13)
       if (e.target.classList.contains("del")) {
         pushUndo(); S.boxes.splice(i, 1); S.sel = -1; markDirty(); refresh();
       } else {
@@ -1823,6 +1843,7 @@ function renderBoxList() {
     li.title = "학습 세트를 만들 때 이 자리를 회색(114)으로 칠합니다 — 원본 그림은 그대로입니다. 반 넘게 가려진 박스는 학습 라벨에서 빠집니다."
       + (m.pts ? "\n다각형 — 고르면 꼭짓점을 끌어 옮기고, 변 가운데 점을 끌면 꼭짓점이 생기고, 꼭짓점을 우클릭하면 지웁니다. 크기는 바깥 사각형입니다." : "");
     li.onclick = (e) => {
+      if (!S.cur || S.imgId !== S.cur.id) return;      // 사진이 뜨기 전 (#13)
       if (e.target.classList.contains("del")) { deleteMask(i); return; }
       if (S.mode !== "mask") setMode("mask");
       selectMask(i);
@@ -1844,7 +1865,7 @@ function itemRow(im, pos) {
     `<span class="pos" title="지금 필터·정렬에서 ${pos}번째">${pos}</span>` +
     `<span class="nm">${tags.length ? '<span class="tg"></span>' : ""}<span class="bn"><span></span></span></span>`
     + (im.rare_cls != null ? '<span class="rare"></span>' : "")
-    + (im.domain ? `<span class="dom dom-${im.domain}">${DOMAIN_NAME[im.domain] || im.domain}</span>` : "")
+    + domainBadge(im.domain)
     + (im.split === "test" || im.split === "val" ? `<span class="spl spl-${im.split}">${im.split}</span>` : "")
     + `<span class="nb">${im.n_boxes}</span>`;
   // 가장 좁은 태그를 윗줄에, 꼬리를 뗀 이름을 아랫줄에(2026-11-06). 예전에는 한 줄에 첫 태그 꼬리표와 이름이 붙어
@@ -2248,6 +2269,15 @@ async function loadSplits() {
  * legacy 는 출처가 없어 CCTV·비CCTV·드론을 사람이 정한다. 필터에 개수를 함께 보여 준다. */
 const DOMAIN_NAME = { cctv: "CCTV", noncctv: "비CCTV", drone: "드론" };
 
+/** 도메인 칸(목록 줄·이미지 보기 칸) — 아는 값만 class 에 붙이고 글자는 이스케이프한다. 값은 DB 에서 오고 DB 는 다른 PC·사람에게서
+ *  올 수 있다 — 전에는 그대로 innerHTML 에 넣어 `images.domain` 에 든 HTML 이 실행됐다(2026-11-29, Gemini 리뷰 #4).
+ *  empty 를 주면 값이 없을 때도 그 글자로 칸을 그린다(이미지 보기의 '미분류'). */
+function domainBadge(d, empty = "") {
+  if (!d) return empty ? `<span class="dom">${esc(empty)}</span>` : "";
+  const known = Object.prototype.hasOwnProperty.call(DOMAIN_NAME, d);
+  return `<span class="dom${known ? ` dom-${d}` : ""}">${esc(known ? DOMAIN_NAME[d] : d)}</span>`;
+}
+
 async function loadDomains() {
   let data;
   const req = listRequest("loadDomains", "/api/domains");
@@ -2537,6 +2567,12 @@ async function deleteTag(t) {
  *  2026-11-12 까지는 소수 7자리로 반올림한 키를 견줬는데, 픽셀에 딱 맞춘 좌표(2560·1280 폭)가 반올림 경계에 자주 걸려 그
  *  잡음만으로 같은 자리를 못 알아봤다(같은 템플릿을 두 번 더하면 겹쳐 들어갔다) — 이유·수치는 masks.py 의 SAME. */
 const MASK_SAME = 7.5e-8;
+/** 서버의 영역 목록(wire 꼴)과 화면의 영역이 같은가 — 차례까지, 자리는 sameRect 의 허용치로. 없으면 빈 목록. */
+function sameMasks(wire, masks) {
+  const a = wire || [], b = masks || [];
+  return a.length === b.length && a.every((w, i) => sameRect(w, maskToWire(b[i])));
+}
+
 function sameRect(a, b) {
   const pa = Array.isArray(a[0]), pb = Array.isArray(b[0]);
   if (pa !== pb) return false;
@@ -3191,15 +3227,17 @@ function renderHistory() {
 
 async function restoreEntry(h) {
   if (!S.cur) return;
+  const id = S.cur.id;                // 묻기·저장을 기다리는 사이 다른 이미지로 가도 이 이미지에만(Gemini 리뷰 #8c)
   const msg = `${fmtTime(h.at)} 저장 직전 상태(박스 ${h.n_before}개`
     + (h.masks_before != null ? ` · 가릴 영역 ${h.masks_before.length}개` : "") + ")로 되돌립니다.\n"
     + "되돌린 것도 변경 내역에 남으므로 다시 되돌릴 수 있습니다.";
   if (!confirm(msg)) return;
   if (!(await saveBeforeLeaving())) return;
-  const id = S.cur.id;
+  if (!S.cur || S.cur.id !== id) return;
   try {
+    // 이 화면이 본 편집 버전을 싣는다 — 그 사이 다른 탭·작업이 바꿨으면 409(되돌리기로 남의 수정을 덮지 않게)
     const r = await api(`/api/images/${id}/history/${h.id}/restore`,
-      { method: "POST", body: { which: "before" } });
+      { method: "POST", body: { which: "before", rev: curRev() } });
     if (!S.cur || S.cur.id !== id) return;
     if (Number.isInteger(r.rev)) S.cur.rev = r.rev;      // 되돌린 저장이 다음 저장의 기준
     pushUndo();                       // Ctrl+Z 로 되돌리기 전으로 다시 갈 수 있다
@@ -3216,6 +3254,11 @@ async function restoreEntry(h) {
     loadState().catch(() => {});
     toast(`박스 ${r.n_before}개 → ${r.n_boxes}개로 되돌렸습니다`);
   } catch (err) {
+    if (isConflict(err)) {
+      toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 되돌리지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 고르세요", true);
+      if (S.cur && S.cur.id === id) await loadImage(id);
+      return;
+    }
     toast(`되돌리기 실패: ${err.message}`, true);
   }
 }
@@ -3944,14 +3987,20 @@ async function loadImageNow(id) {
   const seq = ++S.loadSeq;
   if (!(await saveBeforeLeaving())) return;
   let meta;
-  try {
-    meta = await api(`/api/images/${id}`);
-  } catch (err) {
-    if (seq !== S.loadSeq) return;      // 그새 다른 이미지를 열었다 — 이 실패는 알릴 것이 없다
-    throw err;
+  for (let k = 0; ; k++) {
+    const seen = S.cur && S.cur.id === id ? S.cur.rev : undefined;      // 받기 직전 이 이미지의 화면 버전
+    try {
+      meta = await api(`/api/images/${id}`);
+    } catch (err) {
+      if (seq !== S.loadSeq) return;      // 그새 다른 이미지를 열었다 — 이 실패는 알릴 것이 없다
+      throw err;
+    }
+    // 받아 오는 사이에 지금 이미지를 또 고쳤을 수 있다. 바꾸기 직전에 한 번 더 저장한다.
+    if (seq !== S.loadSeq || !(await saveBeforeLeaving()) || seq !== S.loadSeq) return;
+    // **같은 이미지를 다시 여는 중** 그 저장이 돌았으면(화면 버전이 바뀜) 받아 둔 meta 는 그 저장 전 것이다 — 한 번 더 받는다
+    // (Gemini 리뷰 #8d: 전에는 저장한 박스가 화면에서 사라지고 S.cur.rev 가 옛 값으로 돌아가 다음 저장이 제 수정과 충돌했다)
+    if (!(S.cur && S.cur.id === id && S.cur.rev !== seen) || k >= 2) break;
   }
-  // 받아 오는 사이에 지금 이미지를 또 고쳤을 수 있다. 바꾸기 직전에 한 번 더 저장한다.
-  if (seq !== S.loadSeq || !(await saveBeforeLeaving()) || seq !== S.loadSeq) return;
   S.cur = meta;
   S.conflict = null;        // 새로 받은 것(rev 포함)이 기준이다 — 앞 이미지·앞 버전의 충돌은 끝났다
   // 이번에 연 사진이 뜰 때까지(onload) 승인·그리기를 막는다 — 같은 이미지를 다시 열어도(작업 뒤 syncCurrentAfterJob)
@@ -3962,6 +4011,9 @@ async function loadImageNow(id) {
   // 저장 페이로드에는 들어가지 않는다 (saveBoxes 가 필드를 골라 보낸다).
   S.boxes = meta.boxes.map((b) => ({ ...b, cls0: b.cls }));
   S.sel = -1;
+  // 사진이 뜰 때까지 오른쪽 목록은 비운다 — 전에는 앞 이미지의 줄이 남아, 그 ✕ 가 새 이미지의 박스를 지웠다(Gemini 리뷰 #13).
+  // 새 목록은 onload 의 refresh 가 그린다(목록의 크기 글자는 사진 크기가 있어야 한다)
+  $("#box-list").innerHTML = "";
   polyCancel("그리던 다각형을 버렸습니다 (다른 이미지를 엶)");
   S.masks = (meta.masks || []).map(maskFromWire);       // 옛 서버(영역 모름)면 비어 있다
   S.msel = -1;
@@ -4390,7 +4442,9 @@ async function syncCurrentAfterJob() {
     return;
   }
   if (S.dirty) return;      // 저장하지 못했다(알림은 saveBoxes 가 띄웠다) — 수정을 잃지 않게 그대로 둔다
-  if (meta.status === S.cur.status && sameBoxes(meta.boxes, S.boxes)) {
+  // 가릴 영역도 견준다 — 전에는 박스·상태만 보고 버전을 받아, 다른 탭·영역 템플릿이 바꾼 영역을 보지 않은 채 승인하거나 다음 저장이
+  // 그 영역을 지웠다(Gemini 리뷰 #8b)
+  if (meta.status === S.cur.status && sameBoxes(meta.boxes, S.boxes) && sameMasks(meta.masks, S.masks)) {
     // 박스·상태는 같아도 정리(tidy)가 파일을 옮겨 이름·경로가 바뀌었을 수 있다 — 정보 줄만 맞춘다(다시 열지 않는다:
     // 되돌리기·확대를 지킨다, refreshCurMeta 와 같은 칸). 전에는 그냥 돌아가 위의 이름이 옛 것으로 남았다 (2026-11-27)
     let changed = false;
@@ -4427,8 +4481,17 @@ function predictMenuText(counts) {
   return { plain: `자동 라벨링 — ${scope}`, tiles: `자동 라벨링 (타일) — ${scope}` };
 }
 
-function watchJob(id) {
+/** 작업 칸 감시를 멈춘다 — 핸들을 비워야 loadState 가 다른 탭·CLI 가 시작한 다음 작업을 따라간다(Gemini 리뷰 #12: 전에는
+ *  clearInterval 만 해 첫 작업 뒤로 `!S.jobPoll` 이 늘 거짓이었고, 자동 라벨링 중 승인 전 재확인(S.jobKind)도 꺼졌다). */
+function stopJobPoll() {
   clearInterval(S.jobPoll);
+  S.jobPoll = null;
+  S.jobKind = null;
+}
+
+function watchJob(id) {
+  stopJobPoll();
+  const token = ++S.jobWatch;       // 이 감시의 번호 — 늦게 돌아온 앞 감시의 tick 이 새 감시를 끊거나 칸을 덮지 않게
   $("#job").classList.remove("hidden");
   let ended = false;
   const tick = async () => {
@@ -4436,9 +4499,10 @@ function watchJob(id) {
     try {
       job = await api(`/api/jobs/${id}`);
     } catch {
-      clearInterval(S.jobPoll);
+      if (token === S.jobWatch) stopJobPoll();
       return;
     }
+    if (token !== S.jobWatch) return;
     S.jobKind = job.status === "running" ? job.kind : null;     // 도는 작업 — 자동 라벨링 중 승인 확인(setStatusNow)
     $("#job-kind").textContent = jobTitle(job);
     $("#job-status").textContent = { running: "진행 중…", done: "완료", error: "실패" }[job.status];
@@ -4466,7 +4530,7 @@ function watchJob(id) {
     log.scrollTop = log.scrollHeight;
 
     if (job.status !== "running") {
-      clearInterval(S.jobPoll);
+      stopJobPoll();
       if (ended) return;      // 앞 tick 의 응답이 늦어 둘이 겹쳤다 — 끝 처리는 한 번만
       ended = true;
       $("#job-stop").classList.add("hidden");
@@ -4584,7 +4648,8 @@ $("#btn-export").onclick = () => {
     (S.paths && S.paths.export) || "export");
   if (dir) startJob("export", { out_dir: dir, with_images: confirm("이미지도 함께 복사할까요?") });
 };
-$("#job-close").onclick = () => { clearInterval(S.jobPoll); $("#job").classList.add("hidden"); };
+// 닫기는 칸만 감춘다 — 도는 작업은 계속 지켜본다(끝나면 목록·지금 이미지를 맞추고, 자동 라벨링 중 승인 확인도 켜 둔다. Gemini 리뷰 #12)
+$("#job-close").onclick = () => { $("#job").classList.add("hidden"); };
 
 $("#btn-audit").onclick = () => openAudit();
 $("#btn-same").onclick = () => openSamePlace();
@@ -4595,7 +4660,9 @@ $("#modal-close").onclick = closeModal;
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
 $("#btn-approve").onclick = () => setStatus("approved");
-$("#save-state").onclick = () => { if (S.conflict) resolveConflict(); };     // 충돌 표시를 눌러 고른다 (2026-11-29)
+$("#save-state").onclick = () => {                  // 충돌 표시를 눌러 고른다 (2026-11-29)
+  if (S.conflict) resolveConflict().catch((err) => toast(`충돌을 풀지 못했습니다: ${err.message}`, true));
+};
 $("#btn-trash").onclick = () => setStatus("trashed");
 $("#btn-to-pending").onclick = () => backToPending();
 $("#btn-purge").onclick = () => {

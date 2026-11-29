@@ -16,7 +16,8 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_function
 
-PARTS = ("saveBoxes", "curRev", "isConflict", "showConflict", "resolveConflict", "flushSave", "saveBeforeLeaving")
+PARTS = ("saveBoxes", "curRev", "isConflict", "showConflictLabel", "showConflict", "resolveConflict", "flushSave",
+         "saveBeforeLeaving", "markDirty")
 
 
 @pytest.fixture(scope="module")
@@ -37,14 +38,17 @@ def got(tmp_path_factory) -> dict:
         "};",
         "const els = {};",
         "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
-        "const toasts = [], loaded = [];",
+        "const toasts = [], loaded = [], timers = [];",
+        "const setTimeout = (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout = () => {};",
+        "let failLoad = false;",
         "let answers = [];",
         "const toast = (m, bad) => toasts.push(m);",
         "const confirm = () => answers.shift();",
         "const showSaved = () => { $('#save-state').textContent = '저장됨'; $('#save-state').className = 'save-state saved'; };",
         "const setHistCount = () => {}, setRowBoxes = () => {}, loadHistory = () => {}, maskToBody = (m) => m;",
         "const loadState = async () => {};",
-        "const loadImage = async (id) => { loaded.push(id); S.cur = { id, rev: server.rev }; S.boxes = server.boxes.slice();",
+        "const loadImage = async (id) => { if (failLoad) { failLoad = false; throw new Error('네트워크'); }",
+        "  loaded.push(id); S.cur = { id, rev: server.rev }; S.boxes = server.boxes.slice();",
         "  S.dirty = false; S.conflict = null; };",
         "const tab = (cx) => ({ cur: { id: 7, rev: 3 }, boxes: [box(0.5), box(cx)], masks: [], masksTouched: false,",
         "  dirty: true, rev: 1, saving: null, conflict: null, histOpen: false });",
@@ -60,6 +64,9 @@ def got(tmp_path_factory) -> dict:
         "  out.toast_b = toasts.slice(-1)[0] || '';",
         "  const puts = server.puts.length;",
         "  B.rev += 1; await saveBoxes(); out.resent_while_conflict = server.puts.length - puts;",
+        "  B.boxes.push(box(0.6)); markDirty(); out.dirty_in_conflict = { ...view(), timers: timers.length };",
+        "  B.boxes.pop();",
+        "  failLoad = true; answers = [false, true]; await resolveConflict(); out.reload_failed = view();",
         "  out.leave = await saveBeforeLeaving(); out.toast_leave = toasts.slice(-1)[0] || '';",
         "  answers = [false, false]; await resolveConflict(); out.kept = { ...view(), puts: server.puts.length - puts };",
         "  answers = [true]; await resolveConflict(); out.overwrote = view(); out.server_after_overwrite = server.boxes.map((b) => b.cx);",
@@ -104,3 +111,15 @@ def test_overwrite_resends_with_the_version_the_409_reported(got):
 def test_reload_drops_the_drawing_and_opens_the_server_copy(got):
     r = got["reloaded"]
     assert r["loaded"] == [7] and r["dirty"] is False and r["conflict"] is None and r["cxs"] == [0.5, 0.8]
+
+
+def test_drawing_again_while_in_conflict_keeps_the_conflict_label(got):
+    """충돌 뒤 또 그리면 (2026-11-29, Gemini 리뷰 #8a) — 전에는 markDirty 가 '수정됨' 으로 덮어 충돌 표시가 사라진 채 저장도 안 됐다."""
+    d = got["dirty_in_conflict"]
+    assert d["state"] == "save-state conflict" and "충돌" in d["label"] and d["timers"] == 0 and d["dirty"] is True
+
+
+def test_a_failed_reload_returns_to_the_conflict(got):
+    """'다시 읽기' 가 네트워크 오류로 실패하면 충돌 상태로 돌아가 다시 고를 수 있다(전에는 표시만 남고 누름이 먹지 않았다)."""
+    r = got["reload_failed"]
+    assert r["conflict"] == {"id": 7, "rev": 4} and r["dirty"] is True and r["cxs"] == [0.5, 0.8]

@@ -222,3 +222,52 @@ def test_an_untouched_image_is_still_labeled_and_an_empty_batch_runs_nothing(cfg
     report = labeler.run(statuses=("unlabeled",), work_batch=empty)
     assert report.targets == 0 and store.get_image(loose)["status"] == "unlabeled"
     assert Path(store.get_image(loose)["path"]).exists()
+
+
+# ───────────── Gemini 리뷰 (2026-11-29) #8c·#9 ─────────────
+
+def test_restore_with_a_stale_version_is_refused(client, store, add_image):
+    """변경 내역 되돌리기도 화면이 본 버전과 견준다(#8c) — 전에는 다른 탭이 고친 것을 409 없이 덮었다."""
+    i = add_image("a.jpg", status="pending", boxes=[box()])
+    seen = client.get(f"/api/images/{i}").json()["rev"]
+    mine = client.put(f"/api/images/{i}/boxes", json={"boxes": [ONE], "rev": seen}).json()
+    (entry,) = store.box_history(i)
+    other = client.put(f"/api/images/{i}/boxes", json={"boxes": [TWO], "rev": mine["rev"]}).json()   # 다른 탭
+    r = client.post(f"/api/images/{i}/history/{entry['id']}/restore", json={"which": "before", "rev": mine["rev"]})
+    assert r.status_code == 409 and r.json()["rev"] == other["rev"]
+    assert [round(x.cx, 4) for x in store.get_boxes(i)] == [0.75]              # 다른 탭의 것 그대로
+    ok = client.post(f"/api/images/{i}/history/{entry['id']}/restore", json={"which": "before", "rev": other["rev"]})
+    assert ok.status_code == 200
+
+
+def test_saving_or_changing_status_of_an_image_deleted_meanwhile_is_404(client, store, add_image, monkeypatch):
+    """서버가 '있다' 고 본 뒤 쓰기 전에 지워진 이미지(휴지통 비우기·prune) (#9) — 전에는 박스 저장이 FOREIGN KEY 500, 상태는
+    '200, rev 0' 으로 성공한 척했다."""
+    i = add_image("a.jpg", status="pending", boxes=[box()])
+    seen = store.get_image(i)
+    store.delete_images([i])
+    monkeypatch.setattr(store, "get_image", lambda image_id: dict(seen))       # 확인은 지나갔다
+    assert client.put(f"/api/images/{i}/boxes", json={"boxes": [ONE]}).status_code == 404
+    assert client.put(f"/api/images/{i}/boxes", json={"boxes": []}).status_code == 404
+    assert client.post(f"/api/images/{i}/status", json={"status": "approved"}).status_code == 404
+    with pytest.raises(LookupError):
+        store.set_status(i, "approved")
+
+
+def test_same_place_bulk_change_checks_the_boxes_it_found(store, add_image):
+    """같은 자리 일괄 수정은 찾을 때 본 박스 값을 적용하는 트랜잭션에서 다시 본다(#9) — 박스 행 id 는 AUTOINCREMENT 가 아니라, 그
+    사이 그 박스를 지우고 새로 그리면 같은 id 가 다른 물체에 붙었다. 다르면 아무것도 안 바꾼다."""
+    i = add_image("a.jpg", status="approved", boxes=[box(cls=2, cx=0.3)])
+    j = add_image("b.jpg", status="approved", boxes=[box(cls=2, cx=0.6)])
+    with store.connect() as con:
+        bi, bj = (int(con.execute("SELECT id FROM boxes WHERE image_id=?", (k,)).fetchone()[0]) for k in (i, j))
+        found = {r["id"]: (int(r["cls"]), r["cx"], r["cy"], r["w"], r["h"])
+                 for r in con.execute("SELECT * FROM boxes WHERE id IN (?, ?)", (bi, bj))}
+    store.set_boxes(j, [box(cls=0, cx=0.9)])                                   # 그 사이 j 의 박스를 바꿨다
+    with store.connect() as con:                                               # 같은 행 id 가 새 박스에 붙은 꼴로 만든다
+        con.execute("UPDATE boxes SET id=? WHERE image_id=?", (bj, j))
+    with pytest.raises(store_mod.BulkChanged):
+        store.set_class_bulk({i: [bi], j: [bj]}, 5, batch="t", expect=found)
+    assert [b.cls for b in store.get_boxes(i)] == [2] and [b.cls for b in store.get_boxes(j)] == [0]
+    assert store.set_class_bulk({i: [bi]}, 5, batch="t2", expect={bi: found[bi]}) == 1
+    assert [b.cls for b in store.get_boxes(i)] == [5]

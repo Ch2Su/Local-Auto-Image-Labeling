@@ -1,0 +1,73 @@
+"""내보내기(export.py)가 원본을 지우거나 덮지 않게 (2026-11-29, Gemini 리뷰 #3·#5).
+
+- 내보내기는 다시 쓸 때 `images/`·`labels/` 를 통째로 비운다. 그래서 내보낼 폴더가 프로젝트 데이터 폴더(DB 폴더·미라벨·정리·시드·
+  학습 세트)와 같거나 그 안·위면 거절한다 — 새 프로젝트의 빈 `labeled/` 로 한 번 내보낸 뒤 정리가 원본을 그 아래로 옮기고 다시
+  내보내면 원본이 통째로 지워졌다.
+- 같은 이름은 해시를 붙여 가르는데, 그 해시 이름이 이미 있으면(정리가 같은 공식으로 붙인 `frame__<해시>`) 번호를 더 붙인다 — 전에는
+  앞의 그림·라벨을 조용히 덮고 두 분할 목록이 같은 파일을 가리켰다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from autolabel.export import export_yolo
+from helpers import box
+
+
+def jpeg(path: Path, colour) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (16, 16), colour).save(path, "JPEG")
+    return path
+
+
+def approved(store, path: Path, split: str, cls: int) -> int:
+    store.ingest_batch([{"path": str(path), "source": "collected", "width": 16, "height": 16, "status": "approved",
+                         "boxes": [box(cls=cls)], "camera": None}])
+    with store.connect() as con:
+        i = int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+    store.set_splits([(i, split)])
+    return i
+
+
+@pytest.mark.parametrize("where", ["labeled", "labeled_images", "db_folder", "unlabeled", "dataset", "parent_of_data",
+                                   "seed_inside"])
+def test_export_refuses_project_data_folders(cfg, store, tmp_path, where):
+    out = {"labeled": cfg.labeled, "labeled_images": cfg.labeled / "images", "db_folder": cfg.db.parent,
+           "unlabeled": cfg.unlabeled, "dataset": cfg.dataset, "parent_of_data": cfg.db.parent.parent,
+           "seed_inside": cfg.seed_images / "out"}[where]
+    with pytest.raises(RuntimeError, match="겹쳐 내보내지 않습니다"):
+        export_yolo(cfg, store, out)
+    assert not (out / "export_info.json").exists()
+
+
+def test_a_new_folder_inside_the_db_folder_is_fine(cfg, store, tmp_path):
+    """DB 폴더 안이라도 그림 폴더(미라벨·정리·시드)·학습 세트와 겹치지 않는 새 폴더는 된다 — 그림은 그 아래에만 있다."""
+    out = cfg.db.parent / "labels_only"
+    rep = export_yolo(cfg, store, out)
+    assert rep.out_dir == out and (out / "export_info.json").exists()
+
+
+def test_a_tidy_style_hashed_name_does_not_get_overwritten(cfg, store, tmp_path):
+    """id 1 `labeled/images/frame.jpg`, id 2 정리가 이름을 피해 옮긴 `labeled/images/frame__<H>.jpg`(H = 그때의 미라벨 경로 해시),
+    id 3 같은 미라벨 자리에 새로 들어온 `frame.jpg` — 셋 다 다른 이름으로 나가고 train·val 목록이 같은 파일을 가리키지 않는다."""
+    again = cfg.unlabeled / "frame.jpg"
+    h = hashlib.sha1(str(again).encode()).hexdigest()[:8]
+    a = approved(store, jpeg(cfg.labeled / "images" / "frame.jpg", (255, 0, 0)), "train", 0)
+    b = approved(store, jpeg(cfg.labeled / "images" / f"frame__{h}.jpg", (0, 255, 0)), "train", 1)
+    c = approved(store, jpeg(again, (0, 0, 255)), "val", 2)
+    out = tmp_path / "exported"
+    rep = export_yolo(cfg, store, out, with_images=True)
+    assert rep.images == 3
+    names = sorted(p.stem for p in (out / "images").iterdir())
+    assert len(names) == 3 and names == sorted(p.stem for p in (out / "labels").iterdir())
+    colours = {p.stem: Image.open(p).convert("RGB").getpixel((8, 8)) for p in (out / "images").iterdir()}
+    assert sorted(max(range(3), key=lambda k: v[k]) for v in colours.values()) == [0, 1, 2]     # 빨강·초록·파랑 하나씩
+    train = (out / "train.txt").read_text(encoding="utf-8").split()
+    val = (out / "val.txt").read_text(encoding="utf-8").split()
+    assert len(train) == 2 and len(val) == 1 and not set(train) & set(val)
+    assert {a, b, c}

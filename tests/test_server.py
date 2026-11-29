@@ -510,7 +510,7 @@ def test_original_and_thumb_refuse_files_outside_the_project(client, cfg, store,
     for i in (secret, nothing, ext):
         for url in (f"/api/images/{i}/file", f"/api/images/{i}/thumb?s=160"):
             r = client.get(url)
-            assert r.status_code == 403 and "밖의 파일" in r.json()["detail"], url
+            assert r.status_code == 403 and "내주지 않습니다" in r.json()["detail"], url
             assert r.headers["cache-control"] == "no-store"
     for url in (f"/api/images/{ours}/file", f"/api/images/{ours}/thumb?s=160"):
         assert client.get(url).status_code == 200, url
@@ -523,3 +523,37 @@ def test_original_and_thumb_refuse_files_outside_the_project(client, cfg, store,
     except OSError:
         return                                                         # 링크를 못 만드는 PC(Windows 일반 권한)
     assert client.get(f"/api/images/{row(link, make=False)}/file").status_code == 403
+
+
+def test_db_folder_meta_files_and_folders_are_not_served(client, cfg, store, tmp_path):
+    """그림 폴더 안이어도 그림 파일만 (2026-11-29, Gemini 리뷰 #2) — DB 폴더의 cameras.yaml(장소 이름)·labeling.db·백업 자리의
+    그림·확장자가 그림인 폴더는 원본·썸네일로 내주지 않는다. 받은 DB 의 rel 이 그 자리를 가리켜도 열 때 path 를 그리로 고치지 않는다."""
+    from autolabel.store import Store
+    from PIL import Image
+
+    base = cfg.db.parent
+    (base / "cameras.yaml").write_text("cam-1:\n  place: 비밀\n", encoding="utf-8")
+    (base / "backups").mkdir(exist_ok=True)
+    Image.new("RGB", (8, 8)).save(base / "backups" / "b.jpg")
+    (base / "unlabeled" / "_" / "folder.jpg").mkdir(parents=True)
+
+    def row(path: Path) -> int:
+        store.ingest_batch([{"path": str(path), "source": "collected", "width": 8, "height": 8, "status": "pending",
+                             "boxes": [], "camera": None}])
+        with store.connect() as con:
+            return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+
+    for target in (base / "cameras.yaml", cfg.db, base / "backups" / "b.jpg"):
+        i = row(target)
+        for url in (f"/api/images/{i}/file", f"/api/images/{i}/thumb?s=160"):
+            assert client.get(url).status_code == 403, (target.name, url)
+    d = row(base / "unlabeled" / "_" / "folder.jpg")
+    assert client.get(f"/api/images/{d}/file").status_code == 410          # 폴더 — 전에는 FileResponse 가 500
+    assert client.get(f"/api/images/{d}/thumb?s=160").status_code == 410
+
+    gone = row(tmp_path / "moved-away" / "x.jpg")                          # 받은 DB: path 의 파일은 없고 rel 이 메타 파일
+    with store.connect() as con:
+        con.execute("UPDATE images SET rel='cameras.yaml' WHERE id=?", (gone,))
+    again = Store(cfg.db)
+    assert store.get_image(gone)["path"] == str(tmp_path / "moved-away" / "x.jpg")
+    assert again.relocated and again.relocated["bad"] == 1

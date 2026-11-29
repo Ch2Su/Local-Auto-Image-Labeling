@@ -480,8 +480,14 @@ def cmd_ensemble(args) -> int:
     crops = Path(args.crops).resolve()
     if len(args.runs) < 2:
         raise SystemExit("[중단] 합칠 실행을 둘 이상 줄 것")
-    out = crops / "runs" / args.tag
-    if args.tag in args.runs:
+    runs_root = (crops / "runs").resolve()
+    out = (runs_root / args.tag).resolve()
+    # --tag 는 runs/ 바로 아래 이름 하나 — `../밖`·절대경로면 runs/ 밖을 지우고 쓴다(2026-11-29, Gemini 리뷰 #18)
+    if out.parent != runs_root or out.name in ("", ".", ".."):
+        raise SystemExit(f"[중단] --tag 는 runs/ 아래 폴더 이름 하나여야 합니다(받은 값 {args.tag!r})")
+    # 합칠 실행과 같은 폴더인지는 푼 경로로 견준다 — 글자로만 보면 Windows 의 대소문자(runA·runa)·`./runA` 가 통과해 --overwrite 가
+    # 입력 실행 폴더를 지웠다
+    if os.path.normcase(str(out)) in {os.path.normcase(str((runs_root / r).resolve())) for r in args.runs}:
         raise SystemExit(f"[중단] --tag {args.tag} 는 합칠 실행 가운데 하나입니다 — 다른 이름을 줄 것")
     if out.exists() and any(out.iterdir()) and not args.overwrite:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --tag 를 주거나 --overwrite")
@@ -508,7 +514,7 @@ def cmd_ensemble(args) -> int:
     # 옆의 새 폴더에 다 쓴 뒤 자리를 바꾼다 (2026-11-29, GPT-6.2 Astra 리뷰) — 전에는 --overwrite 가 oof.csv·config.json 만
     # 덮어 학습 실행 폴더의 final.pt·test_preds.csv·log.jsonl 이 새 앙상블 옆에 남았고, 쓰다 멈추면 옛 결과가 반쯤 덮였다.
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{args.tag}.new-", dir=out.parent))
+    tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.new-", dir=out.parent))
     try:
         n_right = 0
         with open(tmp / "oof.csv", "w", encoding="utf-8", newline="") as f:

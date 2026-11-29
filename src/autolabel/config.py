@@ -24,6 +24,10 @@ def resolve(p: str | Path) -> Path:
     return path if path.is_absolute() else (ROOT / path)
 
 
+# DB 폴더 안이지만 그림 원본이 아닌 자리 — 원본 보기·휴지통 비우기·정리가 건드리지 않는다(Config.image_file_ok)
+META_DIRS = ("backups", "thumbs", "capture", "upload", "autocapture")
+
+
 def inside(path: str | Path, roots: list[Path]) -> bool:
     """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을
     가리키면 밖이다). 대소문자는 OS 대로(`normcase`). 풀 수 없는 경로면 False. `Config.image_roots` 와 함께 쓴다."""
@@ -133,6 +137,19 @@ class Config:
         if coco is not None:
             roots.append(coco.parent if coco.suffix.lower() == ".json" else coco)
         return roots
+
+    def image_file_ok(self, path: str | Path) -> bool:
+        """원본을 내주거나 지우거나 옮겨도 되는 그림 자리인가 — 그림 폴더(`image_roots`) 안이고, 받는 그림 확장자(`yolo_io.IMG_EXTS`)
+        이고, DB 폴더의 메타 자리(`META_DIRS` — 백업·썸네일·캡처·올리기 임시)가 아니다. DB 폴더 전체가 그림 폴더라 확장자를 안 보면
+        조작된 DB 의 path·rel 이 `cameras.yaml`(장소 이름)·`labeling.db`·`backups/` 를 가리켜 원본 보기로 나가고 휴지통 비우기로
+        지워졌다(2026-11-29, Gemini 리뷰 #2). 파일인지(폴더가 아닌지)는 부르는 쪽이 본다 — 없는 파일은 '사라짐' 으로 알려야 해서."""
+        from .yolo_io import IMG_EXTS
+
+        p = Path(path)
+        if p.suffix.lower() not in IMG_EXTS or not inside(p, self.image_roots()):
+            return False
+        base = self.db.parent
+        return not inside(p, [base / d for d in META_DIRS])
 
     @property
     def cameras(self) -> Path:

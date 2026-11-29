@@ -164,3 +164,19 @@ def test_tidy_does_not_move_a_file_that_only_looks_inside_the_unlabeled_folder(c
     assert store.get_image(sneaky)["path"] == str(sneaky_path)
     assert rep.moved == 1 and Path(store.get_image(ok)["path"]).parent.parent.name == "images"
     assert rep.outside == [str(sneaky_path)] and "밖을 가리켜 옮기지 않은 이미지 1장" in rep.summary()
+
+
+def test_purge_does_not_delete_db_folder_meta_files(cfg, store, put, tmp_path):
+    """휴지통 행이 DB 폴더 안의 cameras.yaml·DB·폴더를 가리키면 (2026-11-29, Gemini 리뷰 #2) — 그림 폴더 안이어도 그림 파일이 아니니
+    지우지 않고 행도 남긴다."""
+    meta = cfg.db.parent / "cameras.yaml"
+    meta.write_text("cam-1: {}\n", encoding="utf-8")
+    folder = cfg.unlabeled / "cam-1" / "folder.jpg"
+    folder.mkdir(parents=True)
+    rows = [put_at(store, meta, "trashed")]
+    meta.write_text("cam-1: {}\n", encoding="utf-8")                  # put_at 이 덮은 내용을 되살린다
+    store.ingest_batch([{"path": str(folder), "source": "collected", "width": 8, "height": 8, "status": "trashed",
+                         "boxes": [], "camera": "cam-1"}])
+    rep = purge_trashed(cfg, store)
+    assert meta.read_text(encoding="utf-8") == "cam-1: {}\n" and folder.is_dir()
+    assert store.get_image(rows[0])["status"] == "trashed" and len(rep.outside) == 2 and rep.rows_deleted == 0

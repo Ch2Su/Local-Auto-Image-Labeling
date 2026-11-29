@@ -185,3 +185,57 @@ def test_the_cli_summary_does_not_show_the_operating_weights_as_a_stopped_runs_r
     done = _weights_line(finish(cfg, run, stopped=False))
     assert done.strip() == f"가중치    : {cfg.weights}"
     assert _weights_line({"weights": "w.pt"}).strip() == "가중치    : w.pt"      # 옛 꼴의 결과(키 없음)는 전처럼
+
+
+# ---------------------------------------------------------------- 2026-11-29 Gemini 리뷰 #16
+
+def test_promotion_writes_a_whole_file_or_leaves_the_old_one(cfg, tmp_path, monkeypatch):
+    """운영 가중치는 옆 임시 파일에 다 쓴 뒤 바꿔 끼운다 — 복사가 도중에 끊기면 옛 운영 가중치가 그대로이고 임시 파일도 안 남는다
+    (전에는 그 자리에 바로 덮어 반쯤 쓴 best.pt 가 남았고, 예측 비교가 그것을 읽을 수 있었다)."""
+    from autolabel import trainer
+
+    cfg.weights.parent.mkdir(parents=True, exist_ok=True)
+    cfg.weights.write_bytes(b"operating")
+    best = tmp_path / "new_best.pt"
+    best.write_bytes(b"new weights")
+    real = trainer.shutil.copy2
+
+    def half(src, dst, *a, **kw):
+        if Path(src) == best:
+            Path(dst).write_bytes(b"new w")                                  # 반쯤 쓰고 끊겼다
+            raise OSError("연결이 끊김")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(trainer.shutil, "copy2", half)
+    with pytest.raises(OSError):
+        trainer.promote_weights(best, cfg)
+    assert cfg.weights.read_bytes() == b"operating"
+    assert sorted(p.name for p in cfg.weights.parent.iterdir()) == sorted(["best.pt", "best.prev.pt"])   # 임시 파일이 안 남는다
+    monkeypatch.setattr(trainer.shutil, "copy2", real)
+    assert trainer.promote_weights(best, cfg) is not None and cfg.weights.read_bytes() == b"new weights"
+
+
+def test_wsl_stop_request_survives_a_stop_file_it_cannot_write(cfg, run, monkeypatch, capsys):
+    """[중단] 때 \\wsl.localhost 로 STOP 파일을 못 쓰면(9P 가 잠깐 안 보임) 예외로 지켜보기를 끝내지 않는다 — 전에는 GPU 자리를
+    내줬는데 WSL 학습은 계속 돌았다. 다시 만드는 것은 keep_stop 이 한다."""
+    blocker = run.parent / "not_a_folder"
+    blocker.write_text("파일", encoding="utf-8")
+    settings = SimpleNamespace(distro="T", python="py", project="/runs", dataset="/data", name="visible", workers=1,
+                               cache="ram", stop_file=blocker / "STOP", cmd=lambda *a: list(a),
+                               unc=lambda p: run if p == "/runs/visible" else Path(p))
+    monkeypatch.setattr(wsl_train, "check", lambda cfg: (True, ""))
+    monkeypatch.setattr(wsl_train, "to_linux", lambda p: Path(p).as_posix())
+    monkeypatch.setattr(wsl_train.WslSettings, "from_cfg", classmethod(lambda cls, cfg: settings))
+    monkeypatch.setattr(wsl_train, "train_cmd", lambda cfg, s: ["train"])
+    monkeypatch.setattr(wsl_train, "build_dataset", lambda cfg, store: SimpleNamespace(summary=lambda: "요약"))
+    monkeypatch.setattr(wsl_train, "_read_metrics", lambda run_dir: {})
+    tail = "RESULT_DIR=/runs/visible\nSTOPPED=1\n"
+
+    def stream(cmd, job, on_cancel=None, keep_cancel=None):
+        if on_cancel is not None:
+            on_cancel()                                                     # 사람이 [중단] 을 눌렀다
+        return 0, tail, on_cancel is not None
+
+    monkeypatch.setattr(wsl_train, "_stream", stream)
+    out = wsl_train.train(cfg, None, SimpleNamespace(cancel_requested=False))
+    assert out["stopped_early"] is True and "STOP 파일을 아직 못 만들었습니다" in capsys.readouterr().out

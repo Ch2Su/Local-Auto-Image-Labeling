@@ -649,3 +649,27 @@ def test_ensemble_overwrite_replaces_the_whole_run_folder(tmp_path, monkeypatch)
     with pytest.raises(SystemExit, match="합칠 실행 가운데"):
         run("--runs", "a", "b", "--tag", "a", "--overwrite")
     assert (crops / "runs" / "a" / "oof.csv").exists()
+
+
+@pytest.mark.parametrize("tag", ["A", "./a", "../escape", "sub/x"])
+def test_ensemble_tag_must_be_one_new_folder_under_runs(tmp_path, monkeypatch, tag):
+    """--tag 는 runs/ 바로 아래 이름 하나이고, 합칠 실행과 같은 폴더면 안 된다 — 푼 경로로 견준다(2026-11-29, Gemini 리뷰 #18: 글자로만
+    보던 때는 Windows 의 대소문자(A·a)·`./a` 가 통과해 --overwrite 가 입력 실행 폴더를 지웠고, `../escape` 는 runs/ 밖에 썼다)."""
+    import os
+
+    crops = make_crops(tmp_path / "c")
+    ensemble_runs(crops, {"a": (list(tr.VEHICLES), {}), "b": (list(tr.VEHICLES), {"pickup": "car"})})
+    (crops / "runs" / "a" / "final.pt").write_bytes(b"keep me")
+    monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "ensemble", "--crops", str(crops), "--runs", "a", "b",
+                                      "--tag", tag, "--overwrite"])
+    same_case_folder = tag == "A" and os.path.normcase("A") == os.path.normcase("a")
+    if tag in ("./a",) or same_case_folder:
+        with pytest.raises(SystemExit, match="합칠 실행 가운데"):
+            ev.main()
+    elif tag == "A":
+        assert ev.main() == 0                                                   # 대소문자를 가리는 OS — 다른 폴더다
+    else:
+        with pytest.raises(SystemExit, match="폴더 이름 하나"):
+            ev.main()
+    assert (crops / "runs" / "a" / "final.pt").read_bytes() == b"keep me"
+    assert not (tmp_path / "c" / "escape").exists()

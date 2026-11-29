@@ -40,7 +40,7 @@ from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
 from .classmap import alias_conflicts
 from .classmap import norm as norm_class
-from .config import ROOT, Config, inside, resolve
+from .config import ROOT, Config, resolve
 from .paths import APP
 from .export import default_export_dir, export_yolo
 from .health import GRID as HEALTH_GRID
@@ -59,8 +59,8 @@ from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
-from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, EditConflict, Store,
-                    TagFilter, TemplateExists)
+from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, EditConflict,
+                    Store, TagFilter, TemplateExists)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -253,6 +253,8 @@ class ExportIn(BaseModel):
 class RestoreIn(BaseModel):
     # 이력 한 줄의 어느 쪽으로 되돌릴지. 'before' = 그 저장 직전 상태
     which: str = Field("before", pattern="^(before|after)$")
+    # 화면이 본 편집 버전 — 다르면 409 (BoxesIn.rev 와 같다, Gemini 리뷰 #8c). 없으면 견주지 않는다
+    rev: int | None = None
 
 
 class SamePlaceIn(BaseModel):
@@ -1132,8 +1134,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def _servable(path: Path) -> None:
         """프로젝트의 그림 폴더(`cfg.image_roots` — DB 폴더·설정 data 의 폴더) 밖이면 403 — 있는지도 알리지 않는다
         (2026-11-29, GPT-6.2 Astra 리뷰: 받은 DB 의 `images.path` 가 아무 파일이나 가리키면 원본 보기가 그것을 내줬다)."""
-        if not inside(path, cfg.image_roots()):
-            raise HTTPException(403, "프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖의 파일이라 내주지 않습니다 — "
+        if not cfg.image_file_ok(path):        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님 (Gemini 리뷰 #2)
+            raise HTTPException(403, "프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖이거나 그림 파일이 아니라 내주지 않습니다 — "
                                      "그 폴더를 설정의 data 에 적거나 이미지를 데이터 폴더로 옮길 것")
 
     @app.get("/api/images/{image_id}/file")
@@ -1143,7 +1145,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         path = Path(row["path"])
         _servable(path)
-        if not path.exists():
+        if not path.is_file():                  # 폴더면 FileResponse 가 500 을 냈다
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
         # 예전 스키마는 images.id 가 rowid 별칭이라, 마지막 행을 지우면 같은 id 가 다음
         # 이미지에 다시 붙었다(CLAUDE.md 함정 11, 지금은 AUTOINCREMENT). 그러면 이 URL 은
@@ -1170,6 +1172,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             st = path.stat()
         except OSError:
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}") from None
+        if not path.is_file():
+            raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
         out = thumb_dir / f"{image_id}_{s}_{st.st_mtime_ns}_{st.st_size}.jpg"
         if not out.exists():
             thumb_dir.mkdir(parents=True, exist_ok=True)
@@ -1210,6 +1214,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         masks = clean_mask_input(row, payload.masks)
         try:
             n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev)
+        except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200 (Gemini 리뷰 #9)
+            raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except EditConflict as exc:
             # 그 사이 다른 탭·작업이 이 이미지를 바꿨다 — 아무것도 쓰지 않았다. 화면은 그린 것을 그대로 두고 사람에게 묻는다
             # (app.js saveBoxes·resolveConflict, 2026-11-29 GPT-6.2 Astra 리뷰)
@@ -1244,7 +1250,16 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, "지금 없는 클래스 번호가 들어 있어 되돌릴 수 없습니다.")
         # 그 저장에서 가릴 영역도 바뀌었으면 영역도 그때로 (아니면 None — 지금 영역을 그대로 둔다)
         masks = entry[f"masks_{which}"]
-        n_before, n_after, rev = save_boxes(image_id, boxes, source="restore", masks=masks)
+        try:
+            # 화면이 본 편집 버전과 견준다(Gemini 리뷰 #8c — 전에는 견주지 않아 다른 탭이 고친 것을 409 없이 덮었다)
+            n_before, n_after, rev = save_boxes(image_id, boxes, source="restore", masks=masks,
+                                                expect_rev=payload.rev if payload else None)
+        except LookupError:
+            raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
+        except EditConflict as exc:
+            return JSONResponse(status_code=409, content={
+                "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 되돌리지 않았습니다 — 다시 읽어 확인할 것.",
+                "conflict": True, "rev": exc.rev})
         return {"ok": True, "n_boxes": n_after, "n_before": n_before, "rev": rev,
                 "n_history": store.history_count(image_id),
                 "boxes": [b.to_dict() for b in store.get_boxes(image_id)],
@@ -1300,7 +1315,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         by_image: dict[int, list[int]] = {}
         for m in change:
             by_image.setdefault(m["image_id"], []).append(m["id"])
-        n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of)
+        # 찾을 때 본 박스 값 — 적용하는 트랜잭션 안에서 그대로인지 다시 본다(박스 행 id 는 다시 쓰일 수 있다, Gemini 리뷰 #9)
+        expect = {m["id"]: (int(m["cls"]), m["cx"], m["cy"], m["w"], m["h"]) for m in change}
+        try:
+            n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect)
+        except BulkChanged as exc:
+            raise HTTPException(409, f"미리 본 뒤로 대상 박스가 바뀌었습니다 — 다시 확인하고 적용하세요. ({exc})") from exc
         return {"changed": n, "batch": batch}
 
     @app.post("/api/history/batch/revert")
@@ -1395,6 +1415,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         try:
             rev = store.set_status(image_id, payload.status, expect_rev=payload.rev)
+        except LookupError:                     # 확인한 뒤 그새 지워졌다 (Gemini 리뷰 #9)
+            raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         except EditConflict as exc:

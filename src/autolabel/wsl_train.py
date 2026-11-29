@@ -419,8 +419,13 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
     def request_stop() -> None:
         print(f"\n[중단] WSL 쪽에 {s.stop_file} 를 만듭니다. "
               "다음 배치에서 멈추고 검증·저장합니다.", flush=True)
-        s.stop_file.parent.mkdir(parents=True, exist_ok=True)
-        s.stop_file.write_text("stop", encoding="utf-8")
+        try:
+            s.stop_file.parent.mkdir(parents=True, exist_ok=True)
+            s.stop_file.write_text("stop", encoding="utf-8")
+        except OSError as exc:
+            # \\wsl.localhost 가 잠깐 안 보일 때 — 여기서 예외가 나가면 지켜보기가 끝나 GPU 자리를 내줬는데 WSL 학습은 계속 돌았다
+            # (2026-11-29, Gemini 리뷰 #16). keep_stop 이 0.5초마다 다시 만든다
+            print(f"[중단] STOP 파일을 아직 못 만들었습니다({exc}) — 곧 다시 시도합니다.", flush=True)
 
     def keep_stop() -> None:
         # train_wsl.py 는 시작할 때 STOP 을 '지난 학습의 잔재' 로 지운다 — 막 띄운 직후 [중단] 을 누르면 그 초기화가

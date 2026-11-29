@@ -15,7 +15,7 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
-PARTS = ("sameBoxes", "syncCurrentAfterJob")
+PARTS = ("sameBoxes", "sameMasks", "sameRect", "maskToWire", "syncCurrentAfterJob")
 
 
 @pytest.fixture(scope="module")
@@ -27,10 +27,10 @@ def got(tmp_path_factory) -> dict:
     script = "\n".join([
         "const box = { cls: 2, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' };",
         "const base = { id: 7, status: 'approved', name: 'a.jpg', path: 'D:/u/cam/a.jpg', camera: 'cam', captured_at: null,",
-        "               camera_place: null, grp: null, split: null, work: null, width: 10, height: 10, boxes: [box] };",
+        "               camera_place: null, grp: null, split: null, work: null, width: 10, height: 10, boxes: [box], masks: [] };",
         "let server = null, S = null;",
         "const log = { loaded: [], metas: [], templates: 0, cleared: 0 };",
-        "const fresh = () => { S = { cur: { ...base, undo: 'kept' }, boxes: [{ ...box, cls0: 2 }], dirty: false, images: [{ id: 7 }] };",
+        "const fresh = () => { S = { cur: { ...base, undo: 'kept' }, boxes: [{ ...box, cls0: 2 }], masks: [], dirty: false, images: [{ id: 7 }] };",
         "  log.loaded = []; log.metas = []; log.templates = 0; log.cleared = 0; };",
         "const api = async () => { if (!server) { const e = new Error('gone'); e.status = 404; throw e; } return server; };",
         "const flushSave = async () => {}, toast = () => {};",
@@ -38,7 +38,7 @@ def got(tmp_path_factory) -> dict:
         "const loadImage = async (id) => { log.loaded.push(id); };",
         "const renderMaskTemplates = () => { log.templates++; };",
         "const renderImgMeta = (m) => { log.metas.push([m.name, m.status]); };",
-        js_const(app, "CUR_META_KEYS"),
+        js_const(app, "CUR_META_KEYS"), js_const(app, "maskToXyxy"), js_const(app, "MASK_SAME"),
         *(js_function(app, name) for name in PARTS),
         "const show = () => ({ cur: S.cur && { name: S.cur.name, path: S.cur.path, undo: S.cur.undo, status: S.cur.status },",
         "  loaded: [...log.loaded], metas: [...log.metas], templates: log.templates, cleared: log.cleared });",
@@ -50,6 +50,8 @@ def got(tmp_path_factory) -> dict:
         "  await syncCurrentAfterJob(); out.moved = show();",
         "  fresh(); server = { ...base, boxes: [box, { ...box, cls: 3 }] };                       // 자동 라벨링이 박스를 넣었다",
         "  await syncCurrentAfterJob(); out.boxes = show();",
+        "  fresh(); server = { ...base, masks: [[0.1, 0.1, 0.3, 0.3]] };                          // 다른 탭이 영역만 바꿨다 (#8b)",
+        "  await syncCurrentAfterJob(); out.masks = show();",
         "  fresh(); server = { ...base, status: 'pending' };",
         "  await syncCurrentAfterJob(); out.status = show();",
         "  fresh(); S.dirty = true; server = { ...base, name: 'a_2.jpg', boxes: [] };              // 저장하지 못한 수정이 남았다",
@@ -85,3 +87,9 @@ def test_changed_boxes_or_status_reopen_the_image(got):
 def test_unsaved_edits_are_left_alone_and_a_deleted_image_is_cleared(got):
     assert got["dirty"] == {"cur": OLD, "loaded": [], "metas": [], "templates": 0, "cleared": 0}
     assert got["gone"]["cleared"] == 1 and got["gone"]["cur"] is None
+
+
+def test_a_mask_only_change_reopens_the_image(got):
+    """박스·상태는 같고 가릴 영역만 바뀌었으면(다른 탭·영역 템플릿) 다시 연다 (2026-11-29, Gemini 리뷰 #8b) — 전에는 버전만 받아,
+    보지 않은 영역이 승인되거나 다음 저장이 그 영역을 지웠다."""
+    assert got["masks"]["loaded"] == [7]
