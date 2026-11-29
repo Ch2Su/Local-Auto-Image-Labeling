@@ -283,5 +283,13 @@
   모델 번호 그대로·만들 때 규칙 둘·class_map 안 씀·시드 따라옴·밖의 가중치 안 복사·되돌리기 없음·별칭 키 클래스 허용·목록 파일 안 읽음·
   안 붙임)을 저장소 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다. `tests/test_js_project.py` 는 화면 `npPlan`·`npNameProblem`·
   `npProjectNameProblem` 과 상수를 node 로 돌려 서버와 같은 클래스·`class_map`·문제 글인지 본다(`PARTS`·`CONSTS` — 이름을 바꾸면 맞출 것).
+- `tests/test_embed_overlap.py`(11-29)는 `tools/embed_overlap.py`(옛 학습 데이터와 새 데이터의 같은 장소)를 본다 — 지도 줄이기
+  (global·grid, 칸보다 작은 지도), 그림을 키우지 않고 배수로 맞추기, 합친 평균을 빼는 정규화, 가장 가까운 짝(뺄 짝), **문턱을 같은 카메라·
+  다른 카메라로 재기**(`ah-*`·`vid-*`·한 장뿐인 카메라 빼기, 모자라면 문턱 없음, 같은 카메라가 제각각이면 '가를 수 없다'), 카메라별
+  집계, 옛 DB 의 approved·train 만 고르고 같은 id·이름의 경로를 다른 DB 에서 찾기, 휴지통 빼기, 가중치 없는 `yolo26n.yaml`(CPU)로
+  끝까지(DB 셋 바이트 그대로 · 짝 목록 · 요약 · `--anon` 의 번호 사본과 대응 · AI Hub 없으면 그 시트 없음 · 다시 돌면 캐시만).
+  `anonymize` 는 새 카메라 키(지명의 줄임말 — git 에 넣지 않는다)만 `cNN` 으로 바꾸고 `ah-`·`vid-`·`virat-`·`hw-` 와 '(출처 없음)' 은
+  그대로 두는지, 대응을 이어 쓰는지. DINOv2 쪽은 timm 이 `.venv` 에 없어 돌리지 않는다(건너뛰는 테스트를 두지 않으려고 — CI 는
+  건너뜀을 실패로 친다).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

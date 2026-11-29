@@ -85,6 +85,11 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
      scooter 6 · cone 8 은 전부 AI Hub, 비중 최대 어긋남은 둘 다 0.114). 고정을 권했으나 **사용자 결정으로 고정하지 않았다(분할에
      맡김)** — 이미지가 더 들어오면 분할도 바뀐다. 첫 분할을 쓴 뒤 val · test 의 드문 클래스가 이 사진에 몰렸는지 볼 것(test 점수는
      `tools/test_baseline.py --domains` 의 비CCTV 로 따로 나온다).
+     **11-29 — 운영 m 이 배운 옛 이미지와 같은 장소인 새 카메라(docs/experiments.md 그날 절, `tools/embed_overlap.py`):** CCTV
+     `c01`·`c02`·`c03`(12장 — 번호의 실제 키는 git 밖 `C:\datasets\embed_overlap\camera_labels.json`)과 AI Hub `ah-0052`·`ah-0153`(옛 학습 그림과 dHash 0). 첫 분할 전에 이 카메라들을 train 에
+     고정할지 정할 것(val·test 에 들면 운영 m 출발 모델의 점수가 그만큼 후해진다). **사용자 결정(11-29): 지금은 고정하지 않고 분할을
+     정할 때 함께 정한다** — 그때 이 다섯 카메라를 다시 꺼낼 것. `ah-0049`·
+     `ah-0050`·`ah-0149` 는 사람이 시트로 볼 후보.
 6. **라벨링 모델을 DetectView 배포 모델과 떼어 무겁게 (11-10 사용자 결정 — 새 데이터의 검수가 쌓이면 준비).** 자동 라벨링·
    P·label_qa 가 쓰는 `best.pt` 는 DetectView(m 640×384 — 그쪽이 `~/rfdetr_work` 에서 따로 학습)에 맞출 필요가 없다. 근거는
    09-18 A40 비교(docs/experiments.md — s640 대조 0.6515 → l960 0.7264·x960 0.7243, 크기와 해상도를 함께 바꿔 어느 쪽 덕인지는 모름).

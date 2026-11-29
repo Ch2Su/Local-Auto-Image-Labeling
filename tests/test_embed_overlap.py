@@ -1,0 +1,177 @@
+"""tools/embed_overlap.py — 옛 학습 데이터와 새 데이터가 같은 장소를 찍었는지 임베딩으로 견주는 도구 (2026-11-29).
+
+본다: 지도를 global·grid 로 줄이기(작은 지도도), 그림을 늘리지 않고 배수로 맞추기, 두 세트를 합친 평균을 빼는 정규화, 가장 가까운
+짝(제 자신·같은 카메라 빼기), **문턱을 새 데이터 안의 같은 카메라(양성)·다른 카메라(음성)로 재는 것**(AI Hub `ah-*`·자동 카메라
+`vid-*` 는 빼고, 그림이 하나뿐인 카메라도 빼고, 모자라면 문턱 없음), 카메라별 집계, 옛 DB 에서 `approved`·`train` 만 고르고 같은
+id·이름의 경로를 다른 DB 에서 찾기, 휴지통 빼기, 그리고 가중치 없이 `yolo26n.yaml`(CPU)로 끝까지 — 캐시·짝 목록·요약·시트.
+DINOv2 특징은 timm 이 있어야 해 여기서 돌리지 않는다(이 PC 의 `.venv` 에 없다 — 같은 pool·center·calibrate 를 쓴다).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from helpers import ROOT
+
+sys.path.insert(0, str(ROOT / "tools"))
+import embed_overlap as eo  # noqa: E402
+
+
+def unit(v) -> np.ndarray:
+    v = np.asarray(v, dtype=np.float32)
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+
+def test_pool_gives_the_mean_and_a_grid_even_for_small_maps():
+    fmap = np.zeros((2, 8, 8), dtype=np.float32)
+    fmap[0, :4, :4] = 4.0                                # 왼쪽 위 칸만 켜짐
+    g, grid = eo.pool(fmap, grid=2)
+    assert g.tolist() == [1.0, 0.0] and grid.shape == (8,)
+    assert grid.reshape(4, 2)[:, 0].tolist() == [4.0, 0.0, 0.0, 0.0]   # 칸 순서는 줄·칸
+    g, grid = eo.pool(np.ones((3, 1, 2), dtype=np.float32), grid=4)    # 지도가 칸보다 작다
+    assert grid.shape == (48,) and np.allclose(grid, 1.0)
+
+
+def test_fit_never_enlarges_and_keeps_multiples():
+    assert eo.fit(Image.new("RGB", (2560, 1440)), 640, 32).size == (640, 352)
+    assert eo.fit(Image.new("RGB", (300, 200)), 640, 32).size == (288, 192)    # 키우지 않는다
+    assert eo.fit(Image.new("RGB", (1280, 720)), 448, 14).size == (448, 252)
+
+
+def test_center_removes_the_shared_direction_and_nearest_skips_excluded():
+    shared = np.array([10.0, 0, 0, 0])
+    a = np.stack([shared + [0, 1, 0, 0], shared + [0, 0, 1, 0]])
+    b = np.stack([shared + [0, 0.9, 0.1, 0], shared + [0, 0, 0, 1]])
+    raw = unit(a) @ unit(b).T
+    assert raw.min() > 0.98                              # 날 것은 다 비슷하다
+    ca, cb = eo.center(a, b)
+    idx, sim = eo.nearest(ca, cb)
+    assert idx.tolist() == [0, 1] or idx[0] == 0         # 첫 줄은 닮은 짝을 찾는다
+    assert sim[0] > 0.5
+    idx, _ = eo.nearest(ca, cb, exclude=np.array([[True, False], [False, False]]))
+    assert idx[0] == 1                                    # 뺀 짝은 고르지 않는다
+
+
+def cams_and_emb(spread: float):
+    """카메라 셋(c1·c2·c3)이 넉 장씩 — 같은 카메라는 가까운 방향, ah·vid·외톨이도 섞는다."""
+    rng = np.random.default_rng(0)
+    cams, rows = [], []
+    for k, cam in enumerate(["c1", "c2", "c3"]):
+        base = np.zeros(16)
+        base[k] = 1
+        for _ in range(4):
+            cams.append(cam)
+            rows.append(base + rng.normal(0, spread, 16))
+    for cam in ("ah-0001", "ah-0001", "vid-01", "vid-01", "lone"):
+        cams.append(cam)
+        rows.append(rng.normal(0, 1, 16))
+    return cams, unit(np.stack(rows))
+
+
+def test_the_threshold_comes_from_same_and_other_cameras():
+    cams, emb = cams_and_emb(0.05)
+    cal = eo.calibrate(emb, cams)
+    assert cal["n"] == 12 and cal["cameras"] == 3                    # ah-·vid-·한 장뿐인 카메라는 빠진다
+    assert cal["separable"] and cal["threshold"] > cal["neg_p99"] and cal["neg_over_threshold"] == 0
+    cams, emb = cams_and_emb(3.0)                                    # 같은 카메라도 제각각 — 가를 수 없다
+    cal = eo.calibrate(emb, cams)
+    assert cal["threshold"] is not None and not cal["separable"]
+    assert eo.calibrate(emb[:3], ["c1", "c2", "c3"])["threshold"] is None   # 같은 카메라 둘인 곳이 없다
+
+
+def test_by_camera_counts_what_crosses_the_threshold():
+    query = [{"camera": "a"}, {"camera": "a"}, {"camera": None}]
+    ref = [{"source": "seed", "domain": "cctv", "camera": None}, {"source": "virat", "domain": "cctv", "camera": "virat-0500"}]
+    rows = eo.by_camera(query, ref, np.array([0, 1, 1]), np.array([0.2, 0.9, 0.5], dtype=np.float32), 0.6)
+    assert rows[0] == {"camera": "a", "n": 2, "over": 1, "max": 0.9, "median": 0.55, "nearest_source": "virat",
+                       "nearest_domain": "cctv", "nearest_camera": "virat-0500"}
+    assert rows[1]["camera"] == "(출처 없음)" and rows[1]["over"] == 0
+
+
+def make_db(path: Path, rows: list[tuple]) -> None:
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, name TEXT, path TEXT, camera TEXT, status TEXT, split TEXT,"
+                " source TEXT, domain TEXT)")
+    con.executemany("INSERT INTO images VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def picture(path: Path, color) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (192, 108), color).save(path, quality=90)
+    return str(path)
+
+
+def test_anonymize_hides_new_camera_keys_but_keeps_the_public_ones():
+    """저장소에 옮길 요약 — 새로 모은 카메라의 키(지명의 줄임말)는 번호로, 이미 git 에 있는 꼴(ah-·vid-·virat-·hw-)과 '(출처 없음)'
+    은 그대로 (2026-11-29 사용자 결정 '키를 빼고 push'). 대응을 이어 쓰면 같은 카메라가 같은 번호이고 원본은 그대로다."""
+    summary = {"kinds": {
+        "grid": {"by_camera": [{"camera": "abc-k-0", "nearest_camera": None},
+                               {"camera": "ah-0052", "nearest_camera": "virat-0500"},
+                               {"camera": "vid-05", "nearest_camera": "hw-02"},
+                               {"camera": "(출처 없음)", "nearest_camera": "xyz-j-1"}]},
+        "global": {"by_camera": [{"camera": "xyz-j-1", "nearest_camera": None}, {"camera": "abc-k-0", "nearest_camera": None}]}}}
+    before = json.dumps(summary)
+    anon, labels = eo.anonymize(summary)
+    assert labels == {"abc-k-0": "c01", "xyz-j-1": "c02"} and json.dumps(summary) == before
+    assert [(r["camera"], r["nearest_camera"]) for r in anon["kinds"]["grid"]["by_camera"]] == [
+        ("c01", None), ("ah-0052", "virat-0500"), ("vid-05", "hw-02"), ("(출처 없음)", "c02")]
+    assert [r["camera"] for r in anon["kinds"]["global"]["by_camera"]] == ["c02", "c01"]
+    again, more = eo.anonymize({"kinds": {"grid": {"by_camera": [{"camera": "new-k-0", "nearest_camera": None},
+                                                                  {"camera": "abc-k-0", "nearest_camera": None}]}}}, labels)
+    assert more == {"abc-k-0": "c01", "xyz-j-1": "c02", "new-k-0": "c03"}
+    assert [r["camera"] for r in again["kinds"]["grid"]["by_camera"]] == ["c03", "c01"]
+    assert "abc-k-0" not in json.dumps(anon) and "xyz-j-1" not in json.dumps(anon)
+
+
+def test_end_to_end_on_tiny_databases(tmp_path):
+    """옛 DB(경로는 노트북 것) + 경로 DB + 새 DB, 가중치 없는 yolo26n.yaml 로 끝까지 — DB 는 바이트 그대로."""
+    old, paths, new = tmp_path / "old.db", tmp_path / "paths.db", tmp_path / "new.db"
+    p = {i: picture(tmp_path / "old" / f"o{i}.jpg", (20 * i, 100, 200 - 20 * i)) for i in range(1, 6)}
+    make_db(old, [(1, "o1.jpg", "E:/x/o1.jpg", None, "approved", "train", "seed", "cctv"),
+                  (2, "o2.jpg", "E:/x/o2.jpg", None, "approved", "train", "seed", "cctv"),
+                  (3, "o3.jpg", "E:/x/o3.jpg", None, "approved", "val", "seed", "cctv"),        # 학습 아님
+                  (4, "o4.jpg", "E:/x/o4.jpg", None, "pending", None, "seed", "cctv"),         # 승인 아님
+                  (5, "o5.jpg", "E:/x/o5.jpg", "virat-0500", "approved", "train", "virat", "cctv")])
+    make_db(paths, [(i, f"o{i}.jpg", p[i], None, "approved", None, None, None) for i in (1, 3, 4, 5)]
+            + [(2, "renamed.jpg", p[2], None, "approved", None, None, None)])                  # 이름이 다르면 뺀다
+    q = {i: picture(tmp_path / "new" / f"n{i}.jpg", (60 * i % 255, 50, 90)) for i in range(1, 6)}
+    make_db(new, [(1, "n1.jpg", q[1], "c1", "approved", None, "collected", None),
+                  (2, "n2.jpg", q[2], "c1", "approved", None, "collected", None),
+                  (3, "n3.jpg", q[3], "c2", "pending", None, "collected", None),
+                  (4, "n4.jpg", q[4], "c2", "approved", None, "collected", None),
+                  (5, "n5.jpg", q[5], "c2", "trashed", None, "collected", None)])
+    ref = eo.load_ref(old, paths)
+    assert [r["id"] for r in ref] == [1, 5]
+    assert [r["id"] for r in eo.load_query(new)] == [1, 2, 3, 4]
+    before = {f: f.read_bytes() for f in (old, paths, new)}
+    out = tmp_path / "out"
+    argv = ["--ref-db", str(old), "--ref-paths-db", str(paths), "--query-db", str(new), "--features", "yolo",
+            "--weights", "yolo26n.yaml", "--device", "cpu", "--imgsz", "192", "--out", str(out), "--anon"]
+    assert eo.main(argv) == 0
+    # 저장소에 옮길 사본 — 카메라 키 대신 번호, 대응은 따로(git 밖에 두는 파일)
+    anon = json.loads((out / "summary_yolo.anon.json").read_text(encoding="utf-8"))
+    labels = json.loads((out / "camera_labels.json").read_text(encoding="utf-8"))
+    assert set(labels) == {"c1", "c2"} and set(labels.values()) == {"c01", "c02"}
+    assert {c["camera"] for c in anon["kinds"]["grid"]["by_camera"]} == {"c01", "c02"}
+    summary = json.loads((out / "summary_yolo.json").read_text(encoding="utf-8"))
+    assert (summary["ref"], summary["query"]) == (2, 4) and set(summary["kinds"]) == {"global", "grid"}
+    for kind in ("global", "grid"):
+        cal = summary["kinds"][kind]["calibration"]
+        assert cal["n"] == 4 and cal["cameras"] == 2 and cal["threshold"] is not None
+        assert {c["camera"] for c in summary["kinds"][kind]["by_camera"]} == {"c1", "c2"}
+    with open(out / "pairs_yolo.csv", encoding="utf-8", newline="") as fh:
+        pairs = list(csv.DictReader(fh))
+    assert [int(r["query_id"]) for r in pairs] == [1, 2, 3, 4] and {r["ref_id_grid"] for r in pairs} <= {"1", "5"}
+    assert (out / "sheets" / "yolo_grid_cctv_top.jpg").is_file() and not (out / "sheets" / "yolo_grid_ah_top.jpg").exists()
+    assert {f: f.read_bytes() for f in before} == before                 # 읽기만 했다
+    stamp = (out / "emb_yolo_192.npz").stat().st_mtime_ns
+    assert eo.main(argv) == 0 and (out / "emb_yolo_192.npz").stat().st_mtime_ns == stamp   # 다시 돌면 캐시만 쓴다

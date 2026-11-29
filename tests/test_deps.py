@@ -23,8 +23,9 @@ PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 LOCKS = sorted((ROOT / "locks").glob("*.txt"))
 # import 이름 → 배포 이름 (같으면 적지 않는다). starlette 는 fastapi 가 데려온다(fastapi 의 일부로 쓴다).
 DIST = {"PIL": "pillow", "cv2": "opencv-python", "yaml": "pyyaml", "starlette": "fastapi", "imageio_ffmpeg": "imageio-ffmpeg"}
-# 일부러 범위에 넣지 않은 도구 의존성 — 그 도구가 다른 가상 환경에서 돈다(tools/ovd_propose.py 머리말)
-ELSEWHERE = {"transformers"}
+# 일부러 범위에 넣지 않은 도구 의존성 — 그 도구가 다른 가상 환경에서 돈다(transformers: tools/ovd_propose.py 머리말,
+# timm: tools/embed_overlap.py 의 DINOv2 특징 — `C:\venvs\lal-dino`, tools/CLAUDE.md)
+ELSEWHERE = {"transformers", "timm"}
 
 
 def norm(name: str) -> str:

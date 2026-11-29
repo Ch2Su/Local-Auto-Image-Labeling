@@ -1,0 +1,388 @@
+"""옛 학습 데이터와 새 데이터가 **같은 장소**를 찍었는지 — 이미지 임베딩으로 견준다 (2026-11-29, DB 읽기 전용).
+
+왜: 실험마다 '운영 m(옛 데이터 3,725장으로 학습)에서 출발한 것이 가장 낫다' 가 나왔는데(docs/experiments.md 11-18·11-25·
+11-28), 운영 m 이 학습한 옛 이미지에 새 데이터와 같은 카메라·장소가 있었는지는 확인한 적이 없다(이미지가 다르다는 것만).
+겹치면 그 우위의 일부는 도메인 특징이 아니라 장면을 외운 몫이고, 새 test 점수 비교도 그만큼 낙관적이다. 사용자 결정(11-29):
+운영 m 특징으로 먼저, 끝나면 DINOv2 로도.
+
+어떻게:
+- **기준(ref)** = 운영 m 이 배운 이미지 — 옛 DB 의 `approved`·`train`(`--ref-db`, 운영 m 학습 직후의 사본 `bak_owl_20261109_113205`).
+  그 DB 의 경로는 노트북 것이라, 같은 id 의 파일 자리는 `--ref-paths-db`(이 PC 의 검수 사본)에서 읽는다(이름이 같은지도 본다).
+- **질의(query)** = 지금 DB 의 휴지통 아닌 이미지 전부(`--config`) — 분할을 아직 정하지 않았고 실험마다 다른 분할을 썼으니 전부 본다.
+- **특징** `--features yolo`(기본 — 운영 m `models/best.pt` 의 백본 끝(10층) 지도) 또는 `dinov2`(timm `vit_small_patch14_dinov2.lvd142m`
+  의 패치 토큰 지도 — 이 PC 의 `.venv` 에는 timm 이 없어 따로 만든 venv 로 돈다, docs/experiments.md 11-29 절). 지도 하나에서
+  **global**(전체 평균 — 장면 내용)과 **grid**(4×4 평균 — 화면 배치까지)를 함께 낸다. 그림은 긴 변을 `--imgsz` 에 맞춰 줄이고
+  늘리거나 채우지 않는다(채운 여백이 평균에 섞이지 않게).
+- 원 임베딩은 서로 아주 비슷하다(legacy_groups: YOLO 임베딩 코사인 0.8 이상) — 정규화 → **두 세트를 합친 평균을 빼고** → 다시 정규화.
+- **기준선(문턱)은 새 데이터 안에서 잰다** — 같은 카메라의 다른 그림끼리(양성)와 다른 카메라끼리(음성)의 가장 가까운 유사도. 문턱 =
+  양성의 5번째 백분위(같은 카메라 그림의 95% 가 그 이상으로 짝을 찾는다). 음성 99번째 백분위보다 낮으면 이 특징으로는 '같은 장소'
+  를 가를 수 없다는 뜻이라 그렇게 적는다. 카메라는 `ah-*`(AI Hub — 카메라 키가 어림)·`vid-*`(자동 카메라 — 손에 든 사진도 있다)를
+  빼고 그림이 둘 이상인 것만.
+- 새 그림마다 옛 학습 그림 가운데 가장 가까운 것과 그 유사도 → 카메라마다 문턱을 넘은 장수. 넘은 짝과 문턱 근처 짝을 나란히 놓은
+  시트(`sheets/`)를 만든다 — **사람이 본다**(Claude 는 AI Hub 그림을 열지 않는다. 시트는 이름에 `ah` 가 든 것이 그것이다).
+
+나오는 것(`--out`, 기본 `C:/datasets/embed_overlap` — git 밖. 옛 그림 이름·경로가 들어 있다):
+  emb_<특징>.npz   임베딩 캐시(경로·크기·수정 시각이 같으면 다시 쓴다)
+  pairs_<특징>.csv 새 그림마다 가장 가까운 옛 학습 그림과 유사도(global·grid)
+  summary_<특징>.json  카메라별 수치·문턱·분포(경로는 없지만 **카메라 키가 든다** — 아래)
+  summary_<특징>.anon.json · camera_labels.json  `--anon` 일 때 — 카메라 키를 `cNN` 으로 바꾼 요약과 그 대응
+  sheets/<특징>_*.jpg  나란히 놓은 대조 시트
+
+**저장소(git)에는 `.anon.json` 만 옮긴다** — 새로 모은 카메라의 키(`xxx-k-0` 꼴)는 화면에 찍힌 지명의 줄임말이라 지금까지 git 에
+넣지 않았다(11-29 사용자 결정 '키를 빼고 push'). 이미 git 에 있는 꼴(`ah-`·`vid-`·`virat-`·`hw-`)은 그대로 둔다. 대응
+`camera_labels.json` 은 git 밖에만 — 특징을 바꿔 다시 돌려도 이어 써서 같은 카메라가 같은 번호다.
+
+    python tools/embed_overlap.py --device 1 --anon              # 운영 m 특징
+    <dino venv>\\Scripts\\python.exe tools/embed_overlap.py --features dinov2 --device 1 --anon
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sqlite3
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))   # tools/ -> 저장소 루트
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+
+from autolabel.yolo_io import plain_image_open  # noqa: E402
+
+REF_DB = r"C:\datasets\local_auto_labeling_archive\20261110\data\visible\labeling.db.bak_owl_20261109_113205"
+REF_PATHS_DB = r"C:\datasets\lal_review_old\data\labeling.db"
+DINO = "vit_small_patch14_dinov2.lvd142m"
+GRID = 4
+POS_PCT, NEG_PCT = 5, 99
+CALIB_SKIP = ("ah-", "vid-")             # 기준선에서 뺄 카메라 키 머리 — 위 머리말
+KEEP_KEYS = ("ah-", "vid-", "virat-", "hw-")   # 이미 git 에 있는 키 꼴 — `--anon` 이 그대로 둔다(위 머리말)
+
+
+def ro(path) -> sqlite3.Connection:
+    """읽기 전용(파일을 아예 건드리지 않는다 — -wal·-shm 도 만들지 않는다)."""
+    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro&immutable=1", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def load_ref(ref_db, paths_db) -> list[dict]:
+    """운영 m 이 배운 이미지 — ref_db 의 approved·train 을 같은 id 의 paths_db 행(이름이 같아야 한다)의 파일 자리로."""
+    rows = [dict(r) for r in ro(ref_db).execute(
+        "SELECT id, name, source, domain, camera FROM images WHERE status='approved' AND split='train' ORDER BY id")]
+    have = {r["id"]: r for r in ro(paths_db).execute("SELECT id, name, path FROM images")}
+    out, lost = [], 0
+    for r in rows:
+        h = have.get(r["id"])
+        if h is None or h["name"] != r["name"]:
+            lost += 1
+            continue
+        out.append({**r, "path": h["path"], "key": f"ref:{r['id']}"})
+    if lost:
+        print(f"  [알림] 기준 {lost}장은 경로 DB 에서 같은 id·이름을 못 찾아 뺐다")
+    return out
+
+
+def load_query(db) -> list[dict]:
+    """지금 DB 의 휴지통 아닌 이미지 전부."""
+    return [{**dict(r), "key": f"q:{r['id']}"} for r in ro(db).execute(
+        "SELECT id, name, path, camera, status, split FROM images WHERE status<>'trashed' ORDER BY id")]
+
+
+def open_rgb(path) -> Image.Image:
+    with plain_image_open()(path) as im:
+        return ImageOps.exif_transpose(im).convert("RGB")
+
+
+def fit(im: Image.Image, long_side: int, mult: int) -> Image.Image:
+    """긴 변을 long_side 로 줄이고(키우지 않는다) 두 변을 mult 의 배수로 — 채우지 않는다."""
+    w, h = im.size
+    s = min(1.0, long_side / max(w, h))
+    nw, nh = max(mult, round(w * s / mult) * mult), max(mult, round(h * s / mult) * mult)
+    return im.resize((nw, nh), Image.BILINEAR)
+
+
+def pool(fmap: np.ndarray, grid: int = GRID) -> tuple[np.ndarray, np.ndarray]:
+    """(C, H, W) 지도 → (global (C,), grid (C·g·g,)). H·W 가 grid 보다 작으면 그만큼 되풀이해 늘려 나눈다."""
+    c, h, w = fmap.shape
+    g = fmap.mean(axis=(1, 2))
+    if h < grid or w < grid:
+        fmap = np.repeat(np.repeat(fmap, -(-grid // h), axis=1), -(-grid // w), axis=2)
+        c, h, w = fmap.shape
+    ys = np.linspace(0, h, grid + 1).round().astype(int)
+    xs = np.linspace(0, w, grid + 1).round().astype(int)
+    cells = [fmap[:, ys[i]:ys[i + 1], xs[j]:xs[j + 1]].mean(axis=(1, 2)) for i in range(grid) for j in range(grid)]
+    return g, np.concatenate(cells)
+
+
+def yolo_maps(paths: list[str], weights: str, imgsz: int, device: str):
+    """운영 m 백본 끝(Detect 앞 neck 이 받는 가장 깊은 백본 층)의 지도 — 그림마다 (C, H, W). Ultralytics 의 _predict_once 를 그 층에서 멈춘다."""
+    import torch
+    from ultralytics import YOLO
+
+    net = YOLO(weights).model.float().eval()
+    stop = len(net.yaml["backbone"]) - 1          # 백본의 마지막 층 — yolo26: 10(C2PSA), train_refiner 의 '층 0–10' 과 같다
+    dev = torch.device(f"cuda:{device}" if device != "cpu" and torch.cuda.is_available() else "cpu")
+    net.to(dev)
+    with torch.inference_mode():
+        for p in paths:
+            im = fit(open_rgb(p), imgsz, 32)
+            x = torch.from_numpy(np.asarray(im, dtype=np.float32) / 255.0).permute(2, 0, 1)[None].to(dev)
+            y = []
+            for m in net.model:
+                if m.f != -1:
+                    x = y[m.f] if isinstance(m.f, int) else [x if j == -1 else y[j] for j in m.f]
+                x = m(x)
+                y.append(x if m.i in net.save else None)
+                if m.i == stop:
+                    break
+            yield x[0].float().cpu().numpy()
+
+
+def dino_maps(paths: list[str], name: str, imgsz: int, device: str):
+    """DINOv2 의 패치 토큰 지도 — 그림마다 (C, H/14, W/14). timm 이 있어야 한다(이 PC 의 `.venv` 에는 없다 — 머리말)."""
+    import timm
+    import torch
+
+    model = timm.create_model(name, pretrained=True, num_classes=0, dynamic_img_size=True).eval()
+    dev = torch.device(f"cuda:{device}" if device != "cpu" and torch.cuda.is_available() else "cpu")
+    model.to(dev)
+    mean = torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1)
+    skip = getattr(model, "num_prefix_tokens", 1)
+    with torch.inference_mode():
+        for p in paths:
+            im = fit(open_rgb(p), imgsz, 14)
+            x = (torch.from_numpy(np.asarray(im, dtype=np.float32) / 255.0).permute(2, 0, 1) - mean) / std
+            tok = model.forward_features(x[None].to(dev))[0, skip:]          # (H·W, C)
+            h, w = im.height // 14, im.width // 14
+            yield tok.float().cpu().numpy().T.reshape(-1, h, w)
+
+
+def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, dict[str, np.ndarray]]:
+    """{key: {'global', 'grid'}} — 캐시는 경로·크기·수정 시각이 같을 때만 다시 쓴다."""
+    def stamp(p):
+        st = os.stat(p)
+        return f"{p}|{st.st_size}|{int(st.st_mtime)}"
+
+    have: dict[str, dict[str, np.ndarray]] = {}
+    if cache.exists():
+        z = np.load(cache, allow_pickle=False)
+        for k, s, g, gr in zip(z["keys"].tolist(), z["stamps"].tolist(), z["global"], z["grid"]):
+            have[s] = {"global": g, "grid": gr, "key": k}
+    out, todo = {}, []
+    for it in items:
+        s = stamp(it["path"])
+        if s in have:
+            out[it["key"]] = have[s]
+        else:
+            todo.append((it, s))
+    if todo:
+        maps = (yolo_maps if features == "yolo" else dino_maps)(
+            [it["path"] for it, _ in todo], args.weights if features == "yolo" else args.dino, args.imgsz, args.device)
+        for n, ((it, s), fmap) in enumerate(zip(todo, maps), 1):
+            g, gr = pool(fmap)
+            out[it["key"]] = have[s] = {"global": g, "grid": gr, "key": it["key"]}
+            if n % 100 == 0 or n == len(todo):
+                print(f"\r  임베딩 {n}/{len(todo)}", end="", flush=True)
+        print()
+        stamps = list(have)
+        np.savez(cache, keys=np.array([have[s]["key"] for s in stamps]), stamps=np.array(stamps),
+                 **{"global": np.stack([have[s]["global"] for s in stamps]), "grid": np.stack([have[s]["grid"] for s in stamps])})
+    return out
+
+
+def center(*sets: np.ndarray) -> list[np.ndarray]:
+    """정규화 → 모든 세트를 합친 평균을 빼고 → 다시 정규화(legacy_groups 와 같은 까닭 — 원 임베딩은 서로 너무 비슷하다)."""
+    norm = [s / np.linalg.norm(s, axis=1, keepdims=True).clip(1e-8) for s in sets]
+    mu = np.concatenate(norm).mean(0)
+    return [(s - mu) / np.linalg.norm(s - mu, axis=1, keepdims=True).clip(1e-8) for s in norm]
+
+
+def nearest(q: np.ndarray, r: np.ndarray, exclude: np.ndarray | None = None, step: int = 512) -> tuple[np.ndarray, np.ndarray]:
+    """q 의 줄마다 r 에서 가장 가까운 줄(코사인 — 이미 정규화돼 있다)의 번호와 유사도. exclude[i, j] 가 참인 짝은 견주지 않는다."""
+    idx = np.empty(len(q), dtype=int)
+    sim = np.empty(len(q), dtype=np.float32)
+    for i in range(0, len(q), step):
+        s = q[i:i + step] @ r.T
+        if exclude is not None:
+            s = np.where(exclude[i:i + step], -np.inf, s)
+        idx[i:i + step] = s.argmax(1)
+        sim[i:i + step] = s.max(1)
+    return idx, sim
+
+
+def calibrate(emb: np.ndarray, cams: list[str | None]) -> dict:
+    """새 데이터 안의 기준선 — 같은 카메라의 다른 그림(양성)과 다른 카메라(음성)의 가장 가까운 유사도 분포와 문턱."""
+    ok = np.array([bool(c) and not c.startswith(CALIB_SKIP) for c in cams])
+    n_cam = Counter(c for c, k in zip(cams, ok) if k)
+    use = np.array([k and n_cam[c] >= 2 for c, k in zip(cams, ok)])
+    if use.sum() < 4 or len({c for c, u in zip(cams, use) if u}) < 2:
+        return {"n": int(use.sum()), "threshold": None, "note": "같은 카메라 그림이 둘 이상인 카메라가 둘 넘게 있어야 잰다"}
+    e = emb[use]
+    cs = np.array([c for c, u in zip(cams, use) if u])
+    same = cs[:, None] == cs[None, :]
+    eye = np.eye(len(e), dtype=bool)
+    _, pos = nearest(e, e, exclude=~same | eye)
+    _, neg = nearest(e, e, exclude=same)
+    t = float(np.percentile(pos, POS_PCT))
+    n99 = float(np.percentile(neg, NEG_PCT))
+    return {"n": int(len(e)), "cameras": int(len(set(cs.tolist()))), "threshold": round(t, 4),
+            "pos": {p: round(float(np.percentile(pos, p)), 4) for p in (5, 25, 50, 75, 95)},
+            "neg": {p: round(float(np.percentile(neg, p)), 4) for p in (50, 90, 95, 99)},
+            "neg_p99": round(n99, 4), "separable": t > n99,
+            "neg_over_threshold": round(float((neg >= t).mean()), 4)}
+
+
+def by_camera(query: list[dict], ref: list[dict], idx: np.ndarray, sim: np.ndarray, t: float | None) -> list[dict]:
+    """카메라마다 — 장수·문턱을 넘은 장수·가장 높은 유사도·그 짝의 옛 출처·도메인."""
+    groups: dict[str, list[int]] = defaultdict(list)
+    for i, q in enumerate(query):
+        groups[q["camera"] or "(출처 없음)"].append(i)
+    out = []
+    for cam, ii in groups.items():
+        best = max(ii, key=lambda i: sim[i])
+        r = ref[idx[best]]
+        out.append({"camera": cam, "n": len(ii), "over": int(sum(1 for i in ii if t is not None and sim[i] >= t)),
+                    "max": round(float(sim[best]), 4), "median": round(float(np.median(sim[ii])), 4),
+                    "nearest_source": r["source"], "nearest_domain": r["domain"], "nearest_camera": r["camera"]})
+    return sorted(out, key=lambda d: (-d["over"], -d["max"]))
+
+
+def anonymize(summary: dict, labels: dict[str, str] | None = None) -> tuple[dict, dict[str, str]]:
+    """저장소에 옮길 요약 — `KEEP_KEYS` 꼴이 아닌 카메라 키를 `c01`·`c02` … 로 바꾼 사본과 {키: 번호}. labels 를 주면 그 대응을
+    이어 쓴다(특징이 다른 요약끼리 같은 카메라가 같은 번호). 번호는 요약에 나오는 차례(카메라별 표 — 겹친 것부터)."""
+    labels = dict(labels or {})
+
+    def label(k):
+        if not k or k.startswith(KEEP_KEYS) or k.startswith("("):
+            return k
+        if k not in labels:
+            labels[k] = f"c{len(labels) + 1:02d}"
+        return labels[k]
+
+    out = json.loads(json.dumps(summary))
+    for kind in out["kinds"].values():
+        for r in kind["by_camera"]:
+            r["camera"] = label(r["camera"])
+            r["nearest_camera"] = label(r["nearest_camera"])
+    return out, labels
+
+
+def font(size: int):
+    for name in ("malgun.ttf", "NanumGothic.ttf", "AppleGothic.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def sheet(pairs: list[tuple[dict, dict, float, float]], title: str, path: Path, w: int = 360) -> None:
+    """한 줄에 (새 그림 | 가장 가까운 옛 학습 그림) — 위에 유사도·카메라."""
+    if not pairs:
+        return
+    h = w * 9 // 16 + 22
+    canvas = Image.new("RGB", (w * 2 + 12, 30 + h * len(pairs)), (24, 24, 24))
+    d = ImageDraw.Draw(canvas)
+    f = font(14)
+    d.text((6, 6), title, fill=(255, 255, 255), font=f)
+    for k, (q, r, s_glob, s_grid) in enumerate(pairs):
+        y = 30 + k * h
+        for j, it in enumerate((q, r)):
+            try:
+                im = open_rgb(it["path"])
+                im.thumbnail((w, w * 9 // 16))
+                canvas.paste(im, (j * (w + 12), y + 20))
+            except Exception as exc:  # noqa: BLE001 — 시트 한 칸이 못 열려도 나머지는 만든다
+                d.text((j * (w + 12) + 4, y + 40), f"못 엶: {type(exc).__name__}", fill=(255, 120, 120), font=f)
+        d.text((4, y + 2), f"새 {q['camera'] or '-'} #{q['id']}  |  옛 학습 #{r['id']} {r['source']}/{r['domain'] or '-'}"
+                           f"  ·  global {s_glob:.3f} grid {s_grid:.3f}", fill=(255, 220, 120), font=f)
+    canvas.save(path, quality=88)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="옛 학습 데이터와 새 데이터가 같은 장소를 찍었는지 — 이미지 임베딩으로 (DB 읽기 전용).")
+    ap.add_argument("--config", default=None, help="새 데이터의 설정(기본 저장소 config.yaml)")
+    ap.add_argument("--query-db", default=None, help="새 데이터 DB 를 바로(주면 --config 를 읽지 않는다)")
+    ap.add_argument("--ref-db", default=REF_DB)
+    ap.add_argument("--ref-paths-db", default=REF_PATHS_DB)
+    ap.add_argument("--features", choices=("yolo", "dinov2"), default="yolo")
+    ap.add_argument("--weights", default=str(ROOT / "models" / "best.pt"), help="yolo 특징의 가중치(기본 운영 m)")
+    ap.add_argument("--dino", default=DINO, help="dinov2 특징의 timm 모델 이름")
+    ap.add_argument("--imgsz", type=int, default=None, help="긴 변(기본 yolo 640 · dinov2 448)")
+    ap.add_argument("--device", default="0")
+    ap.add_argument("--out", default=r"C:\datasets\embed_overlap")
+    ap.add_argument("--sheet-pairs", type=int, default=24, help="시트 한 장의 짝 수")
+    ap.add_argument("--anon", action="store_true", help="카메라 키를 번호로 바꾼 요약(.anon.json)도 쓴다 — 저장소에는 이것만")
+    args = ap.parse_args(argv)
+    args.imgsz = args.imgsz or (640 if args.features == "yolo" else 448)
+
+    if args.query_db is None:
+        from autolabel.config import Config
+        args.query_db = Config.load(args.config).db
+    out = Path(args.out)
+    (out / "sheets").mkdir(parents=True, exist_ok=True)
+    ref = [r for r in load_ref(args.ref_db, args.ref_paths_db) if Path(r["path"]).is_file()]
+    query = [q for q in load_query(args.query_db) if Path(q["path"]).is_file()]
+    tag = args.features if args.features == "yolo" else f"dinov2_{args.dino.split('.')[0]}"
+    print(f"기준(운영 m 이 배운 옛 이미지) {len(ref)}장 · 새 데이터 {len(query)}장 · 특징 {tag} {args.imgsz}")
+    emb = embed_all(ref + query, args.features, args, out / f"emb_{tag}_{args.imgsz}.npz")
+
+    result = {"features": tag, "imgsz": args.imgsz, "ref": len(ref), "query": len(query), "grid": GRID, "kinds": {}}
+    sims = {}
+    for kind in ("global", "grid"):
+        r, q = center(np.stack([emb[x["key"]][kind] for x in ref]), np.stack([emb[x["key"]][kind] for x in query]))
+        cal = calibrate(q, [x["camera"] for x in query])
+        idx, sim = nearest(q, r)
+        t = cal.get("threshold")
+        sims[kind] = (idx, sim)
+        result["kinds"][kind] = {
+            "calibration": cal,
+            "over_threshold": int((sim >= t).sum()) if t is not None else None,
+            "query_to_ref": {p: round(float(np.percentile(sim, p)), 4) for p in (50, 90, 99)},
+            "by_camera": by_camera(query, ref, idx, sim, t)}
+        print(f"  [{kind}] 문턱 {t} (같은 카메라 양성 5% · 다른 카메라 음성 99% {cal.get('neg_p99')} — "
+              f"{'가를 수 있다' if cal.get('separable') else '이 특징으로는 같은 장소를 못 가른다'}) · "
+              f"옛 학습 그림과 문턱을 넘은 새 그림 {result['kinds'][kind]['over_threshold']}장")
+
+    with open(out / f"pairs_{tag}.csv", "w", encoding="utf-8", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["query_id", "camera", "status", "query_path", "ref_id_global", "sim_global", "ref_id_grid", "sim_grid",
+                     "ref_path_grid", "ref_source", "ref_domain"])
+        for i, x in enumerate(query):
+            rg, rr = ref[sims["global"][0][i]], ref[sims["grid"][0][i]]
+            wr.writerow([x["id"], x["camera"], x["status"], x["path"], rg["id"], round(float(sims["global"][1][i]), 4),
+                         rr["id"], round(float(sims["grid"][1][i]), 4), rr["path"], rr["source"], rr["domain"]])
+    (out / f"summary_{tag}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    if args.anon:
+        lab_path = out / "camera_labels.json"
+        old = json.loads(lab_path.read_text(encoding="utf-8")) if lab_path.exists() else {}
+        anon, labels = anonymize(result, old)
+        (out / f"summary_{tag}.anon.json").write_text(json.dumps(anon, ensure_ascii=False, indent=1), encoding="utf-8")
+        lab_path.write_text(json.dumps(labels, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    # 시트 — 문턱을 넘은 짝(grid 로 높은 순)·그 아래 가장 높은 짝, AI Hub(ah-*)는 따로(사람만 본다)
+    for kind in ("grid", "global"):
+        idx, sim = sims[kind]
+        other = sims["global" if kind == "grid" else "grid"][1]
+        t = result["kinds"][kind]["calibration"].get("threshold")
+        order = np.argsort(-sim)
+        for part, keep in (("cctv", lambda c: not (c or "").startswith("ah-")), ("ah", lambda c: (c or "").startswith("ah-"))):
+            ii = [i for i in order.tolist() if keep(query[i]["camera"])]
+            top = [(query[i], ref[idx[i]], float(sim[i]) if kind == "global" else float(other[i]),
+                    float(sim[i]) if kind == "grid" else float(other[i])) for i in ii[:args.sheet_pairs]]
+            sheet(top, f"{tag} {kind} 가장 가까운 짝 {len(top)}개 ({part}) — 문턱 {t}",
+                  out / "sheets" / f"{tag}_{kind}_{part}_top.jpg")
+    print(f"끝: {out} (summary_{tag}.json · pairs_{tag}.csv · sheets/)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
