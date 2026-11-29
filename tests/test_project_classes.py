@@ -421,3 +421,207 @@ def test_read_model_info_reads_a_real_checkpoint(tmp_path):
         classmap.read_model_info(tmp_path / "junk.pt")
     with pytest.raises(ValueError):
         classmap.read_model_info(tmp_path / "x.onnx")
+
+
+# ───────────────────────────── 시작 모델 바꾸기 (기존 프로젝트) ─────────────────────────────
+# classmap.plan_model_change·projects.plan_change·change_model·서버의 /api/model. 지키는 것: 지금 클래스 번호와 박스는 그대로이고 새
+# 클래스는 뒤에만 붙는다 · 이름이 같은 모델 클래스는 늘 그 클래스 · 고르지 않은 모델 클래스가 새 클래스로 새어 들지 않는다 · 바꾼 뒤
+# 다시 열어도 같은 클래스로 예측한다 · 손으로 쓰는 설정·서버를 켠 뒤 바뀐 설정·틀린 고르기는 아무것도 쓰지 않는다.
+
+def test_model_change_keeps_numbers_and_appends_new_classes():
+    """COCO 에서 person → walker 로 만든 프로젝트를 O365 로 — Car 는 이름이 같아 잠기고, cone 은 뒤에, Pickup Truck 은 car 로 합친다."""
+    classes, aliases = ["walker", "car", "helmet"], {"person": "walker"}
+    assert classmap.default_picks(O365, classes, aliases) == [{"model": 0, "name": "walker"}]   # 옛 별칭이 Person 을 받는다
+    plan = classmap.plan_model_change(O365, classes, aliases, [
+        {"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}, {"model": 4, "name": "car"},
+        {"model": 1, "name": "car"},              # 이름이 같은 것은 골라도 그대로(문제 아님)
+    ])
+    assert plan["problems"] == []
+    assert plan["classes"] == ["walker", "car", "helmet", "cone"] and plan["added"] == ["cone"]
+    assert plan["aliases"] == {"Person": "walker", "Traffic cone": "cone", "Pickup Truck": "car"}
+    assert (plan["kept"], plan["removed"]) == ([], [])
+    rows = {r["model"]: (r["id"], r["fixed"], r["added"]) for r in plan["rows"]}
+    assert rows == {0: (0, False, False), 1: (1, True, False), 2: (3, False, True), 3: (None, False, False),
+                    4: (1, False, False), 5: (None, False, False), 6: (None, False, False)}
+    # 미리 보기의 줄과 실제로 잇는 규칙이 같다
+    assert build_class_map(O365, plan["classes"], plan["aliases"]) == {0: 0, 1: 1, 2: 3, 4: 1}
+
+
+def test_model_change_old_aliases_kept_only_when_the_model_lacks_them():
+    classes, aliases = ["walker", "cone"], {"person": "walker", "traffic cone": "cone"}
+    other = {0: "pedestrian", 1: "cone"}                       # person·traffic cone 이 없는 모델
+    plan = classmap.plan_model_change(other, classes, aliases, [{"model": 0, "name": "walker"}])
+    assert plan["aliases"] == {"pedestrian": "walker", "person": "walker", "traffic cone": "cone"}
+    assert plan["kept"] == ["person", "traffic cone"] and plan["problems"] == []
+    plan = classmap.plan_model_change(other, classes, aliases, [{"model": 0, "name": "walker"}], drop_aliases=["PERSON"])
+    assert "person" not in plan["aliases"] and plan["removed"] == ["person"]
+    # COCO 에는 person 이 있다 — 고르지 않으면 그 별칭은 빠지고, 이어지는 것이 하나도 없으면 문제
+    plan = classmap.plan_model_change(COCO, classes, aliases, [])
+    assert plan["removed"] == ["person"] and plan["kept"] == ["traffic cone"]
+    assert any("하나도 이어지지" in p for p in plan["problems"])
+
+
+@pytest.mark.parametrize("classes, aliases, picks, why", [
+    (["car"], {}, [{"model": 2, "name": "vehicle"}], "늘 그 클래스로"),               # 이름이 같은 모델 클래스를 다른 곳으로
+    (["person"], {}, [{"model": 2, "name": "truck"}], "함께 고르세요"),               # 새 클래스 truck — 모델의 truck 을 안 고름
+    (["person"], {}, [{"model": 2, "name": "truck"}, {"model": 7, "name": "lorry"}], "바꾸면서"),
+    (["person"], {}, [{"model": 4, "name": "x"}], "4번 클래스가 없습니다"),
+    (["person"], {}, [{"model": 2, "name": "car"}, {"model": 2, "name": "auto"}], "두 번"),
+    (["person"], {}, [{"model": 2, "name": "#car"}], "주석"),
+    (["walker"], {"pedestrian": "walker"}, [{"model": 0, "name": "walker"}, {"model": 2, "name": "pedestrian"}], "먹지 않습니다"),
+    (["walker"], {"pedestrian": "nobody"}, [{"model": 0, "name": "walker"}], "클래스가 없습니다"),
+])
+def test_model_change_rejects_what_would_mix_meanings(classes, aliases, picks, why):
+    plan = classmap.plan_model_change(COCO, classes, aliases, picks)
+    assert any(why in p for p in plan["problems"]), plan["problems"]
+
+
+def coco_project(root, template, monkeypatch, tmp_path):
+    """COCO(weights/ 안)에서 person → walker·car 로 만든 프로젝트 + 밖에서 받은 O365 가중치."""
+    from autolabel import projects
+
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    o365 = tmp_path / "downloads" / "objv1.pt"
+    o365.parent.mkdir()
+    o365.write_bytes(b"o365-weights")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({coco.name: COCO, o365.name: O365}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    project, _ = create_project(name="people", title="사람", weights="weights/yolo26n.pt",
+                                picks=[{"name": "walker", "model": 0}, {"name": "car", "model": 2}],
+                                template=template.cfg, projects=[template])
+    return project, o365
+
+
+def test_change_model_end_to_end(root, template, monkeypatch, tmp_path):
+    """COCO 로 만든 프로젝트를 O365 로 — 앞서 넣은 박스·번호는 그대로, cone 은 뒤에, 서버를 다시 켜도 같은 클래스로 예측한다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    first = new_image(store, root, "first.jpg")
+    _, saved = label_with(cfg, store, FakeModel(COCO, [[*far(0), 0.9, 0], [*far(1), 0.8, 2], [*far(2), 0.7, 7]]), first)
+    assert saved == [(0, 0.9), (1, 0.8)]
+
+    plan = projects.plan_change(cfg, store, weights=str(o365))
+    assert plan["picks"] == [{"model": 0, "name": "walker"}]            # 옛 class_map(person → walker)이 Person 을 받는다
+    assert plan["base"] is None and plan["copy_to"] == "models/people" and plan["editable"] and not plan["trained"]
+    picks = plan["picks"] + [{"model": 2, "name": "cone"}]
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert out["added"] == ["cone"] and out["copied"] is True
+    assert out["class_map"] == {"Person": "walker", "Traffic cone": "cone"} and out["removed"] == []   # 키 표기만 새 모델 것으로
+    base = root / out["base"]
+    assert base.parent == root / "models" / "people" and base.name.startswith("start_") and base.read_bytes() == b"o365-weights"
+    assert store.get_classes() == ["walker", "car", "cone"]
+    assert cfg.classes_txt.read_text(encoding="utf-8").split() == ["walker", "car", "cone"]
+    # 서버가 쥔 Config 도 바뀌었다(같은 객체) — 학습 전이라 자동 라벨링이 새 모델로 돈다
+    assert cfg.class_map == out["class_map"] and cfg.active_weights() == str(base)
+
+    again = Config.load(cfg.path)                                     # 서버를 다시 켠 것과 같다
+    assert again.raw == cfg.raw and again.get("classes") == ["walker", "car", "cone"]
+    hist = again.get("project.model_history")
+    assert len(hist) == 1 and hist[0]["from"] == "weights/yolo26n.pt" and hist[0]["added"] == ["cone"]
+    assert cfg.path.read_text(encoding="utf-8").startswith("# 검수 UI '새 프로젝트' 로 만든 설정")
+    second = new_image(store, root, "second.jpg")
+    report, saved = label_with(again, store, FakeModel(O365, [[*far(0), 0.9, 2], [*far(1), 0.8, 0], [*far(2), 0.7, 1],
+                                                               [*far(3), 0.6, 3]]), second)
+    assert saved == [(0, 0.8), (1, 0.7), (2, 0.9)] and report.dropped_unknown_class == 1    # Truck 은 고르지 않음
+    assert [(b.cls, round(b.conf, 2)) for b in store.get_boxes(first)] == [(0, 0.9), (1, 0.8)]   # 앞의 박스 그대로
+
+    # 같은 파일로 다시 — 또 복사하지 않는다
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert out["copied"] is False and len(list((root / "models" / "people").glob("start_*.pt"))) == 1
+    # COCO(weights/ 안)로 돌아가기 — 그 자리를 적고, O365 에만 있던 별칭은 남긴다(아무 일도 안 한다)
+    plan = projects.plan_change(cfg, store, weights="weights/yolo26n.pt")
+    assert plan["base"] == "weights/yolo26n.pt" and plan["kept"] == ["Traffic cone"]
+    assert plan["picks"] == [{"model": 0, "name": "walker"}]
+    # 학습한 가중치가 생기면 자동 라벨링은 그것이다 — 화면이 그렇게 알린다
+    cfg.weights.parent.mkdir(parents=True, exist_ok=True)
+    cfg.weights.write_bytes(b"trained")
+    plan = projects.plan_change(cfg, store, weights="weights/yolo26n.pt")
+    assert plan["trained"] and "학습한 가중치" in plan["effect"]
+
+
+def test_change_model_writes_nothing_when_it_should_not(root, template, monkeypatch, tmp_path):
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    good = [{"model": 0, "name": "walker"}]
+
+    def snapshot():
+        return (cfg.path.read_bytes(), store.get_classes(), sorted(p.name for p in root.rglob("start_*.pt")))
+
+    before = snapshot()
+    with pytest.raises(ValueError, match="함께 고르세요"):          # 틀린 고르기
+        projects.change_model(cfg, store, weights=str(o365), picks=[*good, {"model": 4, "name": "truck"}])   # 모델의 Truck 은 안 고름
+    with pytest.raises(FileNotFoundError):
+        projects.change_model(cfg, store, weights=str(tmp_path / "none.pt"), picks=good)
+    assert snapshot() == before
+
+    # 서버를 켠 뒤 손으로 고친 설정 — 메모리의 옛 값으로 덮지 않는다
+    edited = cfg.path.read_text(encoding="utf-8") + "\n# 손으로 단 메모\npredict:\n  conf: 0.4\n"
+    cfg.path.write_text(edited, encoding="utf-8")
+    with pytest.raises(projects.ConfigChanged):
+        projects.change_model(cfg, store, weights=str(o365), picks=good)
+    assert cfg.path.read_text(encoding="utf-8") == edited and store.get_classes() == before[1]
+
+    # 손으로 쓰는 config.yaml(첫 프로젝트) — 다시 쓰지 않고 적을 내용만
+    tstore = Store(template.cfg.db)
+    tstore.set_classes(["car", "person"])
+    plan = projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt", picks=[{"model": 7, "name": "truck"}])
+    assert not plan["editable"] and "config.yaml" in plan["why"]
+    assert "base: weights/yolo26n.pt" in plan["snippet"] and "#   - truck" in plan["snippet"]
+    raw_before = template.cfg.path.read_bytes()
+    with pytest.raises(projects.NotEditable):
+        projects.change_model(template.cfg, tstore, weights="weights/yolo26n.pt", picks=[{"model": 7, "name": "truck"}])
+    assert template.cfg.path.read_bytes() == raw_before and tstore.get_classes() == ["car", "person"]
+
+    # 설정의 classes 와 DB 가 앞에서부터 다르면 어느 번호가 맞는지 몰라 멈춘다
+    tstore.set_classes(["person", "car"], drop_extra=True)
+    with pytest.raises(ValueError, match="앞에서부터 다릅니다"):
+        projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt")
+
+
+def test_server_changes_the_start_model(multi, root, monkeypatch):
+    from autolabel import jobs as jobs_mod, projects
+
+    body = {"name": "cones", "title": "라바콘", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}, {"name": "helmet"}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+
+    cur = multi.get("/p/cones/api/model").json()
+    assert cur["editable"] and cur["base"] == "weights/yolo26m-objv1-150.pt" and not cur["trained"]
+    assert cur["class_map"] == {"Traffic cone": "cone"} and cur["classes"] == ["person", "cone", "helmet"]
+    vis = multi.get("/p/visible/api/model").json()
+    assert not vis["editable"] and "config.yaml" in vis["why"]
+    assert "weights/yolo26n.pt" in [w["path"] for w in multi.get("/p/cones/api/model/weights").json()["weights"]]
+
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()
+    assert plan["picks"] == [] and plan["kept"] == ["Traffic cone"] and plan["problems"] == []   # person 은 이름이 같아 잠김
+    assert multi.post("/p/cones/api/model/plan", json={"weights": "weights/none.pt"}).status_code == 404
+    bad = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "truck"}]}
+    assert multi.put("/p/cones/api/model", json=bad).status_code == 400
+    assert multi.put("/p/cones/api/model", json={"weights": "weights/yolo26n.pt"}).status_code == 400    # picks 없음
+    assert multi.put("/p/visible/api/model", json={"weights": "weights/yolo26n.pt", "picks": []}).status_code == 409
+
+    good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
+    busy = jobs_mod.JobManager.busy
+    monkeypatch.setattr(jobs_mod.JobManager, "busy", lambda self: True)
+    assert multi.put("/p/cones/api/model", json=good).status_code == 409                    # 작업이 도는 중
+    monkeypatch.setattr(jobs_mod.JobManager, "busy", busy)
+    r = multi.put("/p/cones/api/model", json=good)
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == ["car"] and r.json()["base"] == "weights/yolo26n.pt"
+    # 서버를 다시 켜지 않고 바뀌었다 — 클래스는 뒤에 붙고, 남긴 별칭의 키는 여전히 클래스 이름으로 못 쓴다
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "helmet", "car"]
+    cur = multi.get("/p/cones/api/model").json()
+    assert cur["base"] == "weights/yolo26n.pt" and cur["class_map"] == {"Traffic cone": "cone"}
+    assert multi.post("/p/cones/api/classes", json={"name": "traffic cone"}).status_code == 400
+    assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
