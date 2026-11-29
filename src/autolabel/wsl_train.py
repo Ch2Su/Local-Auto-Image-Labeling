@@ -66,8 +66,13 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def to_linux(p: Path) -> str:
     """Windows 경로를 WSL 이 보는 경로로. `E:\\a\\b` -> `/mnt/e/a/b`."""
     p = Path(p).resolve()
-    drive = p.drive.rstrip(":").lower()
-    return f"/mnt/{drive}{p.as_posix().split(':', 1)[1]}"
+    drive = p.drive
+    if drive.startswith(r"\\?" + "\\"):     # 긴 경로 머리(역슬래시 둘·물음표·역슬래시)를 뗀다
+        drive = drive[4:]
+    if len(drive) != 2 or drive[1] != ":":
+        # 네트워크(UNC) 경로 등 드라이브 글자가 없는 자리 — /mnt/<드라이브> 로 바꿀 수 없다(전에는 IndexError, Gemini 리뷰)
+        raise ValueError(f"WSL 에서 /mnt/<드라이브> 로 볼 수 없는 경로입니다(드라이브 글자가 있는 로컬 경로만): {p}")
+    return f"/mnt/{drive[0].lower()}{p.as_posix().split(':', 1)[1]}"
 
 
 # --------------------------------------------------------------------- 설정
@@ -108,9 +113,12 @@ class WslSettings:
 
         def path(key: str, default: str) -> str:
             v = str(cfg.get(f"wsl.{key}", default))
-            if v.startswith("~"):
+            if v == "~" or v.startswith("~/"):
                 v = _wsl_home(distro) + v[1:]
-            return v.rstrip("/")
+            # 절대경로만 — '~other' 는 /home/<나>other 로, 상대경로는 \wsl.localhost\<배포판><이름> 으로 깨졌다(Gemini 리뷰)
+            if not v.startswith("/"):
+                raise RuntimeError(f"config 의 wsl.{key} 는 WSL 안의 절대경로(/…)나 ~/… 여야 합니다: {v!r}")
+            return v.rstrip("/") or "/"
 
         return cls(
             distro=distro,

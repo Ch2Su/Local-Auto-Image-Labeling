@@ -1546,9 +1546,10 @@ class Store:
             cur = con.execute(f"UPDATE work_batches SET {', '.join(fields)} WHERE id=?", (*args, int(batch_id)))
             return cur.rowcount > 0
 
-    def set_work_batch(self, image_ids: list[int], batch_id: int | None) -> int:
+    def set_work_batch(self, image_ids: list[int], batch_id: int | None, *, only_unbatched: bool = False) -> int:
         """이미지들을 그 배치로 옮긴다(None = 배치 없음). 바꾼 행 수. 라벨이 아니라 updated_at 은 건드리지 않는다
-        (set_domain 과 같은 이유 — 자동 라벨링의 (상태, updated_at) 확인도 깨지 않는다). 없는 배치면 ValueError."""
+        (set_domain 과 같은 이유 — 자동 라벨링의 (상태, updated_at) 확인도 깨지 않는다). 없는 배치면 ValueError.
+        only_unbatched 면 아직 배치가 없는 이미지만(같은 트랜잭션에서 본다 — tools/work_batch.py 의 --move 없는 묶기)."""
         ids = list(dict.fromkeys(int(i) for i in image_ids))
         if not ids:
             return 0
@@ -1556,7 +1557,8 @@ class Store:
             if batch_id is not None and con.execute(
                     "SELECT 1 FROM work_batches WHERE id=?", (int(batch_id),)).fetchone() is None:
                 raise ValueError(f"작업 배치 {batch_id} 가 없습니다.")
-            cur = con.executemany("UPDATE images SET work_batch=? WHERE id=?", [(batch_id, i) for i in ids])
+            extra = " AND work_batch IS NULL" if only_unbatched else ""
+            cur = con.executemany(f"UPDATE images SET work_batch=? WHERE id=?{extra}", [(batch_id, i) for i in ids])
             return cur.rowcount
 
     def work_batch_image_ids(self, batch_id: int, statuses: tuple[str, ...]) -> list[int]:

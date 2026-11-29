@@ -698,3 +698,50 @@ def test_convnext_backbone_keeps_its_pretrained_final_layernorm(tmp_path, monkey
         want = ref.classifier[0](ref.avgpool(ref.features(x)))
     assert got.shape == (2, 768, 1, 1) and torch.allclose(got, want, atol=1e-5)
     assert torch.allclose(got.mean((2, 3)), got.flatten(1))                    # 뒤의 전체 평균은 그대로다
+
+
+def test_a0_misses_are_counted_only_within_the_classes_a0_knows():
+    """A0 가 놓친 수는 A0 가 아는 클래스 안에서만 센다 (2026-11-29, Gemini 리뷰) — 모르는 클래스(responder)의 크롭까지 '놓침' 으로
+    세면 n_compared 와 모수가 어긋났다. 그 밖의 크롭은 a0_out_of_scope 로 따로."""
+    rows = oof_rows([("car", "car", 4.0)] * 4 + [("responder", "responder", 4.0)] * 3)
+    a0 = {r["crop"]: {"det_cls": "car" if r["cls"] == "car" else ""} for r in rows}
+    a0[rows[0]["crop"]] = {"det_cls": ""}                                       # 아는 클래스에서 하나 놓쳤다
+    v = ev.versus_a0(rows, a0, ["car", "pickup", "truck", "bus"])
+    assert (v["n_compared"], v["a0_missed"], v["a0_out_of_scope"]) == (3, 1, 3)
+
+
+def test_empty_training_fold_and_single_row_geometry(tmp_path, monkeypatch):
+    """학습할 크롭이 없는 fold 는 알 수 있는 말로 멈추고(전에는 kNN 의 torch.cat([])·선형의 샘플러에서 죽었다), 한 줄뿐인 기하 특징의
+    표준편차는 NaN 이 아니다(표본 표준편차 → 모표준편차) (2026-11-29, Gemini 리뷰)."""
+    import torch
+
+    monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
+    crops = make_crops(tmp_path / "c")
+    for head in ("linear", "knn"):
+        args = tr.parser().parse_args(["--crops", str(crops), "--name", "x", "--head", head, "--device", "cpu", "--imgsz", "32"])
+        with pytest.raises(SystemExit, match="학습할 크롭이 없습니다"):
+            tr.train_one([], {}, args, 0, torch.device("cpu"), lambda rec: None)
+    args = tr.parser().parse_args(["--crops", str(crops), "--name", "x", "--device", "cpu", "--imgsz", "32", "--epochs", "1"])
+    rows = [r for r in tr.read_manifest(crops, args.classes) if r["fold"] != "test"][:1]
+    model = tr.train_one(rows, tr.load_images(crops, rows), args, 0, torch.device("cpu"), lambda rec: None)
+    assert torch.isfinite(model.g_std).all()
+
+
+def test_overwrite_keeps_the_old_run_when_training_stops_midway(tmp_path, monkeypatch):
+    """--overwrite 는 옆의 새 폴더에서 학습하고 끝까지 가야 자리를 바꾼다 (2026-11-29, Gemini 리뷰) — 전에는 학습 전에 지난 결과를
+    지워, 도중에 멈추면 지난 결과도 없었다. 멈추면 반쯤 만든 새 폴더도 남지 않는다."""
+    crops = make_crops(tmp_path / "c")
+    out = crops / "runs" / "t"
+    out.mkdir(parents=True)
+    (out / "oof.csv").write_text("old", encoding="utf-8")
+    (out / "final.pt").write_bytes(b"old")
+    argv = ["--crops", str(crops), "--name", "t", "--backbone", "tinycnn", "--device", "cpu", "--imgsz", "32",
+            "--epochs", "1", "--quiet", "--overwrite"]
+    monkeypatch.setattr(tr, "predict", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("도중에 멈춤")))
+    with pytest.raises(RuntimeError):
+        tr.run(tr.parser().parse_args(argv))
+    assert (out / "oof.csv").read_text(encoding="utf-8") == "old" and (out / "final.pt").read_bytes() == b"old"
+    assert sorted(p.name for p in (crops / "runs").iterdir()) == ["t"]
+    monkeypatch.undo()
+    tr.run(tr.parser().parse_args(argv))
+    assert sorted(p.name for p in out.iterdir()) == ["config.json", "log.jsonl", "oof.csv"]

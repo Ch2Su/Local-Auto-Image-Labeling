@@ -209,3 +209,14 @@ def test_path_map_points_the_copy_at_moved_files(source, tmp_path):
         assert all(str(source["root"] / "img") in r[0] for r in con.execute("SELECT path FROM images"))    # 원본 DB 는 그대로
     finally:
         con.close()
+
+
+def test_path_map_rules_apply_once_and_fill_rel(source, tmp_path):
+    """--path-map 적용은 미리 보기(map_path)와 같은 규칙 — 줄마다 처음 맞는 규칙 하나만 (2026-11-29, Gemini 리뷰). 전에는 규칙마다
+    UPDATE 를 차례로 돌려, 앞 규칙이 옮긴 경로를 뒤 규칙(moved → 없는 곳)이 또 바꿔 '파일이 없는 이미지' 로 멈췄다. rel 도 고친다."""
+    moved = tmp_path / "moved"
+    (source["root"] / "img").rename(moved)
+    rules = [(str(source["root"] / "img"), str(moved)), (str(moved), str(tmp_path / "nowhere"))]
+    assert all(bsd.map_path(str(source["root"] / "img" / "a.jpg"), rules) == str(moved / "a.jpg") for _ in range(1))
+    info = bsd.build(source["db"], tmp_path / "exp", path_map=rules)
+    assert info["train"] == 2

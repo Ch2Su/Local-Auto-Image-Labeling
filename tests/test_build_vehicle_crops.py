@@ -303,3 +303,25 @@ def test_load_items_reads_all_boxes_with_few_connections_in_box_order(cfg, store
     names = {r["crop"] for r in manifest(out) if int(r["image_id"]) == ids[0]}
     assert names == {f"crops/car/{ids[0]}_1.jpg", f"crops/truck/{ids[0]}_3.jpg"}
     assert all((out / n).exists() for n in names)
+
+
+def test_ref_set_ignores_non_pictures_and_a_failed_run_keeps_the_marker(cfg, store, run, tmp_path, monkeypatch):
+    """기준 세트의 그림만 본다 — Thumbs.db·.npy 가 두 분할에 있으면 '같은 이름이 두 분할' 로 멈췄다. 또 표식은 끝까지 남긴다 — 먼저
+    지우던 때는 만들다 멈추면 다음 실행이 '이 도구가 쓰지 않은 파일' 로 거절했다 (2026-11-29, Gemini 리뷰)."""
+    ref = tmp_path / "ref"
+    for split in ("train", "test"):
+        (ref / "images" / split).mkdir(parents=True)
+        (ref / "images" / split / "Thumbs.db").write_bytes(b"")
+        (ref / "images" / split / "x__12345678.npy").write_bytes(b"")
+    (ref / "images" / "train" / "a__12345678.jpg").write_bytes(b"")
+    assert bvc.ref_splits(ref) == {"a__12345678": "train"}
+
+    put(store, tmp_path / "img" / "cam-o" / "o.jpg", (64, 64), [box(CAR)], camera="cam-o")
+    out = tmp_path / "crops"
+    assert run("--out", str(out), "--folds", "2", "--apply")[0] == 0
+    monkeypatch.setattr(bvc, "build", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("도중에 멈춤")))
+    with pytest.raises(RuntimeError):
+        run("--out", str(out), "--folds", "2", "--apply")
+    assert (out / bvc.MARKER).exists()
+    monkeypatch.undo()
+    assert run("--out", str(out), "--folds", "2", "--apply")[0] == 0           # 다시 돌릴 수 있다

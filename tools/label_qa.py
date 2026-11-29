@@ -86,7 +86,7 @@ def parse_args():
 
 
 def load_db(db: Path):
-    con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩(Gemini 리뷰)
     con.row_factory = sqlite3.Row
     classes = [r["name"] for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
     images = [dict(r) for r in con.execute(
@@ -133,6 +133,8 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
 
     model = YOLO(weights)
     cmap = build_class_map(model.names, classes, cfg.class_map)     # 이름을 바꿔 가져온 클래스도(2026-11-29)
+    if not cmap:                     # 이어지는 클래스가 없으면 0건으로 끝내지 않고 멈춘다(Gemini 리뷰)
+        raise SystemExit(f"[중단] 가중치 {weights} 의 클래스와 프로젝트 클래스가 하나도 이어지지 않습니다 — 가중치·class_map 을 볼 것")
     imgsz = args.imgsz or int(cfg.get("predict.imgsz") or cfg.imgsz)
     todo = [im for im in images if Path(im["path"]).exists()]
     missing = len(images) - len(todo)
@@ -197,7 +199,13 @@ def analyze_image(gt_rows, rec, high, min_side, known=None):
     g_matched = np.zeros(len(g), bool)
     p_matched = np.zeros(len(p), bool)
     for i in range(len(p)):
-        cand = np.where(((gc == pc[i]) | ~g_known) & ~g_matched & (ious[i] >= MATCH_IOU))[0] if len(g) else []
+        # 같은 클래스 라벨을 먼저 — 모르는 클래스 라벨이 더 많이 겹친다고 같은 클래스 짝을 가로채면 정상 라벨이 '못 봄' 으로 떴다
+        # (2026-11-29, Gemini 리뷰). 같은 클래스 짝이 없을 때만 모르는 클래스 라벨과 짝짓는다
+        cand = []
+        if len(g):
+            cand = np.where((gc == pc[i]) & ~g_matched & (ious[i] >= MATCH_IOU))[0]
+            if not len(cand):
+                cand = np.where(~g_known & ~g_matched & (ious[i] >= MATCH_IOU))[0]
         if len(cand):
             j = cand[np.argmax(ious[i, cand])]
             g_matched[j] = p_matched[i] = True

@@ -273,7 +273,14 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
     if len(lines) < 2:
         return 0
     head, rows = lines[0], lines[1:]
-    kept = [r for r in rows if r.strip() and float(r.split(",")[0]) <= keep_through]
+
+    def epoch_of(row):
+        try:
+            return float(row.split(",")[0])
+        except ValueError:
+            return None      # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다(2026-11-29, Gemini 리뷰). 버린다
+
+    kept = [r for r in rows if r.strip() and (e := epoch_of(r)) is not None and e <= keep_through]
     if len(kept) == len(rows):
         return 0
     shutil.copy2(csv, csv.with_suffix(".csv.bak"))

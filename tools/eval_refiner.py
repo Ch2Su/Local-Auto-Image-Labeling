@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from autolabel.config import Config, resolve  # noqa: E402  (autolabel 을 먼저 — YOLO_AUTOINSTALL=false 기본값)
 from build_vehicle_crops import MARKER, VEHICLES  # noqa: E402
+from train_refiner import swap_in as tr_swap_in  # noqa: E402
 
 MATCH_IOU = 0.45        # wsl/eval_test.py 의 혼동 행렬 짝짓기와 같다
 SIZE_BINS = ((48, 96), (96, 192), (192, float("inf")))
@@ -252,8 +253,12 @@ def versus_a0(rows: list[dict], a0: dict[str, dict], a0_classes: list[str]) -> d
     car_ref = sum(ref_pred[i] == "car" for i in cars) / len(cars) if cars else None
     car_det = sum(det_pred[i] == "car" for i in cars) / len(cars) if cars else None
     mc = mcnemar(s_ref, s_det)
-    out = {"n_compared": len(matched), "a0_found": found, "a0_missed": len(rows) - found - missing,
-           "a0_absent": missing, "a0_classes": a0_classes,
+    # 놓친 수는 A0 가 아는 클래스 안에서만 센다 — 모르는 클래스(responder 등)까지 넣으면 n_compared 와 모수가 어긋났다(2026-11-29,
+    # Gemini 리뷰). 그 밖의 크롭 수는 따로 적는다
+    scope = [r for r in rows if r["cls"] in a0_classes]
+    missed = sum(1 for r in scope if r["crop"] in a0 and not a0[r["crop"]].get("det_cls"))
+    out = {"n_compared": len(matched), "a0_found": found, "a0_missed": missed,
+           "a0_absent": missing, "a0_classes": a0_classes, "a0_out_of_scope": len(rows) - len(scope),
            "acc_refiner": round(sum(a == b for a, b in zip(ref_pred, gt)) / len(gt), 4) if gt else None,
            "acc_a0": round(sum(a == b for a, b in zip(det_pred, gt)) / len(gt), 4) if gt else None,
            "S_n": len(s_idx), "S_acc_refiner": round(sum(s_ref) / len(s_ref), 4) if s_ref else None,
@@ -403,7 +408,10 @@ def cmd_a0(args) -> int:
         if (w, h) != (int(rs[0]["img_w"]), int(rs[0]["img_h"])):
             skipped.append(f"{iid}: 검출기가 본 크기 {w}×{h} 가 목록 {rs[0]['img_w']}×{rs[0]['img_h']} 와 다름")
             continue
-        xyxy, conf, cls = res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()
+        if res.boxes is None:                   # 검출이 없는 결과(Gemini 리뷰) — 빈 목록으로
+            xyxy, conf, cls = [], [], []
+        else:
+            xyxy, conf, cls = res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()
         keep = tiling.cross_class_keep(xyxy, conf, cls, group, args.class_iou)
         preds = [(b, cf, names[int(c)]) for b, cf, c, kp in zip(xyxy, conf, cls, keep) if kp]
         m = match_one_to_one([(float(r["x1"]), float(r["y1"]), float(r["x2"]), float(r["y2"])) for r in rs],
@@ -539,23 +547,7 @@ def cmd_ensemble(args) -> int:
     return 0
 
 
-def swap_in(new: Path, out: Path) -> None:
-    """다 쓴 폴더 new 를 out 자리에 놓는다. out 이 있으면 옆으로 비켜 두었다가 new 가 자리를 잡은 뒤에만 지운다 — 자리 바꾸기가
-    실패하면 out 을 되돌린다(어느 쪽이든 out 에는 한 실행의 결과만 있다)."""
-    old = None
-    if out.exists():
-        old = out.with_name(f".{out.name}.old-{os.getpid()}-{time.time_ns()}")
-        os.replace(out, old)
-    try:
-        os.replace(new, out)
-    except BaseException:
-        if old is not None:
-            os.replace(old, out)
-        raise
-    if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
-        if old.exists():
-            print(f"[알림] 옛 결과 {old} 를 다 지우지 못했습니다 — 손으로 지울 것")
+swap_in = tr_swap_in      # train_refiner.swap_in — 두 도구가 같은 규칙으로 결과 폴더를 바꾼다
 
 
 def main() -> int:

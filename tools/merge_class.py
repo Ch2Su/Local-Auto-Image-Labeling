@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -54,7 +55,21 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = Config.load(args.config)
-    store = Store(cfg.db)
+    if args.apply:
+        store = Store(cfg.db)
+    else:
+        # 보기만이면 실제 DB 를 Store 로 열지 않는다 — 열면 열·표 더하기·경로 다시 찾기가 돌아 DB 를 바꿀 수 있다(2026-11-29, Gemini
+        # 리뷰). 읽기 전용으로 연 사본에서 센다
+        tmp = tempfile.TemporaryDirectory(prefix="merge_class_")
+        copy = Path(tmp.name) / "labeling.db"
+        src = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
+        dst = sqlite3.connect(copy)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        store = Store(copy)
     names = store.get_classes()
     for n in (args.src, args.dst):
         if n not in names:

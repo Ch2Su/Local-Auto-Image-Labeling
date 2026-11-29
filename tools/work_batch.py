@@ -189,9 +189,11 @@ def main() -> int:
         return 0 if ok else 1
     assert "manual" in WORK_KINDS
     batch = store.create_work_batch("manual", name=name, hold=args.hold)
-    moved = store.set_work_batch([r["id"] for r in chosen], batch)
+    # --move 가 없으면 그사이 다른 배치에 든 이미지는 건드리지 않는다(work_batch IS NULL 인 것만 — Gemini 리뷰: 읽은 뒤 쓰기 전에
+    # 다른 도구·화면이 묶은 이미지를 가로챘다)
+    moved = store.set_work_batch([r["id"] for r in chosen], batch, only_unbatched=not args.move)
     if moved != len(chosen):         # 그사이 지워진 이미지가 있다 — 묶인 것은 그대로 둔다
-        print(f"[알림] 고른 {len(chosen)}장 가운데 {moved}장만 묶였습니다(나머지는 그사이 지워졌습니다).")
+        print(f"[알림] 고른 {len(chosen)}장 가운데 {moved}장만 묶였습니다(나머지는 그사이 지워졌거나 다른 배치에 들었습니다).")
     if not moved:
         store.delete_work_batch(batch, only_if_empty=True)
         sys.exit("묶인 이미지가 없어 배치를 만들지 않았습니다.")

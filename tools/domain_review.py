@@ -87,7 +87,7 @@ SHEET_COLS = 6
 
 
 def load(cfg: Config) -> tuple[list[dict], dict[int, str], list[str]]:
-    con = sqlite3.connect(f"file:{cfg.db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩(Gemini 리뷰)
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute(
         "SELECT id, name, path, source, split, grp, dhash, width, height, camera, domain"
@@ -146,6 +146,9 @@ def knn_vote(rows: list[dict], emb: np.ndarray, k: int) -> np.ndarray:
     gid = {g: i for i, g in enumerate(sorted({r["grp"] for r in rows}))}
     grp = np.array([gid[r["grp"]] for r in rows])
     out = np.zeros((len(rows), len(DOMS)))
+    k = min(k, len(rows) - 1)             # 장수가 k 이하면 argpartition 이 ValueError 였다(Gemini 리뷰)
+    if k <= 0:
+        return out
     for a in range(0, len(rows), 512):
         s = emb[a:a + 512] @ emb.T
         s[(grp[a:a + 512, None] == grp[None, :]) | (lab[None, :] < 0)] = -np.inf
@@ -355,7 +358,9 @@ def main() -> None:
     listed = lambda r, c: c in r["flags"] and (args.all or c in r["new"])   # report.md 목록·시트에 낼 것
 
     # 이웃 투표가 사람 판정과 맞는 비율 — 임베딩이 도메인을 얼마나 가르는지(같은 장면 묶음은 뺐다)
-    hit = Counter((r["domain"], max(DOMS, key=lambda d: r["vote"][d])) for r in rows if r["domain"] in DOMS)
+    # 표가 하나도 없는 장(이웃이 다 미분류·같은 묶음)은 뺀다 — max 가 첫 값(cctv)을 골라 'CCTV 로 투표' 처럼 셌다(Gemini 리뷰)
+    hit = Counter((r["domain"], max(DOMS, key=lambda d: r["vote"][d])) for r in rows
+                  if r["domain"] in DOMS and sum(r["vote"].values()) > 0)
 
     # ── 태그 검사 ──
     sets = {t: {r["id"] for r in its} for t, its in by_tag.items()}

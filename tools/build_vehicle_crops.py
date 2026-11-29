@@ -60,7 +60,7 @@ from autolabel.health import unit_ids  # noqa: E402
 from autolabel.masks import drops  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import dataset_stem  # noqa: E402
-from autolabel.yolo_io import plain_image_open  # noqa: E402
+from autolabel.yolo_io import IMG_EXTS, plain_image_open  # noqa: E402
 from label_qa_claude import local_only  # noqa: E402
 
 VEHICLES = ("car", "pickup", "truck", "bus", "responder")
@@ -124,8 +124,8 @@ def ref_splits(ref: Path) -> dict[str, str]:
         if not split_dir.is_dir():
             continue
         for f in split_dir.iterdir():
-            if not f.is_file():
-                continue
+            if not f.is_file() or f.suffix.lower() not in IMG_EXTS:
+                continue                 # 그림만 — Thumbs.db·.npy 캐시가 두 분할에 있으면 '같은 이름이 두 분할' 로 멈췄다(Gemini 리뷰)
             if out.get(f.stem, split_dir.name) != split_dir.name:
                 twice.append(f.stem)
             out[f.stem] = split_dir.name
@@ -399,8 +399,9 @@ def prepare_out(out: Path, source_db: Path) -> None:
             raise SystemExit(f"[중단] {out} 에 이 도구가 쓰지 않은 파일이 있습니다 — 없는 폴더나 빈 폴더를 줄 것")
         for name in ("crops", "sheets"):
             shutil.rmtree(out / name, ignore_errors=True)
-        for name in ("manifest.csv", MARKER):
-            (out / name).unlink(missing_ok=True)
+        # 표식(MARKER)은 남긴다 — 이 도구의 폴더라는 표시다. 끝에 새것으로 덮는다. 전에는 먼저 지워, 만들다 멈추면 다음 실행이 '이 도구가
+        # 쓰지 않은 파일' 로 거절했다(2026-11-29, Gemini 리뷰)
+        (out / "manifest.csv").unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     if out == ROOT or ROOT in out.parents:
         (out / ".gitignore").write_text("*\n", encoding="utf-8")

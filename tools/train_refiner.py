@@ -46,7 +46,9 @@ import json
 import math
 import os
 import random
+import shutil
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -340,6 +342,25 @@ def to_batch(samples):
     return x, g
 
 
+def swap_in(new: Path, out: Path) -> None:
+    """다 쓴 폴더 new 를 out 자리에 놓는다 — out 을 옆으로 비켜 두었다가 new 가 자리를 잡은 뒤에만 지운다(실패하면 out 을 되돌린다).
+    eval_refiner.swap_in 과 같다(그쪽이 이것을 쓴다)."""
+    old = None
+    if out.exists():
+        old = out.with_name(f".{out.name}.old-{os.getpid()}-{time.time_ns()}")
+        os.replace(out, old)
+    try:
+        os.replace(new, out)
+    except BaseException:
+        if old is not None:
+            os.replace(old, out)
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+        if old.exists():
+            print(f"[알림] 옛 결과 {old} 를 다 지우지 못했습니다 — 손으로 지울 것")
+
+
 def knn_problem(k, t) -> str | None:
     """`--knn-k`·`--knn-t` 가 쓸 수 없는 값이면 그 까닭(쓸 수 있으면 None). 이웃은 1개 이상, 온도는 0 보다 큰 유한한 수."""
     if isinstance(k, bool) or not isinstance(k, int) or k < 1:
@@ -416,6 +437,9 @@ def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> o
     from torch import nn
 
     torch.manual_seed(seed)
+    if not rows:
+        # 학습할 크롭이 없는 fold — kNN 은 빈 은행(torch.cat([]))에서, 선형은 정규화·샘플러에서 알 수 없는 오류로 죽었다(Gemini 리뷰)
+        raise SystemExit("[중단] 이 fold 에 학습할 크롭이 없습니다 — --min-long·--classes 를 보거나 fold 를 다시 나눌 것")
     if args.head == "knn":
         return build_knn(rows, images, args, device, log)
     rng = random.Random(seed)
@@ -425,7 +449,7 @@ def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> o
         g = torch.tensor([geom_features(box_in_crop(r), r["img_w"], r["img_h"], (r["crop_x1"], r["crop_y1"]))
                           for r in rows])
         model.g_mean.copy_(g.mean(0))
-        model.g_std.copy_(g.std(0).clamp_min(1e-6))
+        model.g_std.copy_(g.std(0, unbiased=False).clamp_min(1e-6))   # 한 줄이면 표본 표준편차는 NaN 이었다(Gemini 리뷰)
     if args.freeze:
         for p in model.backbone.parameters():
             p.requires_grad_(False)
@@ -521,47 +545,57 @@ def run(args) -> Path:
     out = crops / "runs" / args.name
     if out.exists() and any(out.iterdir()) and not args.overwrite:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --name 을 주거나 --overwrite")
-    out.mkdir(parents=True, exist_ok=True)
-    device = torch.device(f"cuda:{args.device}" if args.device != "cpu" and torch.cuda.is_available() else "cpu")
-    cfg = {k: (v if not isinstance(v, Path) else str(v)) for k, v in vars(args).items()}
-    cfg.update({"crops_made_at": info.get("made_at"), "started": datetime.now().isoformat(timespec="seconds"),
-                "device": str(device), "n_cv": len(cv), "n_test": len(test), "folds_run": pick})
-    (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
-    images = load_images(crops, rows)
-    if args.overwrite:
-        # 지난 실행의 산출물 — 이번 실행이 안 만드는 것(--save-final 없이 다시 돌면 final.pt·test_preds.csv)이 남아 결과가
-        # 섞이지 않게 (2026-11-29, Gemini 리뷰 묶음 9 — 로그는 덧붙이기("a")라 지난 줄이 그대로 섞였다)
-        for name in ("oof.csv", "final.pt", "test_preds.csv"):
-            (out / name).unlink(missing_ok=True)
-    with open(out / "log.jsonl", "w", encoding="utf-8") as logf:     # 예외로 끝나도 닫힌다
-        def logger(tag):
-            def log(rec):
-                rec = {"part": tag, **rec}
-                logf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                logf.flush()
-                if not args.quiet:
-                    print(json.dumps(rec, ensure_ascii=False), flush=True)
-            return log
+    final_out = None
+    if out.exists() and any(out.iterdir()):
+        # --overwrite — 옆의 새 폴더에 다 만든 뒤 자리를 바꾼다(eval_refiner.swap_in 과 같은 규칙, 2026-11-29 Gemini 리뷰). 전에는 학습을
+        # 시작하기 전에 지난 결과를 지워, 학습이 도중에 멈추면 지난 결과도 없었다. 끝까지 가야 지난 폴더가 새것으로 바뀐다.
+        final_out = out
+        out = Path(tempfile.mkdtemp(prefix=f".{final_out.name}.new-", dir=final_out.parent))
+    else:
+        out.mkdir(parents=True, exist_ok=True)
+    try:
+        device = torch.device(f"cuda:{args.device}" if args.device != "cpu" and torch.cuda.is_available() else "cpu")
+        cfg = {k: (v if not isinstance(v, Path) else str(v)) for k, v in vars(args).items()}
+        cfg.update({"crops_made_at": info.get("made_at"), "started": datetime.now().isoformat(timespec="seconds"),
+                    "device": str(device), "n_cv": len(cv), "n_test": len(test), "folds_run": pick})
+        (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+        images = load_images(crops, rows)
+        with open(out / "log.jsonl", "w", encoding="utf-8") as logf:     # 예외로 끝나도 닫힌다
+            def logger(tag):
+                def log(rec):
+                    rec = {"part": tag, **rec}
+                    logf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                    logf.flush()
+                    if not args.quiet:
+                        print(json.dumps(rec, ensure_ascii=False), flush=True)
+                return log
 
-        oof_rows, oof_z = [], []
-        t0 = time.time()
-        for f in pick:
-            tr = [r for r in cv if int(r["fold"]) != f]
-            te = [r for r in cv if int(r["fold"]) == f]
-            model = train_one(tr, images, args, args.seed * 100 + f, device, logger(f"fold{f}"))
-            oof_rows += te
-            oof_z += predict(model, te, images, args, device)
-            del model
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-        write_preds(out / "oof.csv", oof_rows, oof_z, args.classes)
-        if args.save_final:
-            model = train_one(cv, images, args, args.seed * 100 + 99, device, logger("final"))
-            torch.save({"state_dict": model.state_dict(), "config": cfg, "classes": list(args.classes)}, out / "final.pt")
-            if test:
-                write_preds(out / "test_preds.csv", test, predict(model, test, images, args, device), args.classes)
-    cfg["minutes"] = round((time.time() - t0) / 60, 2)
-    (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+            oof_rows, oof_z = [], []
+            t0 = time.time()
+            for f in pick:
+                tr = [r for r in cv if int(r["fold"]) != f]
+                te = [r for r in cv if int(r["fold"]) == f]
+                model = train_one(tr, images, args, args.seed * 100 + f, device, logger(f"fold{f}"))
+                oof_rows += te
+                oof_z += predict(model, te, images, args, device)
+                del model
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+            write_preds(out / "oof.csv", oof_rows, oof_z, args.classes)
+            if args.save_final:
+                model = train_one(cv, images, args, args.seed * 100 + 99, device, logger("final"))
+                torch.save({"state_dict": model.state_dict(), "config": cfg, "classes": list(args.classes)}, out / "final.pt")
+                if test:
+                    write_preds(out / "test_preds.csv", test, predict(model, test, images, args, device), args.classes)
+        cfg["minutes"] = round((time.time() - t0) / 60, 2)
+        (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+        if final_out is not None:                       # 다 만들었다 — 지난 결과와 자리를 바꾼다(섞이지 않게 통째로)
+            swap_in(out, final_out)
+            out = final_out
+    except BaseException:
+        if final_out is not None:                   # 멈췄다 — 반쯤 만든 새 폴더만 지우고 지난 결과는 그대로 둔다
+            shutil.rmtree(out, ignore_errors=True)
+        raise
     print(f"끝: {out} (OOF {len(oof_rows)}개, {cfg['minutes']}분) — 지표는 tools/eval_refiner.py report --crops {crops} --runs {args.name}")
     return out
 

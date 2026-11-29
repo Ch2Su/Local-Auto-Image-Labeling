@@ -201,9 +201,15 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
     chosen = set(ids)
     store.delete_images([i for i in everything if i not in chosen])
     with store.connect() as con:
-        for old, new in path_map:
-            con.execute("UPDATE images SET path = ? || substr(path, ?) WHERE substr(path, 1, ?) = ?",
-                        (new, len(old) + 1, len(old), old))
+        # 미리 보기(map_path)와 같은 규칙으로 — 줄마다 처음 맞는 규칙 하나만. 전에는 규칙마다 UPDATE 를 차례로 돌려 앞 규칙이 바꾼
+        # 경로를 뒤 규칙이 또 바꿨고, rel(DB 폴더 기준 상대경로)도 옛 값으로 남았다(2026-11-29, Gemini 리뷰)
+        if path_map:
+            moved = []
+            for r in con.execute("SELECT id, path FROM images").fetchall():
+                new = map_path(r["path"], path_map)
+                if new != r["path"]:
+                    moved.append((new, store.rel_path(new), int(r["id"])))
+            con.executemany("UPDATE images SET path=?, rel=? WHERE id=?", moved)
         rows = con.execute("SELECT id, path, split, grp FROM images").fetchall()
     missing = [r["path"] for r in rows if not Path(r["path"]).exists()]
     if missing:

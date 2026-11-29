@@ -180,3 +180,39 @@ def test_reuse_reads_the_model_classes_left_at_prediction_time(cfg, tmp_path, mo
     rows = run(cfg, tmp_path, monkeypatch, data)
     assert kinds(rows, data)["plain"] == ["missing", "unseen"]
     assert "모델이 모르는 클래스" not in capsys.readouterr().out
+
+
+# 같은 자리에 car 라벨(L1)과 모델이 모르는 responder 라벨(L2), 예측은 car(0.95 — L2 와 더 겹침)·truck(0.9 — L1 그대로)
+SAME_PLACE_LABELS = [(CLASSES.index("car"), 0.30, 0.50, 0.20, 0.20), (RESPONDER, 0.32, 0.50, 0.20, 0.20)]
+SAME_PLACE_PREDS = [[CLASSES.index("car"), 0.95, 0.22, 0.40, 0.42, 0.60], [CLASSES.index("truck"), 0.90, 0.20, 0.40, 0.40, 0.60]]
+
+
+def test_a_same_class_label_is_matched_before_an_unknown_class_one():
+    """짝짓기는 같은 클래스 라벨을 먼저 찾고, 없을 때만 모르는 클래스 라벨과 짝짓는다 (2026-11-29, Gemini 리뷰) — 더 많이 겹친 모르는
+    클래스 라벨이 car 예측을 가로채, car 라벨 위의 truck 예측이 거짓 'car → truck' 후보로 떴다."""
+    known = set(range(len(CLASSES))) - {RESPONDER, CONE}
+    assert found(SAME_PLACE_LABELS, SAME_PLACE_PREDS, known) == []
+
+
+def test_the_screen_matches_labels_the_same_way(tmp_path):
+    """검수 화면의 예측 비교(app.js computeFindings)도 같은 규칙이다 — 둘이 같아야 한다(analyze_image 머리말)."""
+    from helpers import WEB, run_node
+    from test_js_parity import find_node, js_const, js_const_lines, js_function
+
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    labels = [{"cls": c, "cx": cx, "cy": cy, "w": w, "h": h} for c, cx, cy, w, h in SAME_PLACE_LABELS]
+    preds = [{"cls": c, "conf": cf, "cx": (x1 + x2) / 2, "cy": (y1 + y2) / 2, "w": x2 - x1, "h": y2 - y1}
+             for c, cf, x1, y1, x2, y2 in SAME_PLACE_PREDS]
+    known = sorted(set(range(len(CLASSES))) - {RESPONDER, CONE})
+    script = "\n".join([
+        js_const(app, "MASK_DROP"), js_const_lines(app, "FIND"), js_function(app, "iouN"), js_function(app, "findKey"),
+        js_function(app, "computeFindings"),
+        f"const S = {{ pred: {{ preds: {json.dumps(preds)}, model_classes: {json.dumps(known)} }},",
+        "  cur: { width: 1280, height: 720 }, boxes: " + json.dumps(labels) + ", masks: [], predIgnore: new Set() };",
+        "const maskCover = () => 0;",
+        "console.log(JSON.stringify(computeFindings()));",
+    ])
+    assert run_node(node, script, tmp_path) == []

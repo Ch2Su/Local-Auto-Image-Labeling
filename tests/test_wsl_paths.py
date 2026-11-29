@@ -116,3 +116,22 @@ def test_sync_writes_any_folder_name_into_data_yaml_as_a_quoted_path(tmp_path):
         assert done.returncode == 0, done.stderr
         got = yaml.safe_load((dst / "data.yaml").read_text(encoding="utf-8"))
         assert got == {"path": want, "train": "train.txt"}, name
+
+
+def test_wsl_paths_must_be_absolute_and_unc_paths_are_refused(monkeypatch, tmp_path):
+    """WSL 경로의 가장자리 (2026-11-29, Gemini 리뷰) — 설정의 '~other' 는 /home/<나>other 로, 상대경로는 wsl.localhost 아래의 '<배포판><이름>'
+    으로 깨졌다. 이제 절대경로(/…)·~·~/… 만 받는다. 드라이브 글자가 없는 Windows 경로(네트워크 공유)는 /mnt/<드라이브> 로 바꿀 수
+    없어 IndexError 대신 알린다."""
+    import pytest
+
+    from autolabel import wsl_train
+    from autolabel.config import Config
+
+    monkeypatch.setattr(wsl_train, "_wsl_home", lambda distro: "/home/u")
+    ok = wsl_train.WslSettings.from_cfg(Config({"wsl": {"dataset": "~/d", "project": "/runs", "python": "~"}}, tmp_path / "c.yaml"))
+    assert (ok.dataset, ok.project, ok.python) == ("/home/u/d", "/runs", "/home/u")
+    for bad in ("~other/d", "datasets/x"):
+        with pytest.raises(RuntimeError, match="절대경로"):
+            wsl_train.WslSettings.from_cfg(Config({"wsl": {"dataset": bad}}, tmp_path / "c.yaml"))
+    with pytest.raises(ValueError, match="드라이브"):
+        wsl_train.to_linux(chr(92) * 2 + "server" + chr(92) + "share" + chr(92) + "x")

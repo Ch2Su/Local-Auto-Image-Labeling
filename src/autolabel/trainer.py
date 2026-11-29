@@ -486,11 +486,9 @@ def resume_point_in(run_dir: Path) -> ResumePoint | None:
         last = w / "last.pt"
         if last.exists() and _ckpt_finished(last):
             return None
-        periodic = sorted(
-            w.glob("epoch*.pt"),
-            key=lambda p: int(re.search(r"\d+", p.stem).group()),
-            reverse=True,
-        )
+        # epoch<숫자>.pt 만 — 숫자가 없는 이름(epoch_best.pt 등)이 있으면 전에는 정렬하다 AttributeError 로 죽었다(Gemini 리뷰)
+        numbered = [(int(m.group(1)), p) for p in w.glob("epoch*.pt") if (m := re.fullmatch(r"epoch(\d+)", p.stem))]
+        periodic = [p for _, p in sorted(numbered, key=lambda t: t[0], reverse=True)]
         for p in periodic:
             meta = _read_ckpt_meta(p)
             if meta:
@@ -534,7 +532,14 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
     if len(lines) < 2:
         return 0
     head, rows = lines[0], lines[1:]
-    kept = [r for r in rows if r.strip() and float(r.split(",")[0]) <= keep_through]
+
+    def epoch_of(row: str) -> float | None:
+        try:
+            return float(row.split(",")[0])
+        except ValueError:
+            return None              # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다(Gemini 리뷰). 버린다
+
+    kept = [r for r in rows if r.strip() and (e := epoch_of(r)) is not None and e <= keep_through]
     if len(kept) == len(rows):
         return 0
     shutil.copy2(csv, csv.with_suffix(".csv.bak"))
@@ -741,6 +746,11 @@ def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None)
     if not isinstance(overrides, dict):
         raise RuntimeError("config.yaml 의 train.overrides 는 키:값 형태여야 합니다.")
     args.update(overrides)
+    # 데이터셋과 명시한 epoch 는 overrides 보다 앞선다 — overrides 에 data·epochs 가 적혀 있으면 이 학습의 세트·[학습] 칸의 epoch 를
+    # 조용히 덮었다(2026-11-29, Gemini 리뷰)
+    args["data"] = str(data_yaml)
+    if epochs:
+        args["epochs"] = int(epochs)
     # config.yaml 처럼 `project: runs` 를 적으면 Ultralytics 는 **실행한 폴더**
     # 기준으로 푼다. 이어하기(find_resume_point)는 프로젝트의 runs/ 를 보므로 맞춘다.
     args["project"] = str(resolve(args["project"]))

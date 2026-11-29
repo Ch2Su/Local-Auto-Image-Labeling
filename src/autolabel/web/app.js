@@ -3521,14 +3521,20 @@ function computeFindings() {
   const hidden = (b) => S.masks.length > 0 && maskCover(b) >= MASK_DROP;
 
   // 1) 짝짓기: 같은 클래스끼리, 신뢰도 높은 예측부터. 모델이 모르는 클래스의 라벨은
-  //    어느 클래스 예측과도 짝이 될 수 있다 (그 자리를 '빠짐' 으로 띄우지 않게).
-  preds.forEach((p, i) => {
+  //    어느 클래스 예측과도 짝이 될 수 있다 (그 자리를 '빠짐' 으로 띄우지 않게) — 단 **같은 클래스 짝을 먼저** 찾고 없을 때만
+  //    (2026-11-29, Gemini 리뷰: 더 많이 겹친 모르는 클래스 라벨이 같은 클래스 짝을 가로채 거짓 후보가 떴다. label_qa.analyze_image 와 같다)
+  const pick = (p, ok) => {
     let best = -1, bestV = FIND.MATCH;
     labels.forEach((g, j) => {
-      if (gHit[j] || (g.cls !== p.cls && known.has(g.cls))) return;
+      if (gHit[j] || !ok(g)) return;
       const v = iouN(p, g);
       if (v >= bestV) { best = j; bestV = v; }
     });
+    return best;
+  };
+  preds.forEach((p, i) => {
+    let best = pick(p, (g) => g.cls === p.cls);
+    if (best < 0) best = pick(p, (g) => !known.has(g.cls));
     if (best >= 0) { gHit[best] = true; pHit[i] = true; }
   });
 
