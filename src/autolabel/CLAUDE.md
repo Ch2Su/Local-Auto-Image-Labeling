@@ -530,6 +530,21 @@
 - **왼쪽 필터를 통째로 읽고 쓰는 것은 app.js 의 `noFilters`·`filterState`·`setFilters` 다 (11-15 리뷰)** — 필터 풀기
   (`clearFilters`)와 데이터 점검의 눌러 넘기기·되돌리기(`hcOpenFiltered`)가 함께 쓴다. **목록 필터를 새로 만들면 이 세 함수에
   넣을 것**(안 넣으면 필터 풀기·눌러 넘기기에서 안 풀리고, 실패했을 때 안 돌아온다 — 목록 주소는 `listUrl`, 요약은 아래).
+  빈 화면 안내의 '다른 필터' 조건(`emptyHint`)에도 넣을 것 — 안 넣으면 그 필터로 0장이 된 때 '필터 풀기' 대신 다른 상태를 권한다.
+- **그리는 중 안내와 빈 화면 안내 (2026-11-29, GPT-6.2 Astra 제안 — 사용자 '3·4번부터')**.
+  - 그리는 중: `drawingKind()`(다각형 "poly"·가릴 영역 사각형을 끄는 중 "rect" — **`panDrawing` 과 같은 때여야 한다**, 테스트가 견준다)를
+    `renderDrawState` 가 body 의 `drawing`·`drawing-poly` 로 단다. style.css 가 아래 줄의 평소 단축키(`#hints-idle`)를 숨기고 캔버스 위쪽
+    띠(`#hints-poly`·`#hints-rect`, index.html 의 `canvas-wrap` 안 — 아래 줄은 버튼으로 차 있어 1400px 창에서 0px 로 줄었다)를 띄우며,
+    다른 일을 하는 `Q`·`W`·`E`·`T` 표시와(다각형이면) 승인 단추를 흐리게 한다. **보이기만 한다** — 막는 것은 그대로 `polyKey`·
+    `drawKeyBlocked`·`setStatus`. `renderMode` 와 `draw` 가 부른다(사각형은 끄는 동안 draw 가 돈다 — 그리는 상태를 바꾸는 새 길을 만들면
+    둘 중 하나가 뒤따르는지 볼 것). 띠의 키를 바꾸면 처리기도(테스트가 띠의 `<kbd>` 를 처리기에서 찾는다).
+  - 빈 화면: `emptyHint`(순수 함수)가 왜 비었는지 차례로 본다 — 목록에 이미지가 있다(고르기만) → DB 에 하나도 없다(이미지 넣기·영상
+    캡처·폴더 스캔) → 작업 배치 필터(그 배치로·필터 풀기, 할 일이 0 이면 '다 끝냈습니다') → 다른 필터(필터 풀기) → 그 상태만 없다
+    (이미지가 있는 상태 많아야 둘, 검수 대기가 비고 미라벨이 있으면 자동 라벨링 한 줄). 단추는 `emptyAction` 이 메뉴·필터의 같은 일을
+    부른다. `renderEmptyHint` 는 열린 이미지가 없으면 가운데(`#empty-hint`)에, **있으면 빈 목록의 줄(`li.list-empty`)에** 낸다 — 필터를
+    바꾸거나 작업 배치의 마지막 장을 승인해 목록이 비어도 가운데에는 보던 이미지가 남아 가운데 안내가 숨기 때문이다(브라우저로 봄).
+    부르는 곳: `loadImageList`·`renderImageList`(빈 목록)·`clearCurrent`·`loadWorks`(배치 장수가 목록보다 늦게 온다). 글은 글자로만(배치
+    이름은 사람이 적는다). 상태 이름 표 `EMPTY_STATUS` 는 상태 칸(#filter-status)의 글과 같아야 한다(테스트). `tests/test_js_hints.py`.
 - **화면 구성(11-04 개편)** — 작업 버튼은 상단 `데이터`·`모델` 메뉴(`.menu-item`, id 는 그대로라 onclick 도 그대로),
   왼쪽 필터는 접히는 `필터` 칸(`renderFilterSummary` 가 한 줄 요약 — 새 필터를 넣으면 거기도 넣을 것), 태그 필터는
   여러 개 넣고(포함) 빼는(제외) 찾기 칸(`makeTagFilter`, 11-04 — select 가 아니고 상태는 `S.tagF` 하나다. 코드로 바꾸면

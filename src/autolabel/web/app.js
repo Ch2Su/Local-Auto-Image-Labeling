@@ -425,6 +425,7 @@ function handlePositions(b) {
 }
 
 function draw() {
+  renderDrawState();      // 가릴 영역 사각형을 끄기 시작·놓기·잃기를 아래 단축키 줄이 따라가게 (2026-11-29 — renderDrawState)
   // 지금 이미지의 사진이 아직 안 떴으면(받는 중) 앞 장 그림을 그대로 둔다 — 앞 사진 위에 이 이미지의 박스를
   // 그리지 않게(2026-11-05). 받지 못했으면 loadImage 의 onerror 가 S.img 를 비워 빈 화면이 된다.
   if (S.cur && S.img && S.imgId !== S.cur.id) return;
@@ -731,6 +732,7 @@ function renderMode() {
     eff === "pan" ? (drag && drag.mode === "pan" ? "grabbing" : "grab")
     : S.samBusy ? "progress"
     : "crosshair";
+  renderDrawState();
 
   const el = $("#mode-badge");
   if (!el) return;
@@ -1433,6 +1435,25 @@ function panDrawing() {
   return !!(S.cur && S.poly && S.poly.id === S.cur.id) || rectDrawing();
 }
 
+/** 지금 그리는 것 — "poly"(다각형) · "rect"(가릴 영역 사각형을 끄는 중) · ""(아님). panDrawing 과 같은 때다(테스트가 견준다).
+ *  아래 단축키 줄·승인 단추·Q/W/E·T 표시가 이것을 따른다(renderDrawState, 2026-11-29). */
+function drawingKind() {
+  if (S.cur && S.poly && S.poly.id === S.cur.id) return "poly";
+  return rectDrawing() ? "rect" : "";
+}
+
+/** 그리는 동안 화면이 '지금 누르면 무슨 일이 생기는지' 를 보이게 body 에 이름을 단다 (2026-11-29, GPT-6.2 Astra 제안 — 사용자
+ *  '3·4번부터'). drawing = 가릴 영역을 그리는 중(다각형·사각형), drawing-poly = 그중 다각형. style.css 가 아래 단축키 줄을 그리는
+ *  중의 것(index.html 의 hints-poly·hints-rect)으로 바꾸고, 다른 일을 하는 Q·W·E·T 표시와(다각형이면) 승인 단추를 흐리게 한다 —
+ *  막는 것은 그대로 polyKey·drawKeyBlocked·setStatus 다(여기는 보이기만). renderMode 와 draw 가 부른다: 다각형은 시작·점·닫기·
+ *  버리기마다 renderMode 를 부르고, 사각형은 끄는 동안 draw 가 돌며 놓거나 잃으면(dragLost·다른 이미지) 다시 그린다. 이름이
+ *  그대로면 classList 는 DOM 을 건드리지 않는다(그리기마다 불러도 된다). */
+function renderDrawState() {
+  const kind = drawingKind();
+  document.body.classList.toggle("drawing", !!kind);
+  document.body.classList.toggle("drawing-poly", kind === "poly");
+}
+
 /** keydown — 받았으면 true(keydown 이 더 보지 않는다). 그리는 중에 누른 W·A·S·D 는 화면 이동을 시작하고, 누르고 있는 키의
  *  반복 입력은 그리기가 끝났어도 뗄 때까지 받는다. */
 function panKeyDown(e) {
@@ -1774,10 +1795,12 @@ function renderImageList() {
   ul.innerHTML = "";
 
   if (!S.total) {
+    // 빈 목록의 줄 — 보던 이미지가 가운데에 남아 있으면(필터를 바꿨거나 작업 배치의 마지막 장을 승인했다) 가운데 안내는 숨어
+    // 있으니 왜 비었는지와 다음 할 일 단추를 여기에 낸다(renderEmptyHint 가 채운다, 2026-11-29). li.item 의 못 박은 높이를 쓰지 않는다
     const li = document.createElement("li");
-    li.className = "item";
-    li.innerHTML = `<span class="nm dim">해당 상태의 이미지가 없습니다</span>`;
+    li.className = "list-empty";
     ul.appendChild(li);
+    renderEmptyHint();
     return;
   }
 
@@ -2738,6 +2761,7 @@ async function loadWorks() {
   }
   renderWorkBar();
   renderFilterSummary();
+  renderEmptyHint();     // 빈 화면이 배치 이름·'다 끝냈습니다' 를 적는다 — 목록보다 늦게 올 수 있다
   if (VIEW === "work" && typeof workRender === "function") workRender();
 }
 
@@ -3742,6 +3766,7 @@ async function loadImageList(keepOpen = null) {
   S.images = flatImages();
   S.listAt = listControls();                     // 이 목록을 받은 조건 — reloadList 가 저장을 못 했을 때 칸을 이리로 되돌린다
   renderImageList();
+  renderEmptyHint();                             // 열린 이미지가 없을 때만 — 왜 비었는지가 목록·필터로 바뀐다
   if (VIEW === "gallery") await galleryLoad();   // 두 보기는 같은 필터를 쓴다 — 다시 받을 때 함께
   return S.images;
 }
@@ -4113,6 +4138,102 @@ function sameBoxes(a, b) {
   });
 }
 
+/* ── 빈 화면 안내 (2026-11-29, GPT-6.2 Astra 제안 — 사용자 '3·4번부터') ──────────────────────
+ * 전에는 늘 '목록이 비었다면 폴더 스캔 → 학습 → 자동 라벨링' 한 줄이라, 이미지 넣기·영상 캡처로 넣는 사람, 필터로 0장이 된
+ * 사람, 작업 배치를 끝낸 사람에게 맞는 다음 할 일이 아니었다. 왜 비었는지에 맞춘 글과 단추 하나둘을 낸다. */
+
+// 빈 화면이 견주고 권하는 상태와 그 이름 — 차례가 권하는 차례다(상태 칸 #filter-status 의 글과 같다)
+const EMPTY_STATUS = [["pending", "검수 대기"], ["unlabeled", "미라벨"], ["reviewed", "검수 끝"], ["approved", "승인됨"], ["skipped", "건너뜀"], ["trashed", "휴지통"]];
+
+/** 가운데가 빈 때의 안내 {text, actions: [[할 일, 단추 글]]} — 할 일은 emptyAction 이 받는다. 차례로 본다: 목록에 이미지가
+ *  있다(고르기만) → DB 에 이미지가 하나도 없다(넣는 길 셋) → 작업 배치 필터(그 배치로·필터 풀기) → 다른 필터(필터 풀기) →
+ *  그 상태의 이미지만 없다(이미지가 있는 상태로 — 많아야 둘). c = {total: 지금 목록의 장수, counts: /api/state 의 상태별 장수
+ *  (못 받았으면 null), f: filterState(), work: 거른 배치의 줄(S.works) 또는 null, noneKey: '배치 없음' 의 값}. 화면에 넣는 것은
+ *  renderEmptyHint 다(글자로만 — 이름이 든다). */
+function emptyHint(c) {
+  if (c.total > 0) return { text: "왼쪽 목록에서 이미지를 고르세요.", actions: [] };
+  const counts = c.counts;
+  const all = counts ? EMPTY_STATUS.reduce((n, [s]) => n + (counts[s] || 0), 0) : null;
+  if (all === 0) {
+    return {
+      text: "아직 이미지가 없습니다. 작업 배치의 '이미지 넣기' 나 영상 캡처로 넣으세요(폴더에 넣어 두었으면 폴더 스캔). "
+        + "넣은 묶음은 작업 배치가 되고, 자동 라벨링한 뒤 여기서 검수합니다.",
+      actions: [["work", "이미지 넣기 (작업 배치)"], ["capture", "영상 캡처"], ["scan", "폴더 스캔"]],
+    };
+  }
+  const f = c.f;
+  const name = (EMPTY_STATUS.find(([s]) => s === f.status) || [])[1];
+  const what = name ? `'${name}' 이미지` : f.status === "ids" ? "지정한 id 의 이미지" : "이미지";
+  if (f.work) {
+    const label = f.work === c.noneKey ? "작업 배치가 없는 이미지" : c.work ? workLabel(c.work) : `작업 ${f.work}`;
+    const done = c.work && workTodo(c.work) === 0 ? " — 이 배치는 할 일을 다 끝냈습니다" : "";
+    return { text: `${label} 가운데 ${what}가 없습니다${done}.`, actions: [["work", "작업 배치로"], ["clear", "필터 풀기"]] };
+  }
+  const t = f.tagF;
+  if (f.classes.length || f.empty || f.camera || f.domain || f.split || t.inc.length || t.exc.length || t.none) {
+    return { text: `걸어 둔 필터에 맞는 ${what}가 없습니다.`, actions: [["clear", "필터 풀기"]] };
+  }
+  const others = counts ? EMPTY_STATUS.filter(([s]) => s !== f.status && counts[s] > 0).slice(0, 2) : [];
+  const tip = f.status === "pending" && counts && counts.unlabeled > 0
+    ? " 미라벨 이미지는 모델 메뉴의 자동 라벨링으로 검수 대기에 올립니다." : "";
+  return {
+    text: `${what}가 없습니다.${tip}`,
+    actions: others.map(([s, nm]) => [`status:${s}`, `${nm} ${counts[s].toLocaleString()}장 보기`]),
+  };
+}
+
+/** 빈 화면 안내를 지금 목록·필터에 맞춘다 — 목록을 받을 때(loadImageList·renderImageList), 지금 이미지를 비울 때(clearCurrent),
+ *  작업 배치의 장수가 올 때(loadWorks). 둘 중 보이는 쪽에 낸다: 열린 이미지가 없으면 가운데(#empty-hint), 있으면(가운데 안내가
+ *  숨어 있다) 빈 목록의 줄(li.list-empty — 그 줄은 목록이 빌 때만 있다). 가운데에 낼 때 목록의 줄은 짧은 한 줄로 둔다(같은
+ *  글을 두 번 쓰지 않게). */
+function renderEmptyHint() {
+  const f = filterState();
+  const work = f.work ? S.works.find((x) => String(x.id) === f.work) || null : null;
+  const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, noneKey: S.workNoneKey });
+  if (!S.cur) $("#empty-hint").replaceChildren(...emptyHintNodes(h));
+  const row = $("#image-list li.list-empty");
+  if (!row) return;
+  if (S.cur) {
+    row.replaceChildren(...emptyHintNodes(h));
+  } else {
+    const plain = document.createElement("div");
+    plain.className = "empty-text";
+    plain.textContent = "해당 상태의 이미지가 없습니다";
+    row.replaceChildren(plain);
+  }
+}
+
+/** emptyHint 의 글과 단추를 마디로 — 글은 글자로만 넣는다(배치 이름은 사람이 적는다). 단추는 emptyAction 으로. */
+function emptyHintNodes(h) {
+  const text = document.createElement("div");
+  text.className = "empty-text";
+  text.textContent = h.text;
+  if (!h.actions.length) return [text];
+  const row = document.createElement("div");
+  row.className = "empty-actions";
+  for (const [act, label] of h.actions) {
+    const b = document.createElement("button");
+    b.className = "btn btn-sm";
+    b.textContent = label;
+    b.onclick = () => emptyAction(act);
+    row.append(b);
+  }
+  return [text, row];
+}
+
+/** 빈 화면 단추의 할 일(emptyHint 의 actions) — 메뉴·필터의 같은 일을 부른다. */
+function emptyAction(act) {
+  if (act === "work") return setView("work");
+  if (act === "capture") return setView("capture");
+  if (act === "scan") return startJob("scan");
+  if (act === "clear") return clearFilters();
+  if (act.startsWith("status:")) {
+    $("#filter-status").value = act.slice("status:".length);
+    return reloadList();
+  }
+  return undefined;
+}
+
 /** 지금 이미지를 비운다(지워진 이미지 — syncCurrentAfterJob). 남은 수정·되돌리기·예측·사진도 함께 버린다. */
 function clearCurrent() {
   clearTimeout(S._saveTimer);
@@ -4128,6 +4249,7 @@ function clearCurrent() {
   $("#save-state").textContent = "";
   $("#save-state").className = "save-state";
   $("#empty-hint").classList.remove("hidden");
+  renderEmptyHint();
   setHistCount(0);
   if (S.histOpen) renderHistory();
   renderStatusButtons();

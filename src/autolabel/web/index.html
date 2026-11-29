@@ -189,9 +189,21 @@
     </div>
     <div class="canvas-wrap" id="canvas-wrap">
       <canvas id="canvas"></canvas>
+      <!-- 빈 화면 안내 (2026-11-29): 글과 버튼은 app.js 의 renderEmptyHint 가 왜 비었는지(이미지가 하나도 없음·필터·작업 배치·
+           그 상태의 이미지 없음)에 맞춰 채운다. 아래 글은 목록을 받기 전에만 보인다 -->
       <div id="empty-hint" class="empty-hint">
-        왼쪽 목록에서 이미지를 고르세요.<br>
-        목록이 비었다면 <b>폴더 스캔</b> → <b>학습</b> → <b>자동 라벨링</b> 순서로 실행하세요.
+        <div class="empty-text">왼쪽 목록에서 이미지를 고르세요.</div>
+      </div>
+      <!-- 그리는 중 안내 (2026-11-29): 가릴 영역 다각형을 그리는 중(body.drawing-poly)·사각형을 끄는 중(body.drawing 이고
+           drawing-poly 가 아님)에 하나만 뜬다 — 그리는 동안은 같은 키가 다른 일을 한다(W 는 화면 이동, Enter 는 닫기). body 의
+           두 이름은 app.js 의 renderDrawState 가 단다. 아래 줄은 버튼으로 차 있어(1920 화면에서도) 캔버스 위쪽에 띄운다 -->
+      <div class="draw-hints" id="hints-poly">
+        <b>다각형 그리는 중</b> — 첫 점·<kbd>Enter</kbd> 닫기 · <kbd>Backspace</kbd> 한 점 지우기 · <kbd>Esc</kbd> 버리기 ·
+        <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 화면 이동(<kbd>Shift</kbd> 빠르게) · 승인·<kbd>Q</kbd><kbd>E</kbd><kbd>T</kbd> 는 끝낸 뒤
+      </div>
+      <div class="draw-hints" id="hints-rect">
+        <b>사각형 끄는 중</b> — 놓으면 가릴 영역 · <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 화면 이동(<kbd>Shift</kbd> 빠르게) ·
+        <kbd>Q</kbd><kbd>E</kbd><kbd>T</kbd> 는 놓은 뒤
       </div>
     </div>
     <div class="stage-foot">
@@ -206,7 +218,9 @@
       <button id="btn-pred" class="btn" title="예측 비교 (P). 운영 모델을 이 이미지에 돌려, 라벨과 다르게 본 곳을 점선으로 겹쳐 보여 줍니다. 오른쪽 목록에서 받아들이거나 무시합니다. A = 맨 위 항목 받기">예측 비교 <kbd>P</kbd></button>
       <span class="spacer"></span>
       <span id="mode-badge" class="mode-badge box">새 박스</span>
-      <span class="hints">
+      <!-- 평소의 단축키 줄. 가릴 영역을 그리는 동안(body.drawing)은 숨고 캔버스 위쪽의 그리는 중 안내(hints-poly·hints-rect)가
+           대신 뜬다 (2026-11-29) -->
+      <span class="hints" id="hints-idle">
         <kbd>B</kbd>=새 박스 · <kbd>C</kbd>=SAM 클릭 · <kbd>R</kbd>=선택 박스 SAM 으로 다듬기 · <kbd>M</kbd>=가릴 영역(끌면 사각형·누르면 다각형, 그리는 중 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd>=화면 이동) ·
         <kbd>D</kbd>=화면 끌기 · <kbd>Ctrl</kbd>=누른 동안 화면 끌기 ·
         <kbd>Del</kbd>=삭제 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Ctrl+Z</kbd>=되돌리기 · 휠=확대

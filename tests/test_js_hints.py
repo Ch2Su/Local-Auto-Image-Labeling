@@ -1,0 +1,330 @@
+"""라벨링 화면의 안내 — 그리는 동안의 단축키 줄과 빈 화면 안내 (app.js, 2026-11-29 GPT-6.2 Astra 제안 · 사용자 '3·4번부터').
+
+지키는 것:
+
+- **그리는 동안은 '지금 누르면 무슨 일이 생기는지' 를 보인다.** 가릴 영역 다각형을 그리는 중이거나 사각형을 끄는 중에는 같은
+  키가 다른 일을 한다(W 는 화면 이동, Enter 는 닫기, Q·E·T 는 막힘, 다각형이면 승인도 막힘). `drawingKind` 가 무엇을 그리는지
+  ("poly"·"rect"·"")를 정하고 `renderDrawState` 가 body 에 `drawing`·`drawing-poly` 를 달면, style.css 가 아래 단축키 줄을
+  index.html 의 `hints-poly`·`hints-rect` 로 바꾸고 다른 일을 하는 키 표시와 승인 단추를 흐리게 한다. `drawingKind` 는
+  W·A·S·D 가 화면을 옮기는 때(`panDrawing`)와 같아야 한다 — 안내와 실제 키가 어긋나지 않게. 그 줄에 적은 키는 실제로 그
+  일을 하는 처리기(polyKey·drawKeyBlocked·PAN_DIR)에 있는지도 본다.
+- **빈 화면은 왜 비었는지에 맞춘 다음 할 일을 준다**(`emptyHint`). 이미지가 하나도 없으면 넣는 길 셋(이미지 넣기·영상 캡처·
+  폴더 스캔), 작업 배치로 거른 목록이 비면 그 배치로·필터 풀기(할 일이 없는 배치면 그렇다고), 다른 필터면 필터 풀기, 그 상태의
+  이미지만 없으면 이미지가 있는 상태로(많아야 둘). 전에는 늘 '폴더 스캔 → 학습 → 자동 라벨링' 이었다.
+  `renderEmptyHint` 는 글을 **글자로만** 넣는다(배치 이름은 사람이 적는다), 단추는 `emptyAction` 으로 메뉴·필터의 같은 일을 부른다.
+
+함수는 test_js_parity.py 와 같은 규칙으로 글자로 뗀다 — 이름이나 모양을 바꾸면 아래 목록도 맞출 것. node 가 없으면 건너뛴다.
+화면에서 실제로 그려지는지(CSS 가 먹는지)는 브라우저로 봤다(2026-11-29 — 합성 그림 사본 서버).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from helpers import WEB, run_node
+from test_js_parity import find_node, js_const, js_function
+
+DRAW_PARTS = ("rectDrawing", "panDrawing", "drawingKind", "renderDrawState")
+EMPTY_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "emptyHintNodes", "emptyAction")
+
+
+@pytest.fixture(scope="module")
+def node() -> str:
+    found = find_node()
+    if found is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    return found
+
+
+@pytest.fixture(scope="module")
+def app() -> str:
+    return (WEB / "app.js").read_text(encoding="utf-8")
+
+
+# ----------------------------------------------------------------- 그리는 동안의 안내
+
+DRAW_CASES = {
+    "no_image": {"cur": None},
+    "idle": {"cur": 5},
+    "poly": {"cur": 5, "poly": 5},
+    "poly_other_image": {"cur": 6, "poly": 5},                    # 다른 이미지에서 시작한 다각형(옮겨 가면 버린다)
+    "rect": {"cur": 5, "drag": {"mode": "new", "mask": True, "id": 5}},
+    "rect_other_image": {"cur": 6, "drag": {"mode": "new", "mask": True, "id": 5}},
+    "new_box": {"cur": 5, "drag": {"mode": "new", "id": 5}},      # 새 박스(B) — 가릴 영역이 아니다
+    "sam_range": {"cur": 5, "drag": {"mode": "new", "sam": True, "id": 5}},
+    "moving_mask": {"cur": 5, "drag": {"mode": "move", "mask": True, "id": 5}},
+    "pan": {"cur": 5, "drag": {"mode": "pan", "id": 5}},
+    "poly_point_press": {"cur": 5, "poly": 5, "drag": {"mode": "poly", "id": 5}},   # 다각형 중의 누르기
+}
+
+
+@pytest.fixture(scope="module")
+def drawn(node, app, tmp_path_factory) -> dict:
+    script = "\n".join([
+        f"const CASES = {json.dumps(DRAW_CASES)};",
+        "let S, drag;",
+        "const cls = new Set();",
+        "let writes = 0;",
+        "const document = { body: { classList: { toggle(name, on) {",
+        "  if (on === cls.has(name)) return on;      // DOM 의 toggle 도 이름이 그대로면 바꾸지 않는다",
+        "  writes++; if (on) cls.add(name); else cls.delete(name); return on; } } } };",
+        *(js_function(app, n) for n in DRAW_PARTS),
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) {",
+        "  S = { cur: c.cur == null ? null : { id: c.cur }, poly: c.poly == null ? null : { id: c.poly, pts: [[1, 1]] } };",
+        "  drag = c.drag || null;",
+        "  renderDrawState();",
+        "  const before = writes;",
+        "  renderDrawState();                          // 같은 상태로 또 — 바꿀 것이 없다",
+        "  out[name] = { kind: drawingKind(), pan: panDrawing(), body: [...cls].sort(), rewrites: writes - before };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("draw"))
+
+
+@pytest.mark.parametrize("name, kind", [
+    ("no_image", ""), ("idle", ""), ("poly", "poly"), ("poly_other_image", ""), ("rect", "rect"),
+    ("rect_other_image", ""), ("new_box", ""), ("sam_range", ""), ("moving_mask", ""), ("pan", ""),
+    ("poly_point_press", "poly"),
+])
+def test_what_is_being_drawn_and_the_body_names(drawn, name, kind):
+    got = drawn[name]
+    assert got["kind"] == kind
+    assert got["pan"] == bool(kind)                      # W·A·S·D 가 화면을 옮기는 때와 같다 — 안내와 실제 키가 맞는다
+    want = {"poly": ["drawing", "drawing-poly"], "rect": ["drawing"], "": []}[kind]
+    assert got["body"] == want
+    assert got["rewrites"] == 0                          # 그리기마다 불러도 DOM 을 다시 쓰지 않는다
+
+
+def _between(html: str, start: str) -> str:
+    """index.html 에서 id 가 start 인 span·div 의 안쪽 글."""
+    m = re.search(rf'<(span|div)[^>]*id="{start}"[^>]*>(.*?)</\1>', html, re.S)
+    assert m, f"index.html 에 #{start} 가 없습니다"
+    return m.group(2)
+
+
+def test_the_three_key_lines_switch_by_the_body_names():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    foot = html[html.index('<div class="stage-foot">'):]
+    foot = foot[:foot.index("</section>")]
+    wrap = html[html.index('<div class="canvas-wrap"'):html.index('<div class="stage-foot">')]
+    assert 'id="hints-idle"' in foot                      # 평소 줄은 아래 줄에
+    for hid in ("hints-poly", "hints-rect"):
+        # 그리는 중 안내는 캔버스 위에 — 아래 줄은 버튼으로 차 있어 1400px 창에서 0px 로 줄었다(2026-11-29 브라우저로 봄)
+        assert re.search(rf'<div class="draw-hints" id="{hid}">', wrap), hid
+    flat = re.sub(r"\s+", " ", css)
+    # 셋 중 하나만 — 평소엔 idle, 다각형이면 poly, 사각형(drawing 이고 drawing-poly 아님)이면 rect
+    for rule in ("body:not(.drawing) .draw-hints", "body.drawing #hints-idle", "body.drawing-poly #hints-rect",
+                 "body:not(.drawing-poly) #hints-poly"):
+        assert rule in flat, rule
+    assert re.search(r"\.draw-hints \{[^}]*position: absolute[^}]*pointer-events: none", flat)   # 캔버스 입력을 막지 않는다
+    assert re.search(r"body\.drawing-poly #btn-approve \{[^}]*opacity", flat)           # 다각형 중엔 승인이 막힌다
+    assert re.search(r"body\.drawing \.domain-bar kbd", flat)                           # Q·W·E 표시
+
+
+def test_the_drawing_key_lines_name_keys_the_handlers_really_take(app):
+    """그리는 동안의 줄에 적은 키가 실제로 그 일을 하는 처리기에 있는가 — 키를 바꾸고 안내를 잊지 않게."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    poly_key = js_function(app, "polyKey")
+    blocked = js_function(app, "drawKeyBlocked")
+    pan_dir = js_const(app, "PAN_DIR")
+    handled = {
+        "Enter": 'k === "Enter"' in poly_key,
+        "Backspace": 'k === "Backspace"' in poly_key,
+        "Esc": 'k === "Escape"' in poly_key,
+        "Shift": "e.shiftKey" in js_function(app, "panKeyDown"),
+        **{k: f"Key{k}" in pan_dir for k in "WASD"},
+        **{k: f"{k.lower()}:" in blocked for k in "QET"},
+    }
+    for hid in ("hints-poly", "hints-rect"):
+        keys = re.findall(r"<kbd>([^<]+)</kbd>", _between(html, hid))
+        assert keys, hid
+        for k in keys:
+            assert handled.get(k), f"#{hid} 의 {k} 를 받는 처리기를 찾지 못했습니다"
+
+
+def test_drawing_state_follows_mode_changes_and_redraws(app):
+    """다각형은 시작·점·닫기·버리기마다 renderMode 를, 사각형은 끄는 동안 draw 를 부른다 — 둘 다 renderDrawState 를 부른다."""
+    assert "renderDrawState();" in js_function(app, "renderMode")
+    assert "renderDrawState();" in js_function(app, "draw")
+
+
+# ----------------------------------------------------------------- 빈 화면 안내
+
+ZERO = {"pending": 0, "unlabeled": 0, "reviewed": 0, "approved": 0, "skipped": 0, "trashed": 0}
+NONE = "__none__"
+
+
+def f(status="pending", **kw):
+    base = {"status": status, "classes": [], "empty": False, "camera": "", "domain": "", "split": "", "work": "",
+            "tagF": {"inc": [], "exc": [], "any": False, "none": False}}
+    base.update(kw)
+    return base
+
+
+DONE_WORK = {"id": 7, "kind": "upload", "name": "골목 사진", "counts": {"approved": 12, "skipped": 1}}
+OPEN_WORK = {"id": 8, "kind": "capture", "kind_name": "영상 캡처", "name": None, "counts": {"unlabeled": 4}}
+
+EMPTY_CASES = {
+    "listed": {"total": 3, "counts": {**ZERO, "pending": 3}, "f": f()},
+    "no_images": {"total": 0, "counts": ZERO, "f": f()},
+    "no_images_filtered": {"total": 0, "counts": ZERO, "f": f(camera="cam-01")},     # 필터보다 '아예 없음' 이 먼저
+    "old_server_counts": {"total": 0, "counts": {"pending": 0, "unlabeled": 0, "approved": 0, "skipped": 0}, "f": f()},
+    "no_counts": {"total": 0, "counts": None, "f": f()},
+    "work_done": {"total": 0, "counts": {**ZERO, "approved": 12}, "f": f(work="7"), "work": DONE_WORK},
+    "work_open": {"total": 0, "counts": {**ZERO, "unlabeled": 4}, "f": f(work="8"), "work": OPEN_WORK},
+    "work_unknown": {"total": 0, "counts": {**ZERO, "approved": 1}, "f": f(work="9")},    # 배치 목록이 아직 안 왔다
+    "work_none": {"total": 0, "counts": {**ZERO, "approved": 1}, "f": f(work=NONE)},
+    "camera": {"total": 0, "counts": {**ZERO, "pending": 5}, "f": f(camera="cam-01")},
+    "classes": {"total": 0, "counts": {**ZERO, "pending": 5}, "f": f("approved", classes=[2])},
+    "tag_none": {"total": 0, "counts": {**ZERO, "pending": 5}, "f": f(tagF={"inc": [], "exc": [], "any": False, "none": True})},
+    "tag_any_only": {"total": 0, "counts": {**ZERO, "unlabeled": 5}, "f": f(tagF={"inc": [], "exc": [], "any": True, "none": False})},
+    "pending_empty": {"total": 0, "counts": {**ZERO, "unlabeled": 5, "approved": 3, "trashed": 2}, "f": f()},
+    "approved_empty": {"total": 0, "counts": {**ZERO, "pending": 2, "skipped": 1}, "f": f("approved")},
+    "ids_empty": {"total": 0, "counts": {**ZERO, "pending": 2}, "f": f("ids")},
+    "live_only_trash": {"total": 0, "counts": {**ZERO, "trashed": 2}, "f": f("live")},
+}
+
+
+@pytest.fixture(scope="module")
+def hints(node, app, tmp_path_factory) -> dict:
+    script = "\n".join([
+        f"const CASES = {json.dumps(EMPTY_CASES, ensure_ascii=False)};",
+        js_const(app, "EMPTY_STATUS"),
+        *(js_function(app, n) for n in ("workLabel", "workTodo", "emptyHint")),
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) out[name] = emptyHint({ ...c, work: c.work || null, noneKey: '__none__' });",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("empty"))
+
+
+def acts(h):
+    return [a for a, _ in h["actions"]]
+
+
+def test_a_listed_image_just_needs_picking(hints):
+    assert hints["listed"] == {"text": "왼쪽 목록에서 이미지를 고르세요.", "actions": []}
+
+
+@pytest.mark.parametrize("name", ["no_images", "no_images_filtered", "old_server_counts"])
+def test_with_no_images_at_all_it_offers_the_three_ways_in(hints, name):
+    h = hints[name]
+    assert acts(h) == ["work", "capture", "scan"]
+    assert "아직 이미지가 없습니다" in h["text"] and "폴더 스캔 → 학습" not in h["text"]
+
+
+def test_unknown_counts_do_not_claim_the_data_is_empty(hints):
+    h = hints["no_counts"]
+    assert "아직" not in h["text"] and h["actions"] == []
+
+
+def test_an_emptied_work_batch_points_back_to_the_batches(hints):
+    done = hints["work_done"]
+    assert acts(done) == ["work", "clear"]
+    assert "작업 7 · 골목 사진" in done["text"] and "다 끝냈습니다" in done["text"]
+    assert "'검수 대기' 이미지가 없습니다" in done["text"]
+    still = hints["work_open"]                                    # 미라벨이 남은 배치 — 끝났다고 하지 않는다
+    assert acts(still) == ["work", "clear"] and "다 끝냈습니다" not in still["text"]
+    assert "작업 8 · 영상 캡처" in still["text"]
+    assert "작업 9" in hints["work_unknown"]["text"]
+    assert "작업 배치가 없는 이미지" in hints["work_none"]["text"]
+
+
+@pytest.mark.parametrize("name", ["camera", "classes", "tag_none"])
+def test_other_filters_offer_to_clear_them(hints, name):
+    h = hints[name]
+    assert acts(h) == ["clear"] and "필터에 맞는" in h["text"]
+
+
+def test_an_empty_status_offers_statuses_that_have_images(hints):
+    h = hints["pending_empty"]
+    assert h["actions"] == [["status:unlabeled", "미라벨 5장 보기"], ["status:approved", "승인됨 3장 보기"]]   # 많아야 둘
+    assert "'검수 대기' 이미지가 없습니다" in h["text"] and "자동 라벨링" in h["text"]
+    a = hints["approved_empty"]
+    assert a["actions"] == [["status:pending", "검수 대기 2장 보기"], ["status:skipped", "건너뜀 1장 보기"]]
+    assert "자동 라벨링" not in a["text"]                         # 미라벨이 없으면 권하지 않는다
+    assert acts(hints["tag_any_only"]) == ["status:unlabeled"]    # '하나라도' 는 거르는 조건이 아니다
+    assert hints["ids_empty"]["text"].startswith("지정한 id 의 이미지가 없습니다")
+    assert hints["live_only_trash"]["actions"] == [["status:trashed", "휴지통 2장 보기"]]
+
+
+def test_the_status_names_match_the_status_select(app):
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    sel = html[html.index('<select id="filter-status">'):]
+    sel = sel[:sel.index("</select>")]
+    options = dict(re.findall(r'<option value="(\w+)"[^>]*>([^<]+)</option>', sel))
+    statuses = json.loads(js_const(app, "EMPTY_STATUS").split("=", 1)[1].strip().rstrip(";"))
+    for value, name in statuses:
+        assert options[value] == name
+
+
+@pytest.fixture(scope="module")
+def rendered(node, app, tmp_path_factory) -> dict:
+    """renderEmptyHint 를 가짜 DOM 으로 — 열린 이미지가 없으면 가운데에, 있으면(보던 이미지가 남았다) 빈 목록의 줄에 낸다.
+    글은 글자로만 들어가고, 단추는 emptyAction 으로 가는가. emptyAction 의 갈래도."""
+    script = "\n".join([
+        js_const(app, "EMPTY_STATUS"),
+        *(js_function(app, n) for n in EMPTY_PARTS),
+        "const calls = [];",
+        "const el = (tag) => ({ tag, children: [], className: '', textContent: '', onclick: null,",
+        "  append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = [...c]; },",
+        "  set innerHTML(v) { calls.push(['innerHTML', v]); } });",
+        "const document = { createElement: el };",
+        "const box = el('div'), row = el('li');",
+        "let listEmpty = true;",
+        "const status = { value: 'pending' };",
+        "const $ = (sel) => (sel === '#empty-hint' ? box : sel === '#filter-status' ? status",
+        "  : sel === '#image-list li.list-empty' ? (listEmpty ? row : null) : null);",
+        "const setView = (v) => calls.push(['setView', v]);",
+        "const startJob = (k) => calls.push(['startJob', k]);",
+        "const clearFilters = () => calls.push(['clearFilters']);",
+        "const reloadList = () => calls.push(['reloadList', status.value]);",
+        "let FILTER = { status: 'pending', classes: [], empty: false, camera: '', domain: '', split: '', work: '7',",
+        "  tagF: { inc: [], exc: [], any: false, none: false } };",
+        "const filterState = () => FILTER;",
+        "const S = { cur: null, total: 0, counts: { pending: 0, unlabeled: 0, reviewed: 0, approved: 2, skipped: 0, trashed: 0 },",
+        "  works: [{ id: 7, kind: 'upload', name: '<b>굵게</b>', counts: { approved: 2 } }], workNoneKey: '__none__' };",
+        "const look = (n) => ({ text: n.children[0]?.textContent, cls: n.children[0]?.className,",
+        "  buttons: (n.children[1]?.children || []).map((b) => b.textContent) });",
+        "renderEmptyHint();                                   // 열린 이미지 없음 — 가운데에, 목록의 줄은 짧게",
+        "const noImage = { center: look(box), row: look(row) };",
+        "for (const b of box.children[1].children) b.onclick();",
+        "for (const a of ['capture', 'scan', 'status:unlabeled', 'nonsense']) emptyAction(a);",
+        "S.cur = { id: 1 }; box.children = ['kept'];",
+        "renderEmptyHint();                                   // 보던 이미지가 남았다 — 가운데는 그대로, 목록의 줄에",
+        "const stale = { center: box.children, row: look(row) };",
+        "listEmpty = false; FILTER = { ...FILTER, work: '' }; S.total = 3;",
+        "renderEmptyHint();                                   // 목록이 차 있으면 줄이 없다 — 가운데도 그대로",
+        "process.stdout.write(JSON.stringify({ noImage, stale, calls, full: box.children }));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("render"))
+
+
+def test_the_hint_is_written_as_text_with_buttons_that_do_the_same_as_the_menus(rendered):
+    center = rendered["noImage"]["center"]
+    assert "작업 7 · <b>굵게</b>" in center["text"] and center["cls"] == "empty-text"  # 배치 이름이 태그로 읽히지 않는다
+    assert center["buttons"] == ["작업 배치로", "필터 풀기"]
+    assert rendered["noImage"]["row"] == {"text": "해당 상태의 이미지가 없습니다", "cls": "empty-text", "buttons": []}
+    assert rendered["calls"] == [["setView", "work"], ["clearFilters"], ["setView", "capture"], ["startJob", "scan"],
+                                 ["reloadList", "unlabeled"]]               # 모르는 할 일은 아무것도 안 한다·innerHTML 없음
+
+
+def test_with_an_image_still_open_the_hint_goes_to_the_empty_list_row(rendered):
+    """필터를 바꿨거나 작업 배치의 마지막 장을 승인해 목록이 비어도 가운데에는 보던 이미지가 남는다 — 그때는 목록의 줄에."""
+    stale = rendered["stale"]
+    assert stale["center"] == ["kept"]
+    assert "작업 7 · <b>굵게</b>" in stale["row"]["text"] and stale["row"]["buttons"] == ["작업 배치로", "필터 풀기"]
+    assert rendered["full"] == ["kept"]
+
+
+def test_the_hint_is_refreshed_where_the_reason_can_change(app):
+    for fn in ("loadImageList", "clearCurrent", "loadWorks"):
+        assert "renderEmptyHint();" in js_function(app, fn), fn
+    empty_branch = js_function(app, "renderImageList").split("S.chunks.forEach")[0]
+    assert 'li.className = "list-empty";' in empty_branch and "renderEmptyHint();" in empty_branch

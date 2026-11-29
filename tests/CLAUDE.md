@@ -248,5 +248,12 @@
   다시 넣을 때도 걸러지는가(`dup_rows` 를 준 관리자 — 안 주면 중복 검사를 안 한다), 등록 되돌리기가 실패하면(`upload.remove_cameras`
   를 실패하는 대역으로) 묶음이 키를 들고 있다가 다시 넣을 때 그 키를 쓰는가(자동·적은 키 둘 다, `using` 이 1)·결과를 'dropped'
   로 적지 않는가. 고치기 전 코드로 돌려 넷 다 실패하는 것을 봤다.
+- `tests/test_js_hints.py`(11-29, GPT-6.2 Astra 제안)는 app.js 의 그리는 중 안내(`rectDrawing`·`panDrawing`·`drawingKind`·`renderDrawState`
+  — body 의 classList 는 가짜)와 빈 화면 안내(`EMPTY_STATUS`·`workLabel`·`workTodo`·`emptyHint`·`renderEmptyHint`·`emptyHintNodes`·
+  `emptyAction` — `$`·`document.createElement` 는 가짜 마디)를 node 로 돌린다. 그리는 것이 `panDrawing` 과 같은 때인가(열한 장면),
+  같은 상태로 다시 불러도 DOM 을 다시 쓰지 않는가, 띠(index.html `#hints-poly`·`#hints-rect`)의 `<kbd>` 가 실제 처리기에 있는가,
+  CSS 규칙(셋 중 하나만·입력을 막지 않음·승인 흐리게), 빈 화면 열일곱 경우, 보던 이미지가 남으면 목록의 줄로 가는가, 배치 이름 `<b>`
+  가 글자로 남는가. 그날 규칙 열여섯을 화면 파일 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤고, 합성 그림 사본 서버에서 브라우저로
+  (진짜 클릭·키와 DOM 이벤트로) 다각형·사각형·빈 DB·폴더 스캔 단추·상태 단추·작업 배치 필터의 빈 목록·필터 풀기를 봤다.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.
