@@ -261,17 +261,21 @@ class CaptureManager:
     부른다: 서버는 그 파일들을 작업 배치 하나로 묶는다(workbatch.py, 2026-11-23 — 결과의 `work`),
     blocker: 넣으면 안 되는 이유(정리·휴지통 비우기 중) 또는 None,
     used_cameras: DB 이미지가 쓰는 카메라 키(자동 카메라 번호가 등록에서 빠진 옛 키와 겹치지 않게).
+    reserved_keys: 다른 곳이 넣을 때 등록하려고 잡아 둔 키 — 이미지 넣기에서 키를 적어 둔 묶음(upload.UploadManager.waiting_keys).
+    자동 카메라 번호가 피한다(2026-11-29, Gemini 리뷰 묶음 9 — 그 번호를 먼저 쓰면 기다리던 묶음의 넣기가 409 로 깨졌다).
     """
 
     def __init__(self, cfg, *, ingest: Callable[..., object], blocker: Callable[[], str | None] | None = None,
                  known_paths: Callable[[], set[str]] | None = None,
-                 used_cameras: Callable[[], set[str]] | None = None):
+                 used_cameras: Callable[[], set[str]] | None = None,
+                 reserved_keys: Callable[[], set[str]] | None = None):
         self.cfg = cfg
         self.root = cfg.db.parent / "capture"
         self.ingest = ingest
         self.blocker = blocker or (lambda: None)
         self.known_paths = known_paths
         self.used_cameras = used_cameras
+        self.reserved_keys = reserved_keys
         self.sessions: dict[str, Session] = {}
         self._lock = threading.Lock()            # sessions 사전
         self._extract_lock = threading.Lock()    # 한 번에 한 영상만 뽑는다
@@ -628,6 +632,8 @@ class CaptureManager:
         if hit and hit in cams:
             return hit, "reused"
         taken = taken_camera_keys(self.cfg, cams, fields, self.used_cameras() if self.used_cameras else ())
+        if self.reserved_keys is not None:
+            taken |= self.reserved_keys()       # 이미지 넣기 묶음이 넣을 때 등록하려는 키 (2026-11-29, Gemini 리뷰 묶음 9)
         v = s.video
         name = re.sub(r"[\x00-\x1f\x7f]", " ", str(v.get("name") or "")).strip()[:80] or "?"
         attrs = {"kind": "cctv", "place": f"모름 — 영상 {name}", "note": auto_note(tag),

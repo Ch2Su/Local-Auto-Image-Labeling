@@ -142,8 +142,11 @@ def supported(platform: str | None = None) -> tuple[bool, str]:
     plat = sys.platform if platform is None else platform
     if not plat.startswith("win"):
         return False, "WSL 학습은 Windows 에서만 됩니다."
-    if not SCRIPT_TRAIN.is_file():
-        return False, f"WSL 학습 스크립트가 없습니다: {SCRIPT_TRAIN}"
+    # 학습 스크립트와 데이터셋 동기화 스크립트 둘 다 — 학습 작업은 동기화(SCRIPT_SYNC)부터 돈다(2026-11-29, Gemini 리뷰 묶음 9 —
+    # 전에는 학습 스크립트만 봐서, 동기화 스크립트가 없는 배포판이 버튼을 보이다가 작업에서야 실패했다)
+    for script in (SCRIPT_TRAIN, SCRIPT_SYNC):
+        if not script.is_file():
+            return False, f"WSL 학습 스크립트가 없습니다: {script}"
     return True, ""
 
 

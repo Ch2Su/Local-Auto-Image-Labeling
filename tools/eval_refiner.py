@@ -267,11 +267,16 @@ def versus_a0(rows: list[dict], a0: dict[str, dict], a0_classes: list[str]) -> d
 
 
 def compare_runs(a: list[dict], b: list[dict], boot: int) -> dict:
-    """같은 크롭에서 두 실행 — McNemar(맞음/틀림)와 그룹 부트스트랩 정확도 차."""
+    """같은 크롭에서 두 실행 — McNemar(맞음/틀림)와 그룹 부트스트랩 정확도 차. 맞았는지는 실행마다 **그 실행의** 클래스 순서로
+    본다(2026-11-29, Gemini 리뷰 묶음 9 — 전에는 B 의 예측 번호를 A 의 클래스 목록에 견줘, 클래스 순서가 다른 두 실행이면 B 가 다
+    맞혀도 0 이 나왔다)."""
+    def right(r: dict) -> bool:
+        return r["z"].index(max(r["z"])) == r["classes"].index(r["cls"])
+
     bmap = {r["crop"]: r for r in b}
     common = [r for r in a if r["crop"] in bmap]
-    ar = [r["z"].index(max(r["z"])) == r["classes"].index(r["cls"]) for r in common]
-    br = [bmap[r["crop"]]["z"].index(max(bmap[r["crop"]]["z"])) == r["classes"].index(r["cls"]) for r in common]
+    ar = [right(r) for r in common]
+    br = [right(bmap[r["crop"]]) for r in common]
     return {"n": len(common), "acc_a": round(sum(ar) / len(ar), 4) if ar else None,
             "acc_b": round(sum(br) / len(br), 4) if br else None, "mcnemar": mcnemar(ar, br),
             "bootstrap": group_bootstrap([r["group"] for r in common], ar, br, n=boot)}

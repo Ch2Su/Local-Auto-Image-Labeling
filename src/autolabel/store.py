@@ -704,18 +704,23 @@ class Store:
         with self.connect() as con:
             rows = con.execute("SELECT id, path, rel FROM images WHERE rel IS NOT NULL").fetchall()
         plan: list[tuple[int, str, str]] = []
-        missing = 0
+        missing = bad = 0
         for r in rows:
-            target = self.base.joinpath(*r["rel"].split("/"))
-            if os.path.normcase(str(target)) == os.path.normcase(r["path"]) or os.path.exists(r["path"]):
-                continue                        # 제자리이거나 지금 경로에 파일이 있다 — 건드리지 않는다
+            if os.path.exists(r["path"]):
+                continue                        # 지금 경로에 파일이 있다 — 건드리지 않는다
+            target = self._rel_target(r["rel"])
+            if target is None:
+                bad += 1                        # DB 폴더 밖을 가리키는 rel — 손상·조작된 DB(Gemini 리뷰 묶음 9)
+                continue
+            if os.path.normcase(str(target)) == os.path.normcase(r["path"]):
+                continue                        # 제자리다
             if not target.is_file():
                 missing += 1                    # 적힌 자리에도 DB 폴더에도 없다
                 continue
-            plan.append((int(r["id"]), r["path"], str(target.resolve())))
+            plan.append((int(r["id"]), r["path"], str(target)))
         if not plan:
-            if missing:
-                self.relocated = {"moved": 0, "missing": missing, "taken": 0, "backup": None}
+            if missing or bad:
+                self.relocated = {"moved": 0, "missing": missing, "taken": 0, "bad": bad, "backup": None}
             return
         dst = self._before_copy("relocate")
         try:
@@ -733,7 +738,22 @@ class Store:
                     continue
                 moved += con.execute("UPDATE images SET path=?, rel=?, name=? WHERE id=? AND path=?",
                                      (new, self.rel_path(new), Path(new).name, i, src)).rowcount
-        self.relocated = {"moved": moved, "missing": missing, "taken": taken, "backup": backup}
+        self.relocated = {"moved": moved, "missing": missing, "taken": taken, "bad": bad, "backup": backup}
+
+    def _rel_target(self, rel: str) -> Path | None:
+        """rel 이 가리키는 DB 폴더 안의 자리(링크를 푼 절대경로) — 그 자리가 DB 폴더 밖이면 None (2026-11-29, Gemini 리뷰 묶음 9).
+        rel 은 이 코드가 DB 폴더 아래 경로로만 적지만(rel_path) DB 는 다른 PC·사람에게서 올 수 있다: 손상·조작된 DB 의 rel 이
+        `../밖` 이나 절대경로·드라이브(`C:`)면 전에는 path 를 DB 폴더 밖 파일로 고쳤다 — 그 뒤 `/api/images/{id}/file` 이 그 파일을
+        내주고, 휴지통 비우기가 지울 수 있었다. 빈 조각·`.`·`..`·`\\`·`:`(드라이브·NTFS 스트림)가 든 조각을 받지 않고, 풀어 본
+        자리(심볼릭 링크 포함)가 DB 폴더 아래인지(rel_path) 한 번 더 본다."""
+        parts = rel.split("/")
+        if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+            return None
+        try:
+            resolved = self.base.joinpath(*parts).resolve()
+        except (OSError, RuntimeError):
+            return None
+        return resolved if self.rel_path(resolved) is not None else None
 
     def _before_copy(self, tag: str) -> Path:
         """바꾸기 직전 사본의 자리 — `backups/<이름>_before_<tag>_<시각>.db`, 같은 초에 이미 있으면 `_2`·`_3` 을 붙인다(덮지 않게 —
@@ -758,6 +778,9 @@ class Store:
             if r["taken"]:
                 out.append(f"[알림] 다시 찾은 자리를 이미 다른 행이 쓰는 이미지 {r['taken']}개는 고치지 않았습니다"
                            " — 같은 사진이 두 번 등록된 것일 수 있습니다(labeler.py check).")
+            if r.get("bad"):
+                out.append(f"[경고] 이미지 {r['bad']}개는 DB 에 적힌 상대경로(rel)가 DB 폴더 밖을 가리켜 다시 찾지 않았습니다 — "
+                           "다른 곳에서 받은 DB 라면 손상되었거나 손댄 것일 수 있습니다.")
             if r["missing"]:
                 out.append(f"[경고] 이미지 {r['missing']}개는 적힌 자리에도 DB 폴더({self.base})에도 파일이 없습니다 — "
                            "이미지 폴더를 DB 와 함께 옮겼는지 볼 것. 경로를 맞추기 전에는 정리·prune 을 쓰지 말 것"

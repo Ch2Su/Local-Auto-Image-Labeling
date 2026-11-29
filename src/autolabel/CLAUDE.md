@@ -32,6 +32,9 @@
   아래 행의 rel 을 path 에 맞춤) 순서다 — 거꾸로 하면 DB 폴더가 옛 DB 폴더의 위가 된 때 못 찾는다. **파일이 있는 행은 다시 찾지
   않는다**(파일 없음이 늘면 prune 이 행을 지운다 — DB 사본만 옮긴 시험 서버도 그래서 원래 그림을 가리킨다). 열 때 한 일은
   `store.open_notes()` 로 서버·명령(`cli._setup`)·`tools/work_batch.py` 가 찍는다 — `Store` 를 여는 새 진입점도 찍을 것.
+  **rel 은 믿지 않는다 (2026-11-29, Gemini 리뷰 묶음 9)** — DB 는 다른 PC·사람에게서 온다. `_rel_target` 이 빈 조각·`.`·`..`·`\`·`:`
+  가 든 rel 을 받지 않고, 풀어 본 자리(링크 포함)가 DB 폴더 아래(`rel_path`)일 때만 다시 찾는다 — 전에는 `../밖`·절대경로 rel 로 path
+  가 DB 폴더 밖 파일이 되어 그림 주소가 그 파일을 내주고 휴지통 비우기가 지울 수 있었다. 건너뛴 수는 `relocated["bad"]`·`[경고]`.
 - **이 폴더를 고친 뒤에는 회귀 테스트를 돌릴 것**(2026-11-12, `tests/` — `.venv\Scripts\python.exe -m pytest`, 루트 CLAUDE.md
   '회귀 테스트'). 아래의 '고치면 둘 다' 가운데 `maskCover`·`maskSlabs`·`sameRect`·`applyMaskTemplate`·`capNoTimeName`·`MASK_MAX`·
   `MASK_SAME`·`MASK_MAX_PTS` 는 `tests/test_js_parity.py` 가 화면과 서버를 대조한다.
@@ -132,7 +135,10 @@
       (`drag.cur`)는 `panBy` 가 커서의 화면 자리(`drag.sp` — mousemove 가 둔다, 누르고 안 움직였으면 `sx·sy`)로 다시 센다(자르지
       않는다 — mouseup 이 자른다). 그래서 사각형 미리 보기는 mousemove 가 아니라 **`draw()` 안의 `drawRectDraft`** 가 그린다(화면만
       옮겨도 다시 그려야 해서 — 전에는 draw() 가 지웠다). Q·E·T 막기는 `drawKeyBlocked`(polyKey 와 함께 쓴다 — 알림 앞머리만 다르다).
-      **새 박스(B)·SAM 범위(C)를 끄는 동안은 넣지 않았다**(요청 밖 — 넣으려면 `rectDrawing` 의 `drag.mask` 조건). 같은 날 사본
+      **새 박스(B)·SAM 범위(C)를 끄는 동안은 넣지 않았다**(요청 밖 — 넣으려면 `rectDrawing` 의 `drag.mask` 조건).
+      **끄는 동안의 Space·Enter·↑·↓·Esc 는 `rectKey` (2026-11-29, Gemini 리뷰 묶음 9)** — 다각형(`polyKey`)처럼 승인·넘기기는 알림만
+      내고 막으며(전에는 끄던 영역이 빠진 채 승인되고 다음 장으로 갔다), Esc 는 끄던 사각형을 버린다(`drag = null` — 전에는 고른 박스만
+      놓았다). `setStatus` 도 `rectDrawing()` 이면 승인하지 않는다. 승인 단추는 그리는 동안(다각형·사각형) 흐리다(`body.drawing`). 같은 날 사본
       서버(캔버스 504×630, 합성 그림)로: D 약 0.65초 → 329px, 모서리 x 1041 → 1593, 모드·도메인 그대로, 화면(847px)보다 넓은
       888px 사각형이 저장됨, 끄는 중 Q 는 알림만 — 창이 숨어 있어 rAF 는 16ms 타이머로 갈음했고 입력은 DOM 이벤트로 보냈다.
       **그리는 동안 Q·E(도메인)·T(태그) 키는 `polyKey` 가 막는다**(같은 날 사용자 결정 — 정하고 다음 장으로 가 다각형을 버리는데
@@ -518,6 +524,12 @@
     그 이름이 '받는 중' 으로 남아 묶음을 넣을 수 없다). 넣을 목록은 상태를 `committing` 으로 바꾸는 그 잠금 안에서 뜬다
     (전에는 확인 앞에서 떠 두어, 그사이 다 받은 파일이 목록에서 빠진 채 세션 폴더와 함께 지워질 수 있었다). 넣는 중인
     묶음에 늦게 닿은 파일은 이름 예약도 돌려준다. 세션 요약의 `receiving` 이 쓰는 중인 수다. `tests/test_upload.py`.
+  - **Gemini 리뷰 묶음 9 (2026-11-29) — 이미지 넣기의 경합·한도.** 키를 적은 새 카메라는 넣을 때(`_register_new`) DB·등록에 더해
+    카메라 폴더 셋의 파일도 다시 본다(`_folder_with_files` — 시작할 때 비었던 폴더에 그사이 들어온 파일이 새 카메라 것으로 같은
+    스캔에 흡수됐다). 넣기를 기다리는 묶음이 적어 둔 새 키는 `UploadManager.waiting_keys()` 이고 자동 카메라 번호가 피한다 — 이 파일의
+    `_auto_camera` 와 영상 캡처(`CaptureManager(reserved_keys=)`, 서버가 `upman.waiting_keys` 를 넘긴다 — 둘 다 같은 `vid-NN` 줄이다).
+    본문 받기(`server.upload_file`)는 영상 올리기(`capture_upload`)와 같게 한 장 한도·알려 준 크기를 넘는 순간 멈추고, 크기를 안 알리면
+    8MB 마다 디스크의 남은 공간(`MIN_FREE`)을 본다 — 멈추면 `reject` 로 자리를 돌려준다. `tests/test_upload.py` 끝.
   - **`yolo_io.image_size` 는 PIL 의 원래 `Image.open`(`plain_image_open`)으로 연다** — Ultralytics(8.4.212)가 import 때 갈아 끼운
     `Image.open` 은 못 알아보는 파일에서 `pi-heif` 를 **지금 파이썬 환경에 설치하려 든다**(`.venv` 는 다른 프로젝트도 쓴다). 그
     모듈이 올라온 서버(자동 라벨링을 한 번이라도 돈 뒤)에서 이미지가 아닌 파일을 올리면 설치가 돌았다. 밖에서 온 파일을 여는 새

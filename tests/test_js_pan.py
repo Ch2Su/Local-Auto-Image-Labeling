@@ -27,7 +27,7 @@ from test_js_parity import find_node, js_const, js_function
 HARNESS = Path(__file__).with_name("pan_harness.js")
 CONSTS = ("PAN_DIR", "PAN_KEY", "PAN_SPEED", "PAN_FAST", "PAN")
 PARTS = ("panCode", "rectDrawing", "panDrawing", "panKeyDown", "panKeyUp", "panStop", "panFrame", "panBy", "panClamp",
-         "polyKey", "drawKeyBlocked", "clampImg", "toImage", "onKeydown")
+         "polyKey", "rectKey", "drawKeyBlocked", "clampImg", "toImage", "onKeydown")
 PAN_LINE = "  if (panKeyDown(e)) { e.preventDefault(); return; }"    # 고치기 전 꼴 = onKeydown 에서 이 줄을 뺀 것
 # 사각형 전 꼴(2026-11-29 전) = 가릴 영역 사각형을 끄는 중을 '그리는 중' 으로 치지 않는 것
 RECT_BODY = "function rectDrawing() {\n  return !!(drag && drag.mode === \"new\" && drag.mask && S.cur && drag.id === S.cur.id);\n}"
@@ -117,6 +117,12 @@ SCENARIOS = {
     "rect_release": {"drawing": False, "rect": RECT, "end": 1500,
                      "events": hold(0, "d", 1000) + [{"t": 400, "type": "mouseup"}, mark(400, "up")] + tap(1200, "d")},
     "rect_qet": {"drawing": False, "rect": RECT, "events": tap(0, "q", "KeyQ") + tap(100, "ㄷ", "KeyE") + tap(200, "t", "KeyT")},
+    # 끄는 중의 Space·Enter·↑·↓·Esc (2026-11-29, Gemini 리뷰 묶음 9) — 승인·넘기기는 막고 Esc 는 끄던 사각형을 버린다
+    "rect_nav": {"drawing": False, "rect": RECT, "events": tap(0, " ", "Space") + tap(100, "Enter", "Enter")
+                 + tap(200, "ArrowDown", "ArrowDown") + tap(300, "ArrowUp", "ArrowUp")},
+    "rect_escape": {"drawing": False, "rect": RECT, "events": tap(0, "Escape", "Escape")},
+    "rect_nav_before_fix": {"drawing": False, "rect": RECT, "code": "norect",
+                            "events": tap(0, " ", "Space") + tap(200, "ArrowDown", "ArrowDown") + tap(300, "Escape", "Escape")},
     "rect_before_fix": {"drawing": False, "rect": RECT, "code": "norect", "predOn": True,
                         "events": tap(0, "w") + tap(200, "a") + tap(400, "s") + tap(600, "d")},
     # 요청 밖 — 새 박스(B)를 끄는 중·다른 이미지에서 시작한 끌기는 원래 뜻 그대로
@@ -357,6 +363,28 @@ def test_q_e_t_are_held_back_while_dragging_a_rectangle(pan):
     assert got["calls"] == [["toast", f"{lead} 도메인을 정하세요"], ["toast", f"{lead} 도메인을 정하세요"],
                             ["toast", f"{lead} 태그를 붙이세요"]]
     assert got["prevented"] == got["keydowns"] == 3
+
+
+def test_approve_and_next_wait_until_the_rectangle_is_let_go(pan):
+    """사각형을 끄는 동안 Space·Enter 는 승인하지 않고 ↑·↓ 는 넘기지 않는다(알림만) — 전에는 끄던 영역이 빠진 채 승인되고 다음
+    장으로 갔다 (2026-11-29, Gemini 리뷰 묶음 9). 끌기는 그대로 이어진다."""
+    got = pan["rect_nav"]
+    approve = "사각형을 끄는 중입니다 — 마우스를 놓은 뒤 승인하세요 (Esc 버리기)"
+    move = "사각형을 끄는 중입니다 — 마우스를 놓은 뒤 넘기세요 (Esc 버리기)"
+    assert got["calls"] == [["toast", approve], ["toast", approve], ["toast", move], ["toast", move]]
+    assert got["prevented"] == got["keydowns"] == 4 and got["drag"] is not None
+
+
+def test_escape_throws_the_rectangle_away(pan):
+    got = pan["rect_escape"]
+    assert got["drag"] is None and got["calls"] == [] and got["prevented"] == 1
+
+
+def test_the_rectangle_keys_before_the_fix(pan):
+    """대조 — 사각형을 '그리는 중' 으로 치지 않으면 Space 는 승인, ↓ 는 다음 장, Esc 는 고른 박스만 놓는다(끌기는 남는다)."""
+    got = pan["rect_nav_before_fix"]
+    assert got["calls"] == [["setStatus", "approved"], ["step", 1], ["selectBox", -1]]
+    assert got["drag"] is not None
 
 
 def test_the_rectangle_bug_before_the_fix(pan):

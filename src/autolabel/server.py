@@ -1606,7 +1606,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     capman = CaptureManager(cfg, ingest=_capture_ingest, blocker=_capture_blocker,
                             known_paths=lambda: {os.path.normcase(p) for p in store.known_statuses()},
-                            used_cameras=lambda: {k for k in store.camera_counts(with_trashed=True) if k})
+                            used_cameras=lambda: {k for k in store.camera_counts(with_trashed=True) if k},
+                            # 이미지 넣기 묶음이 적어 둔 새 키를 자동 번호가 피한다(upman 은 아래에서 만든다 — 부를 때 찾는다)
+                            reserved_keys=lambda: upman.waiting_keys())
 
     def _cap(fn, *args, **kwargs):
         try:
@@ -2018,13 +2020,27 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """이미지 하나를 본문 그대로 받는다(영상 올리기와 같은 꼴 — multipart 가 아니다). size 는 브라우저가 아는 크기."""
         sess, dst, final = await run_in_threadpool(_up, upman.reserve, sid, name, size)
         written = 0
+        # 받다가 그만둘 이유 (2026-11-29, Gemini 리뷰 묶음 9 — 영상 올리기 capture_upload 와 같게): 한 장 한도·알려 준 크기보다
+        # 많이 온다(끝까지 받아도 accept 가 버린다 — 전에는 알려 준 크기를 넘어도 한도 200MB 까지 다 썼다), 크기를 안 알려 준
+        # 올리기가 디스크를 MIN_FREE 아래로 채운다(reserve 는 크기를 알 때만 본다 — 8MB 마다 본다)
+        over = None
+        check_at = 8 << 20
         try:
             with open(dst, "xb") as f:               # 같은 이름을 둘이 쓰지 않는다(reserve 가 자리를 잡았다)
                 async for chunk in request.stream():
                     written += len(chunk)
                     if written > MAX_FILE_BYTES:
+                        over = (413, f"{final}: 한 장은 {MAX_FILE_BYTES // 1024 ** 2}MB 까지입니다.")
+                        break
+                    if size is not None and written > size:
+                        over = (400, f"{final}: 받은 크기가 다릅니다(알려 준 {size:,} 바이트보다 많이 옵니다) — 다시 올리세요.")
                         break
                     await run_in_threadpool(f.write, chunk)
+                    if size is None and written >= check_at:
+                        check_at = written + (8 << 20)
+                        if shutil.disk_usage(dst.parent).free < CAPTURE_MIN_FREE:
+                            over = (507, "디스크에 남은 공간이 모자라 올리기를 멈췄습니다.")
+                            break
         except ClientDisconnect:
             await run_in_threadpool(upman.reject, sess, dst)
             raise HTTPException(400, "올리기가 끊겼습니다.") from None
@@ -2036,6 +2052,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             # 넣을 수 없다(upload.commit 의 409). 취소 중에는 await 할 수 없으니 여기서 바로 부른다(파일 하나 지우기뿐이다)
             upman.reject(sess, dst)
             raise
+        if over is not None:
+            await run_in_threadpool(upman.reject, sess, dst)
+            raise HTTPException(*over)
         item = await run_in_threadpool(_up, upman.accept, sess, dst, written, size)
         return {"ok": True, "sent": name, **item}
 

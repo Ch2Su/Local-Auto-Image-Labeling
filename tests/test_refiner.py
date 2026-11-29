@@ -328,6 +328,34 @@ def test_a0_only_fold_and_merge(tmp_path, monkeypatch, cfg):
         ev.main()
 
 
+def test_two_runs_are_compared_each_in_its_own_class_order():
+    """두 실행의 클래스 순서가 달라도 맞음·틀림은 실행마다 제 순서로 본다 (2026-11-29, Gemini 리뷰 묶음 9 — 전에는 B 의 예측 번호를
+    A 의 클래스 목록에 견줘, 둘 다 car 를 맞혔는데 acc_b 가 0 이었다)."""
+    a = [{"crop": f"c{i}", "z": [3.0, 1.0], "classes": ["car", "truck"], "cls": "car", "group": i} for i in range(4)]
+    b = [{"crop": f"c{i}", "z": [1.0, 3.0], "classes": ["truck", "car"], "cls": "car", "group": i} for i in range(4)]
+    got = ev.compare_runs(a, b, boot=20)
+    assert (got["n"], got["acc_a"], got["acc_b"]) == (4, 1.0, 1.0)
+    b[0]["z"] = [3.0, 1.0]                                             # B 가 하나를 truck 으로 틀렸다
+    got = ev.compare_runs(a, b, boot=20)
+    assert (got["acc_a"], got["acc_b"]) == (1.0, 0.75)
+
+
+def test_overwriting_a_run_leaves_nothing_of_the_old_one(tmp_path):
+    """--overwrite 로 같은 이름을 다시 돌리면 지난 실행의 로그 줄·이번에 안 만드는 산출물(final.pt·test_preds.csv)이 남지 않는다
+    (2026-11-29, Gemini 리뷰 묶음 9 — 로그는 덧붙이기라 섞였고, final 없이 다시 돌면 옛 final.pt 가 새 OOF 옆에 남았다)."""
+    crops = make_crops(tmp_path / "c")
+    base = ["--crops", str(crops), "--name", "t", "--backbone", "tinycnn", "--device", "cpu", "--imgsz", "32",
+            "--epochs", "1", "--batch", "8", "--quiet"]
+    out = tr.run(tr.parser().parse_args(base + ["--save-final"]))
+    first = (out / "log.jsonl").read_text(encoding="utf-8").splitlines()
+    assert any(json.loads(line)["part"] == "final" for line in first) and (out / "final.pt").exists()
+    tr.run(tr.parser().parse_args(base + ["--overwrite"]))
+    again = [json.loads(line) for line in (out / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert again and all(r["part"] != "final" for r in again)
+    assert len(again) == len(first) - sum(json.loads(line)["part"] == "final" for line in first)
+    assert not (out / "final.pt").exists() and not (out / "test_preds.csv").exists() and (out / "oof.csv").exists()
+
+
 def test_report_end_to_end(tmp_path, monkeypatch, capsys):
     crops = make_crops(tmp_path / "c")
     run_dir = crops / "runs" / "r1"

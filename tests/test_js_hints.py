@@ -123,29 +123,30 @@ def test_the_three_key_lines_switch_by_the_body_names():
                  "body:not(.drawing-poly) #hints-poly"):
         assert rule in flat, rule
     assert re.search(r"\.draw-hints \{[^}]*position: absolute[^}]*pointer-events: none", flat)   # 캔버스 입력을 막지 않는다
-    assert re.search(r"body\.drawing-poly #btn-approve \{[^}]*opacity", flat)           # 다각형 중엔 승인이 막힌다
+    assert re.search(r"body\.drawing #btn-approve \{[^}]*opacity", flat)                # 그리는 중엔 승인이 막힌다
     assert re.search(r"body\.drawing \.domain-bar kbd", flat)                           # Q·W·E 표시
 
 
 def test_the_drawing_key_lines_name_keys_the_handlers_really_take(app):
     """그리는 동안의 줄에 적은 키가 실제로 그 일을 하는 처리기에 있는가 — 키를 바꾸고 안내를 잊지 않게."""
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    poly_key = js_function(app, "polyKey")
-    blocked = js_function(app, "drawKeyBlocked")
     pan_dir = js_const(app, "PAN_DIR")
-    handled = {
-        "Enter": 'k === "Enter"' in poly_key,
-        "Backspace": 'k === "Backspace"' in poly_key,
-        "Esc": 'k === "Escape"' in poly_key,
+    blocked = js_function(app, "drawKeyBlocked")
+    shared = {
         "Shift": "e.shiftKey" in js_function(app, "panKeyDown"),
         **{k: f"Key{k}" in pan_dir for k in "WASD"},
         **{k: f"{k.lower()}:" in blocked for k in "QET"},
     }
-    for hid in ("hints-poly", "hints-rect"):
+    # 다각형은 polyKey, 사각형은 rectKey(2026-11-29 Gemini 리뷰 묶음 9 — Esc 버리기·승인 막기)가 받는다
+    for hid, handler in (("hints-poly", "polyKey"), ("hints-rect", "rectKey")):
+        body = js_function(app, handler)
+        own = {"Enter": 'k === "Enter"' in body, "Backspace": 'k === "Backspace"' in body, "Esc": 'k === "Escape"' in body}
         keys = re.findall(r"<kbd>([^<]+)</kbd>", _between(html, hid))
         assert keys, hid
         for k in keys:
-            assert handled.get(k), f"#{hid} 의 {k} 를 받는 처리기를 찾지 못했습니다"
+            assert {**shared, **own}.get(k), f"#{hid} 의 {k} 를 받는 처리기를 찾지 못했습니다"
+        if "승인" in _between(html, hid):                       # '승인은 끝낸·놓은 뒤' 라고 적었으면 그 처리기가 Space 를 막는다
+            assert 'k === " "' in body, hid
 
 
 def test_drawing_state_follows_mode_changes_and_redraws(app):

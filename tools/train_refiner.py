@@ -403,35 +403,38 @@ def run(args) -> Path:
                 "device": str(device), "n_cv": len(cv), "n_test": len(test), "folds_run": pick})
     (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     images = load_images(crops, rows)
-    logf = open(out / "log.jsonl", "a", encoding="utf-8")
+    if args.overwrite:
+        # 지난 실행의 산출물 — 이번 실행이 안 만드는 것(--save-final 없이 다시 돌면 final.pt·test_preds.csv)이 남아 결과가
+        # 섞이지 않게 (2026-11-29, Gemini 리뷰 묶음 9 — 로그는 덧붙이기("a")라 지난 줄이 그대로 섞였다)
+        for name in ("oof.csv", "final.pt", "test_preds.csv"):
+            (out / name).unlink(missing_ok=True)
+    with open(out / "log.jsonl", "w", encoding="utf-8") as logf:     # 예외로 끝나도 닫힌다
+        def logger(tag):
+            def log(rec):
+                rec = {"part": tag, **rec}
+                logf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                logf.flush()
+                if not args.quiet:
+                    print(json.dumps(rec, ensure_ascii=False), flush=True)
+            return log
 
-    def logger(tag):
-        def log(rec):
-            rec = {"part": tag, **rec}
-            logf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            logf.flush()
-            if not args.quiet:
-                print(json.dumps(rec, ensure_ascii=False), flush=True)
-        return log
-
-    oof_rows, oof_z = [], []
-    t0 = time.time()
-    for f in pick:
-        tr = [r for r in cv if int(r["fold"]) != f]
-        te = [r for r in cv if int(r["fold"]) == f]
-        model = train_one(tr, images, args, args.seed * 100 + f, device, logger(f"fold{f}"))
-        oof_rows += te
-        oof_z += predict(model, te, images, args, device)
-        del model
-        if device.type == "cuda":
-            torch.cuda.empty_cache()
-    write_preds(out / "oof.csv", oof_rows, oof_z, args.classes)
-    if args.save_final:
-        model = train_one(cv, images, args, args.seed * 100 + 99, device, logger("final"))
-        torch.save({"state_dict": model.state_dict(), "config": cfg, "classes": list(args.classes)}, out / "final.pt")
-        if test:
-            write_preds(out / "test_preds.csv", test, predict(model, test, images, args, device), args.classes)
-    logf.close()
+        oof_rows, oof_z = [], []
+        t0 = time.time()
+        for f in pick:
+            tr = [r for r in cv if int(r["fold"]) != f]
+            te = [r for r in cv if int(r["fold"]) == f]
+            model = train_one(tr, images, args, args.seed * 100 + f, device, logger(f"fold{f}"))
+            oof_rows += te
+            oof_z += predict(model, te, images, args, device)
+            del model
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+        write_preds(out / "oof.csv", oof_rows, oof_z, args.classes)
+        if args.save_final:
+            model = train_one(cv, images, args, args.seed * 100 + 99, device, logger("final"))
+            torch.save({"state_dict": model.state_dict(), "config": cfg, "classes": list(args.classes)}, out / "final.pt")
+            if test:
+                write_preds(out / "test_preds.csv", test, predict(model, test, images, args, device), args.classes)
     cfg["minutes"] = round((time.time() - t0) / 60, 2)
     (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"끝: {out} (OOF {len(oof_rows)}개, {cfg['minutes']}분) — 지표는 tools/eval_refiner.py report --crops {crops} --runs {args.name}")

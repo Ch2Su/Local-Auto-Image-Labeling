@@ -644,9 +644,10 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 body:not(.drawing) .draw-hints, body.drawing #hints-idle,
 body.drawing-poly #hints-rect, body:not(.drawing-poly) #hints-poly { display: none; }
 /* 그리는 동안 다른 일을 하는 키 표시를 흐리게 — Q·E(도메인)·T(태그)는 막히고 W 는 화면 이동이다. 버튼은 그대로 누를 수 있다
-   (키만 막는다 — 2026-11-20 사용자 결정). 다각형을 그리는 동안은 승인도 막히니(setStatus) 승인 단추도 흐리게 */
+   (키만 막는다 — 2026-11-20 사용자 결정). 그리는 동안은 승인도 막히니(다각형 setStatus·polyKey, 사각형은 같은 날 Gemini 리뷰
+   묶음 9 부터 rectKey·setStatus) 승인 단추도 흐리게 */
 body.drawing .domain-bar kbd, body.drawing [data-sec="tags"] .sec-head kbd { opacity: .35; text-decoration: line-through; }
-body.drawing-poly #btn-approve { opacity: .45; cursor: not-allowed; }
+body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .stage-head { border-bottom: 1px solid var(--line); }
 .domain-bar { display: flex; align-items: center; gap: 4px; }
 .stage-foot { border-top: 1px solid var(--line); }

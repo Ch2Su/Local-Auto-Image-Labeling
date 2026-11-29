@@ -260,12 +260,32 @@ class UploadManager:
         if self.used_cameras is not None and key in self.used_cameras():
             return (f"카메라 '{key}' 는 등록에는 없지만 DB 이미지가 쓰는 키입니다 — 그 이미지가 새 카메라 것으로 읽히니 다른 키로 "
                     "하세요(되살리려면 영상 캡처 탭의 '＋ 새로' 로 그 키를 따로 등록).")
-        for d in (self.cfg.unlabeled / key, self.cfg.labeled / "images" / key, self.cfg.labeled / "labels" / key):
-            if d.is_dir() and any(p.is_file() for p in d.rglob("*")):
-                return (f"카메라 '{key}' 는 등록에는 없지만 {d} 에 파일이 있습니다 — 그 파일이 새 카메라 것으로 읽히니 다른 키로 "
-                        "하세요.")
+        d = self._folder_with_files(key)
+        if d is not None:
+            return (f"카메라 '{key}' 는 등록에는 없지만 {d} 에 파일이 있습니다 — 그 파일이 새 카메라 것으로 읽히니 다른 키로 "
+                    "하세요.")
         with self._lock:
             return self._waiting_for(key)
+
+    def _folder_with_files(self, key: str) -> Path | None:
+        """그 키의 카메라 폴더(unlabeled·labeled/images·labeled/labels) 가운데 파일이 든 첫 폴더 — 없으면 None(빈 폴더는 괜찮다)."""
+        for d in (self.cfg.unlabeled / key, self.cfg.labeled / "images" / key, self.cfg.labeled / "labels" / key):
+            if d.is_dir() and any(p.is_file() for p in d.rglob("*")):
+                return d
+        return None
+
+    def waiting_keys(self) -> set[str]:
+        """넣기를 기다리는 묶음들이 넣을 때 등록하려는 새 카메라 키 — 자동 카메라 번호(이 파일의 `_auto_camera`·영상 캡처의 자동
+        카메라 — 서버가 `CaptureManager(reserved_keys=)` 로 넘긴다)가 피한다 (2026-11-29, Gemini 리뷰 묶음 9: `vid-01` 을 적어 둔 묶음이
+        기다리는 사이 다른 넣기의 자동 카메라가 vid-01 을 먼저 등록해, 그 묶음의 넣기가 409 로 깨졌다)."""
+        with self._lock:
+            items = list(self.sessions.values())
+        out: set[str] = set()
+        for s in items:
+            with s.lock:
+                if not s.deleted and s.camera is None and s.new_camera:
+                    out.add(s.new_camera["key"])
+        return out
 
     def _waiting_for(self, key: str) -> str | None:
         """넣기를 기다리는 다른 묶음이 같은 새 키를 쓰나 (self._lock 을 쥔 채 부른다)."""
@@ -281,6 +301,12 @@ class UploadManager:
         used = self.used_cameras() if self.used_cameras is not None else set()
         if key in used:
             raise UploadError(409, f"그사이 DB 이미지가 카메라 '{key}' 를 쓰기 시작했습니다 — 이 묶음을 버리고 다른 키로 다시 넣으세요.")
+        # 묶음을 시작할 때(_key_in_use) 본 카메라 폴더의 파일도 한 번 더 — 그사이 들어온 파일이 새 카메라 것으로 읽혀 같은 스캔에
+        # 흡수됐다 (2026-11-29, Gemini 리뷰 묶음 9)
+        d = self._folder_with_files(key)
+        if d is not None:
+            raise UploadError(409, f"그사이 {d} 에 파일이 생겼습니다 — 새 카메라 '{key}' 로 등록하면 그 파일도 이 카메라 것으로 "
+                                   "읽히니 이 묶음을 버리고 다른 키로 다시 넣으세요.")
         try:
             add_camera(self.cfg.cameras, key, attrs, backup_dir=self.cfg.db.parent / "backups",
                        comment=f"{datetime.now():%Y-%m-%d %H:%M} 검수 UI '이미지 넣기' 에서 등록")
@@ -381,6 +407,7 @@ class UploadManager:
         """이 묶음용 카메라를 다음 번호 `vid-NN` 으로 등록한다(영상 캡처의 자동 카메라와 같은 번호줄). 넣기 잠금을 쥔 채 부른다."""
         fields = camera_fields(self.cfg.cameras)
         taken = taken_camera_keys(self.cfg, cams, fields, self.used_cameras() if self.used_cameras else ())
+        taken |= self.waiting_keys()        # 다른 묶음이 넣을 때 등록하려고 적어 둔 새 키 (2026-11-29, Gemini 리뷰 묶음 9)
         first = re.sub(r"[\x00-\x1f\x7f]", " ", first).strip()[:80] or "?"
         attrs = {"kind": "cctv", "place": f"모름 — 이미지 묶음 {first}" + (f" 외 {n - 1}장" if n > 1 else ""),
                  "note": f"이미지 올리기 자동 등록 — 묶음 {s.sid}"}

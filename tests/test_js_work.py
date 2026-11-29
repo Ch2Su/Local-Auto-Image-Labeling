@@ -59,6 +59,7 @@ def approve(node, tmp_path_factory) -> dict:
         # 승인 전 확인 — 검수 끝으로 가는 길에도 걸리는가
         "hold_no_photo": {"work": HOLD, "status": "pending", "imgId": None},
         "hold_poly": {"work": HOLD, "status": "pending", "poly": True},
+        "hold_rect": {"work": HOLD, "status": "pending", "rect": True},     # 가릴 영역 사각형을 끄는 중(11-29 Gemini 묶음 9)
         "hold_trashed": {"work": HOLD, "status": "trashed"},
         "hold_overlap_no": {"work": HOLD, "status": "pending", "overlaps": True, "confirm": False},
         "hold_overlap_yes": {"work": HOLD, "status": "pending", "overlaps": True, "confirm": True},
@@ -75,6 +76,7 @@ def approve(node, tmp_path_factory) -> dict:
         f"const CASES = {json.dumps(cases, ensure_ascii=False)};",
         "let S, log, sc;",
         "const navBusy = () => false;",
+        "const rectDrawing = () => !!sc.rect;      // 가릴 영역 사각형을 끄는 중(2026-11-29, Gemini 리뷰 묶음 9)",
         "const toast = (msg, bad) => { log.toasts.push(String(msg)); };",
         "const confirm = (msg) => { log.asked++; return !!sc.confirm; };",
         "const saveBeforeLeaving = async () => sc.saveOk !== false;",
@@ -139,7 +141,8 @@ def test_a_reviewed_image_goes_to_the_dataset_and_an_approved_one_stays_there(ap
 
 def test_the_checks_before_approval_also_guard_reviewed(approve):
     """사진이 아직 안 떴거나, 다각형을 그리는 중이거나, 휴지통이면 '검수 끝' 으로도 보내지 않는다."""
-    for name, word in (("hold_no_photo", "사진이 아직 화면에 없어"), ("hold_poly", "그리던 다각형"), ("hold_trashed", "휴지통")):
+    for name, word in (("hold_no_photo", "사진이 아직 화면에 없어"), ("hold_poly", "그리던 다각형"), ("hold_trashed", "휴지통"),
+                       ("hold_rect", "사각형을 끄는 중")):
         got = approve[name]
         assert got["posts"] == [] and got["advanced"] == [] and word in got["toasts"][0], name
     assert approve["hold_no_photo"]["status"] == "pending"

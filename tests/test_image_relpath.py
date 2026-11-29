@@ -235,7 +235,7 @@ def test_nothing_found_means_nothing_written(tmp_path):
     shutil.rmtree(tmp_path / "A")                                       # 그림은 어디에도 없다
     raw = lone.read_bytes()
     s = Store(lone)
-    assert s.relocated == {"moved": 0, "missing": 3, "taken": 0, "backup": None}
+    assert s.relocated == {"moved": 0, "missing": 3, "taken": 0, "bad": 0, "backup": None}
     assert lone.read_bytes() == raw and not backups(lone)              # 바이트 그대로 (사본도 없다)
 
 
@@ -253,6 +253,65 @@ def test_a_spot_already_taken_is_skipped(tmp_path):
     assert s.relocated["moved"] == 2 and s.relocated["taken"] == 1
     assert paths(db2)[0][0] == old_a and paths(db2)[3] == (dup, "unlabeled/cam-01/a.jpg")
     assert any("[알림]" in line for line in s.open_notes())
+
+
+def test_a_rel_pointing_outside_the_db_folder_is_never_followed(tmp_path):
+    """손상·조작된 DB 의 rel 이 DB 폴더 밖을 가리켜도 path 를 거기로 고치지 않는다 (2026-11-29, Gemini 리뷰 묶음 9). 전에는
+    `../밖`·절대경로 rel 로 path 가 DB 폴더 밖 파일이 됐다 — 그 뒤 그림 주소가 그 파일을 내주고 휴지통 비우기가 지울 수 있었다."""
+    root = tmp_path / "root"
+    data = root / "data"
+    db = data / "labeling.db"
+    Store(db)
+    secret = root / "outside_secret.txt"
+    secret.write_bytes(b"secret")
+    inside = data / "unlabeled" / "cam-01" / "ok.jpg"
+    inside.parent.mkdir(parents=True)
+    inside.write_bytes(b"x")
+    hostile = ["../outside_secret.txt", "unlabeled/../../outside_secret.txt", str(secret).replace("\\", "/"),
+               "/" + str(secret).replace("\\", "/").lstrip("/"), "C:/outside_secret.txt", r"unlabeled\..\..\outside_secret.txt",
+               "./unlabeled/cam-01/ok.jpg", "unlabeled//cam-01/ok.jpg", "unlabeled/cam-01/ok.jpg:stream"]
+    with sqlite3.connect(db) as con:
+        for i, rel in enumerate(hostile):
+            con.execute("INSERT INTO images(path, name, width, height, source, status, updated_at, rel)"
+                        " VALUES (?, ?, 64, 36, 'collected', 'trashed', 'x', ?)", (str(tmp_path / f"gone{i}.jpg"), f"gone{i}.jpg", rel))
+    raw = db.read_bytes()
+    s = Store(db)
+    assert s.relocated == {"moved": 0, "missing": 0, "taken": 0, "bad": len(hostile), "backup": None}
+    assert db.read_bytes() == raw and not backups(db)                   # 아무것도 안 고쳤다(사본도 없다)
+    assert all(str(secret) not in p for p, _ in paths(db))
+    assert any("DB 폴더 밖" in line for line in s.open_notes())
+    assert secret.read_bytes() == b"secret"
+
+
+def dir_link(link: Path, target: Path) -> None:
+    """폴더 링크 — 심볼릭 링크를 못 만드는 Windows(개발자 모드·관리자 아님)에서는 정션으로(권한이 필요 없다). 건너뛰지 않게:
+    CI 는 건너뛴 테스트를 실패로 친다."""
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_link_inside_the_db_folder_that_leads_outside_is_not_followed(tmp_path):
+    """rel 의 조각은 멀쩡해도 DB 폴더 안의 링크가 밖으로 이어지면 따라가지 않는다(풀어 본 자리로 본다)."""
+    root = tmp_path / "root"
+    data = root / "data"
+    db = data / "labeling.db"
+    Store(db)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "a.jpg").write_bytes(b"x")
+    dir_link(data / "linked", outside)
+    assert (data / "linked" / "a.jpg").is_file()                        # 링크를 따라가면 파일이 있다
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO images(path, name, width, height, source, status, updated_at, rel)"
+                    " VALUES (?, 'a.jpg', 64, 36, 'collected', 'trashed', 'x', 'linked/a.jpg')", (str(tmp_path / "gone.jpg"),))
+    s = Store(db)
+    assert s.relocated["bad"] == 1 and s.relocated["moved"] == 0
+    assert paths(db)[0][0] == str(tmp_path / "gone.jpg")
 
 
 def test_a_db_from_another_os_is_found_again(tmp_path):

@@ -1360,6 +1360,25 @@ function polyKey(e) {
   return drawKeyBlocked(e, "그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤");
 }
 
+/** 가릴 영역 사각형을 끄는 중의 키 — 받았으면 true (2026-11-29, Gemini 리뷰 묶음 9). 다각형(polyKey)과 같게 `Space`·`Enter` 는
+ *  승인하지 않고 `↑`·`↓` 는 넘기지 않는다 — 전에는 W·A·S·D 로 화면을 옮기며 끄다가 Space 를 스치면 끄던 영역이 빠진 채 승인되고
+ *  다음 장으로 갔다. `Esc` 는 끄던 사각형을 버린다(전에는 고른 박스만 놓고 끌기는 그대로였다). Q·E·T 는 drawKeyBlocked. Ctrl·Alt·
+ *  Cmd 와 함께면 받지 않는다(Ctrl 은 누른 동안 화면 끌기). 반복 입력은 알림 없이 받아 버린다. */
+function rectKey(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const k = e.key;
+  if (k === "Escape") { drag = null; renderMode(); draw(); return true; }
+  if (k === " " || k === "Enter") {
+    if (!e.repeat) toast("사각형을 끄는 중입니다 — 마우스를 놓은 뒤 승인하세요 (Esc 버리기)");
+    return true;
+  }
+  if (k === "ArrowUp" || k === "ArrowDown") {
+    if (!e.repeat) toast("사각형을 끄는 중입니다 — 마우스를 놓은 뒤 넘기세요 (Esc 버리기)");
+    return true;
+  }
+  return drawKeyBlocked(e, "사각형을 그리는 중입니다 — 마우스를 놓은 뒤");
+}
+
 /** 그리는 동안(다각형·가릴 영역 사각형) 막는 Q·E·T — 받았으면 true. lead 는 알림의 앞머리.
  *  Q·E(도메인)·T(태그)는 정하고 다음 장으로 넘어가 그리던 것을 버린다 — W·A·S·D 로 화면을 옮기는 손 바로 옆이라 잘못 누르기
  *  쉬워 그리는 동안은 막는다 (2026-11-20 사용자 결정, 키만 — 버튼은 그대로. 사각형은 11-29 에 W·A·S·D 와 함께). 글자는
@@ -3964,6 +3983,11 @@ async function setStatus(status) {
     toast("그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 승인하세요", true);
     return;
   }
+  // 가릴 영역 사각형을 끄는 중도 같다 (2026-11-29, Gemini 리뷰 묶음 9 — 키는 rectKey 가 먼저 막는다. 여기는 다른 길에서 오는 승인)
+  if (approving && rectDrawing()) {
+    toast("사각형을 끄는 중입니다 — 마우스를 놓은 뒤 승인하세요", true);
+    return;
+  }
   if (approving) status = approveTarget(S.cur);
   S.statusBusy = true;
   try {
@@ -4884,7 +4908,8 @@ function onKeydown(e) {
   // 다각형을 그리는 중 (2026-11-19) — Enter 닫기·Esc 버리기·Backspace/Del/Ctrl+Z 마지막 점 지우기, Space 는 승인하지 않는다
   if (S.poly && polyKey(e)) { e.preventDefault(); return; }
   // 가릴 영역 사각형을 끄는 중 (2026-11-29) — 다각형처럼 W·A·S·D 옆의 Q·E·T 는 막는다(정하고 다음 장으로 가 끄던 사각형을 버린다)
-  if (rectDrawing() && drawKeyBlocked(e, "사각형을 그리는 중입니다 — 마우스를 놓은 뒤")) { e.preventDefault(); return; }
+  // Space·Enter·↑·↓·Esc 도 다각형처럼 — rectKey (2026-11-29, Gemini 리뷰 묶음 9)
+  if (rectDrawing() && rectKey(e)) { e.preventDefault(); return; }
 
   // 한글 입력 상태면 e.key 가 'ㅋ' 이다 (이미지 보기의 Ctrl+'ㅁ' 와 같다, 2026-11-05)
   if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "z" || e.key === "ㅋ" || e.code === "KeyZ")) {

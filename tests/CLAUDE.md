@@ -167,6 +167,15 @@
   (`server.load_cameras` 를 세는 것으로 갈아), `tests/test_js_lists.py`(`loadState`·`loadSplits`·`listRequest`·`listStale`·
   한 줄 `const LIST_LAST` — 요청마다 풀어 줄 손잡이를 쥐고 응답 순서를 뒤집는다), `tests/test_server.py` 의 목록 상한,
   `tests/test_yolo_io.py` 의 '모델을 올리는 도구의 함수를 가져다 쓰는 도구'(가져오는 줄로 찾는다 — `domain_review.py`).
+- **Gemini 리뷰 묶음 9 (2026-11-29)** — 고친 것 열여섯을 저장소 사본에서 하나씩 되돌려 전부 실패하는 것을 봤다(P1 은 고치기 전
+  `_rel_target` 꼴로도 — 그때 둘이 DB 폴더 밖 파일로 고쳐졌다). `tests/test_image_relpath.py` 의 밖을 가리키는 rel 아홉 가지(`../`·절대·
+  드라이브·`\`·`.`·빈 조각·NTFS 스트림 `:`)와 DB 폴더 안의 링크가 밖으로 이어지는 것 — **링크는 심볼릭 링크를 못 만드는 Windows 에서
+  정션으로 만든다(`dir_link` — 건너뛰지 않게, CI 는 건너뜀을 실패로 친다)**. `tests/test_upload.py` 끝의 넷(넣기 전에 생긴 폴더 파일·
+  기다리는 새 키를 피하는 자동 번호 — 영상 캡처의 `_auto_camera` 는 `SimpleNamespace(video=…)` 세션으로 직접 부른다 — ·받다가 멈추기
+  둘, 디스크는 `shutil.disk_usage` 를 갈아). `tests/test_js_pan.py` 의 사각형 끄는 중 Space·Enter·↑·↓·Esc(`rectKey` 를 PARTS 에)와
+  대조(`norect`), `tests/test_js_work.py` 의 `hold_rect`(`rectDrawing` 대역은 `sc.rect`), `tests/test_js_hints.py` 의 띠 키는 다각형
+  `polyKey`·사각형 `rectKey` 로 따로. `tests/test_refiner.py` 의 클래스 순서가 다른 두 실행·`--overwrite`, `tests/test_wsl_optional.py`
+  의 동기화 스크립트.
 - `tests/test_wsl_paths.py`(11-28)는 WSL 스크립트가 저장소 자리를 제 위치에서 구하는지 본다 — 파이썬은 ast 로 문서 글(docstring)을 뺀
   문자열에, 셸은 `#` 로 시작하지 않는 줄에 `/mnt/<글자>/` 가 있으면 실패한다(주석·머리말의 노트북 예시는 괜찮다). `train_wsl.main()` 을
   없는 데이터로 불러 안내가 `REPO` 경로를 찍는지도. 셸 스크립트를 실제로 돌리지는 않는다(돌리면 데이터셋이 있는 PC 에서 WSL 홈으로

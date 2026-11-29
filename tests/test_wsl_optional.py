@@ -37,6 +37,12 @@ def test_supported_only_on_windows_with_the_scripts(monkeypatch, tmp_path):
     monkeypatch.setattr(wsl_train, "SCRIPT_TRAIN", tmp_path / "none" / "train_wsl.py")
     ok, why = wsl_train.supported("win32")
     assert not ok and "스크립트가 없습니다" in why
+    # 학습 작업은 데이터셋 동기화 스크립트부터 돈다 — 그것만 없어도 지원하지 않는다고 한다(2026-11-29, Gemini 리뷰 묶음 9)
+    monkeypatch.undo()
+    monkeypatch.setattr(wsl_train, "SCRIPT_SYNC", tmp_path / "none" / "sync_dataset.sh")
+    ok, why = wsl_train.supported("win32")
+    assert not ok and "sync_dataset.sh" in why
+    monkeypatch.undo()
     assert wsl_train.SCRIPTS == ROOT / "wsl"                      # 개발 모드는 저장소의 wsl/
 
 

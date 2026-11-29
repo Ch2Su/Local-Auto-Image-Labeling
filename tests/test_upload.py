@@ -849,3 +849,86 @@ def test_a_registration_left_in_place_is_not_reported_as_taken_back(cfg, cams, m
     out = man.commit(sid)
     assert (out["camera"], out["new_camera"], out["missing"], out["moved"]) == ("cam-02", "new", 1, 0)
     assert "cam-02" in load_cameras(cfg.cameras)
+
+
+# ================================================================= Gemini 리뷰 묶음 9 (2026-11-29)
+
+def test_a_file_that_appears_in_the_new_camera_folder_meanwhile_stops_the_commit(cfg, cams):
+    """묶음을 시작할 때(_key_in_use) 비어 있던 새 카메라의 폴더에 넣기 전에 파일이 생기면 등록하지 않는다 — 전에는 넣을 때 DB·
+    등록만 다시 봐서, 그 파일까지 새 카메라 것으로 같은 스캔에 흡수됐다."""
+    asked: list = []
+    man = manager(cfg, asked)
+    sid = man.begin(None, new_camera=NEW)["sid"]
+    stage(man, sid, "a.jpg", jpeg(10))
+    stray = cfg.unlabeled / "cam-02" / "old" / "stray.jpg"
+    stray.parent.mkdir(parents=True)
+    stray.write_bytes(jpeg(30))
+    with pytest.raises(UploadError) as err:
+        man.commit(sid)
+    assert err.value.status == 409 and "그사이" in str(err.value) and "stray" not in str(err.value).split("—")[-1]
+    assert list(load_cameras(cfg.cameras)) == ["cam-01"] and asked == []           # 등록도 스캔도 없다
+    assert man.get(sid).state == "open" and man.get(sid).camera is None            # 버리거나 고친 뒤 다시 넣을 수 있다
+    stray.unlink()
+    out = man.commit(sid)
+    assert (out["camera"], out["new_camera"], out["moved"]) == ("cam-02", "new", 1)
+
+
+def test_an_auto_camera_does_not_take_a_key_another_bundle_is_waiting_for(cfg, cams):
+    """키를 적어 둔 묶음(vid-01)이 기다리는 사이 다른 묶음을 자동 카메라로 넣어도 그 번호를 쓰지 않는다 — 전에는 vid-01 을 먼저
+    등록해 기다리던 묶음의 넣기가 409 로 깨졌다."""
+    man = manager(cfg)
+    waiting = man.begin(None, new_camera={**NEW, "key": "vid-01"})["sid"]
+    stage(man, waiting, "a.jpg", jpeg(10))
+    auto = man.begin(None)["sid"]
+    stage(man, auto, "b.jpg", jpeg(20))
+    assert man.waiting_keys() == {"vid-01"}
+    out = man.commit(auto)
+    assert out["auto"] == "new" and out["camera"] == "vid-02"
+    out = man.commit(waiting)
+    assert (out["camera"], out["new_camera"]) == ("vid-01", "new")
+    assert sorted(load_cameras(cfg.cameras)) == ["cam-01", "vid-01", "vid-02"] and man.waiting_keys() == set()
+
+
+def test_a_video_auto_camera_also_skips_waiting_keys(cfg, cams):
+    """영상 캡처의 자동 카메라도 같은 번호줄(vid-NN)이다 — 서버가 이미지 넣기의 기다리는 키를 넘긴다(reserved_keys)."""
+    from types import SimpleNamespace
+
+    from autolabel.capture import CaptureManager
+
+    cap = CaptureManager(cfg, ingest=lambda **kw: None, reserved_keys=lambda: {"vid-01", "vid-02"})
+    key, how = cap._auto_camera(SimpleNamespace(video={"name": "a.mp4", "width": 64, "height": 36}), "abcd1234",
+                                load_cameras(cfg.cameras))
+    assert (key, how) == ("vid-03", "new")
+    server_src = (Path(upload.__file__).parent / "server.py").read_text(encoding="utf-8")
+    assert "reserved_keys=lambda: upman.waiting_keys()" in server_src
+
+
+@pytest.mark.parametrize("size, chunks, status", [
+    (100, [b"x" * 60, b"x" * 60, b"x" * 60], 400),           # 알려 준 크기보다 많이 온다 — 둘째 조각에서 멈춘다
+    (None, [b"x" * (5 << 20)] * 3, 507),                    # 크기를 안 알렸는데 디스크가 모자라다 — 8MB 를 넘긴 뒤 본다
+])
+def test_an_image_upload_stops_as_soon_as_it_must(client, cfg, monkeypatch, size, chunks, status):
+    """영상 올리기와 같게 받다가 그만둔다 — 전에는 알려 준 크기를 넘어도 한 장 한도(200MB)까지 다 쓴 뒤 accept 에서 버렸고,
+    크기를 안 알려 준 올리기는 디스크의 남은 공간을 보지 않았다. 멈추면 자리를 돌려준다(묶음은 넣을 수 있다)."""
+    import shutil as sh
+    from collections import namedtuple
+
+    from fastapi import HTTPException
+
+    sid = begin(client)
+    assert send(client, sid, "a.jpg", jpeg(10)).status_code == 200
+    if size is None:
+        real = sh.disk_usage
+        Usage = namedtuple("Usage", "total used free")
+        monkeypatch.setattr(sh, "disk_usage", lambda p: Usage(*real(p)[:2], 1 << 20))   # 1MB 만 남았다
+    fn = post_endpoint(client.app, "/api/upload/{sid}/file")
+    body = StreamBody(chunks)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(fn(body, sid=sid, name="b.jpg", size=size))
+    assert err.value.status_code == status
+    assert body.taken < len(chunks)                                  # 끝까지 받지 않았다
+    bundle = client.get("/api/upload").json()["sessions"][0]
+    assert (bundle["n"], bundle["receiving"]) == (1, 0)
+    files = cfg.db.parent / "upload" / sid / "files"
+    assert (files / "a.jpg").is_file() and not (files / "b.jpg").exists()     # 받다 만 파일은 지웠다
+    assert client.post(f"/api/upload/{sid}/commit").json()["moved"] == 1
