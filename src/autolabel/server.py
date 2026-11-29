@@ -1469,7 +1469,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
         if payload.picks is None:
             raise HTTPException(400, "고른 클래스(picks)가 없습니다 — 미리 보기는 POST /api/model/plan")
-        if jobs.busy():                # 학습·자동 라벨링이 설정을 읽는 중에 바꾸지 않는다
+        if jobs.busy:                  # 학습·자동 라벨링이 설정을 읽는 중에 바꾸지 않는다
             job = jobs.current()
             what = _JOB_NAMES.get(job.kind, job.kind) if job else "다른"
             raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요")

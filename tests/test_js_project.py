@@ -84,3 +84,36 @@ def test_constants_match(got):
     assert (c["NP_NAME_MAX"], c["NP_PROJECT_MAX"]) == (classmap.NAME_MAX, projects.NAME_MAX)
     assert c["NP_PROJECT_RE"] == projects._NAME.pattern
     assert sorted(c["NP_RESERVED"]) == sorted(projects.RESERVED)
+
+
+def test_model_change_helpers_follow_the_server_plan(tmp_path):
+    """시작 모델 바꾸기(mc*)는 규칙을 옮겨 두지 않고 서버의 plan 을 그린다 — 보낼 고른 것(`mcPicks` — 잠긴 것은 뺀다)과 미리 보기의
+    줄(`mcGroups` — 번호마다 이어지는 모델 클래스·새로 붙는지)이 서버의 plan 과 같은 뜻인지 본다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    classes, aliases = ["walker", "car", "helmet"], {"person": "walker"}
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}, {"model": 4, "name": "car"}]
+    plan = classmap.plan_model_change(O365, classes, aliases, picks)
+    fixed = sorted(r["model"] for r in plan["rows"] if r["fixed"])
+    sel = [[p["model"], p["name"]] for p in picks] + [[1, "car"]]        # 잠긴 Car 를 골라 둔 것처럼 — 보내지 않아야 한다
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    names = [{"id": i, "name": n} for i, n in sorted(O365.items())]
+    script = "\n".join([
+        js_function(src, "mcPicks"), js_function(src, "mcGroups"),
+        f"const names = {json.dumps(names, ensure_ascii=False)};",
+        f"const plan = {json.dumps(plan, ensure_ascii=False)};",
+        f"const picks = mcPicks(names, new Map({json.dumps(sel, ensure_ascii=False)}), new Set({json.dumps(fixed)}));",
+        "const groups = mcGroups(plan.classes, plan.classes.length - plan.added.length, plan.rows);",
+        "console.log(JSON.stringify({ picks, groups }));",
+    ])
+    got = run_node(node, script, tmp_path)
+    assert got["picks"] == picks                                           # 모델 번호 순, 잠긴 것 빠짐
+    again = classmap.plan_model_change(O365, classes, aliases, got["picks"])
+    assert again["classes"] == plan["classes"] and again["aliases"] == plan["aliases"]
+    cmap = classmap.build_class_map(O365, plan["classes"], plan["aliases"])
+    want = [{"id": i, "name": c, "from": [O365[m] for m in sorted(cmap) if cmap[m] == i], "added": i >= len(classes)}
+            for i, c in enumerate(plan["classes"])]
+    assert got["groups"] == want
+    assert want[1]["from"] == ["Car", "Pickup Truck"] and want[3] == {"id": 3, "name": "cone", "from": ["Traffic cone"],
+                                                                      "added": True}

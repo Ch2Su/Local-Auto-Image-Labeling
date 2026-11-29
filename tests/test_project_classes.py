@@ -613,7 +613,7 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
 
     good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
     busy = jobs_mod.JobManager.busy
-    monkeypatch.setattr(jobs_mod.JobManager, "busy", lambda self: True)
+    monkeypatch.setattr(jobs_mod.JobManager, "busy", property(lambda self: True))
     assert multi.put("/p/cones/api/model", json=good).status_code == 409                    # 작업이 도는 중
     monkeypatch.setattr(jobs_mod.JobManager, "busy", busy)
     r = multi.put("/p/cones/api/model", json=good)
