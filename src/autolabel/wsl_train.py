@@ -77,7 +77,7 @@ _home_cache: dict[str, str] = {}
 
 def _wsl_home(distro: str) -> str:
     if distro not in _home_cache:
-        r = subprocess.run([WSL_EXE, "-d", distro, "--", "sh", "-c", "echo $HOME"],
+        r = subprocess.run([WSL_EXE, "-d", distro, "--exec", "sh", "-c", "echo $HOME"],
                            capture_output=True, timeout=60, env=_ENV,
                            creationflags=_NO_WINDOW)
         home = r.stdout.decode("utf-8", "replace").strip()
@@ -131,7 +131,10 @@ class WslSettings:
         return self.unc(f"{self.project}/STOP")
 
     def cmd(self, *args: str) -> list[str]:
-        return [WSL_EXE, "-d", self.distro, "--", *args]
+        """WSL 안에서 args 를 **셸 없이** 실행하는 명령(`--exec`). `--` 는 남은 명령줄을 기본 셸(bash)에 글자로 넘겨, 경로·이름의
+        `(`·`;`·`&` 에서 문법 오류가 나고 `$(...)`·백틱은 실행됐다(2026-11-29, Gemini 리뷰 #1 — 이 PC 의 WSL 로 확인: `--` 는
+        `p(1).pt` 에서 syntax error, `--exec` 는 인자 그대로). 셸이 필요하면 args 를 `sh -c …` 로 줄 것."""
+        return [WSL_EXE, "-d", self.distro, "--exec", *args]
 
 
 # ------------------------------------------------------------ 사용 가능 여부
@@ -304,8 +307,9 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
 #   workers·cache     : Linux 는 fork 라 워커가 싸고 cache: ram 을 쓸 수 있다 (wsl: 설정)
 #   device            : WSL 은 GPU 0.   exist_ok·plots : train_wsl.py 가 고정한다
 _WSL_OWN = frozenset({"data", "project", "name", "workers", "cache", "device", "exist_ok", "plots"})
-# wsl.exe 는 명령줄을 bash 로 넘긴다 — `$HOME` 이 풀리고, 공백 없는 `a;b` 는 명령 두 개가
-# 된다(2026-09-11 확인). 그래서 영숫자와 `_ . + - =` 만 쓰는 조각만 넘긴다.
+# 영숫자와 `_ . + - =` 만 쓰는 조각만 넘긴다. 처음 이유는 wsl.exe `--` 가 명령줄을 bash 로 넘겨 `$HOME` 이 풀리고 `a;b` 가 명령
+# 두 개가 되던 것이었다(2026-09-11 확인). 2026-11-29 부터 셸 없이(`--exec`, WslSettings.cmd) 부르지만, 받는 쪽(train_wsl.py
+# `--hyp KEY=VALUE`)이 값을 그대로 Ultralytics 인자로 넘기니 단순한 값만 받는 규칙은 그대로 둔다.
 _SAFE_TOKEN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_.+\-]*$")
 
 
@@ -325,7 +329,7 @@ def hyp_tokens(cfg: Config) -> list[str]:
         if not _SAFE_TOKEN.match(tok):
             raise RuntimeError(
                 f"config 의 train.overrides.{k} = {v!r} 는 WSL 로 넘길 수 없습니다. "
-                "숫자·true/false·영문 단어만 됩니다 (wsl.exe 가 명령줄을 bash 로 넘겨서)."
+                "숫자·true/false·영문 단어만 됩니다 (train_wsl.py 의 --hyp 가 단순한 KEY=VALUE 만 받는다)."
             )
         out.append(tok)
     return out

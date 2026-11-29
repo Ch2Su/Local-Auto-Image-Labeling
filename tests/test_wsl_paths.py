@@ -52,3 +52,67 @@ def test_sync_dataset_defaults_to_the_dataset_next_to_itself():
     text = (WSL / "sync_dataset.sh").read_text(encoding="utf-8")
     assert re.search(r'^REPO="\$\(cd "\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/\.\." && pwd\)"', text, re.M)
     assert re.search(r'^SRC="\$\{1:-\$REPO/data/visible/dataset\}"', text, re.M)
+
+
+# ───────────── 2026-11-29 Gemini 리뷰 #1·#14 — 셸을 거치지 않는 WSL 명령, data.yaml 의 path ─────────────
+
+def test_wsl_commands_run_without_a_shell(monkeypatch):
+    """WSL 안의 명령은 `--exec` 로(셸 없이) — `--` 는 남은 명령줄을 bash 에 글자로 넘겨 `p(1).pt` 에서 문법 오류가 나고 `$(...)` 를
+    실행했다(이 PC 의 WSL 로 확인). 인자는 하나씩 그대로 간다. 홈 경로를 묻는 것도 같다(셸이 필요한 곳은 `sh -c` 를 직접 준다)."""
+    from types import SimpleNamespace
+
+    from autolabel import wsl_train
+
+    s = wsl_train.WslSettings(distro="Ubuntu", python="/py", project="/runs", dataset="/data/a (1)", name="n",
+                              workers=1, cache="ram")
+    cmd = s.cmd("bash", "/x/sync.sh", "/mnt/c/a b/p(1)", "x$(id)y;z")
+    assert cmd[1:4] == ["-d", "Ubuntu", "--exec"] and "--" not in cmd
+    assert cmd[4:] == ["bash", "/x/sync.sh", "/mnt/c/a b/p(1)", "x$(id)y;z"]
+    seen = []
+    monkeypatch.setattr(wsl_train, "_home_cache", {})
+    monkeypatch.setattr(wsl_train.subprocess, "run",
+                        lambda args, **kw: seen.append(args) or SimpleNamespace(returncode=0, stdout=b"/home/u\n", stderr=b""))
+    assert wsl_train._wsl_home("Ubuntu") == "/home/u"
+    assert seen[0][3:] == ["--exec", "sh", "-c", "echo $HOME"]
+
+
+def _git_bash():
+    import shutil
+    from pathlib import Path
+
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    p = Path(r"C:\Program Files\Git\bin\bash.exe")             # Windows 의 bash 는 WSL 것일 수 있어 Git 의 것만
+    return str(p) if p.exists() else None
+
+
+def test_sync_writes_any_folder_name_into_data_yaml_as_a_quoted_path(tmp_path):
+    """sync_dataset.sh 가 data.yaml 의 path 를 WSL 폴더로 바꾸는 줄 — 그 줄들을 떼어 bash 로 돌린다(rsync 는 안 씀). 폴더 이름의
+    `&`·`|`·역슬래시·`'`·`#`·`: ` 가 그대로 YAML 문자열로 읽혀야 한다(전에는 sed 의 바꿀 글자에 그대로 넣어 `&` 가 '찾은 글자' 로
+    바뀌고 `|` 에서 sed 가 깨졌으며, `#`·`: ` 는 YAML 이 다르게 읽었다). Git Bash 가 없는 Windows 에서는 줄 모양만 본다."""
+    import subprocess
+
+    import yaml
+
+    text = (WSL / "sync_dataset.sh").read_text(encoding="utf-8")
+    assert 'sed -i "s|^path:' not in text
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith('tmp="$DST/data.yaml.tmp"'))
+    end = next(i for i in range(start, len(lines)) if lines[i].startswith('mv "$tmp" "$DST/data.yaml"'))
+    block = "\n".join(lines[start:end + 1])
+    assert "ENVIRON[" in block
+    bash = _git_bash()
+    if bash is None:
+        return
+    for name in ("plain", "a&b|c", "it's #1", "x: y", "back" + chr(92) + "slash"):
+        dst = tmp_path / f"d{abs(hash(name))}"
+        dst.mkdir()
+        (dst / "data.yaml").write_text("path: C:/old/dataset\ntrain: train.txt\n", encoding="utf-8")
+        want = f"/home/u/datasets/{name}"
+        script = tmp_path / "run.sh"
+        script.write_text("set -euo pipefail\ncd \"$1\"\nDST=\"$2\"\n" + block.replace('"$DST/data.yaml"', '"data.yaml"')
+                          .replace('tmp="$DST/data.yaml.tmp"', 'tmp="data.yaml.tmp"') + "\n", encoding="utf-8", newline="\n")
+        done = subprocess.run([bash, str(script), str(dst), want], capture_output=True, text=True, encoding="utf-8")
+        assert done.returncode == 0, done.stderr
+        got = yaml.safe_load((dst / "data.yaml").read_text(encoding="utf-8"))
+        assert got == {"path": want, "train": "train.txt"}, name

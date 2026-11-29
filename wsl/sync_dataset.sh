@@ -57,8 +57,13 @@ else
 fi
 cp "$SRC/data.yaml" "$DST/data.yaml"
 
-# data.yaml 의 path 는 Windows 절대경로(E:\...)로 적혀 있다. WSL 경로로 바꾼다.
-sed -i "s|^path:.*|path: $DST|" "$DST/data.yaml"
+# data.yaml 의 path 는 Windows 절대경로(E:\...)로 적혀 있다. WSL 경로로 바꾼다 — YAML 작은따옴표로 감싸고(안의 ' 는 '') 경로는
+# 환경 변수로 awk 에 넘긴다. 전에는 sed 의 바꿀 글자에 그대로 넣어 `&`·`|`·`\` 가 든 경로에서 다른 글자가 들어가거나 sed 가 깨졌고,
+# `:`·`#` 가 든 경로는 YAML 로 다르게 읽혔다(2026-11-29, Gemini 리뷰 #14).
+tmp="$DST/data.yaml.tmp"
+DST_PATH="$DST" awk '/^path:/ { d = ENVIRON["DST_PATH"]; gsub(/\047/, "\047\047", d); print "path: \047" d "\047"; next } { print }' \
+  "$DST/data.yaml" > "$tmp"
+mv "$tmp" "$DST/data.yaml"
 
 echo
 echo "완료"
