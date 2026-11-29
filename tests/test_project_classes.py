@@ -712,3 +712,52 @@ def test_change_model_refuses_when_classes_changed_after_planning(root, template
         projects.change_model(project.cfg, store, weights=str(o365),
                               picks=[{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}])
     assert store.get_classes() == ["walker", "car", "bus"] and project.cfg.path.read_bytes() == before
+
+
+def test_switching_back_to_a_start_weight_this_project_copied_needs_no_copy(root, template, monkeypatch, tmp_path):
+    """전에 이 프로젝트가 models/<이름>/ 에 복사해 둔 start_*.pt 로 돌아가면 다시 복사할 자리로 보지 않는다 (2026-11-29, Gemini 리뷰 —
+    폴더 둘을 _same_file(파일만 봄)로 견줘 늘 거짓이었다)."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    out = projects.change_model(project.cfg, store, weights=str(o365), picks=[{"model": 0, "name": "walker"}])
+    copied = root / out["base"]
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({copied.name: O365, "yolo26n.pt": COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    projects.change_model(project.cfg, store, weights="weights/yolo26n.pt", picks=[{"model": 0, "name": "walker"}])
+    plan = projects.plan_change(project.cfg, store, weights=out["base"])      # 다른 모델로 갔다가 복사해 둔 것으로 돌아간다
+    assert plan["copy_to"] is None and plan["base"] == out["base"]
+
+
+@pytest.mark.parametrize("names, picks, why", [
+    ({0: "Car", 1: "car"}, [{"name": "auto", "model": 0}, {"name": "wagen", "model": 1}], "대소문자·빈칸만 다른"),
+    ({0: " ", 1: "car"}, [{"name": "thing", "model": 0}], "이름이 비어"),
+])
+def test_plan_refuses_aliases_that_would_break_the_class_map(names, picks, why):
+    """새 프로젝트 만들기의 클래스 계획도 class_map 키가 겹치거나 빈 경우를 막는다 (2026-11-29, Gemini 리뷰) — 전에는 만든 직후
+    설정이 check_class_map 에 걸려 프로젝트가 열리지 않았다."""
+    with pytest.raises(ValueError, match=why):
+        plan_classes(names, picks)
+
+
+def test_merged_model_classes_are_deduplicated_and_unused_classes_are_filtered_first(cfg, store, tmp_path):
+    """모델의 Car·Truck 을 한 프로젝트 클래스 vehicle 로 합치면 (2026-11-29, Gemini 리뷰) — 모델의 NMS 는 모델 클래스마다라 같은 차에
+    Car·Truck 박스가 둘 남았다. 합친 클래스끼리 한 번 더 지운다. 또 프로젝트로 옮겨지지 않는 모델 클래스(dog)는 모델에 넘겨
+    NMS·max_det 전에 거르게 한다(버릴 클래스가 max_det 를 먼저 채웠다)."""
+    names = {0: "Car", 1: "Truck", 2: "person", 3: "dog"}
+    cfg.raw["classes"] = ["vehicle", "person"]
+    cfg.raw["class_map"] = {"Car": "vehicle", "Truck": "vehicle"}
+    store.set_classes(["vehicle", "person"], drop_extra=True)
+    asked = []
+
+    class Recording(FakeModel):
+        def predict(self, source=None, **kw):
+            asked.append(kw.get("classes"))
+            return super().predict(source, **kw)
+
+    i = new_image(store, tmp_path, "v.jpg")
+    same_car = [[100, 100, 300, 260, 0.9, 0], [104, 102, 298, 262, 0.7, 1]]
+    report, saved = label_with(cfg, store, Recording(names, [*same_car, [*far(4), 0.8, 2]]), i)
+    assert saved == [(0, 0.9), (1, 0.8)] and report.merged == 1
+    assert asked == [[0, 1, 2]]

@@ -932,3 +932,14 @@ def test_an_image_upload_stops_as_soon_as_it_must(client, cfg, monkeypatch, size
     files = cfg.db.parent / "upload" / sid / "files"
     assert (files / "a.jpg").is_file() and not (files / "b.jpg").exists()     # 받다 만 파일은 지웠다
     assert client.post(f"/api/upload/{sid}/commit").json()["moved"] == 1
+
+
+def test_removing_cameras_refuses_malformed_keys_before_looking_at_folders(client, cfg):
+    """꼴이 틀린 키(`../밖`·절대경로)는 잠금·폴더 훑기 전에 400 (2026-11-29, Gemini 리뷰) — 전에는 그 키로 unlabeled 밖을 rglob 해
+    거기 파일이 있는지가 409 글로 드러났다. (앞뒤 빈칸·줄바꿈은 서버가 먼저 떼어 낸다)"""
+    outside = cfg.unlabeled.parent / "secret"
+    outside.mkdir(parents=True)
+    (outside / "x.txt").write_text("비밀", encoding="utf-8")
+    for key in ("../secret", str(outside)):
+        r = client.post("/api/cameras/remove", json={"keys": [key]})
+        assert r.status_code == 400 and "secret" not in r.json()["detail"].replace(key, ""), key

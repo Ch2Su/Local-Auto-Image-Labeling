@@ -194,9 +194,10 @@ def export_yolo(
     lists: dict[str, list[str]] = {s: [] for s in SPLITS}
 
     seen: set[str] = set()
-    masks = store.masks_by_image()      # 가릴 영역 (masks.py) — train·val 은 이미지를 함께 내보낼 때만 칠한다, test 는 늘 안 칠한다
-    # 박스는 연결 하나로 한꺼번에 읽는다 — 예전에는 이미지마다 get_boxes() 가 연결을 새로 열었다(2026-11-05).
-    for row, boxes in store.approved_with_boxes(tuple(statuses)):
+    # 가릴 영역 (masks.py) — train·val 은 이미지를 함께 내보낼 때만 칠한다, test 는 늘 안 칠한다. 행·박스·영역은 한 읽기로 같은 시점을
+    # 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는 그 사이 고친 이미지가 옛 박스 + 새 영역으로 나갔다)
+    records, masks = store.approved_snapshot(tuple(statuses))
+    for row, boxes in records:
         src = Path(row["path"])
         # 그림을 내보내거나 읽는 장은 그림 폴더 안의 그림만(Config.image_file_ok) — 내보내기는 밖으로 나가는 길이라, 받은 DB 의 path 가
         # 가리키는 아무 파일이나 복사하지 않는다(2026-11-29, Gemini 리뷰 #3-2)
@@ -247,6 +248,11 @@ def export_yolo(
                 boxes, dropped = split_boxes(boxes, rects)
                 report.masked += 1
                 report.mask_dropped += len(dropped)
+        if ignore and not src.exists():
+            # 원본이 없어 채점에서 뺄 자리 그림(ignore/)을 못 쓴다 — 라벨만 쓰면 그 자리의 예측이 전부 헛 박스로 세진다. 라벨도 쓰지
+            # 않고 '원본 없음' 으로 알린다(2026-11-29, Gemini 리뷰 — 전에는 그림 없이 라벨만 나갔다)
+            report.missing.append(str(src))
+            continue
         if ignore:                      # 이미지를 못 내보내 건너뛴 장은 세지 않는다(위의 continue)
             report.masked_test += 1
             report.mask_dropped += len(dropped)

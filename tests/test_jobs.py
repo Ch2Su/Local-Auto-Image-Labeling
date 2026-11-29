@@ -109,3 +109,34 @@ def test_idle_refuses_while_a_job_runs_and_holds_new_jobs_back():
     t.join(5)
     assert started and started[0].kind == "scan"
     wait(started[0])
+
+
+def test_a_job_reports_done_only_after_it_released_the_gpu_and_systemexit_ends_it(monkeypatch):
+    """작업 상태는 맨 끝에 바꾼다 (2026-11-29, Gemini 리뷰) — GPU 를 내준 뒤라야 'done' 을 본 쪽이 곧바로 다음 GPU 작업을 건다(전에는
+    done 을 먼저 적어 409 가 날 수 있었다). SystemExit 로 끝난 작업도 error 로 끝나 busy 가 풀린다(전에는 running 으로 남았다)."""
+    from autolabel import jobs as jobs_mod
+
+    seen = []
+    real = jobs_mod._release_gpu
+    man = JobManager()
+    monkeypatch.setattr(jobs_mod, "_release_gpu", lambda: (seen.append(man.current().status), real())[1])
+    job = man.start("predict", lambda j: {"ok": 1})
+    wait(job)
+    assert seen == ["running"] and job.status == "done" and job.result == {"ok": 1}
+    seen.clear()
+
+    def bail(j):
+        raise SystemExit("[중단] 도구가 멈췄다")
+
+    job = man.start("predict", bail)
+    wait(job)
+    assert job.status == "error" and "SystemExit" in job.error and not man.busy and seen == ["running"]
+
+
+def test_the_tee_survives_a_missing_console():
+    """콘솔 없이 띄운 경우(sys.stdout 이 None — pythonw·--noconsole) print(flush=True) 가 죽지 않는다."""
+    from autolabel.jobs import _ThreadTee
+
+    tee = _ThreadTee(None)
+    assert tee.write("x\n") == 2
+    tee.flush()

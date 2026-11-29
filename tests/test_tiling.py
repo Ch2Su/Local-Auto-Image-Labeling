@@ -154,3 +154,19 @@ def test_plain_class_iou_setting(cfg):
         tiling.plain_class_iou(cfg)
     cfg.raw["predict"] = {"tiles": {"class_iou": 0}}                              # 타일 설정은 통째에 쓰지 않는다
     assert tiling.plain_class_iou(cfg) == 0.6
+
+
+def test_vehicle_names_ignore_case_and_tile_settings_are_checked():
+    """차량 이름은 대소문자·빈칸을 가리지 않는다(프로젝트 클래스 'Car' 면 차량 겹침 정리가 꺼졌다). 타일 겹침·합치기 기준은 범위를
+    본다 — 백분율(20)·0 을 적으면 빈 크롭·0 나누기로 죽었다 (2026-11-29, Gemini 리뷰)."""
+    from types import SimpleNamespace
+
+    import pytest
+
+    from autolabel import tiling
+
+    assert tiling.vehicle_ids({0: "Car", 1: " bus ", 2: "person"}) == frozenset({0, 1})
+    for bad in ({"overlap": 20}, {"overlap": 1.0}, {"cross_iou": 0}, {"edge_px": -1}):
+        cfg = SimpleNamespace(get=lambda key, default=None, bad=bad: bad if key == "predict.tiles" else default)
+        with pytest.raises(ValueError):
+            tiling.settings(cfg)

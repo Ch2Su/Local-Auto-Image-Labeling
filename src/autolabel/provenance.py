@@ -155,7 +155,7 @@ def load_cameras(path: Path) -> dict[str, Camera]:
     for key, attrs in items.items():
         key = str(key)
         attrs = attrs or {}
-        if not _KEY.match(key):
+        if not _KEY.fullmatch(key):         # fullmatch — match 의 '$' 는 끝의 줄바꿈도 받았다(Gemini 리뷰)
             errors.append(f"{key}: 키는 영문 소문자·숫자·'-' 만 (폴더 이름이 된다)")
             continue
         if not isinstance(attrs, dict):
@@ -726,7 +726,7 @@ def _append_camera_text(old: str, key: str, fields: dict, comment: str | None) -
 
 
 def is_camera_key(key: str | None) -> bool:
-    return bool(key) and bool(_KEY.match(key))
+    return bool(key) and bool(_KEY.fullmatch(key))
 
 
 def camera_key(img: Path, unlabeled_root: Path) -> str | None:

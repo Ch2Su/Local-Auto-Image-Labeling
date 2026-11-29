@@ -55,7 +55,7 @@ from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
 from .masks import clean as clean_masks
 from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera_fields, capture_time, edit_camera,
-                         load_cameras, remove_cameras, tz_text)
+                         is_camera_key, load_cameras, remove_cameras, tz_text)
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
@@ -1964,6 +1964,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         unlabeled·labeled 의 카메라 폴더에 남아 있으면 막는다**(409, 아무것도 안 뺀다) — 등록이 빠진 폴더는 scan 을 멈추고,
         DB 행은 장소·고정 분할을 잃는다. 검사와 빼기 사이에 넣기·스캔이 끼지 않게 두 잠금을 쥔다(넣기와 같은 순서)."""
         keys = list(dict.fromkeys(k.strip() for k in payload.keys))
+        bad = [k for k in keys if not is_camera_key(k)]
+        if bad:
+            # 꼴이 틀린 키는 잠금·폴더 훑기 전에 거절 — 전에는 `../`·절대경로 키로 unlabeled 밖을 rglob 해 그 자리에 파일이 있는지가
+            # 409 글로 드러났다(2026-11-29, Gemini 리뷰)
+            raise HTTPException(400, f"카메라 키 꼴이 아닙니다: {', '.join(bad[:5])}")
         with capman.commit_lock, ingest_lock:
             usage = _camera_usage(keys)
             busy = {k: u for k, u in usage.items() if u["db"] or u["files"]}

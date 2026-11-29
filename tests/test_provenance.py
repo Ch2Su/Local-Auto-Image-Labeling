@@ -487,3 +487,10 @@ def test_checking_a_new_camera_writes_nothing(reg, tmp_path):
     # 확인을 지난 칸은 그대로 등록된다
     add_camera(reg, "cam-03", {"kind": "phone", "place": "시험 장소 C", "tz": "KST"})
     assert load_cameras(reg)["cam-03"].kind == "phone"
+
+
+def test_a_camera_key_with_a_trailing_newline_is_not_a_key():
+    """is_camera_key·등록 파일 검사는 fullmatch (2026-11-29, Gemini 리뷰) — match 의 '$' 는 끝 줄바꿈('cam-01\n')도 받았다."""
+    from autolabel.provenance import is_camera_key
+
+    assert is_camera_key("cam-01") and not is_camera_key("cam-01" + chr(10)) and not is_camera_key("../x")

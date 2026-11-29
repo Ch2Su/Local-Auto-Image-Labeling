@@ -93,7 +93,11 @@ class _ThreadTee:
             return len(text)
 
     def flush(self) -> None:
-        self._original.flush()
+        # 콘솔 없이 띄운 경우(pythonw·--noconsole 배포판 — sys.stdout 이 None) print(..., flush=True) 마다 죽지 않게 (Gemini 리뷰)
+        try:
+            self._original.flush()
+        except Exception:
+            pass
 
     def isatty(self) -> bool:
         return False
@@ -268,19 +272,37 @@ class JobManager:
             tid = threading.get_ident()
             out_tee.register(tid, sink)
             err_tee.register(tid, sink)
+            # 상태(status)는 **맨 끝에** 바꾼다 (2026-11-29, Gemini 리뷰) — 결과·오류·로그·GPU 해제가 다 끝난 뒤라야 '끝났다' 를 본
+            # 쪽(화면·다음 작업)이 그것들을 본다. 전에는 done 을 먼저 적어 곧바로 건 다음 GPU 작업이 409 로 막히거나, error 를 먼저
+            # 적어 오류 글이 비어 보였다. SystemExit 같은 BaseException 도 잡는다 — 놓치면 상태가 running 으로 남아 busy 가 영영 풀리지
+            # 않았다(도구 코드가 SystemExit 로 멈추는 일이 있다).
+            status, result, error, tb = "error", None, None, None
             try:
-                job.result = fn(job)
-                job.status = "done"
-            except Exception as exc:
-                job.status = "error"
-                job.error = f"{type(exc).__name__}: {exc}"
-                job.log.extend(traceback.format_exc().splitlines()[-15:])
+                result = fn(job)
+                status = "done"
+            except BaseException as exc:            # noqa: BLE001 — 위 이유
+                error = f"{type(exc).__name__}: {exc}"
+                tb = traceback.format_exc().splitlines()[-15:]
             finally:
                 out_tee.unregister(tid)
                 err_tee.unregister(tid)
                 job.finished_at = datetime.now().strftime("%H:%M:%S")
                 if kind in _GPU_KINDS:
                     _release_gpu()
+                job.result = result
+                if error is not None:
+                    job.error = error
+                    with job.log_lock:
+                        job.log.extend(tb or [])
+                job.status = status
 
-        threading.Thread(target=runner, name=f"job-{job.id}-{kind}", daemon=True).start()
+        try:
+            threading.Thread(target=runner, name=f"job-{job.id}-{kind}", daemon=True).start()
+        except BaseException as exc:
+            # 스레드를 못 띄웠다 — 작업을 끝난 것으로 두고 GPU 를 내준다(안 그러면 busy 가 영영 남는다)
+            job.error = f"작업을 시작하지 못했습니다: {type(exc).__name__}: {exc}"
+            if kind in _GPU_KINDS:
+                _release_gpu()
+            job.status = "error"
+            raise
         return job

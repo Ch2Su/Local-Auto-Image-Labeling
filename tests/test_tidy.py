@@ -180,3 +180,16 @@ def test_purge_does_not_delete_db_folder_meta_files(cfg, store, put, tmp_path):
     rep = purge_trashed(cfg, store)
     assert meta.read_text(encoding="utf-8") == "cam-1: {}\n" and folder.is_dir()
     assert store.get_image(rows[0])["status"] == "trashed" and len(rep.outside) == 2 and rep.rows_deleted == 0
+
+
+def test_purging_a_tidied_image_also_removes_its_label_copy(cfg, store, put):
+    """정리로 labeled/images/<카메라>/ 에 옮겨진 그림을 휴지통에서 비우면 labeled/labels/<카메라>/ 의 라벨 사본도 지운다 (2026-11-29,
+    Gemini 리뷰) — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기가 영영 막혔다."""
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    img = Path(store.get_image(i)["path"])
+    lbl = cfg.labeled / "labels" / "cam-1" / "a.txt"
+    assert img.parent == cfg.labeled / "images" / "cam-1" and lbl.exists()
+    store.set_status(i, "trashed")
+    purge_trashed(cfg, store)
+    assert not img.exists() and not lbl.exists()

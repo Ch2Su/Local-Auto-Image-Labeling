@@ -173,10 +173,27 @@ def plan_classes(model_names: Any, picks: list[dict]) -> tuple[list[str], dict[s
                     f"'{name}' 은 모델에도 있는 이름입니다(모델의 {mid}번) — 모델의 '{names[mid]}' 을 '{got}' 로 바꾸면서 "
                     f"'{name}' 을 프로젝트 클래스로 둘 수 없습니다(프로젝트로 학습한 모델의 '{name}' 과 갈립니다)"
                 )
+    # class_map 의 키(모델 클래스 이름)는 대소문자·빈칸을 가리지 않고 하나여야 한다(check_class_map) — 모델에 'Car'·'car' 처럼만 다른
+    # 이름이 둘 있어 서로 다른 프로젝트 이름으로 바꿔 가져오거나, 이름이 빈 모델 클래스를 바꿔 가져오면 저장 직후 설정이 깨졌다
+    # (2026-11-29, Gemini 리뷰 — plan_model_change 는 이미 막는다)
+    seen_alias: dict[str, str] = {}
+    for mid, t in sorted(target.items()):
+        k = norm(names[mid])
+        if k == norm(t):
+            continue
+        if not k:
+            problems.append(f"모델의 {mid}번 클래스 이름이 비어 있어 '{t}' 로 바꿔 가져올 수 없습니다")
+        elif seen_alias.get(k, norm(t)) != norm(t):
+            problems.append(f"모델에 대소문자·빈칸만 다른 '{names[mid]}' 이 여럿이라 서로 다른 이름으로 바꿔 가져올 수 없습니다")
+        else:
+            seen_alias[k] = norm(t)
     if problems:
         raise ValueError("\n".join(dict.fromkeys(problems)))
 
-    aliases = {names[mid]: t for mid, t in sorted(target.items()) if norm(names[mid]) != norm(t)}
+    aliases: dict[str, str] = {}
+    for mid, t in sorted(target.items()):
+        if norm(names[mid]) != norm(t) and norm(names[mid]) not in {norm(a) for a in aliases}:
+            aliases[names[mid]] = t
     return classes, aliases
 
 

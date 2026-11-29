@@ -431,6 +431,15 @@ def current_classes(cfg: Config, store) -> list[str]:
     return db if len(db) >= len(conf) else conf
 
 
+def _same_dir(a: Path, b: Path) -> bool:
+    """같은 폴더인가 — `_same_file` 은 파일만 봐서 폴더 둘을 견주면 늘 거짓이었다(2026-11-29, Gemini 리뷰: 전에 복사해 둔
+    models/<이름>/start_*.pt 로 돌아갈 때도 '복사할 자리' 로 보였다)."""
+    try:
+        return a.is_dir() and b.is_dir() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _same_file(a: Path, b: Path) -> bool:
     try:
         return a.is_file() and b.is_file() and os.path.samefile(a, b)
@@ -454,7 +463,7 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         base, copy_to = str(cfg.get("model.base")), None
     elif rel is not None and rel.split("/", 1)[0] == "weights":
         base, copy_to = rel, None
-    elif rel is not None and src.name.startswith("start") and _same_file(src.parent, cfg.weights.parent):
+    elif rel is not None and src.name.startswith("start") and _same_dir(src.parent, cfg.weights.parent):
         base, copy_to = rel, None                      # 이 프로젝트가 전에 복사해 둔 시작 가중치 — 그대로 다시 쓴다
     else:
         base, copy_to = None, (_rel_to_root(cfg.weights.parent) or str(cfg.weights.parent))

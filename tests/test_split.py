@@ -247,3 +247,12 @@ def test_reset_also_clears_unapproved_images(cfg, store, add_image, singles):
     assign, _ = ensure_splits(cfg, store)                                    # 전에는 여기서 멈췄다
     assert assign[old_test] in ("train", "val") and set(assign.values()) <= {"train", "val"}
     assert len(assign) == len(ids)
+
+
+def test_images_without_any_box_still_spread_over_the_splits(cfg, store, add_image):
+    """박스가 하나도 없는 데이터(배경만·전부 가려짐)도 장수 비율로 나뉜다 (2026-11-29, Gemini 리뷰 — 전에는 전부 train 이었다)."""
+    for k, h in enumerate(far_hashes(40, 3)):
+        add_image(plain_name(k), boxes=[], dhash=h)
+    assign, _ = ensure_splits(cfg, store)
+    got = {s: sum(1 for v in assign.values() if v == s) for s in ("train", "val", "test")}
+    assert got["val"] >= 4 and got["test"] >= 3 and got["train"] >= 20

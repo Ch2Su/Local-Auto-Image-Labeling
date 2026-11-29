@@ -102,6 +102,15 @@ class PurgeReport:
         return "\n".join(lines)
 
 
+def _tidy_label(cfg: Config, img: Path) -> Path | None:
+    """정리된 그림(`labeled/images/<카메라>/x.jpg`)의 라벨 사본 자리(`labeled/labels/<카메라>/x.txt`). 정리된 그림이 아니면 None."""
+    try:
+        rel = Path(img).resolve().relative_to((cfg.labeled / "images").resolve())
+    except (ValueError, OSError):
+        return None
+    return (cfg.labeled / "labels" / rel).with_suffix(".txt")
+
+
 def purge_trashed(
     cfg: Config,
     store: Store,
@@ -144,6 +153,11 @@ def purge_trashed(
                 did["file"] = True
             else:
                 did["gone"] = True
+            # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
+            # 영영 막혔다(2026-11-29, Gemini 리뷰)
+            lbl = _tidy_label(cfg, src)
+            if lbl is not None:
+                lbl.unlink(missing_ok=True)
 
         try:
             done = store.purge_row(int(row["id"]), row["path"], unlink)

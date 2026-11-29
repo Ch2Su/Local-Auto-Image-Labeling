@@ -86,3 +86,15 @@ def test_export_with_images_leaves_out_files_outside_the_picture_folders(cfg, st
     rep = export_yolo(cfg, store, tmp_path / "out", with_images=True)
     assert rep.images == 2 and rep.outside == []
     assert {inside, secret}
+
+
+def test_a_masked_test_image_without_its_original_is_left_out_of_a_label_only_export(cfg, store, tmp_path):
+    """라벨만 내보낼 때 원본이 없는 test 이미지에 가릴 영역이 있으면 채점에서 뺄 자리 그림(ignore/)을 못 쓴다 — 그 라벨만 나가면 그
+    자리의 예측이 전부 헛 박스로 세지니 라벨도 쓰지 않고 '원본 없음' 으로 알린다(2026-11-29, Gemini 리뷰)."""
+    path = cfg.unlabeled / "t.jpg"
+    i = approved(store, jpeg(path, (1, 2, 3)), "test", 0)
+    store.set_masks(i, [(0.0, 0.0, 0.5, 0.5)])
+    path.unlink()
+    rep = export_yolo(cfg, store, tmp_path / "out", with_images=False)
+    assert rep.images == 0 and rep.missing == [str(path)]
+    assert not list((tmp_path / "out" / "labels").glob("*.txt"))

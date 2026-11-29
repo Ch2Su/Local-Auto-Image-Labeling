@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
@@ -81,6 +82,28 @@ def no_overlap_message(model_names, our_classes: list[str]) -> str:
             "프로젝트 클래스를 가진 가중치를 쓰세요.")
 
 
+def _iou_xywh(a: Box, b: Box) -> float:
+    ax1, ay1, ax2, ay2 = a.cx - a.w / 2, a.cy - a.h / 2, a.cx + a.w / 2, a.cy + a.h / 2
+    bx1, by1, bx2, by2 = b.cx - b.w / 2, b.cy - b.h / 2, b.cx + b.w / 2, b.cy + b.h / 2
+    iw, ih = max(0.0, min(ax2, bx2) - max(ax1, bx1)), max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = iw * ih
+    union = a.w * a.h + b.w * b.h - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _nms_merged(boxes: list[Box], merged: set[int], iou: float) -> list[Box]:
+    """합쳐진 프로젝트 클래스(merged)끼리만 신뢰도 높은 순으로 IoU ≥ iou 인 것을 지운다. 다른 클래스는 그대로(차례도)."""
+    order = sorted(range(len(boxes)), key=lambda i: -(boxes[i].conf or 0.0))
+    kept: list[int] = []
+    for i in order:
+        b = boxes[i]
+        if b.cls in merged and any(boxes[j].cls == b.cls and _iou_xywh(b, boxes[j]) >= iou for j in kept):
+            continue
+        kept.append(i)
+    keep = set(kept)
+    return [b for i, b in enumerate(boxes) if i in keep]
+
+
 class AutoLabeler:
     def __init__(self, cfg: Config, store: Store):
         self.cfg = cfg
@@ -153,6 +176,9 @@ class AutoLabeler:
         cmap = build_class_map(model.names, our_classes, aliases)
         if not cmap:
             raise RuntimeError(no_overlap_message(model.names, our_classes))
+        n_model = len(classmap.names_dict(model.names))
+        keep_ids = sorted(cmap) if len(cmap) < n_model else None        # 모델 클래스를 다 쓰면 거르지 않는다(None)
+        merged = {p for p, n in Counter(cmap.values()).items() if n > 1}  # 모델 클래스 여럿이 합쳐진 프로젝트 클래스
 
         low = float(self.cfg.get("review.low_band", 0.30))
         high = float(self.cfg.get("review.high_band", 0.80))
@@ -227,8 +253,10 @@ class AutoLabeler:
                              for x1, y1, x2, y2, cf, c, *_ in det.tolist()]
                     report.tiled += int(used)
                 else:
+                    # 프로젝트로 옮겨지지 않는 모델 클래스는 NMS·max_det 전에 거른다 — COCO·O365 처럼 클래스가 많은 모델에서 버릴
+                    # 클래스가 max_det 를 먼저 채워 정작 고른 클래스의 검출이 잘렸다(2026-11-29, Gemini 리뷰)
                     results = model.predict(source=str(path), conf=conf, iou=iou, max_det=max_det, imgsz=imgsz,
-                                            device=self.cfg.device, verbose=False)
+                                            device=self.cfg.device, verbose=False, classes=keep_ids)
                     found = []
                     for res in results:
                         if res.boxes is None:
@@ -251,6 +279,12 @@ class AutoLabeler:
                 box = Box(mapped, cx, cy, w, h, float(cf), "auto").clamped()
                 if box.is_valid():
                     boxes.append(box)
+            if merged:
+                # 모델 클래스 여럿이 한 프로젝트 클래스로 합쳐졌다 — NMS 는 모델 클래스마다라 같은 물체에 두 박스가 남는다. 합친
+                # 클래스끼리 한 번 더 지운다(2026-11-29, Gemini 리뷰)
+                before = len(boxes)
+                boxes = _nms_merged(boxes, merged, iou)
+                report.merged += before - len(boxes)
 
             score = image_uncertainty(
                 [b.conf for b in boxes], low=low, high=high, empty=empty_score

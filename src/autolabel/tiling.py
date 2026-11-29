@@ -52,7 +52,8 @@ VEHICLES = ("car", "truck", "bus", "pickup", "responder")
 def vehicle_ids(names) -> frozenset[int]:
     """모델의 클래스 이름(dict 번호→이름 또는 list)에서 VEHICLES 에 든 번호."""
     items = names.items() if hasattr(names, "items") else enumerate(names or [])
-    return frozenset(int(i) for i, n in items if n in VEHICLES)
+    # 대소문자·앞뒤 빈칸은 가리지 않는다 — 프로젝트 클래스를 'Car' 로 적으면 차량 겹침 정리가 꺼졌다(2026-11-29, Gemini 리뷰)
+    return frozenset(int(i) for i, n in items if str(n).strip().lower() in VEHICLES)
 
 
 def tile_grid(w: int, h: int, k: int, overlap: float) -> list[tuple[int, int, int, int]]:
@@ -202,6 +203,13 @@ def settings(cfg) -> dict:
         raise ValueError(f"predict.tiles.class_iou 는 0(끔)~1 이어야 합니다: {out['class_iou']}")
     if out["grid"] < 2:
         raise ValueError(f"predict.tiles.grid 는 2 이상이어야 합니다: {out['grid']}")
+    # 겹침은 타일 한 변의 몫(0 이상 1 미만) — 백분율(20)·2.0 을 적으면 빈 크롭·0 나누기로 죽었다(2026-11-29, Gemini 리뷰)
+    if not 0 <= out["overlap"] < 1:
+        raise ValueError(f"predict.tiles.overlap 은 0 이상 1 미만(타일 한 변의 몫, 예 0.2)이어야 합니다: {out['overlap']}")
+    if not 0 < out["cross_iou"] <= 1:
+        raise ValueError(f"predict.tiles.cross_iou 는 0 보다 크고 1 이하여야 합니다: {out['cross_iou']}")
+    if out["edge_px"] < 0 or out["min_side"] < 0:
+        raise ValueError("predict.tiles.edge_px·min_side 는 0 이상이어야 합니다")
     return out
 
 

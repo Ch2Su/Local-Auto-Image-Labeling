@@ -306,8 +306,8 @@ def _plan_cameras(cfg: Config, images: list, known: set[str]) -> dict[str, Camer
     keys: dict[str, int] = {}
     for img in images:
         r = img.resolve()
-        if seed_root in r.parents or _key(str(r)) in known:
-            continue
+        if seed_root in r.parents or _key(str(r)) in known or root not in r.parents:
+            continue                     # 밖을 가리키는 링크는 넣는 쪽(_ingest_unlabeled)이 알리고 건너뛴다
         k = camera_key(r, root)
         if k:
             keys[k] = keys.get(k, 0) + 1
@@ -388,6 +388,11 @@ def _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard
         resolved_path = img.resolve()
         if seed_root in resolved_path.parents:
             continue  # 시드 폴더가 미라벨 폴더 안에 있는 경우 중복 방지
+        if root not in resolved_path.parents:
+            # 미라벨 폴더 안의 링크가 밖을 가리킨다 — 넣지 않고 알린다(2026-11-29, Gemini 리뷰: 전에는 카메라 키를 구하다 ValueError 로
+            # 스캔 전체가 멈췄다)
+            report.unreadable.append(f"{img.name}: 미라벨 폴더 밖을 가리키는 링크라 넣지 않음 ({resolved_path})")
+            continue
         resolved = str(resolved_path)
         if _key(resolved) in known:
             report.unlabeled_images += 1

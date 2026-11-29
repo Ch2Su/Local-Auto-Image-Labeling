@@ -229,7 +229,8 @@ def _stratify_groups(groups: dict[str, list[dict]], ratios: dict[str, float],
             out += after - before
         before_n = abs(got_n[s] / n_all - r)
         after_n = abs((got_n[s] + size) / n_all - r)
-        return out + (after_n - before_n) * len(totals)   # 장수도 클래스들만큼 무겁게
+        # 장수도 클래스들만큼 무겁게 — 박스가 하나도 없으면(배경만·전부 가려짐) 장수만으로 나눈다(전에는 0 을 곱해 전부 train, Gemini 리뷰)
+        return out + (after_n - before_n) * max(1, len(totals))
 
     rng = random.Random(jitter)
     todo = sorted((g for g in groups if g not in assign),
