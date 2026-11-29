@@ -363,7 +363,11 @@ function workRenderUp(fresh = false) {
   $("#wk-up-skip").textContent = up.skipped.join(" · ");
   const sel = $("#wk-up-camera");
   const cams = S.camReg || [];
-  if (fresh || !sel.options.length) {
+  // 등록 목록이 바뀌었으면(카메라 목록을 받기 전에 파일을 골랐다 등) 다시 그린다 — 전에는 기본 칸 셋만 남아 등록된 카메라가 영영 안
+  // 보였다(2026-11-29, Gemini 리뷰). 고른 값은 남아 있으면 그대로
+  const camKeys = cams.map((c) => c.key).join("|");
+  if (fresh || !sel.options.length || sel.dataset.cams !== camKeys) {
+    const prev = fresh ? null : sel.value;
     let saved = null;
     try { saved = localStorage.getItem(WK_CAM_KEY); } catch { /* 없으면 고르게 */ }
     const guess = upGuessCamera(up.files, cams);
@@ -382,7 +386,8 @@ function workRenderUp(fresh = false) {
     }
     // 이름이 전부 한 카메라의 키로 시작하면 그 카메라, 아니면 지난번에 고른 카메라(등록에 남아 있을 때만). '자동' 은 제안하지 않는다
     const want = guess || (saved && cams.some((c) => c.key === saved) ? saved : WK_PICK);
-    sel.value = want;
+    sel.value = prev && prev !== WK_PICK && [...sel.options].some((o) => o.value === prev) ? prev : want;
+    sel.dataset.cams = camKeys;
   }
   const cam = sel.value;
   const note = $("#wk-up-cam-note");

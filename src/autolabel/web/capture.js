@@ -236,6 +236,7 @@ function capGone(sid, msg) {
 
 /** 지금 영상을 비운다(넣기·닫기 뒤). */
 function capReset() {
+  C.seq++;                // 도는 열기·뽑기 응답을 버린다 — 비운 뒤 늦게 와 C.cur 를 되살리거나 null 을 읽었다(Gemini 리뷰)
   capStopPoll();
   capClosePreview();
   clearTimeout(C.keepTimer);
@@ -256,6 +257,7 @@ function capReset() {
 
 function capStartPoll() {
   capStopPoll();
+  if (!C.shown) return;    // 다른 보기에 있으면 돌리지 않는다 — 돌아오면 captureShow 가 다시 건다(숨은 채 700ms 로 돌았다, Gemini 리뷰)
   C.poll = setInterval(capTick, 700);
 }
 
@@ -490,7 +492,8 @@ async function capCommit() {
   try {
     const r = await api(`/api/capture/${sid}/commit`, { method: "POST", body: { camera: cam || null, start: start || null, keep } });
     capShowResult(r, name);
-    capReset();
+    // 넣는 사이 다른 영상을 열었으면 그 화면은 그대로 둔다(전에는 새로 연 세션까지 비웠다, Gemini 리뷰)
+    if (C.cur && C.cur.sid === sid) capReset();
     capRenderAll();
     capLoadList().catch(() => {});
     // 라벨링 쪽 숫자·목록 (미라벨이 늘었다)

@@ -48,6 +48,7 @@ const S = {
   rev: 0,             // 수정할 때마다 1 씩. 저장하는 사이에 또 고쳤는지 가린다 (서버의 편집 버전은 S.cur.rev — 다른 것)
   saving: null,       // 진행 중인 저장 요청(Promise). 저장은 한 번에 하나만 돈다
   conflict: null,     // {id, rev} — 다른 탭·작업이 먼저 바꿔 저장이 409 로 막혔다. 풀 때까지 저절로 저장하지 않는다(resolveConflict)
+  listSeq: 0,         // 목록 받기 번호(loadImageList) — 마지막 것만 반영한다
   jobPoll: null,      // 작업 칸 감시 타이머 — 멈추면 늘 null 로(stopJobPoll)
   jobWatch: 0,        // 작업 칸 감시 번호(watchJob) — 늦은 tick 을 버린다
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
@@ -2337,8 +2338,10 @@ async function setDomain(domain) {
 }
 
 async function setDomainNow(domain) {
+  if (!S.cur) return;
+  const id = S.cur.id;                // 저장을 기다리기 **전에** 붙잡는다 — 그사이 다른 이미지로 가면 그 이미지에 적었다(Gemini 리뷰)
   if (!(await saveBeforeLeaving())) return;
-  const id = S.cur.id;
+  if (!S.cur || S.cur.id !== id) return;
   // 이미 그 값이면 그대로 두고 넘어가기만 한다. 예전에는 같은 키를 다시 누르면 미분류로 되돌렸는데,
   // 연달아 누르다 지정이 풀려 버렸다(2026-11-03 사용자 요청으로 뺌).
   if (S.cur.domain === domain) { await advanceFrom(id); return; }
@@ -2480,8 +2483,9 @@ async function tagAndNext() {
   if (S.curTag == null) { toast("오른쪽 태그 목록에서 붙일 태그를 먼저 누르세요 (없으면 만드세요)", true); return; }
   S.tagBusy = true;
   try {
+    const id = S.cur.id, tagId = S.curTag;     // 저장을 기다리기 전에 붙잡는다(setDomainNow 와 같은 이유)
     if (!(await saveBeforeLeaving())) return;
-    const id = S.cur.id, tagId = S.curTag;
+    if (!S.cur || S.cur.id !== id) return;
     if (!(S.cur.tags || []).includes(tagId)) {
       try {
         await api(`/api/images/${id}/tags`, { method: "POST", body: { tag_id: tagId, on: true } });
@@ -3305,6 +3309,8 @@ async function openAudit(mode = "shrunk") {
   try {
     data = await api(`/api/history?limit=500${mode === "shrunk" ? "&shrunk=1" : ""}`);
   } catch (err) {
+    // 받는 사이 창을 닫았으면 칸이 없다 — 전에는 null 에 글을 쓰다 예외가 났다(Gemini 리뷰)
+    if (!modalOpen() || !$("#audit-body")) return;
     $("#audit-body").textContent = `불러오지 못했습니다: ${err.message}`;
     return;
   }
@@ -3434,16 +3440,24 @@ async function openSamePlace() {
     from_cls: st.any ? null : [st.from],
   });
 
+  // 미리 보기는 마지막 요청의 것만 — IoU 를 빨리 바꾸면 늦게 온 앞 결과가 st.preview 를 덮어 적용할 수가 어긋났고, 받는 사이 창을
+  // 닫으면 없는 칸에 쓰다 예외가 났다(2026-11-29, Gemini 리뷰)
+  let previewSeq = 0;
   const preview = async () => {
+    const seq = ++previewSeq;
     $("#sp-apply").disabled = $("#sp-list").disabled = true;
     $("#sp-preview").textContent = "찾는 중…";
+    let got;
     try {
-      st.preview = await api(`/api/images/${st.imageId}/same-place`, { method: "POST", body: body() });
+      got = await api(`/api/images/${st.imageId}/same-place`, { method: "POST", body: body() });
     } catch (err) {
+      if (seq !== previewSeq || !modalOpen() || !$("#sp-preview")) return;
       $("#sp-preview").innerHTML = `<p class="warn"></p>`;
       $("#sp-preview .warn").textContent = err.message;
       return;
     }
+    if (seq !== previewSeq || !modalOpen() || !$("#sp-preview")) return;
+    st.preview = got;
     const p = st.preview;
     const fmt = (o) => Object.entries(o).map(([k, v]) => `${esc(k)} ${v.toLocaleString()}`).join(" · ") || "-";
     const risky = (p.by_split.test || 0) + (p.by_split.val || 0);
@@ -3866,8 +3880,12 @@ async function loadImageList(keepOpen = null) {
     S.chunks.filter((c) => c.open).map((c) => c.start)
   );
 
+  // 마지막으로 부른 것만 반영한다 — 필터를 빨리 바꾸면 늦게 온 앞 응답이 목록을 덮거나, 그새 바뀐 S.chunks 의 번호로 묶음을 받다
+  // TypeError 가 났다(2026-11-29, Gemini 리뷰). 밀린 호출은 지금 목록을 그대로 돌려준다
+  const seq = ++S.listSeq;
   // 첫 페이지를 받아 전체 개수를 알아낸다.
   const first = await api(listUrl(size, 0));
+  if (seq !== S.listSeq) return S.images;
   S.total = first.total;
   S.missingIds = first.missing || [];
 
@@ -3889,6 +3907,7 @@ async function loadImageList(keepOpen = null) {
   for (let i = 0; i < S.chunks.length; i++) {
     if (!wanted.has(S.chunks[i].start)) continue;
     if (!S.chunks[i].images.length) await fetchChunk(i);
+    if (seq !== S.listSeq) return S.images;     // 받는 사이 새 목록 요청이 왔다 — 그쪽이 그린다
     S.chunks[i].open = true;
   }
   if (!S.chunks.some((c) => c.open) && S.chunks.length) S.chunks[0].open = true;
@@ -4197,6 +4216,8 @@ function nextAfter(id, before) {
  * 같은 순번, 남았으면 한 칸 뒤' 로 골라, 그새 빠진 줄(필터에서 빠진 채 남겨 둔 줄, 2026-11-04)이
  * 앞에 있으면 그만큼 건너뛰었고 '최근 수정순' 에서 승인하면(맨 위로 옮겨 간다) 맨 위 둘째 줄로 갔다. */
 async function advanceFrom(id, before = S.images.map((im) => im.id)) {
+  // 그사이 사람이 다른 이미지로 갔으면 그대로 둔다 — 전에는 끝난 상태 바꾸기·태그가 보던 화면을 다음 장으로 끌고 갔다(Gemini 리뷰)
+  if (S.cur && S.cur.id !== id) return;
   const next = nextAfter(id, before);
   if (next != null) {
     await loadImage(next);
@@ -4713,7 +4734,14 @@ async function reloadList() {
     if (S.listAt) setListControls(S.listAt);
     return;
   }
-  await loadImageList(new Set([0]));   // 필터가 바뀌면 첫 묶음부터 다시
+  try {
+    await loadImageList(new Set([0]));   // 필터가 바뀌면 첫 묶음부터 다시
+  } catch (err) {
+    // 받지 못했다 — 칸을 지금 목록을 받았을 때의 조건으로 되돌린다(전에는 실패한 필터 값이 칸에 남아 목록과 어긋났다, Gemini 리뷰)
+    if (S.listAt) setListControls(S.listAt);
+    toast(`목록을 받지 못했습니다: ${err.message}`, true);
+    return;
+  }
   if (S.images.length) await loadImage(S.images[0].id);
 }
 
@@ -5023,6 +5051,7 @@ $("#btn-add-class").onclick = async () => {
     const res = await api("/api/classes", { method: "POST", body: { name } });
     S.classes = res.classes;
     $("#new-class").value = "";
+    renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)
     setClass(res.index);
   } catch (err) {
     toast(err.message, true);
