@@ -120,3 +120,47 @@ def test_prune_deletes_only_rows_still_at_the_path_it_saw(cfg, store, put):
     Path(store.get_image(keep[0])["path"]).unlink()
     report = prune_missing(cfg, store, max_ratio=1.0)            # b 도 새 경로에 파일이 없다
     assert (report.missing, report.deleted) == (2, 2) and store.get_image(keep[1]) is not None
+
+
+# ───────────── 프로젝트 데이터 폴더 밖의 파일 (2026-11-29, GPT-6.2 Astra 리뷰) ─────────────
+
+def put_at(store, path: Path, status: str) -> int:
+    """아무 자리에나 파일과 행을 둔다 — 받은 DB 의 path 가 프로젝트 밖을 가리키는 꼴."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not ours")
+    store.ingest_batch([{"path": str(path), "source": "collected", "width": 10, "height": 10, "status": status,
+                         "boxes": [box()], "camera": "cam-1"}])
+    with store.connect() as con:
+        i = int(con.execute("SELECT id FROM images WHERE name=?", (path.name,)).fetchone()[0])
+        con.execute("UPDATE images SET path=? WHERE id=?", (str(path), i))      # 글자 그대로(`..` 포함)
+    return i
+
+
+def test_purge_leaves_files_outside_the_project_alone(cfg, store, put, tmp_path):
+    """휴지통에 든 행의 path 가 프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖이면 그 파일을 지우지 않고 행도 남긴다 —
+    전에는 받은 DB 의 절대경로를 그대로 지웠다. 안의 것은 전처럼 지운다. 설정 data 에 적은 바깥 폴더는 안이다."""
+    secret = tmp_path / "secret" / "s.jpg"
+    out = put_at(store, secret, "trashed")
+    sneaky = put_at(store, cfg.unlabeled / ".." / ".." / "secret2" / "t.jpg", "trashed")   # 글자로는 안, 풀면 밖
+    ours = put("ours.jpg", "trashed")
+    ext = tmp_path / "ext"
+    registered = put_at(store, ext / "e.jpg", "trashed")
+    cfg.raw["data"]["seed_images"] = str(ext)                         # 사람이 설정에 적은 바깥 폴더
+    rep = purge_trashed(cfg, store)
+    assert secret.read_bytes() == b"not ours" and (tmp_path / "secret2" / "t.jpg").exists()
+    assert store.get_image(out)["status"] == store.get_image(sneaky)["status"] == "trashed"
+    assert store.get_image(ours) is None and store.get_image(registered) is None and not (ext / "e.jpg").exists()
+    assert len(rep.outside) == 2 and rep.rows_deleted == 2 and "밖의 파일 2개" in rep.summary()
+
+
+def test_tidy_does_not_move_a_file_that_only_looks_inside_the_unlabeled_folder(cfg, store, put, tmp_path):
+    """정리는 미라벨 폴더 아래의 승인 이미지만 옮긴다 — 글자로는 아래(`unlabeled/../../x`)인데 풀면 밖인 파일은 옮기지 않고
+    알린다(전에는 글자로만 견줘 밖의 파일을 labeled/ 로 옮겼다)."""
+    sneaky_path = cfg.unlabeled / "cam-1" / ".." / ".." / ".." / "secret" / "a.jpg"
+    sneaky = put_at(store, sneaky_path, "approved")
+    ok = put("ok.jpg", "approved")
+    rep = tidy_approved(cfg, store)
+    assert (tmp_path / "secret" / "a.jpg").read_bytes() == b"not ours"
+    assert store.get_image(sneaky)["path"] == str(sneaky_path)
+    assert rep.moved == 1 and Path(store.get_image(ok)["path"]).parent.parent.name == "images"
+    assert rep.outside == [str(sneaky_path)] and "밖을 가리켜 옮기지 않은 이미지 1장" in rep.summary()

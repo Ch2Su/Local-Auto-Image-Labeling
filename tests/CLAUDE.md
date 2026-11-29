@@ -211,8 +211,19 @@
 - `tests/test_schema_version.py`(11-28, 포터블 앱 5단계)는 `store.SCHEMA_VERSION`·`schema_version` 을 본다 — 새 DB·번호 0 인 DB·작업
   배치 열이 없는 옛 DB(`test_workbatch.old_db` — 작업 배치·상대경로를 사본 하나로)를 열면 지금 번호가 되고 행 수가 그대로인가, 더 새 번호의
   DB 는 파일 바이트를 그대로 두고 거절하는가(사본도 안 뜬다), `copy_db` 가 번호를 옮기는가. 1 → 2(6단계): `rel` 열을 지운(`DROP COLUMN`)
-  번호 1 의 DB 가 `_before_relpath_` 사본 뒤 rel 을 채우는가(DB 폴더 밖은 NULL). **스키마를 바꾸는 새 마이그레이션은 번호를 올리고 여기에
-  'N-1 → N' 을 더할 것.**
+  번호 1 의 DB 가 `_before_relpath_` 사본 뒤 rel 을 채우는가(DB 폴더 밖은 NULL). 2 → 3(11-29): 트리거와 `rev` 열을 지운 번호 2 의 DB 가
+  `_before_rev_` 사본 뒤 rev 0 에서 시작하고, 같은 초의 세 저장·상태 바꾸기가 다 다른 버전이며, 작업 배치는 버전을 안 올리는가.
+  **스키마를 바꾸는 새 마이그레이션은 번호를 올리고 여기에 'N-1 → N' 을 더할 것.**
+- **2026-11-29 GPT-6.2 Astra 리뷰 9건**의 테스트(전부 고치기 전 코드로 돌려 실패를 봤다 — 2번의 작업 배치 경로는 Astra 재현 그대로
+  `skipped_changed 0 == 1`, 승인 이미지를 빈 검출로 덮음):
+  - `test_edit_version.py`(1·2번) — 두 탭의 박스 저장(나중 것 409·같은 초·상태·영역만 바꾼 것도·버전 없는 옛 화면은 덮음·되돌리기의 rev),
+    자동 라벨링이 대상을 고른 바로 뒤 승인한 이미지(작업 배치 둘·전체 미라벨·검수 대기 포함)·추론 중 같은 초의 박스 수정을 덮지 않는가.
+    '고른 바로 뒤' 는 `Store.predict_snapshot`(고치기 전은 `work_batch_image_ids`)을 감싸 돌려주기 직전에 끼어든다. 모델은 검출이 없는 가짜.
+    `test_js_conflict.py`(1번 화면) — 두 탭을 `S` 두 벌로 번갈아 `saveBoxes` 를 돌린다(가짜 서버는 버전이 다르면 409).
+  - 3번 `test_server.py::test_original_and_thumb_refuse_files_outside_the_project`·`test_tidy.py` 끝 둘 — 프로젝트 밖·`..` 로 밖·설정에 적은
+    바깥 폴더. **`add_image` 의 기본 자리(tmp/img)는 프로젝트 밖이다** — 원본·썸네일을 받아 보는 테스트는 `folder=cfg.db.parent` 로.
+  - 4·9번 `test_build_vehicle_crops.py` 끝 넷 · 5·6번 `test_project_classes.py` 끝 둘 · 7·8번 `test_refiner.py` 의 `test_knn_low_temperature…`·
+    `test_knn_rejects…`·`test_ensemble_overwrite…`.
 - `tests/test_image_relpath.py`(11-28, 포터블 앱 6단계)는 이미지 경로의 DB 폴더 기준 상대경로(`images.rel`)를 본다 — 진짜 파일 셋을
   `root/data/unlabeled/cam-01/` 에 두고 DB 폴더째 `shutil.move`·`copytree` 한다(그림 내용은 안 본다). 본다: `rel_path`(DB 폴더 밖·이름만
   같은 옆 폴더·다른 OS 꼴은 None), 경로를 쓰는 길마다(`move_row`·`update_path`·카메라 키 바꾸기와 되돌리기·몇 장 옮기기·`replace_file`)

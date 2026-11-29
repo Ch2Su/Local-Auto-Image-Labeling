@@ -22,7 +22,7 @@
   도중에 멈추면 옛 세트가 그대로다(그 전에는 먼저 지우고 검사했다). 옛 세트의 학습 캐시(`.npy`·`.cache`)는 만들기 전에 지운다 —
   만드는 동안 디스크는 옛 그림·라벨 + 새 세트만큼 쓴다. `data.yaml` 의 `path` 는 최종 자리다. 옆에 `.building`·`.old` 가 남아 있으면
   지난번 만들기가 멈춘 것이고 다음 만들기가 치운다. `tests/test_dataset_swap.py`.
-- **DB 스키마 버전은 `PRAGMA user_version`(`store.SCHEMA_VERSION`, 2026-11-28 포터블 앱 5단계 — 지금 2).** `Store.__init__` 이 열
+- **DB 스키마 버전은 `PRAGMA user_version`(`store.SCHEMA_VERSION`, 2026-11-28 포터블 앱 5단계 — 지금 3: 11-29 의 편집 버전 `images.rev`).** `Store.__init__` 이 열
   맞추기(ALTER TABLE ADD COLUMN)를 마친 뒤 번호를 적고, 더 새 번호의 DB 는 아무것도 쓰기 전에 거절한다. **값을 바꾸는 새
   마이그레이션은 번호를 올리고 '지금 번호 < N' 으로 가르며, 바꾸기 전에 `copy_db` 로 사본을 뜰 것**(이름은 `_before_copy` — 같은 초에도 안 덮는다).
 - **이미지 경로는 `images.path`(절대경로)와 `images.rel`(DB 폴더 기준, '/' 로 이음 — DB 폴더 밖이면 NULL) 둘이다 (2026-11-28, 포터블 앱
@@ -73,6 +73,22 @@
 - **편집은 0.6초 뒤 자동 저장된다**(`app.js` `markDirty`·`flushSave`) — UI 를 시험하면 실제 작업물이 바뀐다. 먼저
   `GET /api/images/{id}` 로 떠 두고 끝나면 `PUT /api/images/{id}/boxes` 로 되돌릴 것. 경합 시험은 **DB 복사본**(sqlite `backup()`)
   으로 띄운 서버에서 한다.
+- **편집 버전 `images.rev` 로 두 탭·작업의 저장이 서로를 덮지 않게 한다 (2026-11-29, 스키마 3 — GPT-6.2 Astra 리뷰).** 라벨·상태가
+  바뀌면 DB 트리거(`store._REV_TRIGGERS` — updated_at 을 SET 에 넣은 UPDATE·boxes·masks 의 행 변경)가 1씩 올린다(같은 초라도 갈린다.
+  값의 크기는 뜻이 없고 같은지만 본다). 화면은 GET 의 `rev` 를 `S.cur.rev` 로 들고 박스 저장(`PUT boxes`)·상태 바꾸기(`POST status`)에
+  싣는다 — 다르면 409 `{conflict, rev}` 이고 아무것도 안 썼다(`store.set_boxes_rev`·`set_status` 의 `expect_rev`). 박스 저장의 409 는
+  **그린 것을 화면에 둔 채** 저장 칸을 '충돌' 로 바꾸고, 사람이 누를 때까지 저절로 다시 보내지도 넘어가지도 않는다(`S.conflict` —
+  누르면 `resolveConflict`: 덮기 = 409 가 알려 준 rev 로 다시 / 다시 읽기). 상태의 409 는 다시 읽고 다시 누르게 한다(보지 않은 것을
+  승인하지 않게). **서버가 지금 이미지를 바꾼 뒤 그 화면에 머무는 새 길은 응답·다시 읽은 `rev` 를 `S.cur.rev` 로 받을 것** — 안 받으면
+  다음 저장이 충돌로 막힌다(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`). rev 를 안
+  보내는 옛 화면·도구는 전처럼 덮는다. 자동 라벨링은 (상태, rev) 를 견주고, **대상 고르기와 '시작 때 본 값' 뜨기는 `store.predict_snapshot`
+  한 읽기다** — 부르는 쪽이 id 를 먼저 고르지 말고 `run(statuses=, work_batch=)` 로(전에는 작업 배치의 id 를 먼저 고르고 run 이 다시 읽어,
+  그 사이 승인한 이미지를 덮었다). `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
+- **원본·썸네일·휴지통 비우기·정리는 프로젝트의 그림 폴더 밖 파일을 내주거나 지우거나 옮기지 않는다 (2026-11-29, GPT-6.2 Astra 리뷰).**
+  그림 폴더 = `Config.image_roots()`(DB 폴더 + 설정 `data:` 의 미라벨·정리·시드 — 사람이 바깥 디스크를 적었으면 그것도), 판정은
+  `config.inside`(링크·`..` 를 푼 자리). 받은 DB 의 `images.path` 는 아무 절대경로나 가리킬 수 있다(`_relocate` 는 path 의 파일이 있는 행을
+  건드리지 않는다). 서버는 403(있는지도 안 알림), 휴지통 비우기는 파일·행을 그대로 두고 `PurgeReport.outside`, 정리는 글자로만 미라벨
+  아래인 것을 `TidyReport.outside`. **파일을 열어 내주거나 지우거나 옮기는 새 길도 `inside(path, cfg.image_roots())` 를 거칠 것.**
 - **저장은 한 번에 하나만 돈다**(`S.saving`·`S.rev`). 저장이 실패하면 이미지를 넘기거나 승인하지 않는다(`saveBeforeLeaving`).
   응답을 기다리는 곳(SAM·예측·이미지 로드·변경 내역)은 **요청한 이미지 id 를 붙잡아 두고 바뀌었으면 결과를 버린다** — 새
   비동기 호출을 넣을 때도 그렇게 할 것.
@@ -499,7 +515,7 @@
     사본'): **이미지가 든 옛 DB 는 더하기 전에 `backups/<이름>_before_workbatch_<시각>.db` 로 통째로 뜨고**(`copy_db`, 하루 사본의
     이름 꼴이 아니라 keep 정리에 안 지워진다), 못 뜨면 DB 를 바꾸지 않고 멈춘다(`needs_work_batch_migration` 은 읽기 전용).
     서버뿐 아니라 새 코드의 명령·도구가 `Store` 를 처음 열 때도 같다 — 서버는 `store.migrated_from` 을 로그에 찍는다.
-    배치는 라벨이 아니라 `set_work_batch` 는 `updated_at`·변경 이력을 건드리지 않는다(자동 라벨링의 (상태, updated_at) 확인).
+    배치는 라벨이 아니라 `set_work_batch` 는 `updated_at`·변경 이력·편집 버전을 건드리지 않는다(자동 라벨링의 (상태, 편집 버전) 확인).
   - **새 상태 `reviewed`('검수 끝', 사용자 결정 — 검수 끝 + 배치별 선택).** **'데이터셋' 은 여전히 `approved` 하나다** —
     학습·분할·내보내기·데이터 점검(승인만)·`tools/` 가 전부 approved 만 읽으니 그 뜻을 바꾸지 말 것. `work_batches.hold` 가 참인
     배치에서는 승인(Space·Enter·단추)이 reviewed 로 가고(`app.js approveTarget` — 이미 approved·reviewed 인 장은 approved),
@@ -647,7 +663,7 @@
   (자동 라벨링·휴지통 비우기·정리, `IMAGE_JOBS`)이 끝나면 `syncCurrentAfterJob` 이 지금 이미지를 맞춘다(404 면 비우고 첫 장.
   박스·상태가 같으면 다시 열지 않되 이름·경로 같은 정보 칸 `CUR_META_KEYS` 는 맞춘다 — 11-27: 정리가 파일을 옮기면 위의 이름이
   옛 것으로 남았다, `tests/test_js_sync.py`) —
-  학습·스캔은 넣지 말 것(긴 학습이 끝날 때 되돌리기·확대가 날아간다). 서버 쪽 `AutoLabeler.run` 도 시작 때의 (상태, updated_at)
+  학습·스캔은 넣지 말 것(긴 학습이 끝날 때 되돌리기·확대가 날아간다). 서버 쪽 `AutoLabeler.run` 도 시작 때의 (상태, 편집 버전 — 11-29 전에는 updated_at)
   과 같을 때만 쓴다(`store.apply_prediction`).
 - **↑·↓ 는 누르고 있으면 계속 넘어간다 (11-12 사용자 요청) — Space·Enter·S 와 달리 키 반복을 받는다.** keydown 이 `e.repeat` 를
   `step(delta, held)` 에 넘기고, 반복 입력은 앞 장이 다 뜬 뒤에만 넘긴다(`imageLoading()` — `S.loading`: 돌고 있는 `loadImage`

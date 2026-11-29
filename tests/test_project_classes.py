@@ -626,3 +626,66 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
     assert cur["base"] == "weights/yolo26n.pt" and cur["class_map"] == {"Traffic cone": "cone"}
     assert multi.post("/p/cones/api/classes", json={"name": "traffic cone"}).status_code == 400
     assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
+
+
+def test_new_projects_get_their_own_wsl_dataset_without_a_wsl_section(root, template, monkeypatch):
+    """본뜬 설정에 wsl 이 없어도 새 프로젝트는 제 WSL 데이터셋·실행 이름을 적는다 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 아무것도
+    안 적어 alpha·beta 둘 다 기본값 ~/datasets/visible·visible 로 같은 자리를 동기화(--delete)로 덮었다). 본뜬 wsl 의 다른 값
+    (enabled·cache)은 그대로. 동기화·학습 명령 인자도 갈린다(WSL 은 돌리지 않는다). 기본값을 쓰는 프로젝트가 있으면 그 이름은
+    다른 프로젝트가 못 쓴다."""
+    from autolabel import projects, wsl_train
+
+    bare = {k: v for k, v in template.cfg.raw.items() if k != "wsl"}
+    path = root / "bare.yaml"
+    path.write_text(yaml.safe_dump(bare), encoding="utf-8")
+    tcfg = Config.load(path)
+    made = {n: projects.project_config(tcfg, name=n, title=n, base="weights/x.pt", classes=["car"], aliases={}, record={})
+            for n in ("alpha", "beta")}
+    assert made["alpha"]["wsl"] == {"dataset": "~/datasets/alpha", "name": "alpha"}
+    assert made["beta"]["wsl"] == {"dataset": "~/datasets/beta", "name": "beta"}
+    kept = dict(template.cfg.raw, wsl={"enabled": False, "cache": "disk", "dataset": "~/datasets/visible", "name": "visible"})
+    gamma = projects.project_config(Config(kept, path), name="gamma", title="g", base="weights/x.pt", classes=["car"],
+                                    aliases={}, record={})
+    assert gamma["wsl"] == {"enabled": False, "cache": "disk", "dataset": "~/datasets/gamma", "name": "gamma"}
+
+    monkeypatch.setattr(wsl_train, "_wsl_home", lambda distro: "/home/u")
+    monkeypatch.setattr(wsl_train, "to_linux", lambda p: "/mnt/x/" + Path(p).name)
+    cmds = {}
+    for n, raw in made.items():
+        cfg = Config(raw, root / "data" / n / "project.yaml")
+        s = wsl_train.WslSettings.from_cfg(cfg)
+        assert (s.dataset, s.name) == (f"/home/u/datasets/{n}", n)
+        cmds[n] = wsl_train.train_cmd(cfg, s)
+        assert cmds[n][cmds[n].index("--name") + 1] == n
+        assert cmds[n][cmds[n].index("--data") + 1] == f"/home/u/datasets/{n}/data.yaml"
+    assert cmds["alpha"] != cmds["beta"]
+    # wsl 을 안 적은 설정은 기본값(visible)을 쓰는 셈이라 그 이름을 다른 프로젝트가 가져가면 같은 자리를 덮는다
+    assert "visible" in (projects.name_taken("visible", [Project("old", "옛", path, tcfg)]) or "")
+
+
+def test_change_model_syncs_db_classes_even_when_nothing_is_added(root, template, monkeypatch, tmp_path):
+    """설정 [walker, car, bus](bus 는 손으로 더함) · DB [walker, car] 에서 모델을 바꾸면 (2026-11-29, GPT-6.2 Astra 리뷰) — 새로
+    붙이는 것이 없어도 DB·classes.txt 가 마지막 목록이 된다(전에는 응답만 [walker, car, bus] 이고 DB 는 그대로라 bus 예측이 저장되지
+    않았다). 앞의 박스 번호는 그대로이고, 그 뒤 자동 라벨링의 bus 가 2번으로 저장된다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    first = new_image(store, root, "first.jpg")
+    _, saved = label_with(project.cfg, store, FakeModel(COCO, [[*far(0), 0.9, 0], [*far(1), 0.8, 2]]), first)
+    assert saved == [(0, 0.9), (1, 0.8)]
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    raw["classes"] = ["walker", "car", "bus"]                           # 손으로 더하고 서버를 다시 켰다
+    project.cfg.path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    cfg = Config.load(project.cfg.path)
+    assert store.get_classes() == ["walker", "car"]
+
+    out = projects.change_model(cfg, store, weights="weights/yolo26n.pt",
+                                picks=[{"model": 0, "name": "walker"}, {"model": 2, "name": "car"}, {"model": 5, "name": "bus"}])
+    assert out["added"] == [] and out["classes"] == ["walker", "car", "bus"]
+    assert store.get_classes() == ["walker", "car", "bus"]
+    assert cfg.classes_txt.read_text(encoding="utf-8") == "walker\ncar\nbus\n"
+    assert [(b.cls, round(b.conf, 2)) for b in store.get_boxes(first)] == [(0, 0.9), (1, 0.8)]
+    second = new_image(store, root, "second.jpg")
+    _, saved = label_with(cfg, store, FakeModel(COCO, [[*far(0), 0.9, 5], [*far(1), 0.8, 2]]), second)
+    assert saved == [(1, 0.8), (2, 0.9)]                                 # bus 가 저장된다

@@ -18,7 +18,10 @@
 이 `.venv` 에 없어 직접 짰다). **`--ref-dataset`**(학습 세트 폴더 — `images/<분할>/<원래 이름>__<해시>.jpg`, 예: WSL 의
 `~/datasets/n1280` 은 Windows 에서 `\\\\wsl.localhost\\Ubuntu\\home\\<사용자>\\datasets\\n1280`)를 주면 그 세트의 `--ref-exclude`
 분할(기본 test)에 든 이미지가 속한 그룹을 통째로 fold 에서 빼고 `fold=test` 로 적는다(2단 전체를 그 test 로 재려고 —
-설계 4.4). 목록의 `split_ref` 는 그 세트에서의 분할(없으면 `new`).
+설계 4.4). 목록의 `split_ref` 는 그 세트에서의 분할(없으면 `new`). **세트의 그림은 만들 때의 이름(`trainer.dataset_stem` —
+`<stem>__<경로 해시>`)으로 맞춘다**(`match_ref`, 2026-11-29 — 해시를 떼고 맞추던 때는 다른 카메라의 같은 이름이 한 키로 겹쳤다).
+그새 옮긴 원본은 원래 이름이 한 장 대 한 장일 때만 이름으로 맞추고, 가를 수 없으면 `ambiguous` 로 알리며 후보에 뺄 분할이
+있으면 그 그룹을 뺀다.
 
 **AI Hub(카메라 `ah-*`·출처 `aihub_pm`)** 크롭은 `local_only=1` 로 적는다(`label_qa_claude.local_only` 와 같은 규칙). 이 도구는
 아무것도 밖으로 보내지 않는다 — 이 폴더를 Runpod·git·Roboflow 로 옮기지 말 것(루트 CLAUDE.md '먼저 물을 것'). 저장소 안에
@@ -56,6 +59,7 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.health import unit_ids  # noqa: E402
 from autolabel.masks import drops  # noqa: E402
 from autolabel.store import Store  # noqa: E402
+from autolabel.trainer import dataset_stem  # noqa: E402
 from autolabel.yolo_io import plain_image_open  # noqa: E402
 from label_qa_claude import local_only  # noqa: E402
 
@@ -90,17 +94,16 @@ def load_items(store: Store, classes: list[str]) -> tuple[list[dict], dict]:
         raise SystemExit(f"[중단] DB 에 없는 클래스: {', '.join(unknown)} (DB 클래스: {', '.join(names)})")
     want = {names.index(c) for c in classes}
     masks = store.masks_by_image()
-    with store.connect() as con:
-        con.row_factory = sqlite3.Row
-        rows = [dict(r) for r in con.execute(
-            "SELECT id, path, name, width, height, camera, source, grp, split, domain, captured_at FROM images "
-            "WHERE status = 'approved' ORDER BY id")]
     masked = collections.Counter()
     items = []
-    for r in rows:
+    # 승인 이미지와 박스를 연결 하나로 한꺼번에 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 이미지마다 get_boxes 가 연결을 새로 열어
+    # 승인 1,000장에 1,003번 열었다). 박스 순서는 get_boxes 와 같다(id 순) — 순번 k 가 크롭 이름에 들어간다.
+    for img, boxes in store.approved_with_boxes():
+        r = {k: img[k] for k in ("id", "path", "name", "width", "height", "camera", "source", "grp", "split", "domain",
+                                 "captured_at")}
         rects = masks.get(r["id"], [])
         keep = []
-        for k, b in enumerate(store.get_boxes(r["id"])):
+        for k, b in enumerate(boxes):
             if b.cls not in want:
                 continue
             if drops(b, rects):
@@ -113,16 +116,69 @@ def load_items(store: Store, classes: list[str]) -> tuple[list[dict], dict]:
 
 
 def ref_splits(ref: Path) -> dict[str, str]:
-    """학습 세트 폴더의 {원래 파일 이름 stem: 분할}. 이름은 trainer.build_dataset 의 `<stem>__<해시>` 꼴."""
+    """학습 세트 폴더의 {파일 stem: 분할}. stem 은 `trainer.dataset_stem` 의 `<원래 stem>__<경로 해시>` 를 그대로 둔다 — 해시를 떼면
+    서로 다른 카메라의 같은 이름(frame.jpg)이 한 키로 겹쳐 test 의 그림이 train 으로 읽혔다(2026-11-29, GPT-6.2 Astra 리뷰)."""
     out: dict[str, str] = {}
+    twice: list[str] = []
     for split_dir in sorted((ref / "images").iterdir()):
         if not split_dir.is_dir():
             continue
         for f in split_dir.iterdir():
-            out[f.stem.rsplit("__", 1)[0]] = split_dir.name
+            if not f.is_file():
+                continue
+            if out.get(f.stem, split_dir.name) != split_dir.name:
+                twice.append(f.stem)
+            out[f.stem] = split_dir.name
     if not out:
         raise SystemExit(f"[중단] {ref}/images/<분할>/ 에 그림이 없습니다")
+    if twice:
+        raise SystemExit(f"[중단] 기준 세트에서 같은 이름이 두 분할에 있습니다({len(twice)}개, 예: {twice[0]}) — 세트를 다시 만들 것")
     return out
+
+
+def match_ref(items: list[dict], ref: dict[str, str]) -> tuple[dict[int, str], dict]:
+    """이미지마다 기준 세트에서의 분할 — {id: 분할 | 'new' | 'ambiguous'} 와 요약.
+
+    먼저 세트를 만들 때의 이름(`trainer.dataset_stem` — 지금 경로의 해시)으로 맞춘다. 안 맞는 것(그새 옮긴 원본)만 원래 이름으로
+    맞추되, 남은 쪽끼리 그 이름이 **한 장 대 한 장**일 때만 같은 그림으로 친다(`by_name`). 둘 이상이 얽히면 어느 것인지 모르니
+    'ambiguous' 로 두고 후보 분할을 알린다 — 부르는 쪽(plan)은 후보에 뺄 분할이 있으면 그 그룹을 뺀다(학습에 test 그림이 섞이는
+    것보다 하나 덜 쓰는 편이 낫다)."""
+    split_ref: dict[int, str] = {}
+    used: set[str] = set()
+    rest: dict[str, list[dict]] = collections.defaultdict(list)
+    for r in items:
+        key = dataset_stem(Path(r["path"]))
+        if key in ref:
+            split_ref[r["id"]] = ref[key]
+            used.add(key)
+        else:
+            rest[Path(r["path"]).stem].append(r)
+    left: dict[str, list[str]] = collections.defaultdict(list)
+    for key in ref:
+        if key not in used:
+            left[key.rsplit("__", 1)[0]].append(key)
+    by_name = 0
+    ambiguous: dict[int, list[str]] = {}
+    for bare, rs in rest.items():
+        keys = left.get(bare, [])
+        if not keys:
+            for r in rs:
+                split_ref[r["id"]] = "new"
+        elif len(keys) == 1 and len(rs) == 1:
+            split_ref[rs[0]["id"]] = ref[keys[0]]
+            by_name += 1
+        else:
+            cands = sorted({ref[k] for k in keys})
+            for r in rs:
+                split_ref[r["id"]] = "ambiguous"
+                ambiguous[r["id"]] = cands
+        used.update(keys)
+    return split_ref, {"by_name": by_name, "ambiguous": ambiguous, "unmatched_ref": sum(1 for k in ref if k not in used)}
+
+
+def ref_excluded(split_ref: dict[int, str], m: dict, exclude: str) -> set[int]:
+    """기준 세트의 exclude 분할에 든 이미지 id — 어느 것인지 가를 수 없는 이미지는 후보에 exclude 가 있으면 넣는다(match_ref)."""
+    return {i for i, s in split_ref.items() if s == exclude or exclude in m["ambiguous"].get(i, ())}
 
 
 def load_pairs(path: Path | None) -> list[tuple[str, str]]:
@@ -240,14 +296,11 @@ def plan(items: list[dict], classes: list[str], names: list[str], *, ref: dict[s
          pairs: list[tuple[str, str]], k: int, seed: int) -> dict:
     """크롭마다 그룹·fold·split_ref 를 정한다(그림은 열지 않는다)."""
     group = groups_of(items, pairs)
-    split_ref = {}
-    unmatched_ref = 0
+    split_ref: dict[int, str] = {}
+    m = {"by_name": 0, "ambiguous": {}, "unmatched_ref": 0}
     if ref is not None:
-        stems = {Path(r["path"]).stem: r["id"] for r in items}
-        unmatched_ref = sum(1 for s in ref if s not in stems)
-        for r in items:
-            split_ref[r["id"]] = ref.get(Path(r["path"]).stem, "new")
-    excluded = {group[r["id"]] for r in items if split_ref.get(r["id"]) == ref_exclude}
+        split_ref, m = match_ref(items, ref)
+    excluded = {group[i] for i in ref_excluded(split_ref, m, ref_exclude)}
     counts: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
     for r in items:
         g = group[r["id"]]
@@ -257,7 +310,7 @@ def plan(items: list[dict], classes: list[str], names: list[str], *, ref: dict[s
             counts[g][names[b.cls]] += 1
     fold_of = assign_folds(dict(counts), k, seed) if counts else {}
     return {"group": group, "split_ref": split_ref, "excluded": excluded, "fold_of": fold_of,
-            "unmatched_ref": unmatched_ref}
+            "unmatched_ref": m["unmatched_ref"], "by_name": m["by_name"], "ambiguous": m["ambiguous"]}
 
 
 def build(items: list[dict], meta: dict, classes: list[str], p: dict, *, out: Path | None, pad: float, quality: int,
@@ -366,7 +419,8 @@ def summary(rows: list[dict], classes: list[str], k: int, meta: dict, p: dict) -
             "groups": {f: len({r["group"] for r in rs if str(r["fold"]) == f}) for f in folds},
         }
     return {"classes": table, "crops": len(rows), "excluded_groups": len(p["excluded"]),
-            "unmatched_ref": p["unmatched_ref"]}
+            "unmatched_ref": p["unmatched_ref"], "ref_by_name": p.get("by_name", 0),
+            "ref_ambiguous": {str(i): c for i, c in sorted(p.get("ambiguous", {}).items())}}
 
 
 def describe(s: dict, classes: list[str], k: int) -> str:
@@ -380,6 +434,14 @@ def describe(s: dict, classes: list[str], k: int) -> str:
     out.append(f"(fold 칸은 크롭/그룹 수. 합 {s['crops']}개, test 로 뺀 그룹 {s['excluded_groups']}개)")
     if s["unmatched_ref"]:
         out.append(f"[알림] 기준 세트의 그림 {s['unmatched_ref']}장은 지금 DB 의 승인 이미지에 없습니다 — 그새 바뀐 이미지일 수 있습니다")
+    if s.get("ref_by_name"):
+        out.append(f"[알림] {s['ref_by_name']}장은 경로가 세트를 만들 때와 달라(원본을 옮김) 원래 이름으로만 맞췄습니다 — 이름이 한 장 "
+                   "대 한 장일 때만")
+    amb = s.get("ref_ambiguous") or {}
+    if amb:
+        ex = ", ".join(f"{i}({'·'.join(c)})" for i, c in list(amb.items())[:5])
+        out.append(f"[주의] {len(amb)}장은 기준 세트에 같은 이름이 여럿이라(경로도 바뀜) 어느 그림인지 가를 수 없습니다 — 후보에 뺄 "
+                   f"분할이 있으면 그 그룹을 test 로 뺐습니다. 예: {ex}")
     return "\n".join(out)
 
 

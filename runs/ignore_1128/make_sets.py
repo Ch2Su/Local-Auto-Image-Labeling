@@ -32,7 +32,7 @@ import autolabel.trainer as trainer_mod  # noqa: E402
 from autolabel import masks as M  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.yolo_io import Box  # noqa: E402
-from build_vehicle_crops import copy_db, groups_of, load_pairs, ref_splits  # noqa: E402
+from build_vehicle_crops import copy_db, groups_of, load_pairs, match_ref, ref_excluded, ref_splits  # noqa: E402
 from make_folds import config_for  # noqa: E402
 
 CROPS = Path(r"C:\datasets\vehicle_crops_20261128")
@@ -82,7 +82,7 @@ def main() -> int:
     for r in mani:
         assert group[int(r["image_id"])] == int(r["group"]), f"이미지 {r['image_id']} 의 그룹이 다르다"
     ref = ref_splits(Path(info["ref_dataset"]))
-    test_groups = {group[i["id"]] for i in items if ref.get(Path(i["path"]).stem) == info["ref_exclude"]}
+    test_groups = {group[i] for i in ref_excluded(*match_ref(items, ref), info["ref_exclude"])}   # 이름__경로해시로 맞춘다(2026-11-29)
     folds = sorted({fd for fd in fold_of_group.values() if fd != "test"}, key=int)
     masks_by_id = Store(base).masks_by_image()
     exact = boxed = 0.0

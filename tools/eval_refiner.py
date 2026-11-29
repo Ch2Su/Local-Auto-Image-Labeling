@@ -36,9 +36,13 @@ import csv
 import hashlib
 import json
 import math
+import os
 import random
+import shutil
 import sqlite3
 import sys
+import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -477,6 +481,8 @@ def cmd_ensemble(args) -> int:
     if len(args.runs) < 2:
         raise SystemExit("[중단] 합칠 실행을 둘 이상 줄 것")
     out = crops / "runs" / args.tag
+    if args.tag in args.runs:
+        raise SystemExit(f"[중단] --tag {args.tag} 는 합칠 실행 가운데 하나입니다 — 다른 이름을 줄 것")
     if out.exists() and any(out.iterdir()) and not args.overwrite:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --tag 를 주거나 --overwrite")
     parts = []
@@ -499,24 +505,51 @@ def cmd_ensemble(args) -> int:
         bad = [c for c in rows0 if (rows[c]["fold"], rows[c]["cls"]) != (rows0[c]["fold"], rows0[c]["cls"])]
         if bad:
             raise SystemExit(f"[중단] {name} 과 {name0} 의 fold·정답이 다른 크롭이 {len(bad)}개입니다(예: {bad[0]})")
-    out.mkdir(parents=True, exist_ok=True)
-    n_right = 0
-    with open(out / "oof.csv", "w", encoding="utf-8", newline="") as f:
-        wr = csv.DictWriter(f, fieldnames=header)
-        wr.writeheader()
-        for crop, r0 in rows0.items():
-            z = ensemble_logits([[float(rows[crop][f"z_{c}"]) for c in classes] for _, _, rows, _ in parts])
-            row = dict(r0, pred=classes[z.index(max(z))], **{f"z_{c}": round(v, 5) for c, v in zip(classes, z)})
-            n_right += row["pred"] == row["cls"]
-            wr.writerow(row)
-    (out / "config.json").write_text(json.dumps({
-        "backbone": "ensemble:" + "+".join(args.runs), "ensemble": args.runs, "method": "mean_softmax",
-        "parts": {name: {k: cfg.get(k) for k in ("backbone", "freeze", "head", "lr", "imgsz", "geom")}
-                  for name, _, _, cfg in parts},
-        "crops_made_at": cfg0.get("crops_made_at"), "made_at": datetime.now().isoformat(timespec="seconds")},
-        ensure_ascii=False, indent=1), encoding="utf-8")
+    # 옆의 새 폴더에 다 쓴 뒤 자리를 바꾼다 (2026-11-29, GPT-6.2 Astra 리뷰) — 전에는 --overwrite 가 oof.csv·config.json 만
+    # 덮어 학습 실행 폴더의 final.pt·test_preds.csv·log.jsonl 이 새 앙상블 옆에 남았고, 쓰다 멈추면 옛 결과가 반쯤 덮였다.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{args.tag}.new-", dir=out.parent))
+    try:
+        n_right = 0
+        with open(tmp / "oof.csv", "w", encoding="utf-8", newline="") as f:
+            wr = csv.DictWriter(f, fieldnames=header)
+            wr.writeheader()
+            for crop, r0 in rows0.items():
+                z = ensemble_logits([[float(rows[crop][f"z_{c}"]) for c in classes] for _, _, rows, _ in parts])
+                row = dict(r0, pred=classes[z.index(max(z))], **{f"z_{c}": round(v, 5) for c, v in zip(classes, z)})
+                n_right += row["pred"] == row["cls"]
+                wr.writerow(row)
+        (tmp / "config.json").write_text(json.dumps({
+            "backbone": "ensemble:" + "+".join(args.runs), "ensemble": args.runs, "method": "mean_softmax",
+            "parts": {name: {k: cfg.get(k) for k in ("backbone", "freeze", "head", "lr", "imgsz", "geom")}
+                      for name, _, _, cfg in parts},
+            "crops_made_at": cfg0.get("crops_made_at"), "made_at": datetime.now().isoformat(timespec="seconds")},
+            ensure_ascii=False, indent=1), encoding="utf-8")
+        swap_in(tmp, out)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     print(f"합쳤습니다: {out} (크롭 {len(rows0)}개, 맞음 {n_right}) — 지표는 report --runs {args.tag}")
     return 0
+
+
+def swap_in(new: Path, out: Path) -> None:
+    """다 쓴 폴더 new 를 out 자리에 놓는다. out 이 있으면 옆으로 비켜 두었다가 new 가 자리를 잡은 뒤에만 지운다 — 자리 바꾸기가
+    실패하면 out 을 되돌린다(어느 쪽이든 out 에는 한 실행의 결과만 있다)."""
+    old = None
+    if out.exists():
+        old = out.with_name(f".{out.name}.old-{os.getpid()}-{time.time_ns()}")
+        os.replace(out, old)
+    try:
+        os.replace(new, out)
+    except BaseException:
+        if old is not None:
+            os.replace(old, out)
+        raise
+    if old is not None:
+        shutil.rmtree(old, ignore_errors=True)
+        if old.exists():
+            print(f"[알림] 옛 결과 {old} 를 다 지우지 못했습니다 — 손으로 지울 것")
 
 
 def main() -> int:

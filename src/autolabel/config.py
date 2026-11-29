@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,23 @@ def resolve(p: str | Path) -> Path:
     """설정에 적힌 경로를 사용자 데이터 기준 절대경로로(개발 모드 = 저장소 루트 기준)."""
     path = Path(p)
     return path if path.is_absolute() else (ROOT / path)
+
+
+def inside(path: str | Path, roots: list[Path]) -> bool:
+    """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을
+    가리키면 밖이다). 대소문자는 OS 대로(`normcase`). 풀 수 없는 경로면 False. `Config.image_roots` 와 함께 쓴다."""
+    try:
+        p = os.path.normcase(str(Path(path).resolve()))
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for r in roots:
+        try:
+            rr = os.path.normcase(str(Path(r).resolve()))
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if p == rr or p.startswith(rr.rstrip(os.sep) + os.sep):
+            return True
+    return False
 
 
 def pretrained_path(spec: str) -> str:
@@ -105,6 +123,16 @@ class Config:
         전체 목록을 적기 때문이다 (2026-09-21 에 DB 옆으로 옮김).
         """
         return resolve(self.get("data.classes_txt", self.db.parent / "classes.txt"))
+
+    def image_roots(self) -> list[Path]:
+        """이 프로젝트의 그림이 있을 수 있는 폴더 — DB 폴더와 설정 `data:` 에 적은 미라벨·정리·시드 폴더(사람이 바깥 디스크를
+        적었으면 그것도). 검수 서버의 원본·썸네일, 휴지통 비우기, 정리는 이 밖의 파일을 내주거나 지우거나 옮기지 않는다(`inside`) —
+        다른 PC·사람에게서 받은 DB 의 `images.path` 가 아무 절대경로나 가리킬 수 있어서다(2026-11-29, GPT-6.2 Astra 리뷰)."""
+        roots = [self.db.parent, self.unlabeled, self.labeled, self.seed_images]
+        coco = self.seed_coco
+        if coco is not None:
+            roots.append(coco.parent if coco.suffix.lower() == ".json" else coco)
+        return roots
 
     @property
     def cameras(self) -> Path:

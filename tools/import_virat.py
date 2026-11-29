@@ -451,7 +451,7 @@ def crop_boxes(rows: list, crop: Crop, img_w: int, img_h: int, at: tuple[int, in
 def virat_rows(store: Store) -> tuple[list, set[int]]:
     """DB 의 VIRAT 이미지 행과, 사람이 박스를 고친 이력이 있는 이미지 id."""
     with store.connect() as con:
-        rows = con.execute("SELECT id, path, name, status, updated_at, width, height, uncertainty, model_version"
+        rows = con.execute("SELECT id, path, name, status, updated_at, rev, width, height, uncertainty, model_version"
                            " FROM images WHERE source='virat' ORDER BY id").fetchall()
         human = {r[0] for r in con.execute(f"SELECT DISTINCT image_id FROM box_history WHERE source IN {HUMAN_SOURCES}")}
     return rows, human
@@ -499,7 +499,7 @@ def relabel(args, cfg: Config, store: Store, lab: Labeler, scenes: set[str] | No
     for i, ((clip, frame, crop), r) in enumerate(sorted(targets, key=lambda t: t[0][:2]), 1):
         boxes, score, _w, _h = lab.boxes(r["path"], crop_gt(gts.get(clip, frame), crop))
         if args.apply:
-            if store.apply_prediction(r["id"], boxes, expect=(r["status"], r["updated_at"]), uncertainty=score,
+            if store.apply_prediction(r["id"], boxes, expect=(r["status"], r["rev"]), uncertainty=score,   # 편집 버전(2026-11-29)
                                       model_version=lab.version):
                 done += 1
             else:

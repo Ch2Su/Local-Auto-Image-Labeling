@@ -27,7 +27,7 @@ sys.path.insert(0, str(REPO / "tools"))
 from autolabel.config import Config  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import build_dataset  # noqa: E402
-from build_vehicle_crops import copy_db, groups_of, load_pairs, ref_splits  # noqa: E402
+from build_vehicle_crops import copy_db, groups_of, load_pairs, match_ref, ref_excluded, ref_splits  # noqa: E402
 
 CROPS = Path(r"C:\datasets\vehicle_crops_20261128")
 OUT = Path(r"C:\datasets\a0b_1128")
@@ -73,7 +73,7 @@ def main() -> int:
     for r in mani:                                              # 다시 센 그룹이 크롭 세트의 것과 같은가
         assert group[int(r["image_id"])] == int(r["group"]), f"이미지 {r['image_id']} 의 그룹이 다르다"
     ref = ref_splits(Path(info["ref_dataset"]))
-    test_groups = {group[i["id"]] for i in items if ref.get(Path(i["path"]).stem) == info["ref_exclude"]}
+    test_groups = {group[i] for i in ref_excluded(*match_ref(items, ref), info["ref_exclude"])}   # 이름__경로해시로 맞춘다(2026-11-29)
     assert test_groups == {g for g, fd in fold_of_group.items() if fd == "test"} | (test_groups - set(fold_of_group))
     folds = sorted({fd for fd in fold_of_group.values() if fd != "test"}, key=int)
     in_mani = {int(r["image_id"]) for r in mani}

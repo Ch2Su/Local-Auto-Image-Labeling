@@ -186,7 +186,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 회귀 테스트
 
 `tests/`(2026-11-12 — 표·사용법은 README '회귀 테스트'). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
-(11-29 까지 983개·85~110초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
+(11-29 까지 1,018개·85~115초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만
   건너뛴다 — **건너뛴 테스트가 있으면 화면 코드를 확인한 것이 아니니 그렇게 보고할 것**(집 데스크탑은 그 전까지 38개가 늘 건너뛰어졌다).
@@ -320,8 +320,9 @@ width/height 는 회전 전 원시 크기다**(`labeler.py check` 도 원시 크
 - `dataset/` — 학습할 때마다 DB 로 새로 만든다(Windows 학습은 `.npy` 디스크 캐시 약 14GB 를 더 얹는다). **test 는 이 폴더 말고
   `tools/test_baseline.py` 로 잴 것.** 이어하기는 없으면 다시 만든다(`ensure_resume_dataset`).
 - `labeling.db` — **작업물 그 자체**(함정 5). 옆의 `backups/` 에 검수 서버가 하루 한 번 사본을 남긴다(최근 14개 — 켤 때, 켜 둔 채 날이 바뀌면 그날 첫 변경 요청 앞에서).
-  **스키마 버전은 SQLite 의 `PRAGMA user_version` 이다(11-28, 포터블 앱 5단계 — 지금 `store.SCHEMA_VERSION` 2: 열 `images.rel`)** —
-  새 코드가 `Store` 를 처음 열 때 열을 더하고(이미지가 든 DB 는 그 전에 `backups/labeling_before_relpath_<시각>.db`) 번호를 적으며,
+  **스키마 버전은 SQLite 의 `PRAGMA user_version` 이다(11-28, 포터블 앱 5단계 — 지금 `store.SCHEMA_VERSION` 3: 열 `images.rel`(2)·편집
+  버전 `images.rev`(3, 11-29 — 두 탭의 저장 충돌·자동 라벨링 확인, 트리거가 올린다))** —
+  새 코드가 `Store` 를 처음 열 때 열을 더하고(이미지가 든 DB 는 그 전에 `backups/labeling_before_relpath_<시각>.db`, 2 인 DB 는 `…_before_rev_…`) 번호를 적으며,
   더 새 번호의 DB 는 열지 않는다(11-28 의 5단계 코드는 번호 2 인 DB 를 안 연다 — 새 코드로). `classes.txt` 는 DB 옆이다. `thumbs/`(11-04)는 이미지 보기 썸네일 캐시 — 지워도 되고 백업하지 않는다. `capture/`(11-10)는
   영상 캡처 탭의 임시 세션(올린 영상 사본·뽑은 프레임 — 넣거나 닫으면 서버가 지운다)이라 백업하지 않는다(수 GB 일 수 있다).
   `autocapture/`(11-12)는 `tools/auto_capture.py` 의 처리 기록 `videos.jsonl`(지우면 처리한 영상을 다시 올린다)·후보 프레임별
@@ -469,6 +470,8 @@ docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운�
 전문은 [src/autolabel/CLAUDE.md](src/autolabel/CLAUDE.md) 로 옮겼다(11-10 — 그 폴더의 파일을 다룰 때 읽힌다. `tools/` 만 고치더라도
 박스 저장·가릴 영역·검수 서버를 건드리면 먼저 읽을 것). 늘 알아야 할 것만:
 - **편집은 0.6초 뒤 자동 저장된다** — UI 를 시험하면 실제 작업물이 바뀐다. 시험은 **DB 복사본** 서버에서, `backup.keep: 0` 으로.
+  **같은 이미지를 두 탭에서 고치면 나중 저장이 409(충돌)로 막히고 그린 것은 화면에 남는다**(11-29, 편집 버전 `images.rev`). 서버는
+  프로젝트 그림 폴더(`Config.image_roots`) 밖의 파일을 내주거나 지우지 않는다 — 둘 다 규칙은 src/autolabel/CLAUDE.md.
 - **박스를 바꾸는 길은 전부 `store._replace_boxes` 를 지난다**(변경 이력). 그림 파일을 바꿀 때는 `store.replace_file` —
   가릴 영역이 있는 이미지는 `masks=` 를 줘야 한다. 이력의 박스·영역 목록은 11-11 부터 `hist_lists` 에 한 번만 두고
   `box_history` 는 `#id` 로 가리킨다 — 도구에서 before·after 를 SQL 로 바로 읽지 말고 `store.box_history`·`history_entry` 로.

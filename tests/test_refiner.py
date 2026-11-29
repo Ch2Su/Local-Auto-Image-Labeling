@@ -187,6 +187,53 @@ def test_knn_head_weights_neighbours_by_temperature(tmp_path, monkeypatch):
     assert model(x, torch.zeros(1, 4)).shape == (1, 5)
 
 
+def test_knn_low_temperature_stays_finite(tmp_path, monkeypatch):
+    """낮은 온도 (2026-11-29, GPT-6.2 Astra 리뷰) — 질의와 똑같은 은행 줄 한 쌍(유사도 1)에 T 0.01 이면 exp(100) 이 float32 를
+    넘어 inf/inf = NaN 이었다. 가장 가까운 이웃을 빼고 나눈 가중을 정규화해 더하니 어느 온도에서도 유한하고 합이 1 이며, 온도를
+    더 낮추면 가장 가까운 표만 남는다."""
+    import torch
+
+    monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
+    crops = make_crops(tmp_path / "c")
+    args = tr.parser().parse_args(["--crops", str(crops), "--name", "k", "--head", "knn", "--device", "cpu",
+                                   "--imgsz", "32", "--batch", "8", "--knn-k", "3", "--knn-t", "0.01"])
+    rows = tr.read_manifest(crops, args.classes)
+    model = tr.train_one([r for r in rows if r["fold"] != "test"], tr.load_images(crops, rows), args, 0,
+                         torch.device("cpu"), lambda rec: None)
+    s = math.sqrt(1 - 0.81)
+    model.bank = torch.tensor([[1.0, 0, 0], [1.0, 0, 0], [0.9, s, 0]])
+    model.labels = torch.tensor([2, 2, 0])
+    x = torch.zeros(1, 3, 4, 4)
+    x[:, 0] = 1.0
+    for t in (0.07, 0.01, 1e-3, 1e-30):
+        args.knn_t = t
+        z = model(x, torch.zeros(1, 4))
+        assert torch.isfinite(z).all(), t
+        assert z.exp().sum().item() == pytest.approx(1.0, abs=1e-3) and z.argmax().item() == 2
+    assert z.exp()[0, 2].item() == pytest.approx(1.0, abs=1e-6)            # T 1e-30 — 가까운 두 표가 전부
+    args.knn_t = 1.0                                                       # 높은 온도는 전처럼 셋이 나눈다
+    p = model(x, torch.zeros(1, 4)).exp()[0]
+    assert p[2].item() == pytest.approx(2 / (2 + math.exp(-0.1)), abs=1e-4)
+
+
+@pytest.mark.parametrize("k, t", [("0", "0.07"), ("-1", "0.07"), ("20", "0"), ("20", "-0.1"), ("20", "nan"), ("20", "inf")])
+def test_knn_rejects_bad_k_and_t_before_making_the_run_folder(tmp_path, monkeypatch, k, t):
+    """이웃 수는 1 이상, 온도는 0 보다 큰 유한한 수 (2026-11-29, GPT-6.2 Astra 리뷰) — 결과 폴더를 만들기 전에 멈추고, 실행을
+    거치지 않고 kNN 을 만들어도(build_knn) 멈춘다."""
+    import torch
+
+    monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
+    crops = make_crops(tmp_path / "c")
+    args = tr.parser().parse_args(["--crops", str(crops), "--name", "k", "--head", "knn", "--device", "cpu",
+                                   "--imgsz", "32", "--knn-k", k, "--knn-t", t])
+    with pytest.raises(SystemExit, match="--knn-"):
+        tr.run(args)
+    assert not (crops / "runs" / "k").exists()
+    rows = tr.read_manifest(crops, args.classes)
+    with pytest.raises(SystemExit, match="--knn-"):
+        tr.train_one(rows, tr.load_images(crops, rows), args, 0, torch.device("cpu"), lambda rec: None)
+
+
 def test_knn_cross_validation_end_to_end(tmp_path, monkeypatch):
     """kNN 도 교차 검증·final·test 예측을 그대로 지난다 — 색이 같은 크롭이 다른 fold 에 있으니 OOF 가 전부 맞는다."""
     monkeypatch.setattr(tr, "make_backbone", mean_color_backbone)
@@ -563,3 +610,42 @@ def test_ensemble_command_aligns_classes_and_refuses_mismatches(tmp_path, monkey
     with pytest.raises(SystemExit, match="fold·정답"):
         run("--runs", "a", "short", "--tag", "e4")
     assert not any((crops / "runs" / t).exists() for t in ("e1", "e2", "e3", "e4"))
+
+
+def test_ensemble_overwrite_replaces_the_whole_run_folder(tmp_path, monkeypatch):
+    """ensemble --overwrite (2026-11-29, GPT-6.2 Astra 리뷰) — 학습 실행 폴더(final.pt·test_preds.csv·log.jsonl)를 덮으면 새
+    앙상블의 oof.csv·config.json 만 남는다(전에는 옛 모델 파일이 옆에 남았다). 쓰다 멈추면 옛 폴더가 그대로이고 반쯤 쓴 폴더도
+    남지 않는다. 합칠 실행을 --tag 로 주면 멈춘다."""
+    crops = make_crops(tmp_path / "c")
+    ensemble_runs(crops, {"a": (list(tr.VEHICLES), {}), "b": (list(tr.VEHICLES), {"pickup": "car"})})
+    old = crops / "runs" / "old"
+    ensemble_runs(crops, {"old": (list(tr.VEHICLES), {})})
+    for name in ("final.pt", "test_preds.csv", "log.jsonl"):
+        (old / name).write_bytes(b"old run")
+    before = {p.name: p.read_bytes() for p in old.iterdir()}
+
+    def run(*extra):
+        monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "ensemble", "--crops", str(crops), *extra])
+        return ev.main()
+
+    real = ev.ensemble_logits
+    calls = []
+
+    def boom(zs):
+        calls.append(1)
+        if len(calls) == 5:
+            raise RuntimeError("멈춤")
+        return real(zs)
+
+    monkeypatch.setattr(ev, "ensemble_logits", boom)
+    with pytest.raises(RuntimeError):
+        run("--runs", "a", "b", "--tag", "old", "--overwrite")
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == before            # 옛 결과 그대로
+    monkeypatch.setattr(ev, "ensemble_logits", real)
+    assert run("--runs", "a", "b", "--tag", "old", "--overwrite") == 0
+    assert sorted(p.name for p in old.iterdir()) == ["config.json", "oof.csv"]
+    assert json.loads((old / "config.json").read_text(encoding="utf-8"))["ensemble"] == ["a", "b"]
+    assert sorted(p.name for p in (crops / "runs").iterdir()) == ["a", "b", "old"]   # 임시·비켜 둔 폴더가 남지 않는다
+    with pytest.raises(SystemExit, match="합칠 실행 가운데"):
+        run("--runs", "a", "b", "--tag", "a", "--overwrite")
+    assert (crops / "runs" / "a" / "oof.csv").exists()

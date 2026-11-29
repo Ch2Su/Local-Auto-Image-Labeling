@@ -43,7 +43,7 @@ def test_save_boxes(client, store, add_image):
     i = add_image("a.jpg", status="pending", boxes=[box()])
     r = client.put(f"/api/images/{i}/boxes", json={"boxes": [ONE, {**ONE, "cx": 0.99, "conf": 0.5, "origin": "auto"}]})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "n_boxes": 2, "n_before": 1, "n_history": 1}
+    assert r.json() == {"ok": True, "n_boxes": 2, "n_before": 1, "n_history": 1, "rev": store.get_image(i)["rev"]}
     saved = store.get_boxes(i)
     assert keys(saved[:1]) == keys([box(cx=0.25, conf=None, origin="human")])
     assert saved[1].cx + saved[1].w / 2 == pytest.approx(1.0)           # 화면 밖으로 나간 몫은 잘라 넣는다
@@ -249,10 +249,10 @@ def test_static_files_are_revalidated(client):
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
 
 
-def test_error_responses_are_never_cached(client, add_image):
+def test_error_responses_are_never_cached(client, cfg, add_image):
     """크롬은 캐시 헤더가 없는 410 을 기한 없이 캐시한다 — 파일이 잠깐 없을 때 받은 '원본 파일이 사라졌습니다' 가 파일이
     돌아온 뒤에도 그 썸네일 주소에 남았다(2026-11-15 시험 서버: 같은 주소가 캐시로는 410, 캐시를 건너뛰면 200)."""
-    gone = add_image("gone.jpg")                # 행만 있고 파일은 없다
+    gone = add_image("gone.jpg", folder=cfg.db.parent)     # 행만 있고 파일은 없다(프로젝트 폴더 안 — 밖이면 403)
     for url in (f"/api/images/{gone}/thumb?s=256", f"/api/images/{gone}/file"):
         r = client.get(url)
         assert (r.status_code, r.headers["cache-control"]) == (410, "no-store"), url
@@ -270,7 +270,7 @@ def test_error_responses_are_never_cached_under_a_project_tab(cfg, store, add_im
 
     from autolabel.server import create_multi_app
 
-    gone = add_image("gone.jpg")
+    gone = add_image("gone.jpg", folder=cfg.db.parent)
     app = create_multi_app([SimpleNamespace(name="t", title="시험", cfg=cfg)], bind_host="127.0.0.1")
     with TestClient(app, base_url=ORIGIN) as c:
         r = c.get(f"/p/t/api/images/{gone}/thumb?s=256")
@@ -486,3 +486,40 @@ def test_capture_frame_lists_are_capped_at_one_extraction(client):
     assert client.put(f"/api/capture/{sid}/state", json={"drop": many, "upto": 1}).status_code == 422
     assert client.post(f"/api/capture/{sid}/commit", json={"keep": many}).status_code == 422
     assert client.put(f"/api/capture/{sid}/state", json={"drop": [1], "upto": 1}).status_code == 404
+
+
+def test_original_and_thumb_refuse_files_outside_the_project(client, cfg, store, tmp_path):
+    """받은 DB 의 path 가 프로젝트 밖의 파일을 가리키면 (2026-11-29, GPT-6.2 Astra 리뷰) — 파일이 있어도 원본·썸네일은 403 이고
+    있는지도 알리지 않는다(없는 밖 파일도 403). DB 폴더 안과 설정 data 에 적은 바깥 폴더의 그림은 그대로 내준다. DB 폴더 안의
+    링크가 밖을 가리키면 밖이다(이 PC 가 링크를 만들 수 있을 때)."""
+    from PIL import Image
+
+    def row(path: Path, make: bool = True) -> int:
+        if make:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (40, 30), (200, 10, 10)).save(path, "JPEG")
+        store.ingest_batch([{"path": str(path), "source": "collected", "width": 40, "height": 30, "status": "pending",
+                             "boxes": [], "camera": None}])
+        with store.connect() as con:
+            return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+
+    secret = row(tmp_path / "secret" / "s.jpg")
+    nothing = row(tmp_path / "secret" / "none.jpg", make=False)
+    ours = row(cfg.unlabeled / "_" / "in.jpg")
+    ext = row(tmp_path / "ext" / "e.jpg")
+    for i in (secret, nothing, ext):
+        for url in (f"/api/images/{i}/file", f"/api/images/{i}/thumb?s=160"):
+            r = client.get(url)
+            assert r.status_code == 403 and "밖의 파일" in r.json()["detail"], url
+            assert r.headers["cache-control"] == "no-store"
+    for url in (f"/api/images/{ours}/file", f"/api/images/{ours}/thumb?s=160"):
+        assert client.get(url).status_code == 200, url
+    cfg.raw["data"]["unlabeled"] = str(tmp_path / "ext")             # 사람이 설정에 적은 바깥 폴더
+    assert client.get(f"/api/images/{ext}/file").status_code == 200
+    assert client.get(f"/api/images/{ext}/thumb?s=160").status_code == 200
+    link = cfg.db.parent / "linked.jpg"
+    try:
+        link.symlink_to(tmp_path / "secret" / "s.jpg")
+    except OSError:
+        return                                                         # 링크를 못 만드는 PC(Windows 일반 권한)
+    assert client.get(f"/api/images/{row(link, make=False)}/file").status_code == 403

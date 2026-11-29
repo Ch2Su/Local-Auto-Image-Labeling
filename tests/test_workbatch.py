@@ -201,14 +201,14 @@ def test_kinds_and_names_are_checked(store):
 
 
 def test_putting_images_in_a_batch_is_not_an_edit(store, add_image):
-    """배치는 라벨이 아니다 — updated_at 을 건드리면 자동 라벨링의 (상태, updated_at) 확인이 '사람이 바꿨다' 로 읽는다."""
+    """배치는 라벨이 아니다 — updated_at 을 건드리면 자동 라벨링의 (상태, 편집 버전) 확인이 '사람이 바꿨다' 로 읽는다."""
     i = add_image("a.jpg", status="unlabeled")
     before = store.get_image(i)
     a = store.create_work_batch("manual")
     assert store.set_work_batch([i, i, 99999], a) == 1                       # 없는 id 는 세지 않는다
     after = store.get_image(i)
     assert after["work_batch"] == a and after["updated_at"] == before["updated_at"]
-    assert store.apply_prediction(i, [box()], expect=(before["status"], before["updated_at"]), uncertainty=0.1,
+    assert store.apply_prediction(i, [box()], expect=(before["status"], before["rev"]), uncertainty=0.1,
                                   model_version="t") is True
     with pytest.raises(ValueError):
         store.set_work_batch([i], 12345)                                     # 없는 배치
@@ -483,18 +483,23 @@ def test_the_scan_job_makes_a_batch(client, cfg, store, cams):
 
 
 class FakeLabeler:
-    """자동 라벨링 대역 — 모델을 올리지 않고, 무엇을 돌리라고 받았는지만 적는다."""
+    """자동 라벨링 대역 — 모델을 올리지 않고, 무엇을 돌리게 됐는지만 적는다. 2026-11-29 부터 서버는 대상 id 를 고르지 않고
+    상태·배치를 넘긴다 — 대상은 진짜 run 처럼 store.predict_snapshot 으로 고른다(배치도 id 도 없으면 None = 미라벨 전부)."""
 
     asked: list = []
 
     def __init__(self, cfg, store):
-        pass
+        self.store = store
 
-    def run(self, ids, progress=None, tiles=False):
+    def run(self, ids=None, *, statuses=None, work_batch=None, progress=None, tiles=False):
         from autolabel.predictor import PredictReport
 
-        FakeLabeler.asked.append((None if ids is None else sorted(ids), tiles))
-        return PredictReport(processed=len(ids or []))
+        got = None
+        if ids is not None or work_batch is not None:
+            got = [r["id"] for r in self.store.predict_snapshot(
+                statuses=None if statuses is None else tuple(statuses), work_batch=work_batch, ids=ids)]
+        FakeLabeler.asked.append((None if got is None else sorted(got), tiles))
+        return PredictReport(processed=len(got or []))
 
 
 def test_the_predict_job_takes_only_the_images_of_that_batch(client, store, add_image, monkeypatch):

@@ -325,6 +325,19 @@ def to_batch(samples):
     return x, g
 
 
+def knn_problem(k, t) -> str | None:
+    """`--knn-k`·`--knn-t` 가 쓸 수 없는 값이면 그 까닭(쓸 수 있으면 None). 이웃은 1개 이상, 온도는 0 보다 큰 유한한 수."""
+    if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        return f"--knn-k 는 1 이상의 정수여야 합니다(받은 값 {k!r})"
+    try:
+        tv = float(t)
+    except (TypeError, ValueError):
+        return f"--knn-t 는 수여야 합니다(받은 값 {t!r})"
+    if not math.isfinite(tv) or tv <= 0:
+        return f"--knn-t 는 0 보다 큰 유한한 수여야 합니다(받은 값 {t!r})"
+    return None
+
+
 def build_knn(rows: list[dict], images: dict, args, device, log):
     """`--head knn` — 학습하지 않는다. 얼린 백본의 특징(증강 없이, L2 정규화)을 rows 로 은행에 쌓고, 예측은 코사인으로 가까운 k 개를
     exp(유사도/T) 로 가중해 클래스별로 더한 확률의 log 를 낸다(DINO 논문의 kNN 평가 — k 20, T 0.07). 기하 가지는 쓰지 않는다. 돌려주는
@@ -332,6 +345,9 @@ def build_knn(rows: list[dict], images: dict, args, device, log):
     import torch
     from torch import nn
 
+    bad = knn_problem(args.knn_k, args.knn_t)
+    if bad:
+        raise SystemExit(f"[중단] {bad}")
     backbone, _, norm = make_backbone(args.backbone)
     mean, std = (IMAGENET_MEAN, IMAGENET_STD) if norm == "imagenet" else ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
     n_cls = len(args.classes)
@@ -354,9 +370,13 @@ def build_knn(rows: list[dict], images: dict, args, device, log):
             with torch.autocast(f.device.type, enabled=False):
                 s = f.float() @ self.bank.float().T
                 top, idx = s.topk(min(args.knn_k, s.shape[1]), dim=1)
-                w = (top / args.knn_t).exp()
+                # 가장 가까운 이웃(topk 는 내림차순 — 첫 칸)을 빼고 나눈다: exp 의 인자가 0 이하라 넘치지 않는다. 줄마다 같은
+                # 배수만 달라지니 결과는 exp(s/T) 그대로다 — 전에는 유사도 1·T 0.01 에서 exp(100) 이 float32 를 넘어 NaN 이었다
+                # (2026-11-29, GPT-6.2 Astra 리뷰)
+                w = ((top - top[:, :1]) / args.knn_t).exp()
+                w = w / w.sum(1, keepdim=True)
                 votes = torch.zeros(s.shape[0], n_cls, device=s.device).scatter_add_(1, self.labels[idx], w)
-                return (votes / votes.sum(1, keepdim=True)).clamp_min(1e-4).log()
+                return votes.clamp_min(1e-4).log()
 
     model = KNN().to(device).eval()
     for p in model.parameters():
@@ -471,6 +491,8 @@ def write_preds(path: Path, rows: list[dict], logits: list[list[float]], classes
 def run(args) -> Path:
     import torch
 
+    if args.head == "knn" and knn_problem(args.knn_k, args.knn_t):
+        raise SystemExit(f"[중단] {knn_problem(args.knn_k, args.knn_t)}")      # 결과 폴더를 만들기 전에
     crops = Path(args.crops).resolve()
     info = json.loads((crops / MARKER).read_text(encoding="utf-8"))
     if args.pad > float(info.get("pad", 0)) + 1e-9:

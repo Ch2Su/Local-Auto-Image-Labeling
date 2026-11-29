@@ -509,9 +509,43 @@ def copy_db(src: Path, dst: Path) -> Path:
 #   2 — 2026-11-28, 포터블 앱 6단계: 열 `images.rel`(이미지 경로를 **DB 폴더 기준** 상대경로로, '/' 로 이은 것 — DB 폴더 밖이면
 #       NULL). `images.path`(절대경로)는 그대로 두고 지금처럼 모두가 읽는다 — rel 은 폴더를 옮겼을 때 path 를 다시 찾는 데만
 #       쓴다(`Store._relocate` — 아래 '이미지 경로'). 더하기 전에 사본을 뜬다(`<이름>_before_relpath_<시각>.db`).
+#   3 — 2026-11-29 (GPT-6.2 Astra 리뷰): 열 `images.rev` — 이미지의 **편집 버전**. 라벨·상태가 바뀔 때마다(updated_at 을 쓰는
+#       UPDATE · 그 이미지의 boxes·masks 행이 바뀔 때) 트리거가 1씩 올린다(`_REV_TRIGGERS`). updated_at 은 초 단위라 같은 초의
+#       두 수정을 못 가렸다 — 두 탭의 자동 저장(`set_boxes_rev` 의 expect_rev → 409)과 자동 라벨링의 '시작 때 본 그대로인가'
+#       (`apply_prediction`)가 이것을 견준다. 값의 크기에는 뜻이 없고 같은지만 본다. 더하기 전에 사본(`<이름>_before_rev_<시각>.db`).
 # 버전을 올리는 새 마이그레이션은 `Store.__init__` 에서 '지금 번호 < N 이면' 으로 가르고, 값을 바꾸기 전에 `copy_db` 로 사본을 뜬다.
 # **이 프로그램보다 새 버전의 DB 는 열지 않는다** — 옛 코드가 모르는 꼴의 값을 덮을 수 있다(그 전 코드는 이 번호를 안 본다).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+
+# 편집 버전(images.rev, 스키마 3)을 올리는 트리거 — 열이 생긴 뒤에 만든다(Store.__init__). updated_at 을 SET 에 넣은 UPDATE 는 값이
+# 같아도 걸린다(SQLite 의 `UPDATE OF`) — 같은 초의 두 저장도 갈린다. 안의 UPDATE 는 rev 만 바꿔 다시 걸리지 않는다. 라벨이 아닌 것
+# (작업 배치·카메라 키·촬영 시각 — updated_at 을 그대로 두는 길)은 올리지 않는다.
+_REV_TRIGGERS = """
+CREATE TRIGGER IF NOT EXISTS rev_images AFTER UPDATE OF updated_at ON images
+BEGIN UPDATE images SET rev = rev + 1 WHERE id = NEW.id; END;
+CREATE TRIGGER IF NOT EXISTS rev_boxes_ins AFTER INSERT ON boxes
+BEGIN UPDATE images SET rev = rev + 1 WHERE id = NEW.image_id; END;
+CREATE TRIGGER IF NOT EXISTS rev_boxes_del AFTER DELETE ON boxes
+BEGIN UPDATE images SET rev = rev + 1 WHERE id = OLD.image_id; END;
+CREATE TRIGGER IF NOT EXISTS rev_boxes_upd AFTER UPDATE ON boxes
+BEGIN UPDATE images SET rev = rev + 1 WHERE id IN (OLD.image_id, NEW.image_id); END;
+CREATE TRIGGER IF NOT EXISTS rev_masks_ins AFTER INSERT ON masks
+BEGIN UPDATE images SET rev = rev + 1 WHERE id = NEW.image_id; END;
+CREATE TRIGGER IF NOT EXISTS rev_masks_del AFTER DELETE ON masks
+BEGIN UPDATE images SET rev = rev + 1 WHERE id = OLD.image_id; END;
+CREATE TRIGGER IF NOT EXISTS rev_masks_upd AFTER UPDATE ON masks
+BEGIN UPDATE images SET rev = rev + 1 WHERE id IN (OLD.image_id, NEW.image_id); END;
+"""
+
+
+class EditConflict(Exception):
+    """저장하려는 쪽이 본 편집 버전(expect_rev)과 지금 DB 의 버전이 다르다 — 그 사이 다른 탭·작업이 이 이미지를 바꿨다.
+    아무것도 쓰지 않았다. rev 는 지금 버전."""
+
+    def __init__(self, image_id: int, rev: int):
+        super().__init__(f"이미지 {image_id} 의 편집 버전이 바뀌었습니다(지금 {rev})")
+        self.image_id = image_id
+        self.rev = rev
 
 
 def schema_version(db_path: Path) -> int:
@@ -561,8 +595,18 @@ def needs_work_batch_migration(db_path: Path) -> bool:
         return look(sqlite3.connect(db_path, timeout=30.0))
 
 
+def needs_rev_migration(db_path: Path) -> bool:
+    """이미지가 든 DB 인데 편집 버전 열(images.rev — 스키마 3)이 아직 없는가 — 읽기 전용으로만 본다. 새 DB 는 False."""
+    return _lacks_column(db_path, "rev")
+
+
 def needs_rel_migration(db_path: Path) -> bool:
     """이미지가 든 DB 인데 상대경로 열(images.rel — 스키마 2)이 아직 없는가 — 읽기 전용으로만 본다. 새 DB 는 False."""
+    return _lacks_column(db_path, "rel")
+
+
+def _lacks_column(db_path: Path, column: str) -> bool:
+    """이미지가 든 DB 의 images 표에 column 이 없는가(읽기 전용). DB 파일이 없거나 비었거나 images 가 없으면 False."""
     db_path = Path(db_path)
     try:
         if not db_path.is_file() or db_path.stat().st_size == 0:
@@ -573,7 +617,7 @@ def needs_rel_migration(db_path: Path) -> bool:
     def look(con: sqlite3.Connection) -> bool:
         try:
             cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
-            if not cols or "rel" in cols:
+            if not cols or column in cols:
                 return False
             return con.execute("SELECT 1 FROM images LIMIT 1").fetchone() is not None
         finally:
@@ -607,11 +651,15 @@ class Store:
                 f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {SCHEMA_VERSION}) — 열지 않았습니다. "
                 f"프로그램을 새 것으로 바꾸세요: {self.db_path}")
         # 상대경로 열(images.rel, 스키마 2 — 2026-11-28)도 같은 규칙: 이미지가 든 DB 에 더하기 전에 사본. 둘 다 없는 옛 DB 는 한 번만 뜬다.
+        # 편집 버전 열(images.rev, 스키마 3 — 2026-11-29)도: 셋 중 무엇이든 없으면 한 번만 뜬다(이름은 가장 옛 것을 따른다).
         need_wb = needs_work_batch_migration(self.db_path)
         need_rel = need_wb or needs_rel_migration(self.db_path)
-        if need_rel:
-            what, tag = (("작업 배치(표 work_batches · 열 images.work_batch)와 상대경로 열(images.rel)", "workbatch") if need_wb
-                         else ("이미지 상대경로 열(images.rel)", "relpath"))
+        need_rev = need_rel or needs_rev_migration(self.db_path)
+        if need_rev:
+            what, tag = (("작업 배치(표 work_batches · 열 images.work_batch)와 상대경로 열(images.rel)·편집 버전 열(images.rev)",
+                          "workbatch") if need_wb
+                         else ("이미지 상대경로 열(images.rel)·편집 버전 열(images.rev)", "relpath") if need_rel
+                         else ("편집 버전 열(images.rev)", "rev"))
             dst = self._before_copy(tag)
             try:
                 self.migrated_from = copy_db(self.db_path, dst)
@@ -647,11 +695,16 @@ class Store:
             # 이미지 경로의 DB 폴더 기준 상대경로 (2026-11-28, 스키마 2 — 아래 '이미지 경로'). 옛 코드는 이 열을 모르고 지나간다.
             if "rel" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN rel TEXT")
+            # 편집 버전 (2026-11-29, 스키마 3 — 위 SCHEMA_VERSION·_REV_TRIGGERS). 기존 행은 0 에서 시작한다(값의 크기는 뜻이 없다).
+            # 옛 코드는 이 열을 모르지만 트리거는 DB 에 있어 옛 코드의 저장도 버전을 올린다.
+            if "rev" not in cols:
+                con.execute("ALTER TABLE images ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
+            con.executescript(_REV_TRIGGERS)
         # 폴더를 옮긴 DB 면 이미지 경로를 다시 찾는다(바꿀 것이 있으면 그 전에 사본) → rel 을 지금 경로에 맞춘다 → 번호.
         self._relocate()
         with _write_lock, self.connect() as con:
             self._refresh_rel(con)
-            # 스키마 버전 (위 SCHEMA_VERSION). 열 맞추기와 rel 채우기가 끝난 지금의 꼴이 2 다.
+            # 스키마 버전 (위 SCHEMA_VERSION). 열 맞추기·트리거와 rel 채우기가 끝난 지금의 꼴이 3 이다.
             if int(con.execute("PRAGMA user_version").fetchone()[0]) < SCHEMA_VERSION:
                 con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -946,14 +999,23 @@ class Store:
                 (int(width), int(height), _now(), image_id),
             )
 
-    def set_status(self, image_id: int, status: str) -> None:
+    def set_status(self, image_id: int, status: str, *, expect_rev: int | None = None) -> int:
+        """상태를 바꾸고 바꾼 뒤의 편집 버전을 돌려준다(없는 id 면 0). expect_rev 를 주면 지금 버전과 다를 때 아무것도 안 쓰고
+        `EditConflict` — 화면이 본 뒤에 다른 탭·작업이 바꾼 이미지를 보지 않고 승인하지 않게(2026-11-29)."""
         if status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}")
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if expect_rev is not None:
+                cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+                if cur is not None and int(cur["rev"]) != int(expect_rev):
+                    raise EditConflict(image_id, int(cur["rev"]))
             con.execute(
                 "UPDATE images SET status=?, updated_at=? WHERE id=?",
                 (status, _now(), image_id),
             )
+            row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+        return int(row["rev"]) if row else 0
 
     def counts(self) -> dict[str, int]:
         with self.connect() as con:
@@ -1666,9 +1728,35 @@ class Store:
         내용이 달라졌으면 `box_history` 에 전후를 남긴다. **바뀌기 전이 비어 있으면 남기지
         않는다** — 되돌릴 것이 없고, 자동 라벨링이 미라벨 수천 장에 쓰는 몫이 쌓일 뿐이다.
         masks 를 주면 가릴 영역도 같은 트랜잭션에서 그것으로 바꾼다(None 이면 그대로 둔다 — masks.py).
+        편집 버전을 견주려면 `set_boxes_rev`.
         """
+        n_old, n_new, _ = self.set_boxes_rev(image_id, boxes, uncertainty=uncertainty, model_version=model_version,
+                                             source=source, batch=batch, masks=masks)
+        return n_old, n_new
+
+    def set_boxes_rev(
+        self,
+        image_id: int,
+        boxes: list[Box],
+        *,
+        uncertainty: float | None = None,
+        model_version: str | None = None,
+        source: str = "ui",
+        batch: str | None = None,
+        masks: list | None = None,
+        expect_rev: int | None = None,
+    ) -> tuple[int, int, int]:
+        """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
+        안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(2026-11-29,
+        GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
+        돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다."""
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
+            if expect_rev is not None:
+                cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+                if cur is not None and int(cur["rev"]) != int(expect_rev):
+                    raise EditConflict(image_id, int(cur["rev"]))
             n_old = self._replace_boxes(con, image_id, new, source=source, batch=batch,
                                         masks=None if masks is None else clean_masks(masks))
             fields = ["updated_at=?"]
@@ -1681,7 +1769,39 @@ class Store:
                 args.append(model_version)
             args.append(image_id)
             con.execute(f"UPDATE images SET {', '.join(fields)} WHERE id=?", args)
-        return n_old, len(new)
+            row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+        return n_old, len(new), int(row["rev"]) if row else 0
+
+    def predict_snapshot(self, *, statuses: tuple[str, ...] | None = None, work_batch: int | None = None,
+                         ids: list[int] | None = None) -> list[dict]:
+        """자동 라벨링의 대상과 **그 순간의** (상태, 편집 버전) — 고르기와 뜨기를 한 읽기 트랜잭션에서 한다(2026-11-29, GPT-6.2
+        Astra 리뷰: 전에는 작업 배치의 대상 id 를 먼저 고르고 실행이 행을 다시 읽어, 그 사이 승인한 이미지의 승인 상태를 '시작 때
+        본 값' 으로 삼고 예측으로 덮었다). [{id, path, status, rev}] — ids 를 주면 그 순서(없는 id 는 빠짐), 아니면 id 순.
+        statuses 를 주면 그 상태만, work_batch 를 주면 그 배치만."""
+        cond, args = [], []
+        if statuses is not None:
+            if not statuses:
+                return []
+            cond.append(f"status IN ({','.join('?' * len(statuses))})")
+            args += list(statuses)
+        if work_batch is not None:
+            cond.append("work_batch=?")
+            args.append(int(work_batch))
+        where = (" WHERE " + " AND ".join(cond)) if cond else ""
+        with self.connect() as con:
+            con.execute("BEGIN")                     # 여러 질의(ids 를 나눠 읽을 때)도 한 시점으로
+            if ids is None:
+                rows = con.execute(f"SELECT id, path, status, rev FROM images{where} ORDER BY id", args).fetchall()
+                return [dict(r) for r in rows]
+            wanted = list(dict.fromkeys(int(i) for i in ids))
+            by_id: dict[int, dict] = {}
+            for k in range(0, len(wanted), 500):
+                chunk = wanted[k:k + 500]
+                extra = f"id IN ({','.join('?' * len(chunk))})"
+                q = f"SELECT id, path, status, rev FROM images{where}{' AND ' if where else ' WHERE '}{extra}"
+                for r in con.execute(q, args + chunk):
+                    by_id[int(r["id"])] = dict(r)
+        return [by_id[i] for i in wanted if i in by_id]
 
     def apply_prediction(
         self,
@@ -1693,18 +1813,19 @@ class Store:
         model_version: str,
     ) -> bool:
         """자동 라벨링 결과로 박스를 바꾸고 검수 대기(pending)로 둔다 — **작업을 시작할 때 본 뒤로 아무도 손대지
-        않았을 때만** (2026-11-05). expect 는 시작 때의 (status, updated_at). 지금 값이 다르면 아무것도 쓰지 않고
-        False 를 돌려준다.
+        않았을 때만** (2026-11-05). expect 는 대상을 고를 때의 (status, rev — 편집 버전, `predict_snapshot`). 지금 값이
+        다르면 아무것도 쓰지 않고 False 를 돌려준다.
 
         자동 라벨링은 수천 장에 몇십 분씩 돈다. 예전에는 시작 때 고른 이미지를 상태를 다시 보지 않고 덮어써서, 그
         사이 사람이 승인·휴지통·직접 수정한 이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 확인과 쓰기를 한 잠금·한
         트랜잭션에서 해야 그 틈에 끼어드는 저장이 없다. 박스는 `_replace_boxes` 로 바꿔 이력이 남는다.
-        updated_at 은 초 단위라, 시작한 바로 그 초에 한 번 더 고친 것은 가리지 못한다.
+        2026-11-29 부터 updated_at(초 단위 — 시작한 그 초에 한 번 더 고친 것을 못 가렸다) 대신 편집 버전을 견준다.
         """
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
-            row = con.execute("SELECT status, updated_at FROM images WHERE id=?", (image_id,)).fetchone()
-            if row is None or (row["status"], row["updated_at"]) != tuple(expect):
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT status, rev FROM images WHERE id=?", (image_id,)).fetchone()
+            if row is None or (row["status"], int(row["rev"])) != (expect[0], int(expect[1])):
                 return False
             self._replace_boxes(con, image_id, new, source="predict", batch=None)
             con.execute(
@@ -2241,20 +2362,23 @@ class Store:
         self._set_column("dhash", pairs)
 
     def approved_with_boxes(self, statuses: tuple[str, ...] = ("approved",)) -> list[tuple[dict, list[Box]]]:
-        """학습 데이터셋 빌드·내보내기용: 승인된 이미지(statuses 를 주면 그 상태들) + 그 박스 전체. 연결 하나로 읽는다."""
+        """학습 데이터셋 빌드·내보내기용: 승인된 이미지(statuses 를 주면 그 상태들) + 그 박스 전체(이미지마다 `get_boxes` 와 같은
+        순서 — 박스 id 순). 연결 하나·질의 둘로 같은 시점을 읽는다(2026-11-29 — 전에는 이미지마다 박스를 따로 물었다)."""
         if not statuses:
             return []
         marks = ",".join("?" * len(statuses))
         with self.connect() as con:
+            con.execute("BEGIN")                # 이미지와 박스를 같은 시점으로
             imgs = con.execute(
                 f"SELECT * FROM images WHERE status IN ({marks}) ORDER BY id", list(statuses)
             ).fetchall()
-            out = []
-            for im in imgs:
-                rows = con.execute(
-                    "SELECT cls, cx, cy, w, h, conf, origin FROM boxes"
-                    " WHERE image_id=? ORDER BY id",
-                    (im["id"],),
-                ).fetchall()
-                out.append((dict(im), [Box(**dict(r)) for r in rows]))
-        return out
+            boxes: dict[int, list[Box]] = {}
+            for r in con.execute(
+                "SELECT b.image_id AS image_id, b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h,"
+                " b.conf AS conf, b.origin AS origin FROM boxes b JOIN images i ON i.id = b.image_id"
+                f" WHERE i.status IN ({marks}) ORDER BY b.image_id, b.id",
+                list(statuses),
+            ):
+                d = dict(r)
+                boxes.setdefault(int(d.pop("image_id")), []).append(Box(**d))
+        return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs]

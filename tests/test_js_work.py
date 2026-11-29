@@ -25,7 +25,8 @@ from autolabel.upload import UploadError, clean_name
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
-APP_PARTS = ("approveTarget", "approveText", "workLabel", "workTodo", "setStatus", "setStatusNow", "nextAfter")
+APP_PARTS = ("approveTarget", "approveText", "workLabel", "workTodo", "setStatus", "setStatusNow", "nextAfter", "curRev",
+             "isConflict")
 OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters")
 WORK_PARTS = ("workFirstStatus", "workOpen", "upExtOk")
 

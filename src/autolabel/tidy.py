@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .config import Config
+from .config import Config, inside
 from .provenance import is_camera_key
 from .store import Store
 from .yolo_io import plain_image_open, write_yolo_txt
@@ -45,9 +45,10 @@ class TidyReport:
     dest: Path | None = None
     errors: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)     # 도는 사이 승인을 풀었거나 경로가 바뀌어 옮기지 않은 것
+    outside: list[str] = field(default_factory=list)     # 미라벨 폴더 아래로 적혔지만 `..`·링크를 풀면 밖인 것 — 옮기지 않았다
 
     def summary(self) -> str:
-        if not self.moved and not self.errors and not self.changed:
+        if not self.moved and not self.errors and not self.changed and not self.outside:
             return "옮길 이미지가 없습니다. (자동 라벨링 폴더에 승인된 이미지가 없음)"
         lines = [
             f"옮긴 이미지 : {self.moved}장 (라벨 박스 {self.boxes}개)",
@@ -63,6 +64,8 @@ class TidyReport:
         if self.changed:
             lines.append(f"  정리하는 사이 상태나 경로가 바뀌어 옮기지 않은 이미지 {len(self.changed)}장"
                          f" (예: {self.changed[:2]})")
+        if self.outside:
+            lines.append(f"  미라벨 폴더 밖을 가리켜 옮기지 않은 이미지 {len(self.outside)}장 (예: {self.outside[:2]})")
         if self.errors:
             lines.append(f"  오류 {len(self.errors)}건: {self.errors[:3]}")
         return "\n".join(lines)
@@ -78,9 +81,10 @@ class PurgeReport:
     already_gone: int = 0
     errors: list[str] = field(default_factory=list)
     kept: int = 0               # 비우는 사이 휴지통에서 꺼낸(또는 옮겨진) 이미지 — 지우지 않았다
+    outside: list[str] = field(default_factory=list)   # 프로젝트 데이터 폴더 밖의 파일 — 파일도 행도 그대로 두었다
 
     def summary(self) -> str:
-        if not self.rows_deleted and not self.errors and not self.kept:
+        if not self.rows_deleted and not self.errors and not self.kept and not self.outside:
             return "휴지통이 비어 있습니다."
         lines = [
             f"휴지통을 비웠습니다: 이미지 {self.rows_deleted}장 삭제 "
@@ -90,6 +94,9 @@ class PurgeReport:
             lines.append(f"  원본이 이미 없던 항목 {self.already_gone}개")
         if self.kept:
             lines.append(f"  비우는 사이 휴지통에서 꺼낸 이미지 {self.kept}장은 지우지 않았습니다")
+        if self.outside:
+            lines.append(f"  프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖의 파일 {len(self.outside)}개는 파일도 항목도 그대로 "
+                         f"두었습니다 (예: {self.outside[:2]})")
         if self.errors:
             lines.append(f"  파일을 지우지 못함 {len(self.errors)}건: {self.errors[:3]}")
         return "\n".join(lines)
@@ -116,10 +123,16 @@ def purge_trashed(
     # 쓰기 잠금 안에서 '아직 휴지통인가' 를 보고 파일과 행을 함께 지운다(store.purge_row, 2026-11-27 — 전에는 처음 읽은
     # 목록 그대로 파일을 지우고 끝에 id 로만 행을 지워, 되살린 이미지의 원본·라벨이 사라졌다).
     total = len(rows)
+    roots = cfg.image_roots()
     for n, row in enumerate(rows, 1):
         src = Path(row["path"])
         if progress:
             progress(n, total, src.name)
+        if delete_files and not inside(src, roots):
+            # 받은 DB 의 path 는 프로젝트 밖의 아무 파일이나 가리킬 수 있다 — 우리 파일이 아니니 지우지 않고, 원본과 함께 지우는
+            # 것이 휴지통 비우기라 행도 남긴다(2026-11-29, GPT-6.2 Astra 리뷰)
+            report.outside.append(str(src))
+            continue
         did: dict[str, bool] = {}
 
         def unlink(src: Path = src, did: dict = did) -> None:
@@ -365,6 +378,9 @@ def tidy_approved(
                 path.relative_to(unlabeled_root)
             except ValueError:
                 continue  # 자동 라벨링 폴더 밖(시드 등)은 그대로 둔다
+            if not inside(path, [unlabeled_root]):
+                report.outside.append(str(path))    # 글자로는 아래인데 `..`·링크를 풀면 밖 — 남의 파일을 옮기지 않는다(2026-11-29)
+                continue
             targets.append(row)
 
     if not targets:

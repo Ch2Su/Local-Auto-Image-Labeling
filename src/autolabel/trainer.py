@@ -154,6 +154,12 @@ def _swap_in(work: Path, root: Path) -> None:
     shutil.rmtree(old, ignore_errors=True)
 
 
+def dataset_stem(src: Path) -> str:
+    """학습 세트에서 이 이미지의 파일 이름(확장자 빼고) — `<원래 stem>__<경로 sha1 앞 8자>`. 서로 다른 폴더의 동명 파일이 충돌하지
+    않게 경로 해시를 덧붙인다. 세트를 되짚는 도구(`tools/build_vehicle_crops.py`)도 이것으로 맞춘다 — 바꾸면 옛 세트를 못 찾는다."""
+    return f"{src.stem}__{hashlib.sha1(str(src).encode('utf-8')).hexdigest()[:8]}"
+
+
 def build_dataset(cfg: Config, store: Store) -> BuildReport:
     """DB 의 승인 라벨로 학습 세트(`cfg.dataset`)를 새로 만든다.
 
@@ -205,9 +211,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
             report.missing.append(str(src))
             continue
 
-        # 서로 다른 폴더의 동명 파일이 충돌하지 않도록 경로 해시를 덧붙인다.
-        digest = hashlib.sha1(str(src).encode("utf-8")).hexdigest()[:8]
-        stem = f"{src.stem}__{digest}"
+        stem = dataset_stem(src)
         split = assign[row["id"]]
 
         rects = masks.get(row["id"])

@@ -5,6 +5,8 @@
   0 → 1 (5단계) 번호만 — 값은 그대로.
   1 → 2 (6단계) 열 `images.rel`(DB 폴더 기준 상대경로)을 더하고 채운다 — 더하기 전에 사본, `images.path` 는 그대로.
     상대경로를 쓰는 규칙(옮긴 DB 의 경로 다시 찾기)은 `tests/test_image_relpath.py`.
+  2 → 3 (2026-11-29) 열 `images.rev`(편집 버전 — 트리거가 올린다)를 더한다 — 더하기 전에 사본, 기존 행은 0 에서.
+    버전을 견주는 규칙(두 탭의 저장·자동 라벨링)은 `tests/test_edit_version.py`.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import sqlite3
 
 import pytest
 
-from autolabel.store import SCHEMA_VERSION, Store, copy_db, needs_rel_migration, schema_version
+from autolabel.store import SCHEMA_VERSION, Store, copy_db, needs_rel_migration, needs_rev_migration, schema_version
 from helpers import box
 from test_workbatch import old_db
 
@@ -30,9 +32,9 @@ def test_a_new_db_gets_the_current_version(tmp_path):
     db = tmp_path / "new.db"
     assert schema_version(db) == 0                      # 없는 파일
     Store(db)
-    assert SCHEMA_VERSION == 2 and schema_version(db) == 2
+    assert SCHEMA_VERSION == 3 and schema_version(db) == 3
     Store(db)                                           # 다시 열어도 그대로
-    assert schema_version(db) == 2
+    assert schema_version(db) == 3
 
 
 def test_an_old_db_only_gets_the_number(tmp_path, store, add_image):
@@ -74,7 +76,7 @@ def test_a_version_1_db_gets_the_relative_path_column(tmp_path):
         paths = [r[0] for r in con.execute("SELECT path FROM images ORDER BY id")]
     assert needs_rel_migration(db) is True
     s = Store(db)
-    assert schema_version(db) == 2 and counts(db) == before and not needs_rel_migration(db)
+    assert schema_version(db) == SCHEMA_VERSION and counts(db) == before and not needs_rel_migration(db)
     assert s.migrated_from.name.startswith("v1_before_relpath_") and schema_version(s.migrated_from) == 1
     with sqlite3.connect(db) as con:
         assert [tuple(r) for r in con.execute("SELECT path, rel FROM images ORDER BY id")] == [
@@ -97,3 +99,37 @@ def test_a_db_from_a_newer_program_is_refused_without_writing(tmp_path):
 def test_a_copy_keeps_the_version(tmp_path, store):
     dst = copy_db(store.db_path, tmp_path / "copy.db")
     assert schema_version(dst) == SCHEMA_VERSION
+
+
+def test_a_version_2_db_gets_the_edit_version_column_and_triggers(tmp_path):
+    """스키마 2 DB(rev 열·트리거 없음) — 더하기 전에 사본(`_before_rev_`), 기존 행은 rev 0 에서 시작하고 이미지·박스·이력은
+    그대로. 그 뒤로는 박스·상태가 바뀔 때마다(같은 초라도) 올라가고, 라벨이 아닌 작업 배치는 올리지 않는다."""
+    db = tmp_path / "v2.db"
+    s = Store(db)
+    s.set_classes(["car"])
+    s.ingest_batch([{"path": str(tmp_path / "a.jpg"), "source": "collected", "width": 64, "height": 36,
+                     "status": "pending", "boxes": [box(cls=0)]}])
+    with sqlite3.connect(db) as con:
+        for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+            con.execute(f"DROP TRIGGER {name}")
+        con.execute("ALTER TABLE images DROP COLUMN rev")
+        con.execute("PRAGMA user_version = 2")
+    before = counts(db)
+    assert needs_rev_migration(db) is True
+    s = Store(db)
+    assert schema_version(db) == 3 and counts(db) == before and not needs_rev_migration(db)
+    assert s.migrated_from.name.startswith("v2_before_rev_") and schema_version(s.migrated_from) == 2
+    assert any("편집 버전 열" in line for line in s.open_notes())
+    (i,) = [r["id"] for r in s.list_images(status="all")]
+    assert s.get_image(i)["rev"] == 0
+    seen = []
+    for _ in range(3):                                   # 같은 초 안의 세 번 — 전부 다른 버전
+        s.set_boxes(i, [box(cls=0, cx=0.3)] if len(seen) % 2 else [box(cls=0)])
+        seen.append(s.get_image(i)["rev"])
+    s.set_status(i, "approved")
+    seen.append(s.get_image(i)["rev"])
+    assert len(set(seen)) == 4 and seen == sorted(seen)
+    b = s.create_work_batch("manual")
+    s.set_work_batch([i], b)
+    assert s.get_image(i)["rev"] == seen[-1]
+    assert Store(db).migrated_from is None                  # 다시 열면 뜨지 않는다

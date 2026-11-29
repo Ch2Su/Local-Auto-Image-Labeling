@@ -419,13 +419,13 @@ def test_template_does_not_push_an_image_over_the_limit(store, add_image):
 
 def test_prediction_is_applied_only_if_nobody_touched_the_image(store, add_image):
     i = add_image("a.jpg", status="unlabeled")
-    seen = (row(store, i)["status"], row(store, i)["updated_at"])
+    seen = (row(store, i)["status"], row(store, i)["rev"])
     assert store.apply_prediction(i, [box()], expect=seen, uncertainty=0.5, model_version="m") is True
     assert (row(store, i)["status"], row(store, i)["model_version"]) == ("pending", "m")
     assert keys(store.get_boxes(i)) == keys([box()])
 
     # 작업이 도는 사이 사람이 승인했다 — 시작할 때 본 값과 다르면 아무것도 쓰지 않는다
-    seen = (row(store, i)["status"], row(store, i)["updated_at"])
+    seen = (row(store, i)["status"], row(store, i)["rev"])
     store.set_status(i, "approved")
     assert store.apply_prediction(i, [box(cx=0.25)], expect=seen, uncertainty=0.5, model_version="m2") is False
     assert (row(store, i)["status"], row(store, i)["model_version"]) == ("approved", "m")
@@ -435,7 +435,7 @@ def test_prediction_is_applied_only_if_nobody_touched_the_image(store, add_image
 
 def test_prediction_over_existing_boxes_is_recorded(store, add_image):
     i = add_image("a.jpg", status="pending", boxes=[box()])
-    seen = (row(store, i)["status"], row(store, i)["updated_at"])
+    seen = (row(store, i)["status"], row(store, i)["rev"])
     assert store.apply_prediction(i, [box(cx=0.25)], expect=seen, uncertainty=0.5, model_version="m")
     (e,) = history(store, i)
     assert e["source"] == "predict" and keys(e["before"]) == keys([box()])

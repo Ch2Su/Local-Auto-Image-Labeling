@@ -119,11 +119,9 @@ def cmd_label(args) -> int:
     def progress(n: int, total: int, name: str) -> None:
         print(f"\r[{n}/{total}] {name[:50]:<50}", end="", flush=True)
 
-    ids = None
-    if args.all:
-        ids = [r["id"] for r in store.list_images(status="unlabeled", limit=10**9)]
-        ids += [r["id"] for r in store.list_images(status="pending", limit=10**9)]
-    report = labeler.run(ids, progress=progress, tiles=args.tiles)
+    # --all 은 검수 대기까지 — 대상은 run 이 '시작 때 본 값' 을 뜨는 같은 읽기에서 고른다(store.predict_snapshot)
+    statuses = ("unlabeled", "pending") if args.all else ("unlabeled",)
+    report = labeler.run(statuses=statuses, progress=progress, tiles=args.tiles)
     print("\n" + report.summary())
     print("\n다음: python labeler.py review  로 검수하세요.")
     return 0

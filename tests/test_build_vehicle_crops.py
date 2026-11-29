@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -195,3 +196,110 @@ def test_out_folder_rules(cfg, store, run, tmp_path):
     code, text = run("--out", str(out), "--folds", "2", "--apply")
     assert code == 0, text
     assert manifest(out) == [] and not old.exists()
+
+
+def built_stem(path: Path) -> str:
+    """학습 세트(trainer.build_dataset)가 이 그림에 붙인 이름 — `<stem>__<경로 sha1 앞 8자>`."""
+    return f"{path.stem}__{hashlib.sha1(str(path).encode('utf-8')).hexdigest()[:8]}"
+
+
+def test_same_name_in_two_cameras_is_told_apart_by_the_path_hash(cfg, store, run, tmp_path):
+    """다른 카메라의 frame.jpg 둘이 기준 세트의 test·train 에 하나씩 (2026-11-29, GPT-6.2 Astra 리뷰) — 해시를 떼고 맞추던 때는 둘이
+    한 키로 겹쳐 둘 다 train 으로 읽혔고 test 쪽 카메라가 학습 fold 에 들어갔다. 이제 세트의 이름 그대로 맞춰 test 쪽 카메라는
+    다른 장(세트에 없는 new)까지 통째로 fold=test, train 쪽은 fold 에 남는다."""
+    fa = tmp_path / "img" / "cam-a" / "frame.jpg"
+    fb = tmp_path / "img" / "cam-b" / "frame.jpg"
+    a1 = put(store, fa, (64, 64), [box(CAR)], camera="cam-a")
+    a2 = put(store, tmp_path / "img" / "cam-a" / "other.jpg", (64, 64), [box(PICKUP)], camera="cam-a")
+    b1 = put(store, fb, (64, 64), [box(TRUCK)], camera="cam-b")
+    others = [put(store, tmp_path / "img" / f"cam-{k}" / "o.jpg", (64, 64), [box(CAR)], camera=f"cam-{k}") for k in range(3)]
+    ref = tmp_path / "ref"
+    for split, path in (("test", fa), ("train", fb)):
+        (ref / "images" / split).mkdir(parents=True, exist_ok=True)
+        (ref / "images" / split / f"{built_stem(path)}.jpg").write_bytes(b"")
+    out = tmp_path / "crops"
+    code, text = run("--out", str(out), "--folds", "2", "--ref-dataset", str(ref), "--apply")
+    assert code == 0, text
+    rows = {int(r["image_id"]): r for r in manifest(out)}
+    assert rows[a1]["split_ref"] == "test" and rows[a1]["fold"] == rows[a2]["fold"] == "test"
+    assert rows[a2]["split_ref"] == "new"
+    assert rows[b1]["split_ref"] == "train" and rows[b1]["fold"] in ("0", "1")
+    assert all(rows[o]["fold"] in ("0", "1") for o in others)
+    info = json.loads((out / bvc.MARKER).read_text(encoding="utf-8"))
+    assert info["unmatched_ref"] == 0 and info["ref_by_name"] == 0 and info["ref_ambiguous"] == {}
+    assert "[주의]" not in text
+
+
+def test_moved_originals_match_by_name_only_when_one_to_one(cfg, store, run, tmp_path):
+    """그새 옮긴 원본(경로 해시가 세트와 다름) — 이름이 한 장 대 한 장이면 이름으로 맞추고 알린다. 같은 이름이 여럿이면 어느
+    것인지 모르니 'ambiguous' 로 알리고, 후보에 test 가 있으면 그 그룹을 test 로 뺀다(후보가 train 뿐이면 그대로)."""
+    m = put(store, tmp_path / "img" / "cam-m" / "m.jpg", (64, 64), [box(CAR)], camera="cam-m")
+    m2 = put(store, tmp_path / "img" / "cam-m" / "m2.jpg", (64, 64), [box(BUS)], camera="cam-m")
+    x = put(store, tmp_path / "img" / "cam-x" / "dup.jpg", (64, 64), [box(CAR)], camera="cam-x")
+    y = put(store, tmp_path / "img" / "cam-y" / "dup.jpg", (64, 64), [box(TRUCK)], camera="cam-y")
+    z = put(store, tmp_path / "img" / "cam-z" / "zz.jpg", (64, 64), [box(CAR)], camera="cam-z")
+    w = put(store, tmp_path / "img" / "cam-w" / "zz.jpg", (64, 64), [box(PICKUP)], camera="cam-w")
+    others = [put(store, tmp_path / "img" / f"cam-{k}" / "o.jpg", (64, 64), [box(CAR)], camera=f"cam-{k}") for k in range(3)]
+    ref = tmp_path / "ref"
+    for split, name in (("test", "m__deadbeef"), ("test", "dup__00000000"), ("train", "zz__11111111")):
+        (ref / "images" / split).mkdir(parents=True, exist_ok=True)
+        (ref / "images" / split / f"{name}.jpg").write_bytes(b"")
+    out = tmp_path / "crops"
+    code, text = run("--out", str(out), "--folds", "2", "--ref-dataset", str(ref), "--apply")
+    assert code == 0, text
+    rows = {int(r["image_id"]): r for r in manifest(out)}
+    assert rows[m]["split_ref"] == "test" and rows[m]["fold"] == rows[m2]["fold"] == "test"
+    assert rows[x]["split_ref"] == rows[y]["split_ref"] == "ambiguous" and rows[x]["fold"] == rows[y]["fold"] == "test"
+    assert rows[z]["split_ref"] == rows[w]["split_ref"] == "ambiguous" and {rows[z]["fold"], rows[w]["fold"]} <= {"0", "1"}
+    assert all(rows[o]["split_ref"] == "new" for o in others)
+    info = json.loads((out / bvc.MARKER).read_text(encoding="utf-8"))
+    assert info["ref_by_name"] == 1 and info["unmatched_ref"] == 0
+    assert info["ref_ambiguous"] == {str(x): ["test"], str(y): ["test"], str(z): ["train"], str(w): ["train"]}
+    assert "[주의] 4장" in text and "원래 이름으로만 맞췄습니다" in text
+
+
+def test_ref_set_with_one_name_in_two_splits_stops(tmp_path):
+    """세트를 만들 때의 이름은 그림마다 하나다 — 같은 이름이 두 분할에 있으면 깨진 세트라 멈춘다."""
+    ref = tmp_path / "ref"
+    for split in ("train", "test"):
+        (ref / "images" / split).mkdir(parents=True)
+        (ref / "images" / split / "a__12345678.jpg").write_bytes(b"")
+    with pytest.raises(SystemExit, match="두 분할"):
+        bvc.ref_splits(ref)
+
+
+def test_load_items_reads_all_boxes_with_few_connections_in_box_order(cfg, store, run, tmp_path, monkeypatch):
+    """박스는 승인 이미지째 한꺼번에 읽는다 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 이미지마다 연결을 새로 열어 1,000장에 1,003번).
+    이미지가 늘어도 연결 수는 그대로이고, 순번(크롭 이름의 k)은 그 이미지 박스 목록(get_boxes, id 순)에서의 자리 그대로다 — 고르지
+    않는 클래스(person)도 순번을 차지한다. 승인이 아닌 이미지는 읽지 않는다."""
+    import sqlite3
+
+    def add(n, start):
+        return [put(store, tmp_path / "img" / f"cam-{(start + j) % 4}" / f"i{start + j}.jpg", (32, 32),
+                    [box(PERSON, 0.2), box(CAR, 0.4), box(PERSON, 0.6), box(TRUCK, 0.8)], camera=f"cam-{(start + j) % 4}")
+                for j in range(n)]
+
+    ids = add(6, 0)
+    store.ingest_batch([{"path": str(tmp_path / "img" / "p.jpg"), "source": "collected", "width": 32, "height": 32,
+                         "status": "pending", "boxes": [box(CAR)], "camera": "cam-0"}])
+    real = sqlite3.connect
+    opened = []
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: (opened.append(1), real(*a, **k))[1])
+    items, _ = bvc.load_items(store, ["car", "truck"])
+    few = len(opened)
+    add(24, 6)
+    opened.clear()
+    items, _ = bvc.load_items(store, ["car", "truck"])
+    monkeypatch.setattr(sqlite3, "connect", real)
+    assert len(opened) == few <= 3
+    assert len(items) == 30
+    for it in items:
+        assert [k for k, _ in it["boxes"]] == [1, 3]
+        want = [(k, b) for k, b in enumerate(store.get_boxes(it["id"])) if b.cls in (CAR, TRUCK)]
+        assert it["boxes"] == want
+    out = tmp_path / "crops"
+    code, text = run("--out", str(out), "--folds", "2", "--apply")
+    assert code == 0, text
+    names = {r["crop"] for r in manifest(out) if int(r["image_id"]) == ids[0]}
+    assert names == {f"crops/car/{ids[0]}_1.jpg", f"crops/truck/{ids[0]}_3.jpg"}
+    assert all((out / n).exists() for n in names)

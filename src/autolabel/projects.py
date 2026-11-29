@@ -44,6 +44,7 @@ from . import config as _config
 from . import classmap as _classmap
 from .classmap import plan_classes
 from .config import Config, resolve
+from .wsl_train import DEFAULT_DATASET as DEFAULT_WSL_DATASET, DEFAULT_NAME as DEFAULT_WSL_NAME
 
 PROJECTS_YAML = "projects.yaml"
 ADDED_YAML = Path("data") / "projects_added.yaml"   # projects.yaml 옆(사용자 데이터 기준) — 머리말
@@ -191,10 +192,11 @@ def _taken(projects: Iterable[Project]) -> dict[str, str]:
         out.setdefault(pr.name, f"프로젝트 '{pr.title}' 의 이름")
         run = str(pr.cfg.get("train.overrides.name") or "train")
         out.setdefault(run, f"프로젝트 '{pr.title}' 의 학습 폴더(runs/{run})")
-        wsl = str(pr.cfg.get("wsl.name") or "")
+        # 적지 않았으면 WSL 학습이 쓰는 기본값이 그 프로젝트의 것이다(wsl_train.WslSettings.from_cfg)
+        wsl = str(pr.cfg.get("wsl.name") or DEFAULT_WSL_NAME)
         if wsl:
             out.setdefault(wsl, f"프로젝트 '{pr.title}' 의 WSL 학습 이름")
-        ds = str(pr.cfg.get("wsl.dataset") or "").rstrip("/").rsplit("/", 1)[-1]
+        ds = str(pr.cfg.get("wsl.dataset") or DEFAULT_WSL_DATASET).rstrip("/").rsplit("/", 1)[-1]
         if ds:
             out.setdefault(ds, f"프로젝트 '{pr.title}' 의 WSL 데이터셋(~/datasets/{ds})")
         out.setdefault(pr.cfg.db.parent.name, f"프로젝트 '{pr.title}' 의 데이터 폴더")
@@ -253,11 +255,13 @@ def project_config(template: Config, *, name: str, title: str, base: str, classe
     overrides["name"] = name
     train["overrides"] = overrides
     raw["train"] = train
-    if isinstance(raw.get("wsl"), dict):
-        wsl = dict(raw["wsl"])
-        wsl["dataset"] = f"~/datasets/{name}"
-        wsl["name"] = name
-        raw["wsl"] = wsl
+    # WSL 데이터셋·실행 이름은 본뜬 설정에 wsl 이 없어도 늘 이 프로젝트의 것으로 적는다(다른 값 — enabled 등 — 은 그대로).
+    # 전에는 wsl 이 없는 설정을 본뜨면 아무것도 안 적어, 새 프로젝트 둘이 다 기본값(~/datasets/visible·visible)으로 같은 자리를
+    # --delete 동기화로 덮었다(2026-11-29, GPT-6.2 Astra 리뷰).
+    wsl = dict(raw["wsl"]) if isinstance(raw.get("wsl"), dict) else {}
+    wsl["dataset"] = f"~/datasets/{name}"
+    wsl["name"] = name
+    raw["wsl"] = wsl
     raw["project"] = {"title": title, **record}
     return raw
 
@@ -524,9 +528,15 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             base = _rel_to_root(dest) or str(dest)
 
         classes = plan["classes"]
-        if plan["added"]:
+        # 새로 붙이는 것이 없어도 DB·classes.txt 를 마지막 목록에 맞춘다 (2026-11-29, GPT-6.2 Astra 리뷰) — 설정에만 있던 클래스
+        # (손으로 더한 것 — current_classes 가 긴 쪽을 고른다)가 전에는 응답·설정에만 들고 DB 에 없어, 그 클래스의 예측이 저장되지
+        # 않았다. set_classes 는 뒤에 붙이기만 하니 앞의 번호(박스가 가리키는 것)는 그대로다.
+        if [str(c) for c in store.get_classes()] != list(classes):
             store.set_classes(classes)
-            cfg.classes_txt.write_text("\n".join(store.get_classes()) + "\n", encoding="utf-8")
+        names = [str(c) for c in store.get_classes()]
+        txt = "\n".join(names) + "\n"
+        if not cfg.classes_txt.is_file() or cfg.classes_txt.read_text(encoding="utf-8") != txt:
+            cfg.classes_txt.write_text(txt, encoding="utf-8")
 
         when = datetime.now().astimezone().isoformat(timespec="seconds")
         raw = copy.deepcopy(disk)

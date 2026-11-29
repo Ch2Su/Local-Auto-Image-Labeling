@@ -24,6 +24,7 @@ class PredictReport:
     empty_images: int = 0
     dropped_unknown_class: int = 0
     skipped_changed: int = 0     # 도는 동안 사람이 바꿔서 그대로 둔 이미지 (store.apply_prediction)
+    targets: int = 0             # 고른 대상 수 (store.predict_snapshot)
     weights: str = ""
     tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings)
     tiled: int = 0               # 그중 실제로 타일을 더한 이미지(긴 변이 min_side 를 넘는 것)
@@ -98,12 +99,18 @@ class AutoLabeler:
         self,
         image_ids: Iterable[int] | None = None,
         *,
+        statuses: Iterable[str] | None = None,
+        work_batch: int | None = None,
         progress: ProgressFn | None = None,
         tiles: bool = False,
     ) -> PredictReport:
         """미라벨(또는 지정한) 이미지에 추론을 돌려 pending 상태로 만든다.
 
-        **시작할 때 본 뒤로 사람이 손댄 이미지는 덮지 않는다** (2026-11-05). 시작 때의 (상태, 수정 시각)을 떠 두고,
+        대상: image_ids 를 주면 그 이미지(statuses 를 주면 그중 그 상태인 것), 아니면 statuses(기본 미라벨)인 이미지 —
+        work_batch 를 주면 그 작업 배치에서만. **고르기와 '시작 때 본 값' 뜨기는 한 읽기에서 한다**(`store.predict_snapshot`,
+        2026-11-29 — 전에는 부르는 쪽이 대상 id 를 먼저 고르고 여기서 행을 다시 읽어, 그 사이 승인한 이미지를 덮었다).
+
+        **시작할 때 본 뒤로 사람이 손댄 이미지는 덮지 않는다** (2026-11-05). 시작 때의 (상태, 편집 버전)을 떠 두고,
         쓸 때 `store.apply_prediction` 이 같은 트랜잭션에서 다시 견준다 — 예전에는 도는 동안 승인·휴지통·직접 수정한
         이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 건너뛴 수는 진행 로그와 report.skipped_changed 에 남는다.
 
@@ -121,12 +128,15 @@ class AutoLabeler:
         class_iou = 0.0 if tile_cfg else tiling.plain_class_iou(self.cfg)
         report.class_iou = class_iou
 
-        # 시작 때의 행. 모델을 올리는 몇 초 사이에 사람이 바꾼 것도 놓치지 않게 대상을 고르는 같은 순간에 뜬다.
-        rows = {r["id"]: r for r in self.store.list_images(status="all", limit=10**9)}
-        if image_ids is None:
-            targets = [i for i, r in rows.items() if r["status"] == "unlabeled"]
-        else:
-            targets = list(image_ids)
+        # 시작 때의 행. 모델을 올리는 몇 초 사이에 사람이 바꾼 것도 놓치지 않게 대상을 고르는 같은 읽기에서 뜬다.
+        want = tuple(statuses) if statuses is not None else (("unlabeled",) if image_ids is None else None)
+        snap = self.store.predict_snapshot(statuses=want, work_batch=work_batch,
+                                           ids=None if image_ids is None else list(image_ids))
+        rows = {r["id"]: r for r in snap}
+        targets = [r["id"] for r in snap]
+        report.targets = len(targets)
+        if work_batch is not None:
+            print(f"작업 배치 {work_batch}: 대상 {len(targets)}장 ({'·'.join(want or ())})", flush=True)
         if not targets:
             return report
 
@@ -189,17 +199,15 @@ class AutoLabeler:
                   flush=True)
 
         for n, image_id in enumerate(targets, 1):
-            row = rows.get(image_id) or self.store.get_image(image_id)
-            if row is None:
-                continue
-            expect = (row["status"], row["updated_at"])
+            row = rows[image_id]
+            expect = (row["status"], int(row["rev"]))
             path = Path(row["path"])
             if progress:
                 progress(n, total, path.name)
             # 추론 전에 한 번 본다 — 이미 바뀐 이미지에 GPU 를 쓰지 않고, 정리(tidy)로 옮겨진 승인 이미지를
             # '파일 없음' 오류로 세지 않게. 덮을지 말지는 아래 apply_prediction 이 쓰기와 함께 다시 정한다.
             now = self.store.get_image(image_id)
-            if now is None or (now["status"], now["updated_at"]) != expect:
+            if now is None or (now["status"], int(now["rev"])) != expect:
                 changed(path)            # 지워졌거나(휴지통 비우기) 바뀌었다
                 continue
             if not path.exists():

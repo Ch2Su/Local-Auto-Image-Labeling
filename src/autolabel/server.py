@@ -40,7 +40,7 @@ from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
 from .classmap import alias_conflicts
 from .classmap import norm as norm_class
-from .config import ROOT, Config, resolve
+from .config import ROOT, Config, inside, resolve
 from .paths import APP
 from .export import default_export_dir, export_yolo
 from .health import GRID as HEALTH_GRID
@@ -59,8 +59,8 @@ from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
-from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, Store, TagFilter,
-                    TemplateExists)
+from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, EditConflict, Store,
+                    TagFilter, TemplateExists)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -117,10 +117,15 @@ class BoxesIn(BaseModel):
     boxes: list[BoxIn]
     # None(옛 화면·영역을 손대지 않은 저장)이면 영역은 그대로 둔다. [] 면 모두 지운다.
     masks: list[MaskIn] | None = None
+    # 이 화면이 마지막으로 본 편집 버전(GET 의 rev·앞 저장의 응답 rev). 지금 버전과 다르면 409 — 그 사이 다른 탭·작업이 바꿨다
+    # (2026-11-29, store.set_boxes_rev). 없으면(옛 화면·도구) 견주지 않고 덮는다
+    rev: int | None = None
 
 
 class StatusIn(BaseModel):
     status: str
+    # 화면이 본 편집 버전 — 다르면 409(그 사이 다른 탭·작업이 바꿨다, 보지 않은 것을 승인하지 않게). 없으면 견주지 않는다
+    rev: int | None = None
 
 
 class DomainIn(BaseModel):
@@ -611,10 +616,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         )
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
-                   masks: list | None = None):
-        """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수)"""
-        return store.set_boxes(image_id, boxes, uncertainty=score_of(boxes), source=source, batch=batch,
-                               masks=masks)
+                   masks: list | None = None, expect_rev: int | None = None):
+        """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
+        expect_rev 가 지금 버전과 다르면 store.EditConflict(아무것도 안 씀)."""
+        return store.set_boxes_rev(image_id, boxes, uncertainty=score_of(boxes), source=source, batch=batch,
+                                   masks=masks, expect_rev=expect_rev)
 
     def check_mask_count(masks_in: list[MaskIn]) -> None:
         """한 장 한도(MAX_MASKS)와 다각형 꼭짓점 한도(MAX_POINTS) — 넘으면 400 (화면 app.js 도 같은 한도로 막는다)."""
@@ -1101,6 +1107,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "model_version": row["model_version"],
             # 이미지 URL 의 캐시 무효화 토큰으로 쓴다 (아래 /file 주석 참고).
             "updated_at": row["updated_at"],
+            # 편집 버전 (2026-11-29, store 스키마 3) — 화면이 박스를 저장할 때 돌려보내 다른 탭의 저장을 덮지 않게 한다
+            "rev": int(row["rev"]),
             "boxes": [b.to_dict() for b in boxes],
             "next_id": store.next_image_id(image_id, status="pending"),
             "n_history": store.history_count(image_id),
@@ -1121,12 +1129,20 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "mask_poly": True,
         }
 
+    def _servable(path: Path) -> None:
+        """프로젝트의 그림 폴더(`cfg.image_roots` — DB 폴더·설정 data 의 폴더) 밖이면 403 — 있는지도 알리지 않는다
+        (2026-11-29, GPT-6.2 Astra 리뷰: 받은 DB 의 `images.path` 가 아무 파일이나 가리키면 원본 보기가 그것을 내줬다)."""
+        if not inside(path, cfg.image_roots()):
+            raise HTTPException(403, "프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖의 파일이라 내주지 않습니다 — "
+                                     "그 폴더를 설정의 data 에 적거나 이미지를 데이터 폴더로 옮길 것")
+
     @app.get("/api/images/{image_id}/file")
     def get_image_file(image_id: int):
         row = store.get_image(image_id)
         if row is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         path = Path(row["path"])
+        _servable(path)
         if not path.exists():
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
         # 예전 스키마는 images.id 가 rowid 별칭이라, 마지막 행을 지우면 같은 id 가 다음
@@ -1149,6 +1165,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if row is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         path = Path(row["path"])
+        _servable(path)
         try:
             st = path.stat()
         except OSError:
@@ -1191,9 +1208,16 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             if box.is_valid():
                 boxes.append(box)
         masks = clean_mask_input(row, payload.masks)
-        n_before, n_after = save_boxes(image_id, boxes, source="ui", masks=masks)
+        try:
+            n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev)
+        except EditConflict as exc:
+            # 그 사이 다른 탭·작업이 이 이미지를 바꿨다 — 아무것도 쓰지 않았다. 화면은 그린 것을 그대로 두고 사람에게 묻는다
+            # (app.js saveBoxes·resolveConflict, 2026-11-29 GPT-6.2 Astra 리뷰)
+            return JSONResponse(status_code=409, content={
+                "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다.",
+                "conflict": True, "rev": exc.rev})
         return {"ok": True, "n_boxes": n_after, "n_before": n_before,
-                "n_history": store.history_count(image_id)}
+                "n_history": store.history_count(image_id), "rev": rev}
 
     # ------------------------------------------------------------- 변경 이력
 
@@ -1220,8 +1244,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, "지금 없는 클래스 번호가 들어 있어 되돌릴 수 없습니다.")
         # 그 저장에서 가릴 영역도 바뀌었으면 영역도 그때로 (아니면 None — 지금 영역을 그대로 둔다)
         masks = entry[f"masks_{which}"]
-        n_before, n_after = save_boxes(image_id, boxes, source="restore", masks=masks)
-        return {"ok": True, "n_boxes": n_after, "n_before": n_before,
+        n_before, n_after, rev = save_boxes(image_id, boxes, source="restore", masks=masks)
+        return {"ok": True, "n_boxes": n_after, "n_before": n_before, "rev": rev,
                 "n_history": store.history_count(image_id),
                 "boxes": [b.to_dict() for b in store.get_boxes(image_id)],
                 "masks": [to_wire(m) for m in store.get_masks(image_id)]}
@@ -1370,10 +1394,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if store.get_image(image_id) is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         try:
-            store.set_status(image_id, payload.status)
+            rev = store.set_status(image_id, payload.status, expect_rev=payload.rev)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"ok": True, "next_id": store.next_image_id(image_id, status="pending")}
+        except EditConflict as exc:
+            return JSONResponse(status_code=409, content={
+                "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 상태를 바꾸지 않았습니다 — 다시 읽어 확인할 것.",
+                "conflict": True, "rev": exc.rev})
+        return {"ok": True, "next_id": store.next_image_id(image_id, status="pending"), "rev": rev}
 
     # ---------------------------------------------------------------- 클래스
 
@@ -1514,22 +1542,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         def work(job) -> dict:
             free_gpu()
             labeler = AutoLabeler(cfg, store)
+            # 미라벨만(include_pending 이면 검수 대기도), 배치를 주면 그 배치에서만 — '검수 끝'·승인은 건드리지 않는다.
+            # 대상은 run 이 '시작 때 본 값' 을 뜨는 같은 읽기에서 고른다(2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 여기서 id 를
+            # 먼저 고르고 run 이 행을 다시 읽어, 그 사이 승인한 이미지의 승인 상태를 기준으로 삼아 예측으로 덮었다)
             statuses = ("unlabeled", "pending") if payload.include_pending else ("unlabeled",)
-            ids = None
-            if wb is not None:
-                # 이 배치의 미라벨만(include_pending 이면 검수 대기도). '검수 끝'·승인은 건드리지 않는다
-                ids = store.work_batch_image_ids(wb, statuses)
-                print(f"작업 배치 {wb}: 대상 {len(ids)}장 ({'·'.join(statuses)})", flush=True)
-            elif payload.include_pending:
-                ids = [
-                    r["id"]
-                    for r in store.list_images(status="unlabeled", limit=10**9)
-                ] + [r["id"] for r in store.list_images(status="pending", limit=10**9)]
 
             def progress(n: int, total: int, name: str) -> None:
                 job.progress = f"{n}/{total}  {name}"
 
-            report = labeler.run(ids, progress=progress, tiles=payload.tiles)
+            report = labeler.run(statuses=statuses, work_batch=wb, progress=progress, tiles=payload.tiles)
             print(report.summary())
             return {"processed": report.processed, "boxes": report.boxes, "work_batch": wb,
                     "skipped_changed": report.skipped_changed, "tiled": report.tiled if payload.tiles else None}

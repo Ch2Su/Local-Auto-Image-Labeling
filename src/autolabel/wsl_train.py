@@ -88,6 +88,10 @@ def _wsl_home(distro: str) -> str:
     return _home_cache[distro]
 
 
+DEFAULT_DATASET = "~/datasets/visible"     # 설정에 wsl.dataset·wsl.name 이 없을 때 — 새 프로젝트는 늘 제 것을 적는다
+DEFAULT_NAME = "visible"                   # (projects.project_config·_taken)
+
+
 @dataclass
 class WslSettings:
     distro: str
@@ -112,8 +116,8 @@ class WslSettings:
             distro=distro,
             python=path("python", "~/miniconda3/envs/yolo_final/bin/python"),
             project=path("project", "~/new_env/yolo/runs_wsl"),
-            dataset=path("dataset", "~/datasets/visible"),
-            name=str(cfg.get("wsl.name", "visible")),
+            dataset=path("dataset", DEFAULT_DATASET),
+            name=str(cfg.get("wsl.name", DEFAULT_NAME)),
             workers=int(cfg.get("wsl.workers", 8)),
             cache=str(cfg.get("wsl.cache", "ram")),
         )

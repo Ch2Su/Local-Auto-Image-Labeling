@@ -62,8 +62,11 @@ def add_image(store: Store, tmp_path: Path):
     """이미지 행을 하나 넣고 id 를 돌려준다. 파일은 만들지 않는다(행만 — dHash 가 필요하면 값으로 준다)."""
 
     def add(name: str, *, status: str = "approved", boxes=(), camera: str | None = None,
-            dhash: str | None = None, split: str | None = None, size: tuple[int, int] = (1280, 720)) -> int:
-        path = str(tmp_path / "img" / (camera or "_") / name)
+            dhash: str | None = None, split: str | None = None, size: tuple[int, int] = (1280, 720),
+            folder: Path | None = None) -> int:
+        # 기본 자리(tmp/img)는 프로젝트 데이터 폴더 밖이다 — 원본·썸네일을 받아 보는 테스트는 folder 로 DB 폴더 안을 줄 것
+        # (server 는 밖의 파일을 403 으로 막는다, Config.image_roots)
+        path = str((folder or tmp_path / "img") / (camera or "_") / name)
         store.ingest_batch([{"path": path, "source": "collected" if camera else "legacy",
                              "width": size[0], "height": size[1], "status": status,
                              "boxes": list(boxes), "camera": camera}])

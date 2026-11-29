@@ -728,6 +728,8 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .save-state.saved { color: var(--ok); }
 /* 이 이미지를 연 뒤로 박스가 줄었다 — 의도한 삭제가 아니면 '변경 내역' 에서 되돌린다 */
 .save-state.saved.shrunk { color: var(--warn); font-weight: 600; }
+/* 다른 탭·작업이 먼저 바꿔 저장이 막혔다 — 누르면 고른다(app.js resolveConflict, 2026-11-29) */
+.save-state.conflict { color: var(--err); font-weight: 600; cursor: pointer; text-decoration: underline; }
 
 .canvas-wrap {
   flex: 1; position: relative; min-height: 0;

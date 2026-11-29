@@ -45,8 +45,9 @@ const S = {
   samBusy: false,     // SAM 요청 중 (중복 클릭 방지)
   undo: [],
   dirty: false,
-  rev: 0,             // 수정할 때마다 1 씩. 저장하는 사이에 또 고쳤는지 가린다
+  rev: 0,             // 수정할 때마다 1 씩. 저장하는 사이에 또 고쳤는지 가린다 (서버의 편집 버전은 S.cur.rev — 다른 것)
   saving: null,       // 진행 중인 저장 요청(Promise). 저장은 한 번에 하나만 돈다
+  conflict: null,     // {id, rev} — 다른 탭·작업이 먼저 바꿔 저장이 409 로 막혔다. 풀 때까지 저절로 저장하지 않는다(resolveConflict)
   jobPoll: null,
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
   listAt: null,       // 지금 목록을 받았을 때의 상태·필터·정렬·묶음 크기 (listControls — reloadList 가 칸을 되돌릴 때 쓴다)
@@ -120,6 +121,7 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     const err = new Error(errorText(data.detail ?? data.error) || `HTTP ${res.status}`);
     err.status = res.status;      // 부르는 쪽이 404(지워진 이미지) 등을 가린다 (2026-11-05)
+    err.data = data;              // 409 충돌의 지금 편집 버전(rev) 같은 덧붙인 값 (2026-11-29)
     throw err;
   }
   return data;
@@ -1566,6 +1568,8 @@ function markDirty() {
 async function saveBoxes() {
   while (S.saving) await S.saving.catch(() => {});
   if (!S.cur || !S.dirty) return;
+  // 다른 탭과 충돌한 채면 저절로 보내지 않는다 — 사람이 고를 때까지 그린 것은 화면에만(resolveConflict, 2026-11-29)
+  if (S.conflict && S.conflict.id === S.cur.id) return;
   const id = S.cur.id, rev = S.rev;
   const payload = S.boxes.map((b) => ({
     cls: b.cls, cx: b.cx, cy: b.cy, w: b.w, h: b.h,
@@ -1574,9 +1578,15 @@ async function saveBoxes() {
   const body = { boxes: payload };
   // 가릴 영역은 이 이미지에서 손댄 뒤로만 싣는다 — 안 실으면 서버가 그대로 둔다(masks.py). 다각형은 {pts}
   if (S.masksTouched) body.masks = S.masks.map(maskToBody);
+  // 이 화면이 마지막으로 본 편집 버전 — 그 사이 다른 탭·작업이 이 이미지를 바꿨으면 서버가 409 로 막는다(2026-11-29,
+  // GPT-6.2 Astra 리뷰: 전에는 두 탭이 서로 다른 박스를 더하면 둘 다 저장되고 나중 탭의 박스만 남았다)
+  const seen = curRev();
+  if (seen !== undefined) body.rev = seen;
   S.saving = api(`/api/images/${id}/boxes`, { method: "PUT", body });
   try {
     const res = await S.saving;
+    // 이 저장이 만든 버전이 다음 저장의 기준이다 — 저장하는 사이 또 고친 것도 이 위에 얹힌 것이다
+    if (S.cur && S.cur.id === id && Number.isInteger(res.rev)) S.cur.rev = res.rev;
     // 저장하는 사이에 또 고쳤으면 수정 표시를 그대로 둔다 — 걸어 둔 타이머나 flushSave 가
     // 다시 저장한다. 이미지가 바뀐 뒤라면 그 화면의 표시를 건드리지 않는다.
     if (S.rev === rev && S.cur && S.cur.id === id) {
@@ -1597,6 +1607,10 @@ async function saveBoxes() {
       // 넘기기를 막지 않는다. 예전에는 S.dirty 가 남아 새로 고칠 때까지 아무 데도 못 갔다 (2026-11-05)
       S.dirty = false;
       toast("이 이미지는 DB 에서 지워져 수정을 저장하지 못했습니다 — 다른 이미지로 넘어가세요", true);
+    } else if (isConflict(err) && S.cur && S.cur.id === id) {
+      // 다른 탭·작업이 먼저 바꿨다 — 서버는 아무것도 쓰지 않았다. 그린 것(S.boxes·S.masks)과 수정 표시는 그대로 두고 묻는다
+      S.conflict = { id, rev: err.data.rev };
+      showConflict();
     } else {
       toast(`저장 실패: ${err.message}`, true);
     }
@@ -1618,6 +1632,48 @@ function showSaved(n) {
   el.title = shrunk
     ? "이 이미지를 연 뒤로 박스가 줄었습니다. 지우려던 게 아니면 오른쪽 '변경 내역'(H)에서 되돌리세요."
     : "";
+}
+
+/** 이 화면이 마지막으로 본 편집 버전(GET·앞 저장의 rev) — 모르면(옛 서버) undefined 라 보내지 않는다. */
+function curRev() {
+  return S.cur && Number.isInteger(S.cur.rev) ? S.cur.rev : undefined;
+}
+
+/** 서버의 '편집 버전이 다르다' 409 인가(store.EditConflict — server 가 conflict·rev 를 싣는다). */
+function isConflict(err) {
+  return !!err && err.status === 409 && !!err.data && err.data.conflict === true && Number.isInteger(err.data.rev);
+}
+
+/** 충돌 표시 — 저장 칸에 남기고(누르면 resolveConflict) 한 번 알린다. 그린 것은 화면에 그대로다. */
+function showConflict() {
+  const el = $("#save-state");
+  el.textContent = "충돌 · 저장 안 됨";
+  el.className = "save-state conflict";
+  el.title = "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다. 그린 것은 화면에 남아 있고 저장하지 않았습니다 — 눌러서 고르세요"
+    + "(내 것으로 덮기 / 서버의 것 다시 읽기).";
+  toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다. "
+    + "아래 '충돌' 표시를 눌러 고르세요", true);
+}
+
+/** 충돌을 사람이 푼다 — 확인: 지금 화면의 것으로 덮는다(409 가 알려 준 버전을 기준으로 다시 보낸다 — 그새 또 바뀌었으면
+ *  또 묻는다). 아니면 서버의 것을 다시 읽을지 묻는다(화면의 것은 버린다). 둘 다 아니면 그대로 둔다(저장하지 않은 채). */
+async function resolveConflict() {
+  const c = S.conflict;
+  if (!c || !S.cur || S.cur.id !== c.id) return;
+  if (confirm("다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다.\n\n"
+    + "확인 — 지금 화면에 그린 것으로 덮어씁니다(다른 쪽이 바꾼 것은 변경 내역에 남습니다).\n"
+    + "취소 — 덮지 않습니다(다음 질문에서 서버의 것을 다시 읽을지 고릅니다).")) {
+    S.cur.rev = c.rev;
+    S.conflict = null;
+    S.dirty = true;
+    await flushSave();
+    return;
+  }
+  if (confirm("서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)")) {
+    S.conflict = null;
+    S.dirty = false;
+    await loadImage(c.id);
+  }
 }
 
 /** 남은 수정을 전부 저장한다. 저장에 실패해 수정이 남아 있으면 false. */
@@ -3145,6 +3201,7 @@ async function restoreEntry(h) {
     const r = await api(`/api/images/${id}/history/${h.id}/restore`,
       { method: "POST", body: { which: "before" } });
     if (!S.cur || S.cur.id !== id) return;
+    if (Number.isInteger(r.rev)) S.cur.rev = r.rev;      // 되돌린 저장이 다음 저장의 기준
     pushUndo();                       // Ctrl+Z 로 되돌리기 전으로 다시 갈 수 있다
     S.boxes = r.boxes.map((b) => ({ ...b, cls0: b.cls }));
     if (r.masks) S.masks = r.masks.map(maskFromWire);    // 그 저장에서 영역도 바뀌었으면 영역도 되돌아왔다
@@ -3635,6 +3692,7 @@ async function reloadCurrentBoxes() {
   const id = S.cur.id;
   const meta = await api(`/api/images/${id}`);
   if (!S.cur || S.cur.id !== id) return;
+  S.cur.rev = meta.rev;     // 다시 읽은 박스의 편집 버전 — 다음 저장이 이것과 견준다
   S.boxes = meta.boxes.map((b) => ({ ...b, cls0: b.cls }));
   polyCancel("그리던 다각형을 버렸습니다 (서버에서 다시 읽음)");
   S.masks = (meta.masks || []).map(maskFromWire);
@@ -3797,6 +3855,10 @@ async function loadImageList(keepOpen = null) {
 /** 저장하지 못한 수정이 있으면 알리고 false. 넘어가면 그 수정은 사라지므로 멈춘다. */
 async function saveBeforeLeaving() {
   if (await flushSave()) return true;
+  if (S.conflict && S.cur && S.conflict.id === S.cur.id) {
+    toast("다른 탭과 충돌해 저장하지 않은 수정이 있어 넘어가지 않았습니다 — 아래 '충돌' 표시를 눌러 고르세요", true);
+    return false;
+  }
   toast("저장하지 못한 수정이 있어 넘어가지 않았습니다. 서버를 확인한 뒤 다시 시도하세요.", true);
   return false;
 }
@@ -3891,6 +3953,7 @@ async function loadImageNow(id) {
   // 받아 오는 사이에 지금 이미지를 또 고쳤을 수 있다. 바꾸기 직전에 한 번 더 저장한다.
   if (seq !== S.loadSeq || !(await saveBeforeLeaving()) || seq !== S.loadSeq) return;
   S.cur = meta;
+  S.conflict = null;        // 새로 받은 것(rev 포함)이 기준이다 — 앞 이미지·앞 버전의 충돌은 끝났다
   // 이번에 연 사진이 뜰 때까지(onload) 승인·그리기를 막는다 — 같은 이미지를 다시 열어도(작업 뒤 syncCurrentAfterJob)
   // 새 박스가 그려지기 전에 Space 가 승인하지 않게
   S.imgId = null;
@@ -4035,14 +4098,25 @@ async function setStatusNow(status, approving = status === "approved") {
   }
 
   if (status) {
+    let res;
     try {
-      await api(`/api/images/${id}/status`, { method: "POST", body: { status } });
+      // 이 화면이 본 편집 버전을 함께 보낸다 — 그 사이 다른 탭·작업이 바꿨으면 서버가 409 로 막는다(2026-11-29)
+      res = await api(`/api/images/${id}/status`, { method: "POST", body: { status, rev: curRev() } });
     } catch (err) {
+      if (isConflict(err)) {
+        toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 상태를 바꾸지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
+        if (S.cur && S.cur.id === id) await loadImage(id);
+        return;
+      }
       toast(`상태를 바꾸지 못했습니다: ${err.message}`, true);
       return;
     }
     // 이 이미지에 머물게 되면(묶음의 마지막) 화면도 새 상태를 따른다 — 휴지통으로 보낸 뒤 Space 가 승인하지 않게
-    if (S.cur && S.cur.id === id) { S.cur.status = status; renderStatusButtons(); }
+    if (S.cur && S.cur.id === id) {
+      S.cur.status = status;
+      if (Number.isInteger(res.rev)) S.cur.rev = res.rev;
+      renderStatusButtons();
+    }
     await loadState();
     // 다시 받으면 그새 필터에 맞지 않게 된 줄(Q·W·E·T)도 함께 빠진다. 보던 자리는 화면에서 그대로
     const after = before.slice(before.indexOf(id) + 1);
@@ -4323,6 +4397,9 @@ async function syncCurrentAfterJob() {
     for (const k of CUR_META_KEYS) {
       if (JSON.stringify(S.cur[k] ?? null) !== JSON.stringify(meta[k] ?? null)) { S.cur[k] = meta[k]; changed = true; }
     }
+    // 작업이 같은 박스·상태로 다시 쓴 것(검수 대기를 다시 돌림)도 편집 버전은 오른다 — 남은 수정이 없고 박스·상태가 같으니
+    // 그 버전을 받는다(안 받으면 다음 저장이 충돌로 막힌다, 2026-11-29)
+    S.cur.rev = meta.rev;
     if (changed) {
       renderMaskTemplates();
       renderImgMeta({ ...meta, status: S.cur.status });
@@ -4518,6 +4595,7 @@ $("#modal-close").onclick = closeModal;
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
 $("#btn-approve").onclick = () => setStatus("approved");
+$("#save-state").onclick = () => { if (S.conflict) resolveConflict(); };     // 충돌 표시를 눌러 고른다 (2026-11-29)
 $("#btn-trash").onclick = () => setStatus("trashed");
 $("#btn-to-pending").onclick = () => backToPending();
 $("#btn-purge").onclick = () => {
