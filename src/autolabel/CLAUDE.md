@@ -35,6 +35,22 @@
   **rel 은 믿지 않는다 (2026-11-29, Gemini 리뷰 묶음 9)** — DB 는 다른 PC·사람에게서 온다. `_rel_target` 이 빈 조각·`.`·`..`·`\`·`:`
   가 든 rel 을 받지 않고, 풀어 본 자리(링크 포함)가 DB 폴더 아래(`rel_path`)일 때만 다시 찾는다 — 전에는 `../밖`·절대경로 rel 로 path
   가 DB 폴더 밖 파일이 되어 그림 주소가 그 파일을 내주고 휴지통 비우기가 지울 수 있었다. 건너뛴 수는 `relocated["bad"]`·`[경고]`.
+- **새 프로젝트 만들기와 모델↔프로젝트 클래스 잇기 (2026-11-29 — `classmap.py`·`projects.create_project`·`web/project.js`, 사용법은
+  README '3. 새 프로젝트').** 규칙과 이유는 `classmap.py` 머리말 한 곳이다. 지킬 것만:
+  - **모델 출력 번호를 저장하지 말 것** — 박스는 프로젝트 클래스 번호, 예측은 그때 올린 모델의 `names` 로 이름을 잇는다(`build_class_map(
+    model.names, classes, cfg.class_map)`). 같은 이름 → 그 클래스, 아니면 `class_map`, 둘 다 아니면 버림. 클래스 번호를 잇는 새 길(도구
+    포함)도 `cfg.class_map` 을 넘길 것 — `AutoLabeler`·`LiveDetector`·`tools/label_qa.py`·`auto_capture.py`·`import_aihub_pm.py` 가 넘긴다.
+  - 차량 겹침 정리의 묶음은 **옮겨 갈 프로젝트 클래스 이름**으로 고른다(`classmap.mapped_names` → `tiling.vehicle_ids`) — `Pickup Truck` →
+    `pickup` 처럼 이름을 바꿔 가져온 차량도 든다. 가시광처럼 모델 이름 = 프로젝트 이름이면 전과 같다.
+  - 만들 때의 규칙(`plan_classes`): 프로젝트 클래스 이름이 시작 모델에도 있으면 그 모델 클래스를 그 이름 그대로. 그래야 `class_map` 키가
+    프로젝트 이름과 안 겹쳐 학습한 모델(names = 프로젝트 이름)과 별칭이 갈리지 않는다. 화면 `npPlan` 이 같은 식이다 — **고치면 둘 다**
+    (`tests/test_js_project.py`). 만든 뒤에는 서버(`alias_key_block` — `POST/PUT /api/classes`)가 `class_map` 키와 같은 이름을 400.
+  - 체크포인트는 `classmap.read_model_info`(Ultralytics `torch_safe_load(safe_only=True)` — pickle 코드를 돌리지 않음, YOLO
+    `DetectionModel` 만)로 읽는다. **없는 파일을 Ultralytics 에 넘기지 말 것** — 이름이 공식 자산이면 인터넷에서 받아 온다(먼저 `is_file`).
+  - 만들기·목록·후보 가중치 API 는 **루트 앱**(`create_multi_app`)에 있다(`/api/projects/weights`·`/api/projects/inspect`·`POST /api/projects`)
+    — 프로젝트 앱이 아니라서 화면은 `rootApi`(BASE 없이)로 부른다. 만들면 `root.mount` 로 그 자리에서 붙인다(`--config` 단일 서버에는 없음).
+  - 만드는 것은 `data/<이름>/`(설정 `project.yaml`·DB·classes.txt·unlabeled)·`models/<이름>/start.pt`(시작 가중치가 `weights/` 밖일 때만
+    복사)·`data/projects_added.yaml` 한 줄이다. 실패하면 이번에 만든 폴더만 지운다(이미 있던 폴더·이름은 409 로 먼저 거절).
 - **이 폴더를 고친 뒤에는 회귀 테스트를 돌릴 것**(2026-11-12, `tests/` — `.venv\Scripts\python.exe -m pytest`, 루트 CLAUDE.md
   '회귀 테스트'). 아래의 '고치면 둘 다' 가운데 `maskCover`·`maskSlabs`·`sameRect`·`applyMaskTemplate`·`capNoTimeName`·`MASK_MAX`·
   `MASK_SAME`·`MASK_MAX_PTS` 는 `tests/test_js_parity.py` 가 화면과 서버를 대조한다.

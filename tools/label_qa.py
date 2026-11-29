@@ -132,7 +132,7 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
     from ultralytics import YOLO
 
     model = YOLO(weights)
-    cmap = build_class_map(model.names, classes)
+    cmap = build_class_map(model.names, classes, cfg.class_map)     # 이름을 바꿔 가져온 클래스도(2026-11-29)
     imgsz = args.imgsz or int(cfg.get("predict.imgsz") or cfg.imgsz)
     todo = [im for im in images if Path(im["path"]).exists()]
     missing = len(images) - len(todo)

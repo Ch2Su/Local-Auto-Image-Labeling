@@ -4980,7 +4980,8 @@ window.addEventListener("beforeunload", (e) => {
 /* ───────────────────────── 시작 ───────────────────────── */
 
 /* 상단 프로젝트 탭. 목록은 루트 앱이 준다(/api/projects — BASE 를 붙이지 않는다).
- * `--config` 로 하나만 띄웠으면 그 주소가 없으므로 탭도 그리지 않는다. */
+ * `--config` 로 하나만 띄웠으면 그 주소가 없으므로 탭도 그리지 않는다. 탭 서버면 '데이터 → 새 프로젝트…' 를 보인다
+ * (`can_create`, 2026-11-29 — project.js. 그 대화상자의 주소도 루트의 /api/projects… 다). */
 async function loadProjects() {
   const bar = $("#projects");
   if (!bar) return;
@@ -4988,7 +4989,9 @@ async function loadProjects() {
   try {
     const res = await fetch("/api/projects");
     if (!res.ok) return;
-    list = (await res.json()).projects || [];
+    const data = await res.json();
+    list = data.projects || [];
+    for (const id of ["#btn-new-project", "#new-project-sep"]) $(id)?.classList.toggle("hidden", !data.can_create);
   } catch (err) {
     return;                       // 탭이 없어도 검수는 되어야 한다
   }

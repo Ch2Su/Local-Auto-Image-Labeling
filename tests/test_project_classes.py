@@ -1,0 +1,423 @@
+"""새 프로젝트를 시작 모델에서 만들기 — 모델 출력 번호와 프로젝트 클래스 번호 잇기 (2026-11-29, classmap.py·projects.py).
+
+지키는 것:
+- 모델의 일부 클래스만 고르면 모델 번호와 프로젝트 번호가 달라진다 — 예측은 프로젝트 번호로, 고르지 않은 클래스는 버린다.
+- 이름을 바꿔 가져온 클래스(Objects365 의 `traffic cone` → `cone`)는 프로젝트 설정의 `class_map` 에 남아, 프로젝트를 다시 열어도
+  같은 클래스로 저장된다.
+- 가중치를 바꾸면(다른 순서의 모델·프로젝트로 학습한 모델) **그 모델의 names 로 다시 잇는다** — 옛 모델의 출력 번호를 쓰지 않는다.
+- 만들 때의 규칙(classmap.plan_classes) · 목록 파일·설정·DB · 서버의 만들기·붙이기·별칭 키 막기.
+
+모델은 가짜다 — `test_predictor.py` 처럼 정해 둔 검출을 Ultralytics 의 `Boxes` 로 돌려준다. 체크포인트 읽기
+(`classmap.read_model_info`)도 가짜로 바꾼다 — 진짜 읽기는 마지막 테스트가 아주 작은 진짜 체크포인트로 한 번 본다.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from autolabel import classmap
+from autolabel import config as config_mod
+from autolabel.classmap import build_class_map, plan_classes
+from autolabel.config import Config
+from autolabel.predictor import AutoLabeler, LiveDetector
+from autolabel.projects import Project, create_project, load_projects
+from autolabel.store import Store
+
+torch = pytest.importorskip("torch")
+results = pytest.importorskip("ultralytics.engine.results")
+
+W, H = 1000, 800
+COCO = {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck", 9: "traffic light"}
+O365 = {0: "Person", 1: "Car", 2: "Traffic cone", 3: "Truck", 4: "Pickup Truck", 5: "Ambulance", 6: "Fire Truck"}
+
+
+class FakeModel:
+    """names 와 검출(x1 y1 x2 y2 conf 모델번호, 픽셀)을 정해 둔 모델."""
+
+    def __init__(self, names: dict[int, str], dets: list[list[float]]):
+        self.names = dict(names)
+        self.dets = dets
+
+    def predict(self, source=None, **kw):
+        t = torch.tensor(self.dets, dtype=torch.float32).reshape(-1, 6)
+        return [SimpleNamespace(boxes=results.Boxes(t, orig_shape=(H, W)))]
+
+
+def new_image(store: Store, folder: Path, name: str) -> int:
+    path = folder / "img" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")                  # run 은 파일이 있는지만 본다 — 읽는 것은 가짜 모델이다
+    store.ingest_batch([{"path": str(path), "source": "collected", "width": W, "height": H,
+                         "status": "unlabeled", "boxes": [], "camera": None}])
+    with store.connect() as con:
+        return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+
+
+def label_with(cfg: Config, store: Store, model: FakeModel, image_id: int):
+    labeler = AutoLabeler(cfg, store)
+    labeler._model = model                  # YOLO 를 올리지 않는다
+    report = labeler.run([image_id])
+    return report, sorted((b.cls, round(b.conf, 2)) for b in store.get_boxes(image_id))
+
+
+def far(i: int) -> list[float]:
+    """서로 안 겹치는 자리의 박스(차량 겹침 정리에 안 걸리게)."""
+    x = 20 + i * 110
+    return [x, 100, x + 90, 200]
+
+
+# ───────────────────────────── 잇는 규칙 ─────────────────────────────
+
+def test_class_map_uses_names_then_aliases_and_drops_the_rest():
+    ours = ["car", "person", "cone"]
+    assert build_class_map(COCO, ours) == {0: 1, 2: 0}                      # 이름이 같은 것만, 번호는 프로젝트 순서
+    assert build_class_map(O365, ours, {"Traffic cone": "cone"}) == {0: 1, 1: 0, 2: 2}   # 대소문자 무시 + 별칭
+    assert build_class_map(O365, ours, {"traffic CONE ": "Cone"}) == {0: 1, 1: 0, 2: 2}  # 별칭도 빈칸·대소문자 무시
+    # 프로젝트로 학습한 모델(names = 프로젝트 이름)은 별칭과 상관없이 이름 그대로
+    assert build_class_map({0: "car", 1: "person", 2: "cone"}, ours, {"Traffic cone": "cone"}) == {0: 0, 1: 1, 2: 2}
+    assert build_class_map(["person", "car"], ours) == {0: 1, 1: 0}          # names 가 list 여도
+
+
+def test_plan_subset_rename_merge_and_manual():
+    classes, aliases = plan_classes(COCO, [{"name": "person", "model": 0}, {"name": "bicycle", "model": 1},
+                                           {"name": "car", "model": 2}])
+    assert (classes, aliases) == (["person", "bicycle", "car"], {})
+    classes, aliases = plan_classes(O365, [
+        {"name": "person", "model": 0},           # 대소문자만 다르면 별칭이 아니다(이름이 같다)
+        {"name": "cone", "model": 2},
+        {"name": "responder", "model": 5}, {"name": "responder", "model": 6},   # 둘을 한 클래스로
+        {"name": "helmet"},                        # 모델에 없는 손 라벨 클래스
+    ])
+    assert classes == ["person", "cone", "responder", "helmet"]
+    assert aliases == {"Traffic cone": "cone", "Ambulance": "responder", "Fire Truck": "responder"}
+
+
+@pytest.mark.parametrize("picks, why", [
+    ([{"name": "car", "model": 2}, {"name": "truck"}], "truck"),                 # 고르지 않은 모델 클래스와 같은 이름의 손 클래스
+    ([{"name": "truck", "model": 2}], "truck"),                                  # 모델의 truck 을 안 고르고 car 를 truck 으로
+    ([{"name": "vehicle", "model": 2}, {"name": "car"}], "car"),                 # car 를 바꾸면서 car 클래스를 따로
+    ([{"name": "car", "model": 2}, {"name": "auto", "model": 2}], "두 번"),
+    ([{"name": "x", "model": 4}], "4번 클래스가 없습니다"),
+    ([{"name": "#note"}], "주석"),
+    ([{"name": "a\nb"}], "제어 문자"),
+    ([], "하나 이상"),
+])
+def test_plan_rejects_what_would_mix_meanings(picks, why):
+    with pytest.raises(ValueError, match=why):
+        plan_classes(COCO, picks)
+
+
+def test_check_class_map_shape():
+    assert classmap.check_class_map(None) == {}
+    assert classmap.check_class_map({" traffic cone ": " cone "}) == {"traffic cone": "cone"}
+    for bad in (["a"], {"a": None}, {"a": ""}, {"A": "x", "a ": "y"}):
+        with pytest.raises(ValueError):
+            classmap.check_class_map(bad)
+    assert classmap.alias_conflicts({"traffic cone": "cone", "car": "vehicle"}, ["car", "cone"]) == [
+        "class_map 의 'car' 는 프로젝트 클래스 이름이기도 해서 'vehicle' 로 가는 별칭이 먹지 않습니다"]
+
+
+# ───────────────────────────── 자동 라벨링 ─────────────────────────────
+
+def test_subset_of_model_classes_saves_project_ids(cfg, tmp_path):
+    """COCO 의 car·person 만 고른 프로젝트 — car(모델 2)는 0, person(모델 0)은 1, truck(모델 7)은 버린다."""
+    classes, aliases = plan_classes(COCO, [{"name": "car", "model": 2}, {"name": "person", "model": 0}])
+    cfg.raw["classes"] = classes
+    store = Store(cfg.db)
+    store.set_classes(classes, drop_extra=True)
+    image_id = new_image(store, tmp_path, "a.jpg")
+    model = FakeModel(COCO, [[*far(0), 0.9, 0], [*far(1), 0.8, 2], [*far(2), 0.7, 7]])
+    report, saved = label_with(cfg, store, model, image_id)
+    assert saved == [(0, 0.8), (1, 0.9)]
+    assert (report.boxes, report.dropped_unknown_class) == (2, 1)
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch) -> Path:
+    """사용자 데이터 폴더를 임시 폴더로 — 만든 프로젝트의 설정이 상대경로(data/<이름>/…)로 적힌다."""
+    r = tmp_path / "userdata"
+    (r / "weights").mkdir(parents=True)
+    monkeypatch.setattr(config_mod, "ROOT", r)
+    return r
+
+
+def fake_reader(names_by_file: dict[str, dict[int, str]]):
+    def read(path):
+        p = Path(path)
+        if not p.is_file():
+            raise FileNotFoundError(f"파일이 없습니다: {p}")
+        return {"names": names_by_file[p.name], "nc": len(names_by_file[p.name]), "task": "detect",
+                "kind": "DetectionModel", "arch": ""}
+    return read
+
+
+@pytest.fixture
+def template(root) -> Project:
+    """첫 프로젝트(본뜰 설정) — 시드·WSL·학습 값이 있는 설정."""
+    raw = {
+        "data": {"seed_coco": "data/visible/seed", "unlabeled": "data/visible/unlabeled", "db": "data/visible/labeling.db",
+                 "cameras": "data/visible/cameras.yaml", "dataset": "data/visible/dataset", "labeled": "data/visible/labeled",
+                 "classes_txt": "data/visible/classes.txt"},
+        "classes": ["car", "person"],
+        "model": {"base": "weights/yolo26m.pt", "weights": "models/best.pt", "imgsz": 640, "device": "cpu"},
+        "train": {"epochs": 100, "overrides": {"dfl": 1.5}},
+        "wsl": {"dataset": "~/datasets/visible", "name": "visible", "cache": "ram"},
+        "predict": {"conf": 0.25},
+        "backup": {"keep": 0},
+    }
+    path = root / "config.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return Project("visible", "가시광", path, Config.load(path))
+
+
+def make_o365_project(root, template, monkeypatch, *, name="cones"):
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    w.write_bytes(b"o365")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({w.name: O365}))
+    picks = [{"name": "person", "model": 0}, {"name": "cone", "model": 2}, {"name": "helmet"}]
+    return create_project(name=name, title="라바콘", weights="weights/yolo26m-objv1-150.pt", picks=picks,
+                          template=template.cfg, projects=[template])
+
+
+def test_renamed_cone_survives_reopening_the_project(root, template, monkeypatch):
+    """traffic cone → cone 으로 만든 프로젝트를 **설정 파일에서 다시 열어** 예측하면 cone(1번)으로 저장된다."""
+    project, summary = make_o365_project(root, template, monkeypatch)
+    assert summary["classes"] == ["person", "cone", "helmet"] and summary["class_map"] == {"Traffic cone": "cone"}
+
+    cfg = Config.load(root / "data" / "cones" / "project.yaml")        # 서버를 다시 켠 것과 같다
+    assert cfg.class_map == {"Traffic cone": "cone"}
+    assert cfg.active_weights() == str(root / "weights" / "yolo26m-objv1-150.pt")   # 학습 전 = 고른 시작 가중치
+    store = Store(cfg.db)
+    assert store.get_classes() == ["person", "cone", "helmet"]
+    image_id = new_image(store, root, "c.jpg")
+    model = FakeModel(O365, [[*far(0), 0.9, 2], [*far(1), 0.8, 0], [*far(2), 0.7, 1], [*far(3), 0.6, 3]])
+    report, saved = label_with(cfg, store, model, image_id)
+    assert saved == [(0, 0.8), (1, 0.9)]                                 # cone=1, person=0, Car·Truck 은 고르지 않음
+    assert report.dropped_unknown_class == 2
+
+
+def test_switching_weights_remaps_by_the_new_models_names(root, template, monkeypatch):
+    """기존 프로젝트에서 모델을 바꾼다 — 출력 순서가 다른 모델, 프로젝트로 학습한 모델. 옛 번호(cone=모델 2)를 쓰면 틀린다."""
+    project, _ = make_o365_project(root, template, monkeypatch)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    kept = new_image(store, root, "kept.jpg")
+    store.set_status(kept, "approved")
+    with store.connect() as con:
+        before = [tuple(r) for r in con.execute("SELECT cls, cx FROM boxes WHERE image_id=?", (kept,))]
+
+    first = new_image(store, root, "first.jpg")
+    _, saved = label_with(cfg, store, FakeModel(O365, [[*far(0), 0.9, 2]]), first)
+    assert saved == [(1, 0.9)]
+
+    # 다른 순서의 모델 — 2번은 이제 'bus'(프로젝트에 없음), cone 은 0번 'traffic cone'
+    other = {0: "traffic cone", 1: "person", 2: "bus"}
+    second = new_image(store, root, "second.jpg")
+    report, saved = label_with(cfg, store, FakeModel(other, [[*far(0), 0.9, 0], [*far(1), 0.8, 1], [*far(2), 0.7, 2]]),
+                               second)
+    assert saved == [(0, 0.8), (1, 0.9)] and report.dropped_unknown_class == 1
+
+    # 프로젝트 라벨로 학습한 모델 — names 가 프로젝트 이름 그대로(helmet 은 2번)
+    trained = {0: "person", 1: "cone", 2: "helmet"}
+    third = new_image(store, root, "third.jpg")
+    _, saved = label_with(cfg, store, FakeModel(trained, [[*far(0), 0.9, 1], [*far(1), 0.8, 2]]), third)
+    assert saved == [(1, 0.9), (2, 0.8)]
+
+    # 앞서 라벨링한 이미지·승인 이미지의 박스는 그대로
+    assert [(b.cls, round(b.conf, 2)) for b in store.get_boxes(first)] == [(1, 0.9)]
+    with store.connect() as con:
+        assert [tuple(r) for r in con.execute("SELECT cls, cx FROM boxes WHERE image_id=?", (kept,))] == before
+
+
+def test_existing_project_without_class_map_still_matches_names(cfg, store, add_image, tmp_path):
+    """class_map 이 없는 기존 프로젝트(이 PC 의 가시광처럼)는 예전과 같다 — 이름이 같은 것만, 프로젝트 번호로."""
+    assert cfg.class_map == {}
+    image_id = new_image(store, tmp_path, "v.jpg")
+    names = {0: "cone", 1: "car", 2: "unknown-thing"}
+    _, saved = label_with(cfg, store, FakeModel(names, [[*far(0), 0.9, 0], [*far(1), 0.8, 1], [*far(2), 0.7, 2]]), image_id)
+    classes = store.get_classes()
+    assert saved == sorted([(classes.index("cone"), 0.9), (classes.index("car"), 0.8)])
+
+
+def test_renamed_vehicle_joins_the_vehicle_overlap_rule(cfg, tmp_path):
+    """Pickup Truck → pickup 으로 가져온 클래스도 프로젝트에서 차량이면 차량 겹침 정리에 든다(같은 차에 Car 와 겹치면 하나만)."""
+    classes, aliases = plan_classes(O365, [{"name": "car", "model": 1}, {"name": "pickup", "model": 4}])
+    cfg.raw["classes"], cfg.raw["class_map"] = classes, aliases
+    store = Store(cfg.db)
+    store.set_classes(classes, drop_extra=True)
+    image_id = new_image(store, tmp_path, "p.jpg")
+    model = FakeModel(O365, [[100, 100, 300, 260, 0.8, 4], [104, 104, 296, 262, 0.5, 1]])
+    report, saved = label_with(cfg, store, model, image_id)
+    assert saved == [(1, 0.8)] and report.merged == 1
+
+
+def test_live_prediction_uses_the_class_map(root, template, monkeypatch):
+    """예측 비교(P)도 같은 규칙으로 잇는다."""
+    project, _ = make_o365_project(root, template, monkeypatch)
+    live = LiveDetector(project.cfg)
+    model = FakeModel(O365, [[*far(0), 0.9, 2], [*far(1), 0.8, 1]])
+    live._key = ("yolo26m-objv1-150.pt", 0.0, "cpu")
+    monkeypatch.setattr(live, "_load", lambda device: model)
+    out = live.predict(root / "x.jpg", ["person", "cone", "helmet"])
+    assert [p["cls"] for p in out["preds"]] == [1]
+    assert out["model_classes"] == [0, 1] and out["unknown_classes"] == ["helmet"]
+
+
+# ───────────────────────────── 만들기 ─────────────────────────────
+
+def test_create_project_writes_config_db_and_registry(root, template, monkeypatch):
+    project, summary = make_o365_project(root, template, monkeypatch)
+    d = root / "data" / "cones"
+    raw = yaml.safe_load((d / "project.yaml").read_text(encoding="utf-8"))
+    assert raw["data"]["db"] == "data/cones/labeling.db" and "seed_coco" not in raw["data"]
+    assert "classes_txt" not in raw["data"]                       # 기본(DB 옆)
+    assert raw["classes"] == ["person", "cone", "helmet"] and raw["class_map"] == {"Traffic cone": "cone"}
+    assert raw["model"] == {"base": "weights/yolo26m-objv1-150.pt", "weights": "models/cones/best.pt",
+                            "imgsz": 640, "device": "cpu"}
+    assert raw["train"] == {"epochs": 100, "overrides": {"dfl": 1.5, "name": "cones"}}
+    assert raw["wsl"] == {"dataset": "~/datasets/cones", "name": "cones", "cache": "ram"}
+    assert raw["project"]["start_classes"] == len(O365) and len(raw["project"]["start_sha256"]) == 64
+    assert (d / "classes.txt").read_text(encoding="utf-8") == "person\ncone\nhelmet\n"
+    assert (d / "unlabeled").is_dir() and not (root / "models" / "cones").exists()   # weights/ 안이면 복사하지 않는다
+    assert summary["copied"] is False
+
+    listed = load_projects(root / "projects.yaml")                 # projects.yaml 이 없으면 config.yaml + 만든 것
+    assert [(p.name, p.title) for p in listed] == [("visible", "가시광"), ("cones", "라바콘")]
+    assert listed[1].cfg.class_map == {"Traffic cone": "cone"}
+
+
+def test_weights_outside_the_weights_folder_are_copied(root, template, monkeypatch, tmp_path):
+    src = tmp_path / "elsewhere" / "best.pt"
+    src.parent.mkdir()
+    src.write_bytes(b"trained-vehicles")
+    vehicles = {0: "car", 1: "bus", 2: "truck", 3: "pickup", 4: "motorcycle"}
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"best.pt": vehicles}))
+    picks = [{"name": n, "model": i} for i, n in vehicles.items()]
+    project, summary = create_project(name="veh5", title="", weights=f'"{src}"', picks=picks,      # 탐색기 '경로로 복사'
+                                      template=template.cfg, projects=[template])
+    copy = root / "models" / "veh5" / "start.pt"
+    assert copy.read_bytes() == b"trained-vehicles" and summary["copied"] is True
+    assert project.cfg.get("model.base") == "models/veh5/start.pt" and project.title == "veh5"
+    assert project.cfg.class_map == {} and summary["classes"] == list(vehicles.values())
+    assert Path(project.cfg.get("project.start_weights")) == src                       # 원래 자리는 기록으로
+
+
+@pytest.mark.parametrize("name, err", [
+    ("visible", FileExistsError), ("train", ValueError), ("Bad Name", ValueError), ("x" * 41, ValueError),
+])
+def test_create_refuses_taken_or_bad_names(root, template, monkeypatch, name, err):
+    with pytest.raises(err):
+        make_o365_project(root, template, monkeypatch, name=name)
+    assert not (root / "data" / "projects_added.yaml").exists()
+
+
+def test_failed_create_leaves_nothing_behind(root, template, monkeypatch):
+    w = root / "weights" / "m.pt"
+    w.write_bytes(b"m")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"m.pt": COCO}))
+    with pytest.raises(ValueError, match="truck"):
+        create_project(name="bad", title="", weights="weights/m.pt", picks=[{"name": "truck", "model": 2}],
+                       template=template.cfg, projects=[template])
+    with pytest.raises(FileNotFoundError):
+        create_project(name="bad", title="", weights="weights/none.pt", picks=[{"name": "car", "model": 2}],
+                       template=template.cfg, projects=[template])
+    # 설정을 쓰다 실패해도 이번에 만든 폴더는 지운다
+    import autolabel.projects as projects_mod
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(projects_mod, "_register", boom)
+    with pytest.raises(OSError):
+        create_project(name="bad", title="", weights="weights/m.pt", picks=[{"name": "car", "model": 2}],
+                       template=template.cfg, projects=[template])
+    assert not (root / "data" / "bad").exists() and not (root / "models" / "bad").exists()
+    # 이미 있는 폴더는 건드리지 않고 거절한다
+    (root / "data" / "keep").mkdir()
+    (root / "data" / "keep" / "x.txt").write_text("mine")
+    with pytest.raises(FileExistsError):
+        create_project(name="keep", title="", weights="weights/m.pt", picks=[{"name": "car", "model": 2}],
+                       template=template.cfg, projects=[template])
+    assert (root / "data" / "keep" / "x.txt").read_text() == "mine"
+
+
+# ───────────────────────────── 서버 ─────────────────────────────
+
+@pytest.fixture
+def multi(root, template, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_multi_app
+
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    w.write_bytes(b"o365")
+    (root / "weights" / "sam2.1_t.pt").write_bytes(b"sam")           # 검출 모델이 아니라 목록에서 빠진다
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({w.name: O365}))
+    Store(template.cfg.db).set_classes(["car", "person"])
+    app = create_multi_app([template], bind_host="127.0.0.1")
+    return TestClient(app, base_url="http://127.0.0.1:7860")
+
+
+def test_server_creates_and_mounts_a_project(multi, root):
+    listed = multi.get("/api/projects").json()
+    assert listed["can_create"] is True and [p["name"] for p in listed["projects"]] == ["visible"]
+    paths = [w["path"] for w in multi.get("/api/projects/weights").json()["weights"]]
+    assert paths == ["weights/yolo26m-objv1-150.pt"]
+
+    info = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    assert info["names"][2] == {"id": 2, "name": "Traffic cone"} and info["nc"] == len(O365)
+    assert multi.post("/api/projects/inspect", json={"path": "weights/none.pt"}).status_code == 404
+
+    body = {"name": "cones", "title": "라바콘", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}, {"name": "helmet"}]}
+    r = multi.post("/api/projects", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["base_url"] == "/p/cones/" and r.json()["class_map"] == {"Traffic cone": "cone"}
+    assert multi.post("/api/projects", json=body).status_code == 409                    # 같은 이름 다시
+    bad = {**body, "name": "mixed", "classes": [{"name": "truck", "model": 1}]}
+    assert multi.post("/api/projects", json=bad).status_code == 400
+    assert not (root / "data" / "mixed").exists()
+
+    # 서버를 다시 켜지 않고 붙었다 — 새 프로젝트의 클래스, 원래 프로젝트도 그대로
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "helmet"]
+    assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
+    assert [p["name"] for p in multi.get("/api/projects").json()["projects"]] == ["visible", "cones"]
+    # 별칭 키와 같은 이름의 클래스는 받지 않는다(그 별칭이 안 먹게 된다) — 다른 이름은 받는다
+    r = multi.post("/p/cones/api/classes", json={"name": "traffic cone"})
+    assert r.status_code == 400 and "class_map" in r.json()["detail"]
+    assert multi.post("/p/cones/api/classes", json={"name": "vest"}).json()["index"] == 3
+
+
+def test_single_config_server_has_no_project_creation(cfg):
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    c = TestClient(create_app(cfg), base_url="http://127.0.0.1:7860")
+    assert c.get("/api/projects").status_code == 404             # 화면은 이것을 보고 '새 프로젝트' 를 감춘다
+    assert c.post("/api/projects", json={}).status_code in (404, 405)
+
+
+def test_read_model_info_reads_a_real_checkpoint(tmp_path):
+    """진짜 체크포인트(아주 작은 DetectionModel — 가중치는 무작위)를 safe_only 로 읽는다. 파일 이름은 보지 않는다."""
+    tasks = pytest.importorskip("ultralytics.nn.tasks")
+    model = tasks.DetectionModel("yolo26n.yaml", nc=3, verbose=False)
+    model.names = {0: "car", 1: "traffic cone", 2: "person"}
+    path = tmp_path / "coco80-looking-name.pt"
+    torch.save({"model": model, "ema": None, "train_args": {"task": "detect"}}, path)
+    info = classmap.read_model_info(path)
+    assert info["names"] == {0: "car", 1: "traffic cone", 2: "person"} and info["task"] == "detect"
+    with pytest.raises(FileNotFoundError):
+        classmap.read_model_info(tmp_path / "yolo26n.pt")             # 없는 공식 이름 — 받아 오지 않고 멈춘다
+    seg = tasks.SegmentationModel("yolo26n-seg.yaml", nc=2, verbose=False)        # 분할 모델은 받지 않는다
+    torch.save({"model": seg, "ema": None, "train_args": {"task": "segment"}}, tmp_path / "seg.pt")
+    with pytest.raises(ValueError, match="검출 모델이 아닙니다"):
+        classmap.read_model_info(tmp_path / "seg.pt")
+    (tmp_path / "junk.pt").write_bytes(b"not a checkpoint")
+    with pytest.raises(ValueError):
+        classmap.read_model_info(tmp_path / "junk.pt")
+    with pytest.raises(ValueError):
+        classmap.read_model_info(tmp_path / "x.onnx")

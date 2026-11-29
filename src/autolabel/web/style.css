@@ -597,6 +597,53 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; font: inherit;
 }
 .modal-body .warn { color: var(--warn); }
+/* 새 프로젝트 대화상자 (2026-11-29, project.js) — 두 칸(모델 클래스 | 프로젝트 클래스)이라 넓게 */
+.modal-box:has(.np) { width: min(1100px, 96vw); max-height: 92vh; }
+.np { display: flex; flex-direction: column; gap: 10px; }
+.np input:not([type=checkbox]), .np select {
+  background: var(--bg-3); color: var(--fg); border: 1px solid var(--line); border-radius: 4px;
+  padding: 4px 6px; font: inherit; min-width: 0;
+}
+.np-grid { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px 10px; align-items: center; }
+.np-grid > label { color: var(--fg-dim); }
+.np-line { display: flex; gap: 8px; min-width: 0; }
+.np-line input, .np-line select { flex: 1; }
+.np-line .btn { flex: none; white-space: nowrap; }
+.np-info { font-size: 12px; }
+.np-info .err, .np-problems { color: var(--err); }
+.np-cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; min-height: 0; }
+.np-col { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.np-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.np-head .dim { font-size: 12px; }
+.np-head #np-find { width: 120px; }
+.np-head .linkbtn { font-size: 12px; padding: 0; }
+.np-list, .np-preview {
+  height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--bg);
+}
+.np-row { display: grid; grid-template-columns: 18px 34px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: center;
+  padding: 2px 6px; border-bottom: 1px solid var(--bg-3); }
+.np-row.on { background: #1c2a44; }
+.np-row input[type=checkbox] { margin: 0; }
+.np-mid, .np-pid { color: var(--fg-dim); font-variant-numeric: tabular-nums; text-align: right; }
+.np-mname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-row .np-as { padding: 1px 5px; }
+.np-row .np-as:disabled { opacity: .35; }
+.np-empty { padding: 8px; }
+.np-preview { margin: 0; padding: 0; list-style: none; }
+.np-preview li { display: flex; align-items: baseline; gap: 8px; padding: 3px 8px; border-bottom: 1px solid var(--bg-3); min-width: 0; }
+.np-pid { flex: none; width: 26px; }
+.np-pname { font-weight: 600; flex: none; }
+.np-from { color: var(--fg-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.np-tag { flex: none; font-size: 11px; padding: 0 5px; border-radius: 3px; background: var(--bg-3); color: var(--warn); }
+.np-tag.manual { color: var(--ok); }
+.np-preview .linkbtn { padding: 0 4px; }
+.np-add { display: flex; gap: 8px; }
+.np-add input { flex: 1; }
+.np-problems { font-size: 12px; max-height: 12vh; overflow-y: auto; }
+.np-problems div { margin-bottom: 3px; }
+.np-tip { font-size: 12px; }
+.np-foot { display: flex; align-items: center; gap: 10px; }
+.np-foot .dim { flex: 1; font-size: 12px; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tbl th, .tbl td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--bg-3); white-space: nowrap; }
 .tbl th { color: var(--fg-dim); font-weight: 600; position: sticky; top: 0; background: var(--bg-2); }

@@ -13,6 +13,8 @@
 # 열화상(thermal)·화재 감지(fire)는 2026-09-28 에 뺐다(사용자 결정, 데이터·설정째 삭제).
 # 다시 프로젝트를 늘리려면 config.yaml 을 복사해 data:·model.weights·train.overrides.name·
 # wsl.dataset·wsl.name 을 전부 새 이름으로 바꾸고 여기에 항목을 더한다.
+# 검수 UI '데이터 → 새 프로젝트…'(2026-11-29)로 만든 프로젝트는 이 파일이 아니라 data/projects_added.yaml 에
+# 적혀 이 목록 뒤에 붙는다(git 밖 — README '3. 새 프로젝트').
 
 projects:
   - name: visible

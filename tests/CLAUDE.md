@@ -272,5 +272,16 @@
   가 `workFirstStatus` 와 같은가). 서버의 `scope` 는 `tests/test_workbatch.py` 의 배치 자동 라벨링 테스트가 본다. 규칙 다섯을 더
   깨뜨려(모두 서른하나) 전부 실패하는 것을 봤고, 사본 서버에서 메뉴 글·카드 단추·배치 자동 라벨링(CPU, 운영 가중치)의 작업 칸
   제목·끝난 뒤 카드가 `검수 대기 4장 열기` 로 바뀌고 누르면 그 상태로 열리는 것을 봤다.
+- `tests/test_project_classes.py`(11-29 — 새 프로젝트를 시작 모델에서 만들기, `classmap.py`·`projects.create_project`)는 가짜 모델(정해 둔
+  names 와 검출을 Ultralytics `Boxes` 로 — test_predictor 와 같은 방식)로 `AutoLabeler.run`·`LiveDetector.predict` 를 돌려 DB 에 저장된 클래스
+  번호를 본다: 모델의 일부만 고른 경우(모델 번호 ≠ 프로젝트 번호, 고르지 않은 것은 버림), `traffic cone` → `cone` 으로 만든 프로젝트를
+  **설정 파일에서 다시 읽어** 예측, 같은 프로젝트에서 출력 순서가 다른 모델·프로젝트로 학습한 모델로 바꿔 예측(옛 번호를 쓰지 않음, 앞서
+  저장한 박스·승인 박스는 그대로), `class_map` 없는 기존 설정. 체크포인트 읽기는 `classmap.read_model_info` 를 가짜로 바꾸고(모듈 속성을
+  부를 때 찾으므로 monkeypatch 가 먹는다), **사용자 데이터 자리는 `autolabel.config.ROOT` 를 임시 폴더로 갈아** 만든 설정의 상대경로가 거기로
+  풀리게 한다(안 갈면 저장소의 `data/` 에 쓴다 — 픽스처 `root`). 마지막 테스트만 아주 작은 진짜 `DetectionModel`(무작위 가중치 —
+  `yolo26n.yaml`)·`SegmentationModel` 을 `torch.save` 해 safe_only 읽기를 본다. 2026-11-29 에 규칙 열셋(별칭 안 넘김 둘·차량 묶음을 모델 이름으로·
+  모델 번호 그대로·만들 때 규칙 둘·class_map 안 씀·시드 따라옴·밖의 가중치 안 복사·되돌리기 없음·별칭 키 클래스 허용·목록 파일 안 읽음·
+  안 붙임)을 저장소 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다. `tests/test_js_project.py` 는 화면 `npPlan`·`npNameProblem`·
+  `npProjectNameProblem` 과 상수를 node 로 돌려 서버와 같은 클래스·`class_map`·문제 글인지 본다(`PARTS`·`CONSTS` — 이름을 바꾸면 맞출 것).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

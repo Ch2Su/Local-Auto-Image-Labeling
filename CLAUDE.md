@@ -155,7 +155,15 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 - **GPU 작업(predict·train·resume·train_wsl·resume_wsl)은 프로젝트를 가로질러 하나만 돈다**(`jobs._claim_gpu`, 막히면 409).
   SAM 도 프로세스에 하나만 올린다(`segmenter._active`).
 - **웹 UI 의 API 주소는 전부 현재 경로 기준이다**(`app.js` 의 `BASE`·`url()`) — 절대경로 `/api/...` 를 새로 쓰면 탭에서 깨진다
-  (탭 목록만 루트의 `/api/projects` 를 부른다).
+  (탭 목록과 새 프로젝트 만들기만 루트의 `/api/projects…` 를 부른다 — `web/project.js` 의 `rootApi`).
+- **새 프로젝트는 검수 UI '데이터 → 새 프로젝트…' 로도 만든다 (2026-11-29 — `projects.create_project`·`classmap.py`·`web/project.js`,
+  사용법 README '3. 새 프로젝트').** 시작 가중치의 `model.names` 에서 클래스를 골라(이름 바꾸기·합치기·손 클래스 더하기) 만들고 서버를
+  다시 켜지 않고 붙인다. 목록은 `projects.yaml` 이 아니라 **`data/projects_added.yaml`**(git 밖 — 사람이 적은 제목이 공개 저장소에
+  들어가지 않게), 설정은 `data/<이름>/project.yaml`. **모델 출력 번호와 프로젝트 클래스 번호는 다르다** — 이름으로 잇고(같은 이름 →
+  그 클래스, 아니면 설정의 `class_map`(모델 클래스 이름 → 프로젝트 클래스 이름), 둘 다 아니면 버림), 출력 번호는 어디에도 저장하지
+  않는다(규칙·이유는 `classmap.py` 머리말). 클래스 번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로 부를 것. 만들 때
+  '프로젝트 클래스 이름이 모델에도 있으면 그 모델 클래스를 그 이름 그대로' 를 지키고(`plan_classes` ↔ 화면 `npPlan` — 고치면 둘 다),
+  만든 뒤 `class_map` 키와 같은 이름의 클래스 추가는 서버가 400 으로 막는다. `class_map` 이 없는 기존 설정(가시광)은 전과 같다.
 - 다른 명령은 `labeler.py --config <설정> scan` 처럼 고른다(`--config` 는 하위 명령 **앞**). 새 프로젝트의 클래스는 첫 `scan`
   때 DB 에 들어간다. 새 프로젝트는 `data:`·`model.weights`·`train.overrides.name`·`wsl.dataset`·`wsl.name` 을 **전부** 새
   이름으로 — 하나라도 겹치면 가중치·학습 폴더·WSL 데이터셋을 서로 덮는다.
@@ -175,7 +183,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 회귀 테스트
 
 `tests/`(2026-11-12 — 표·사용법은 README '회귀 테스트'). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
-(11-29 까지 917개·85~110초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
+(11-29 까지 957개·85~110초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만
   건너뛴다 — **건너뛴 테스트가 있으면 화면 코드를 확인한 것이 아니니 그렇게 보고할 것**(집 데스크탑은 그 전까지 38개가 늘 건너뛰어졌다).

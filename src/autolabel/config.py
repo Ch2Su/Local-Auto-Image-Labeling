@@ -125,6 +125,14 @@ class Config:
         return str(self.weights) if self.weights.exists() else self.base_weights
 
     @property
+    def class_map(self) -> dict[str, str]:
+        """모델 클래스 이름 → 프로젝트 클래스 이름 — 새 프로젝트를 시작 모델에서 만들 때 이름을 바꿔 가져온 것만 (2026-11-29,
+        규칙은 classmap.py 머리말). 키가 없으면 {} — 예전처럼 이름이 같은 클래스만 잇는다. 모양이 틀리면 ValueError."""
+        from .classmap import check_class_map
+
+        return check_class_map(self.get("class_map"))
+
+    @property
     def device(self) -> Any:
         """Ultralytics 에 넘길 장치. `auto` 면 CUDA → CPU 로 고른다(MPS 는 안 고른다 — devices.py, 2026-11-28). **키가 없으면 `auto`**
         (그 전에는 `0` — CUDA 없는 PC 에서 오류). 숫자·`cpu`·`cuda:1`·`mps` 는 적힌 그대로 넘긴다."""

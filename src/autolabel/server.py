@@ -38,6 +38,8 @@ from .camera_rename import RenameBlocked, RenameStuck, apply_rename, plan_rename
 from .capture import MAX_EVERY, MAX_FRAMES, MIN_EVERY, CaptureError, CaptureManager
 from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
+from .classmap import alias_conflicts
+from .classmap import norm as norm_class
 from .config import ROOT, Config, resolve
 from .paths import APP
 from .export import default_export_dir, export_yolo
@@ -182,6 +184,23 @@ class ClassIn(BaseModel):
 
 class ClassesIn(BaseModel):
     names: list[str]
+
+
+class WeightsIn(BaseModel):
+    path: str = Field(max_length=1024)
+
+
+class ProjectClassIn(BaseModel):
+    name: str = Field(max_length=200)
+    model: int | None = None           # 시작 모델의 출력 번호 — 없으면 모델에 없는 손 라벨 클래스
+
+
+class ProjectIn(BaseModel):
+    """새 프로젝트 (2026-11-29, projects.create_project). classes 는 프로젝트 클래스 순서대로 — 같은 이름은 한 클래스로 합친다."""
+    name: str = Field(max_length=100)
+    title: str = Field(default="", max_length=200)
+    weights: str = Field(max_length=1024)
+    classes: list[ProjectClassIn] = Field(max_length=2000)
 
 
 class PredictIn(BaseModel):
@@ -535,6 +554,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 열 때 한 일 — 열을 더함(작업 배치 2026-11-23·상대경로 11-28, 직전 사본 경로)·옮긴 DB 의 이미지 경로 다시 찾기(Store.__init__)
     for line in store.open_notes():
         print(f"[{label}] {line}")
+    # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
+    try:
+        for line in alias_conflicts(cfg.class_map, store.get_classes()):
+            print(f"[{label}] [경고] {line}")
+    except ValueError as exc:
+        print(f"[{label}] [경고] {exc} — 자동 라벨링·예측 비교가 이 설정을 고칠 때까지 멈춥니다")
     jobs = JobManager(label)          # label 은 'GPU 를 누가 쓰는 중' 안내에 쓰인다
     # 스캔(ingest)은 '폴더 스캔' 작업과 영상 캡처의 '넣기'(작업 큐 밖, capture.py)가 함께 부른다 — 겹치지 않게
     ingest_lock = threading.Lock()
@@ -1340,8 +1365,22 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     # ---------------------------------------------------------------- 클래스
 
+    def alias_key_block(names) -> None:
+        """class_map 의 키(모델 클래스 이름)와 같은 이름의 프로젝트 클래스는 받지 않는다 — 그 별칭이 조용히 안 먹게 된다
+        (2026-11-29, classmap.py 머리말)."""
+        try:
+            keys = {norm_class(k): (k, v) for k, v in cfg.class_map.items()}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        for n in names:
+            hit = keys.get(norm_class(n))
+            if hit:
+                raise HTTPException(400, f"'{n.strip()}' 는 config 의 class_map 에서 모델의 '{hit[0]}' 를 '{hit[1]}' 클래스로 "
+                                         "받는 데 쓰는 이름입니다 — 다른 이름을 쓰세요")
+
     @app.post("/api/classes")
     def add_class(payload: ClassIn) -> dict:
+        alias_key_block([payload.name])
         try:
             idx = store.add_class(payload.name)
         except ValueError as exc:
@@ -1357,6 +1396,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         names = [n.strip() for n in payload.names if n.strip()]
         if len(set(names)) != len(names):
             raise HTTPException(400, "클래스 이름이 중복됩니다.")
+        alias_key_block(names)
         used = store.max_class_id()
         if used >= len(names):
             raise HTTPException(
@@ -2101,13 +2141,56 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
     root.add_middleware(_RequestGuard,
                         bind_host=bind_host or str(projects[0].cfg.get("server.host", "127.0.0.1")))
 
+    from . import classmap as _classmap, projects as _projects
+
+    projects = list(projects)         # 새 프로젝트를 만들면 여기에 더한다(탭 목록)
+
     @root.get("/api/projects")
     def list_projects() -> dict:
         return {
             "projects": [
                 {"name": p.name, "title": p.title, "base": f"/p/{p.name}/"} for p in projects
-            ]
+            ],
+            "can_create": True,       # `--config` 로 하나만 띄운 서버에는 이 주소가 없다 — 화면은 '새 프로젝트' 를 감춘다
         }
+
+    # ── 새 프로젝트 (2026-11-29 — 시작 모델에서 클래스 가져오기, projects.create_project·classmap.py) ──
+    @root.get("/api/projects/weights")
+    def project_weights() -> dict:
+        return {"weights": _projects.weight_candidates(projects)}
+
+    @root.post("/api/projects/inspect")
+    def project_inspect(payload: WeightsIn) -> dict:
+        """고른 가중치의 클래스(model.names) — 파일 이름으로 짐작하지 않고 체크포인트에서 읽는다."""
+        try:
+            path = _projects.weights_path(payload.path)
+            info = _classmap.read_model_info(path)       # 시험은 이 함수를 가짜로 바꾼다(모델 없이)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"path": payload.path.strip().strip('"').strip("'").strip(), "file": path.name,
+                "size": path.stat().st_size, "task": info["task"], "arch": info["arch"], "nc": info["nc"],
+                "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())]}
+
+    @root.post("/api/projects")
+    def project_create(payload: ProjectIn) -> dict:
+        try:
+            p, summary = _projects.create_project(
+                name=payload.name, title=payload.title, weights=payload.weights,
+                picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=projects)
+        except FileExistsError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # 서버를 다시 켜지 않고 붙인다 — 앱이 따로라 다른 프로젝트의 Store·작업은 그대로다
+        root.mount(f"/p/{p.name}", create_app(p.cfg, label=p.title, guard=False))
+        projects.append(p)
+        print(f"[새 프로젝트] {p.title}: /p/{p.name}/ ({summary['config']}) — 클래스 {len(summary['classes'])}개, "
+              f"시작 가중치 {summary['base']}")
+        return {**summary, "base_url": f"/p/{p.name}/"}
 
     @root.get("/")
     def home() -> RedirectResponse:

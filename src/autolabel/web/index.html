@@ -31,6 +31,9 @@
     <div class="menu">
       <button class="btn menu-btn" aria-haspopup="true" aria-expanded="false">데이터 <span class="caret">▾</span></button>
       <div class="menu-list hidden">
+        <!-- 새 프로젝트 (2026-11-29, project.js) — 탭 서버(/api/projects 의 can_create)일 때만 보인다 -->
+        <button id="btn-new-project" class="menu-item hidden" title="시작 모델(Ultralytics 검출 가중치)에서 클래스를 골라 새 프로젝트를 만듭니다 — 지금 프로젝트는 그대로이고, 만든 뒤 그 가중치로 바로 자동 라벨링할 수 있습니다">새 프로젝트…</button>
+        <div id="new-project-sep" class="menu-sep hidden"></div>
         <button id="btn-scan"   class="menu-item" title="시드/미라벨 폴더를 다시 훑어 DB에 등록">폴더 스캔</button>
         <button id="btn-tidy"   class="menu-item" title="검수 완료된 이미지를 자동 라벨링 폴더 밖으로 옮겨 정리">정리</button>
         <button id="btn-export" class="menu-item" title="승인된 라벨을 YOLO 포맷으로 내보내기">내보내기</button>
@@ -670,5 +673,6 @@
 <script src="capture.js"></script>
 <script src="health.js"></script>
 <script src="work.js"></script>
+<script src="project.js"></script>
 </body>
 </html>

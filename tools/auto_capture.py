@@ -200,7 +200,7 @@ class Detector:
         # 빈 이미지로 예열 — 첫 추론의 CUDA 초기화가 NMS 시간 제한을 넘겨 검출이 잘리는 일을 막는다(LiveDetector 와 같다)
         model.predict(np.zeros((64, 64, 3), np.uint8), device=want, verbose=False)
         self.model, self.device = model, want
-        self.cmap = build_class_map(dict(model.names), self.classes)
+        self.cmap = build_class_map(dict(model.names), self.classes, self.cfg.class_map)   # 이름을 바꿔 가져온 클래스도(2026-11-29)
         if not self.cmap:
             raise SystemExit(f"가중치 {self.weights} 의 클래스가 프로젝트 클래스와 하나도 겹치지 않습니다.")
 

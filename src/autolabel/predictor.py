@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import tiling
+from . import classmap, tiling
 from .config import Config
 from .scoring import image_uncertainty
 from .store import Store
@@ -61,18 +61,23 @@ class PredictReport:
         return "\n".join(lines)
 
 
-def build_class_map(model_names: dict[int, str], our_classes: list[str]) -> dict[int, int]:
+def build_class_map(model_names: dict[int, str], our_classes: list[str],
+                    aliases: dict[str, str] | None = None) -> dict[int, int]:
     """모델의 클래스 인덱스를 이 프로젝트의 클래스 인덱스로 이름 기준 매핑.
 
     학습을 마친 모델이면 이름이 그대로 일치한다. COCO 사전학습 가중치로
-    콜드스타트하는 경우에는 이름이 겹치는 클래스만 살아남는다.
+    콜드스타트하는 경우에는 이름이 겹치는 클래스만 살아남는다. 이름을 바꿔 가져온 클래스는
+    프로젝트의 `class_map`(aliases — `Config.class_map`)으로 잇는다 (2026-11-29, 규칙은 classmap.py 머리말).
     """
-    lookup = {name.strip().lower(): i for i, name in enumerate(our_classes)}
-    return {
-        int(midx): lookup[str(mname).strip().lower()]
-        for midx, mname in model_names.items()
-        if str(mname).strip().lower() in lookup
-    }
+    return classmap.build_class_map(model_names, our_classes, aliases)
+
+
+def no_overlap_message(model_names, our_classes: list[str]) -> str:
+    """모델과 프로젝트 클래스가 하나도 안 이어질 때의 안내."""
+    shown = list(classmap.names_dict(model_names).values())[:10]
+    return (f"모델 클래스({shown})와 프로젝트 클래스({our_classes[:10]})가 하나도 이어지지 않습니다 "
+            "(이름이 같거나 config 의 class_map 으로 이은 것만 씁니다). 손 라벨로 먼저 '학습' 하거나, "
+            "프로젝트 클래스를 가진 가중치를 쓰세요.")
 
 
 class AutoLabeler:
@@ -132,14 +137,12 @@ class AutoLabeler:
                 f"{self.cfg.classes_txt} 를 채우고 'scan'을 먼저 실행하세요."
             )
 
+        aliases = self.cfg.class_map           # 틀린 class_map 이면 모델을 올리기 전에 멈춘다
         model = self._load()
-        cmap = build_class_map(model.names, our_classes)
+        # 모델 출력 번호 → 프로젝트 클래스 번호. **이번에 올린 모델의 names 로 그때 잇는다** — 가중치가 바뀌어도 옛 번호를 쓰지 않는다
+        cmap = build_class_map(model.names, our_classes, aliases)
         if not cmap:
-            raise RuntimeError(
-                f"모델 클래스({list(model.names.values())[:10]})와 프로젝트 클래스"
-                f"({our_classes[:10]})가 하나도 겹치지 않습니다. "
-                "시드 데이터로 먼저 'train'을 실행하세요."
-            )
+            raise RuntimeError(no_overlap_message(model.names, our_classes))
 
         low = float(self.cfg.get("review.low_band", 0.30))
         high = float(self.cfg.get("review.high_band", 0.80))
@@ -167,15 +170,13 @@ class AutoLabeler:
             # NMS 시간 제한에 걸려 검출이 잘릴 수 있다(LiveDetector·test_tiles 와 같은 이유)
             model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=self.cfg.device, verbose=False)
             version += f"+tiles{t['grid']}"
-        # 통째의 차량 겹침 정리에 쓸 묶음 — 모델의 클래스 이름 가운데 tiling.VEHICLES 에 든 번호. 프로젝트 클래스로 옮겨지는
-        # 것만 넣는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를 지우지 않게
-        group = frozenset(i for i in tiling.vehicle_ids(model.names) if i in cmap) if class_iou > 0 else frozenset()
-        # 타일 모드의 차량 겹침 정리(tiling.detect 안)에도 같은 규칙을 준다 — 프로젝트 클래스로 옮겨지는 이름만 넘긴다
-        # (2026-11-25, Gemini 리뷰 묶음 6: 전에는 타일 쪽만 모델의 차량 클래스를 전부 묶어, 저장 단계에서 버려질 박스가
-        # 같은 자리의 남을 박스를 먼저 지울 수 있었다)
-        names = model.names
-        mapped_names = {int(i): n for i, n in (names.items() if hasattr(names, "items") else enumerate(names or []))
-                        if int(i) in cmap}
+        # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
+        # tiling.VEHICLES 에 드는 것. 옮겨지지 않는 번호는 넣지 않는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를
+        # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다(2026-11-29)
+        # 타일 모드의 차량 겹침 정리(tiling.detect 안)에도 같은 이름표를 준다 (2026-11-25, Gemini 리뷰 묶음 6: 전에는 타일 쪽만
+        # 모델의 차량 클래스를 전부 묶어, 저장 단계에서 버려질 박스가 같은 자리의 남을 박스를 먼저 지울 수 있었다)
+        mapped_names = classmap.mapped_names(cmap, our_classes)
+        group = tiling.vehicle_ids(mapped_names) if class_iou > 0 else frozenset()
         if group:
             print(f"차량 겹침 정리: 차량 클래스끼리는 클래스가 달라도 IoU {class_iou} 이상 겹치면 신뢰도 높은 하나만 남긴다"
                   " (predict.class_iou)", flush=True)
@@ -345,7 +346,7 @@ class LiveDetector:
             names = dict(model.names)
             weights = Path(self._key[0]).name
 
-        cmap = build_class_map(names, classes)
+        cmap = build_class_map(names, classes, self.cfg.class_map)
         preds = []
         if res.boxes is not None:
             for (cx, cy, w, h), c, cf in zip(res.boxes.xywhn.tolist(), res.boxes.cls.tolist(),

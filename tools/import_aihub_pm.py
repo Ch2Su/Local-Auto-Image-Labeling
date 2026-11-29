@@ -370,7 +370,7 @@ class Labeler:
             from ultralytics import YOLO
             model = YOLO(self.weights)
         self.model = model
-        self.cmap = build_class_map(model.names, classes)       # 모델 클래스 번호 → 프로젝트 클래스 번호
+        self.cmap = build_class_map(model.names, classes, cfg.class_map)   # 모델 클래스 번호 → 프로젝트 클래스 번호
         if not self.cmap:
             raise SystemExit(f"모델 클래스({list(model.names.values())[:10]})와 프로젝트 클래스가 하나도 겹치지 않습니다")
         self.kw = dict(conf=float(cfg.get("predict.conf", 0.25)), iou=float(cfg.get("predict.iou", 0.6)),
