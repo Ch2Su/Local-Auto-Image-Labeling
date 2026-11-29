@@ -89,6 +89,8 @@
   `config.inside`(링크·`..` 를 푼 자리). 받은 DB 의 `images.path` 는 아무 절대경로나 가리킬 수 있다(`_relocate` 는 path 의 파일이 있는 행을
   건드리지 않는다). 서버는 403(있는지도 안 알림), 휴지통 비우기는 파일·행을 그대로 두고 `PurgeReport.outside`, 정리는 글자로만 미라벨
   아래인 것을 `TidyReport.outside`. **파일을 열어 내주거나 지우거나 옮기는 새 길도 `inside(path, cfg.image_roots())` 를 거칠 것.**
+  `inside` 는 글자로 안 맞으면 있는 폴더끼리 `samefile` 로 한 번 더 본다(2026-11-30 — macOS 는 대소문자를 안 가리는데 `normcase`·`resolve`
+  가 글자를 그대로 둔다. CI 의 macOS 에서 같은 까닭의 실패로 찾았다). '같은 폴더인가' 를 새로 견주는 곳도 글자만 보지 말 것.
 - **Gemini 4 Neon 리뷰 (2026-11-29·30 — 커밋 aa03583·3dc90c7·f69ab0c·5736740·af5b310·0a97d6a·8dfdd02) 로 생긴 규칙.** 이유는 각
   코드의 주석, 재현은 그 커밋의 테스트다(전부 고치기 전 코드로 돌려 실패하는 것을 봤다).
   - 서버가 내주거나 휴지통 비우기가 지우는 파일은 `Config.image_file_ok` 로 본다 — 그림 폴더 안 + `IMG_EXTS` + DB 폴더의 `backups`·

@@ -30,18 +30,33 @@ META_DIRS = ("backups", "thumbs", "capture", "upload", "autocapture")
 
 def inside(path: str | Path, roots: list[Path]) -> bool:
     """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을
-    가리키면 밖이다). 대소문자는 OS 대로(`normcase`). 풀 수 없는 경로면 False. `Config.image_roots` 와 함께 쓴다."""
+    가리키면 밖이다). 대소문자는 OS 대로(`normcase`). 풀 수 없는 경로면 False. `Config.image_roots` 와 함께 쓴다.
+
+    글자로 안 맞으면 있는 폴더끼리 `samefile` 로 한 번 더 본다 (2026-11-30, CI 의 macOS 에서 찾은 것과 같은 까닭 — macOS 의 기본
+    디스크는 대소문자를 안 가리는데 `normcase`·`resolve` 는 적은 글자를 그대로 두어, `Labeled` 로 적은 내보내기 폴더가 `labeled` 와
+    겹치는 것을 못 봤다). 글자로 맞는 경우(늘 그렇다)는 전과 같고, 안 맞을 때만 path 의 위 폴더들을 stat 한다."""
     try:
-        p = os.path.normcase(str(Path(path).resolve()))
+        pp = Path(path).resolve()
     except (OSError, RuntimeError, ValueError):
         return False
+    p = os.path.normcase(str(pp))
+    resolved = []
     for r in roots:
         try:
-            rr = os.path.normcase(str(Path(r).resolve()))
+            rp = Path(r).resolve()
         except (OSError, RuntimeError, ValueError):
             continue
+        rr = os.path.normcase(str(rp))
         if p == rr or p.startswith(rr.rstrip(os.sep) + os.sep):
             return True
+        resolved.append(rp)
+    for q in (pp, *pp.parents):
+        for rp in resolved:
+            try:
+                if os.path.samefile(q, rp):
+                    return True
+            except OSError:                                # 없는 자리 — 그 위 폴더로
+                continue
     return False
 
 

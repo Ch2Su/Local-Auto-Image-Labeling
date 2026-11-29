@@ -483,6 +483,16 @@ def ensemble_logits(zs: list[list[float]]) -> list[float]:
     return [math.log(max(sum(p[i] for p in probs) / len(probs), 1e-12)) for i in range(len(probs[0]))]
 
 
+def _same_dir(a: Path, b: Path) -> bool:
+    """같은 폴더인가 — 글자(대소문자는 OS 대로)로 같거나, 둘 다 있으면 디스크에서 같은 폴더(`samefile`)."""
+    if os.path.normcase(str(a)) == os.path.normcase(str(b)):
+        return True
+    try:
+        return a.exists() and b.exists() and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def cmd_ensemble(args) -> int:
     """실행 여럿의 OOF 를 softmax 평균으로 합친 새 실행 — 모듈 머리말 `ensemble`."""
     crops = Path(args.crops).resolve()
@@ -494,8 +504,9 @@ def cmd_ensemble(args) -> int:
     if out.parent != runs_root or out.name in ("", ".", ".."):
         raise SystemExit(f"[중단] --tag 는 runs/ 아래 폴더 이름 하나여야 합니다(받은 값 {args.tag!r})")
     # 합칠 실행과 같은 폴더인지는 푼 경로로 견준다 — 글자로만 보면 Windows 의 대소문자(runA·runa)·`./runA` 가 통과해 --overwrite 가
-    # 입력 실행 폴더를 지웠다
-    if os.path.normcase(str(out)) in {os.path.normcase(str((runs_root / r).resolve())) for r in args.runs}:
+    # 입력 실행 폴더를 지웠다. 있는 폴더끼리는 `samefile` 로도 본다(2026-11-30, CI 의 macOS 에서 찾음) — macOS 의 기본 디스크도
+    # 대소문자를 안 가리는데 `normcase` 는 거기서 글자를 바꾸지 않고 `resolve` 도 적은 대소문자를 그대로 두어, runs/A 가 runs/a 를 지웠다
+    if any(_same_dir(out, (runs_root / r).resolve()) for r in args.runs):
         raise SystemExit(f"[중단] --tag {args.tag} 는 합칠 실행 가운데 하나입니다 — 다른 이름을 줄 것")
     if out.exists() and any(out.iterdir()) and not args.overwrite:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --tag 를 주거나 --overwrite")

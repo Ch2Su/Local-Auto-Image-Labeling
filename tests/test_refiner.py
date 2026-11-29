@@ -662,7 +662,9 @@ def test_ensemble_tag_must_be_one_new_folder_under_runs(tmp_path, monkeypatch, t
     (crops / "runs" / "a" / "final.pt").write_bytes(b"keep me")
     monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "ensemble", "--crops", str(crops), "--runs", "a", "b",
                                       "--tag", tag, "--overwrite"])
-    same_case_folder = tag == "A" and os.path.normcase("A") == os.path.normcase("a")
+    # 대소문자를 안 가리는 디스크인지는 디스크에 물어본다 — macOS 의 기본 디스크도 안 가리는데 `normcase` 는 거기서 글자를 그대로 둔다
+    # (2026-11-30, CI 의 macOS 에서 이 테스트가 실패해 찾음 — 코드도 같은 까닭으로 runs/a 를 지웠다)
+    same_case_folder = tag == "A" and (crops / "runs" / "A").exists()
     if tag in ("./a",) or same_case_folder:
         with pytest.raises(SystemExit, match="합칠 실행 가운데"):
             ev.main()
@@ -673,6 +675,29 @@ def test_ensemble_tag_must_be_one_new_folder_under_runs(tmp_path, monkeypatch, t
             ev.main()
     assert (crops / "runs" / "a" / "final.pt").read_bytes() == b"keep me"
     assert not (tmp_path / "c" / "escape").exists()
+
+
+def test_ensemble_tag_differing_only_in_case_is_caught_where_normcase_keeps_the_case(tmp_path, monkeypatch):
+    """macOS 흉내 — 디스크는 대소문자를 안 가리는데 `os.path.normcase` 도 `Path.resolve` 도 적은 글자를 그대로 두는 OS (2026-11-30, CI 의
+    macOS 에서 찾음 — Windows 의 resolve 는 디스크의 대소문자로 바꿔 주어 여기서는 안 드러났다).
+    글자로만 견주던 때는 --tag A 가 합칠 실행 a 와 다르다고 보고 --overwrite 로 a 폴더를 갈아 끼웠다(final.pt 가 사라짐). 이제 있는
+    폴더끼리는 `samefile` 로 본다. 대소문자를 가리는 디스크(Linux)에서는 A 가 정말 다른 폴더라 그대로 만든다."""
+    import os
+    import pathlib
+
+    crops = make_crops(tmp_path / "c")
+    ensemble_runs(crops, {"a": (list(tr.VEHICLES), {}), "b": (list(tr.VEHICLES), {"pickup": "car"})})
+    (crops / "runs" / "a" / "final.pt").write_bytes(b"keep me")
+    monkeypatch.setattr(os.path, "normcase", lambda s: s)
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: type(self)(os.path.abspath(self)))
+    monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "ensemble", "--crops", str(crops), "--runs", "a", "b",
+                                      "--tag", "A", "--overwrite"])
+    if (crops / "runs" / "A").exists():                                         # 대소문자를 안 가리는 디스크
+        with pytest.raises(SystemExit, match="합칠 실행 가운데"):
+            ev.main()
+    else:
+        assert ev.main() == 0
+    assert (crops / "runs" / "a" / "final.pt").read_bytes() == b"keep me"
 
 
 def test_convnext_backbone_keeps_its_pretrained_final_layernorm(tmp_path, monkeypatch):

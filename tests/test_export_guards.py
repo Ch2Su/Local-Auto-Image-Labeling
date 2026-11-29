@@ -98,3 +98,24 @@ def test_a_masked_test_image_without_its_original_is_left_out_of_a_label_only_ex
     rep = export_yolo(cfg, store, tmp_path / "out", with_images=False)
     assert rep.images == 0 and rep.missing == [str(path)]
     assert not list((tmp_path / "out" / "labels").glob("*.txt"))
+
+
+def test_a_differently_cased_project_folder_is_still_caught_where_normcase_keeps_the_case(cfg, store, tmp_path, monkeypatch):
+    """macOS 흉내 (2026-11-30, CI 의 macOS 에서 eval_refiner 가 같은 까닭으로 실패해 찾음) — 디스크는 대소문자를 안 가리는데
+    `os.path.normcase` 도 `Path.resolve` 도 적은 글자를 그대로 두는 OS 에서, `LABELED` 로 적은 내보내기 폴더가 정리 폴더 `labeled` 와
+    같은 곳인 것을 글자로는 못 본다. `config.inside` 가 있는 폴더끼리 `samefile` 로 한 번 더 본다. 대소문자를 가리는 디스크(Linux)에서는
+    정말 다른 폴더라 겹치지 않는다."""
+    import os
+    import pathlib
+
+    from autolabel.config import inside
+    from autolabel.export import project_overlap
+
+    (cfg.labeled / "images").mkdir(parents=True)
+    shouted = cfg.labeled.parent / "LABELED"
+    case_blind = shouted.exists()                       # 대소문자를 안 가리는 디스크(Windows·macOS 기본)
+    monkeypatch.setattr(os.path, "normcase", lambda s: s)
+    monkeypatch.setattr(pathlib.Path, "resolve", lambda self, strict=False: type(self)(os.path.abspath(self)))
+    assert inside(shouted / "images" / "a.jpg", [cfg.labeled]) is case_blind
+    assert (project_overlap(shouted, cfg) is not None) is case_blind
+    assert inside(tmp_path / "elsewhere" / "a.jpg", [cfg.labeled]) is False

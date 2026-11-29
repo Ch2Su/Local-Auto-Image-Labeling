@@ -263,7 +263,11 @@
   셋이 깨졌다: `test_promote` 의 WSL 학습 두 개(`wsl_train.to_linux` 가 드라이브 없는 `/tmp/…` 에서 IndexError — 테스트에서 갈아 끼웠다,
   실제로는 Windows 에서만 도는 길이다), `test_workbatch` 의 `A.JPG`(Windows 만 대소문자를 안 가린다 — `os.path.normcase` 로 기대를 가른다).
   `test_workbatch.wait_job` 은 10초 → 60초(작업이 처음 torch 를 불러 오면 느린 디스크에서 넘쳐, GPU 자리를 쥔 채 다음 테스트까지 409 로 깼다).
-  macOS 는 그 PC 가 없어 CI 에서 처음 돈다.
+  macOS 는 그 PC 가 없어 CI 에서 처음 돈다. **11-30 에 처음 실패했다** — macOS 의 기본 디스크는 대소문자를 안 가리는데 `normcase`·
+  `resolve` 는 글자를 그대로 두어, `eval_refiner ensemble --tag A --overwrite` 가 합칠 실행 `a` 를 갈아 끼웠다(테스트도 `normcase` 로
+  기대를 갈라 '다른 폴더' 를 기대했다). 고친 뒤로 '같은 폴더인가' 는 있는 것끼리 `samefile`(`config.inside`·`eval_refiner._same_dir`)이고,
+  테스트의 기대는 다른 대소문자 경로가 `exists()` 인지로 가른다. macOS 흉내(`os.path.normcase` 를 글자 그대로 두는 함수로, `Path.resolve`
+  를 `os.path.abspath` 로 갈기)로 Windows 에서도 그 길을 돈다(`test_refiner.py`·`test_export_guards.py` 끝 — 옛 코드로 둘 다 실패).
 - `tests/test_train_ignore.py`(11-28)는 `wsl/train_ignore.py`(Stage 1 — 가릴 영역을 칠하지 않고 그 자리의 배경 손실만 뺌,
   docs/ignore-loss.md)를 본다: 영역 파일 자리(`images` → `ignore_boxes`, 마지막 `images` 만), 영역을 클래스 −1 로 붙이기(꼴이 다르면 멈춤),
   **가중 0 은 영역 안이고 그 그림의 진짜 박스 밖인 앵커뿐**(다른 그림의 영역은 안 먹는다), RandomPerspective 를 지나도 −1 박스가 따라감,
