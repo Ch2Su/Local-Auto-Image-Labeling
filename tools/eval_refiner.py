@@ -14,6 +14,9 @@
   (검출기가 찾은 박스 — 분류기가 실제로 손댈 곳) 가운데 A0 모델이 아는 클래스만으로 견주고 설계의 **미리 정한 통과 기준** 셋을
   판정한다. `--compare a:b` 는 두 실행의 같은 크롭에 McNemar 정확 검정과 카메라 그룹째 부트스트랩 신뢰구간. 한 실행마다 지표를
   `--jsonl`(기본 `runs/refiner/results.jsonl` — 수치만, 그림·카메라 키 없음)에 한 줄씩 덧붙인다.
+- **`ensemble`**(2026-11-29, 사용자 — B2·B5f 가 잘 맞히는 클래스가 달라서) — 여러 실행의 OOF 를 크롭마다 **softmax 평균**(같은 가중 —
+  결과를 보고 가중을 고르면 OOF 가 낙관적이 된다)으로 합쳐 `<crops>/runs/<tag>/oof.csv`·`config.json` 을 쓴다. `report` 가 보통 실행처럼
+  읽는다. 같은 크롭 세트(`crops_made_at`)·같은 크롭·fold·정답이어야 하고(아니면 멈춤), 클래스는 이름으로 맞춘다. OOF 만 합친다.
 
 미리 정한 통과 기준(설계 4.2 — 결과를 보고 바꾸지 않는다). S = A0 가 짝지은 크롭 가운데 정답이 car·pickup·truck 인 것:
   1. S 에서 pickup 이 낀 틀림(정답 pickup → 다른 것, 다른 것 → pickup)이 A0 보다 30% 이상 줄고, S 의 맞음/틀림 McNemar p < 0.05
@@ -462,6 +465,60 @@ def cmd_merge(args) -> int:
     return 0
 
 
+def ensemble_logits(zs: list[list[float]]) -> list[float]:
+    """같은 크롭의 실행별 logits(클래스 순서는 맞춰 둔 것) → log(softmax 평균). 같은 가중."""
+    probs = [softmax(z) for z in zs]
+    return [math.log(max(sum(p[i] for p in probs) / len(probs), 1e-12)) for i in range(len(probs[0]))]
+
+
+def cmd_ensemble(args) -> int:
+    """실행 여럿의 OOF 를 softmax 평균으로 합친 새 실행 — 모듈 머리말 `ensemble`."""
+    crops = Path(args.crops).resolve()
+    if len(args.runs) < 2:
+        raise SystemExit("[중단] 합칠 실행을 둘 이상 줄 것")
+    out = crops / "runs" / args.tag
+    if out.exists() and any(out.iterdir()) and not args.overwrite:
+        raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --tag 를 주거나 --overwrite")
+    parts = []
+    for name in args.runs:
+        rdir = crops / "runs" / name
+        with open(rdir / "oof.csv", encoding="utf-8", newline="") as f:
+            rd = csv.DictReader(f)
+            header, rows = list(rd.fieldnames), list(rd)
+        parts.append((name, header, {r["crop"]: r for r in rows},
+                      json.loads((rdir / "config.json").read_text(encoding="utf-8"))))
+    name0, header, rows0, cfg0 = parts[0]
+    classes = [k[2:] for k in header if k.startswith("z_")]
+    for name, hdr, rows, cfg in parts[1:]:
+        if cfg.get("crops_made_at") != cfg0.get("crops_made_at"):
+            raise SystemExit(f"[중단] {name} 은 다른 크롭 세트로 돌았습니다({cfg.get('crops_made_at')} ≠ {cfg0.get('crops_made_at')})")
+        if sorted(k[2:] for k in hdr if k.startswith("z_")) != sorted(classes):
+            raise SystemExit(f"[중단] {name} 의 클래스가 {name0} 과 다릅니다")
+        if set(rows) != set(rows0):
+            raise SystemExit(f"[중단] {name} 과 {name0} 의 크롭이 다릅니다(--min-long·클래스가 같은 실행끼리 합칠 것)")
+        bad = [c for c in rows0 if (rows[c]["fold"], rows[c]["cls"]) != (rows0[c]["fold"], rows0[c]["cls"])]
+        if bad:
+            raise SystemExit(f"[중단] {name} 과 {name0} 의 fold·정답이 다른 크롭이 {len(bad)}개입니다(예: {bad[0]})")
+    out.mkdir(parents=True, exist_ok=True)
+    n_right = 0
+    with open(out / "oof.csv", "w", encoding="utf-8", newline="") as f:
+        wr = csv.DictWriter(f, fieldnames=header)
+        wr.writeheader()
+        for crop, r0 in rows0.items():
+            z = ensemble_logits([[float(rows[crop][f"z_{c}"]) for c in classes] for _, _, rows, _ in parts])
+            row = dict(r0, pred=classes[z.index(max(z))], **{f"z_{c}": round(v, 5) for c, v in zip(classes, z)})
+            n_right += row["pred"] == row["cls"]
+            wr.writerow(row)
+    (out / "config.json").write_text(json.dumps({
+        "backbone": "ensemble:" + "+".join(args.runs), "ensemble": args.runs, "method": "mean_softmax",
+        "parts": {name: {k: cfg.get(k) for k in ("backbone", "freeze", "head", "lr", "imgsz", "geom")}
+                  for name, _, _, cfg in parts},
+        "crops_made_at": cfg0.get("crops_made_at"), "made_at": datetime.now().isoformat(timespec="seconds")},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"합쳤습니다: {out} (크롭 {len(rows0)}개, 맞음 {n_right}) — 지표는 report --runs {args.tag}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -488,8 +545,13 @@ def main() -> int:
     r.add_argument("--min-long", type=float, default=48.0)
     r.add_argument("--boot", type=int, default=2000)
     r.add_argument("--jsonl", default="runs/refiner/results.jsonl")
+    e = sub.add_parser("ensemble", help="실행 여럿의 OOF 를 softmax 평균으로 합친 새 실행")
+    e.add_argument("--crops", required=True, type=Path)
+    e.add_argument("--runs", nargs="+", required=True)
+    e.add_argument("--tag", required=True, help="결과 폴더 이름(<crops>/runs/<tag>)")
+    e.add_argument("--overwrite", action="store_true")
     args = ap.parse_args()
-    return {"a0": cmd_a0, "merge": cmd_merge, "report": cmd_report}[args.cmd](args)
+    return {"a0": cmd_a0, "merge": cmd_merge, "report": cmd_report, "ensemble": cmd_ensemble}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 클래스 가중 평균 1, **torchvision 가중치가 캐시에 없으면 내려받지 않고 멈춘다**, 작은 CNN 으로 CPU 에서 교차 검증을 끝까지
 (test fold 는 학습·OOF 에 안 들어가고 final 만 예측), 크롭보다 넓은 --pad 는 멈춤, 있는 결과 폴더는 안 덮음. kNN 머리(11-29)가
 온도로 이웃을 가중하는가·교차 검증을 끝까지, `dino:` 백본이 timm 없이는 멈추고 Hugging Face 를 오프라인으로 두는가(가짜 timm).
+`ensemble`(11-29)이 softmax 를 평균하고 클래스를 이름으로 맞추며 다른 세트·크롭·fold 면 멈추는가.
 평가 쪽: 1:1 짝짓기, 정확 McNemar 값, β 맞추기가 참값 근처, ECE, cross-fit 보정이 그 fold 의 예측을 안 쓰는가, A0 대비 통과
 기준(pickup 을 고친 경우 통과·car 재현율을 깎은 경우 미달), `a0` 를 가짜 YOLO 로(크기 다른 그림 건너뛰기·차량 겹침 정리·짝짓기),
 `report` 를 끝까지(jsonl 한 줄).
@@ -488,3 +489,77 @@ def test_report_end_to_end(tmp_path, monkeypatch, capsys):
     assert ev.main() == 0
     rec2 = json.loads(jsonl.read_text(encoding="utf-8").splitlines()[-1])
     assert (rec2["train"]["head"], rec2["train"]["knn_k"], rec2["train"]["knn_t"]) == ("knn", 20, 0.07)  # kNN 은 k·T 까지
+
+
+def test_ensemble_logits_average_probabilities_not_logits():
+    """softmax 를 평균한다 — logits 평균이면 [9, 0] 과 [0, 1] 이 [4.5, 0.5] 로 첫 클래스지만, 확률 평균도 첫 클래스이고 그 값이
+    (0.9999 + 0.2689) / 2 다. 둘이 갈리는 경우: [3, 0, 0] 과 [0, 2.5, 2.4] — logits 평균은 0(1.5) 확률 평균은 0 이 아니다."""
+    z = ev.ensemble_logits([[9.0, 0.0], [0.0, 1.0]])
+    assert math.exp(z[0]) == pytest.approx((1 / (1 + math.exp(-9)) + 1 / (1 + math.e)) / 2)
+    assert sum(math.exp(v) for v in z) == pytest.approx(1.0)
+    a, b = [3.0, 0.0, 0.0], [0.0, 2.5, 2.4]
+    mean_logits = [(x + y) / 2 for x, y in zip(a, b)]
+    assert mean_logits.index(max(mean_logits)) == 0
+    p = ev.ensemble_logits([a, b])
+    assert p.index(max(p)) == 0 and math.exp(p[0]) == pytest.approx((ev.softmax(a)[0] + ev.softmax(b)[0]) / 2)
+
+
+def ensemble_runs(crops: Path, specs: dict[str, tuple[list[str], dict[str, int]]], made_at: str = "t") -> None:
+    """실행마다 (클래스 순서, {정답 클래스: 그 클래스 크롭에 줄 답 클래스}) 로 OOF 를 쓴다(답에 logit 3, 나머지 0)."""
+    rows = [r for r in tr.read_manifest(crops) if r["fold"] != "test"]
+    for name, (classes, answer) in specs.items():
+        rdir = crops / "runs" / name
+        rdir.mkdir(parents=True, exist_ok=True)
+        logits = [[3.0 if c == answer.get(r["cls"], r["cls"]) else 0.0 for c in classes] for r in rows]
+        tr.write_preds(rdir / "oof.csv", rows, logits, classes)
+        (rdir / "config.json").write_text(json.dumps({"backbone": name, "crops_made_at": made_at}), encoding="utf-8")
+
+
+def test_ensemble_command_aligns_classes_and_refuses_mismatches(tmp_path, monkeypatch, capsys):
+    """ensemble (2026-11-29) — 클래스 순서가 다른 두 실행을 이름으로 맞춰 확률을 평균하고, report 가 그대로 읽는다. 크롭 세트·크롭·
+    fold·정답이 다르면, 있는 결과 폴더를 덮으려 하면 멈춘다."""
+    crops = make_crops(tmp_path / "c")
+    rev = list(reversed(tr.VEHICLES))
+    # a: pickup 을 car 로 틀림 · b(클래스 순서 거꾸로): truck 을 bus 로 틀림, 그리고 pickup 은 pickup 이 아닌 truck 으로 틀림
+    ensemble_runs(crops, {"a": (list(tr.VEHICLES), {"pickup": "car"}), "b": (rev, {"truck": "bus", "pickup": "truck"})})
+
+    def run(*extra):
+        monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "ensemble", "--crops", str(crops), *extra])
+        return ev.main()
+
+    assert run("--runs", "a", "b", "--tag", "e") == 0
+    with open(crops / "runs" / "e" / "oof.csv", encoding="utf-8", newline="") as f:
+        got = list(csv.DictReader(f))
+    assert len(got) == 30 and [k for k in got[0] if k.startswith("z_")] == [f"z_{c}" for c in tr.VEHICLES]
+    by = {}
+    for r in got:
+        by.setdefault(r["cls"], set()).add(r["pred"])
+    # car·bus·responder 는 둘 다 맞힘. truck 은 a 만 맞혀 truck 과 bus 가 같은 확률 — 앞의 클래스(truck)를 고른다.
+    assert by["car"] == {"car"} and by["bus"] == {"bus"} and by["responder"] == {"responder"} and by["truck"] == {"truck"}
+    assert by["pickup"] <= {"car", "truck"}                                       # 둘 다 틀린 것은 고쳐지지 않는다
+    z = [float(got[0][f"z_{c}"]) for c in tr.VEHICLES]
+    assert sum(math.exp(v) for v in z) == pytest.approx(1.0, abs=1e-3)
+    cfg = json.loads((crops / "runs" / "e" / "config.json").read_text(encoding="utf-8"))
+    assert cfg["ensemble"] == ["a", "b"] and cfg["method"] == "mean_softmax" and cfg["crops_made_at"] == "t"
+    monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "report", "--crops", str(crops), "--runs", "e",
+                                      "--jsonl", str(tmp_path / "res.jsonl"), "--boot", "20"])
+    assert ev.main() == 0 and "정확도" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit, match="이미 있습니다"):
+        run("--runs", "a", "b", "--tag", "e")
+    assert run("--runs", "a", "b", "--tag", "e", "--overwrite") == 0
+    with pytest.raises(SystemExit, match="둘 이상"):
+        run("--runs", "a", "--tag", "e1")
+    ensemble_runs(crops, {"other": (list(tr.VEHICLES), {})}, made_at="t2")
+    with pytest.raises(SystemExit, match="다른 크롭 세트"):
+        run("--runs", "a", "other", "--tag", "e2")
+    rdir = crops / "runs" / "short"
+    ensemble_runs(crops, {"short": (list(tr.VEHICLES), {})})
+    lines = (rdir / "oof.csv").read_text(encoding="utf-8").splitlines(keepends=True)
+    (rdir / "oof.csv").write_text("".join(lines[:-1]), encoding="utf-8")         # 크롭 하나 빠짐
+    with pytest.raises(SystemExit, match="크롭이 다릅니다"):
+        run("--runs", "a", "short", "--tag", "e3")
+    (rdir / "oof.csv").write_text("".join(lines).replace(",0,car,", ",1,car,", 1), encoding="utf-8")   # fold 하나 바뀜
+    with pytest.raises(SystemExit, match="fold·정답"):
+        run("--runs", "a", "short", "--tag", "e4")
+    assert not any((crops / "runs" / t).exists() for t in ("e1", "e2", "e3", "e4"))

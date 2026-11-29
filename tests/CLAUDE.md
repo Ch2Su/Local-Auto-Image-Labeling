@@ -236,7 +236,9 @@
   바꾼 백본(`mean_color_backbone`)으로 은행을 손으로 정해 '유사도 1 한 표 대 0.9 두 표' 가 T 0.07 이면 한 표·T 1 이면 두 표 쪽, 은행보다 큰
   k, 교차 검증·final 끝까지 · `dino:` — `sys.modules['timm']` 을 None(없음)·가짜로 갈아 끼워 멈춤 문구·`HF_HUB_OFFLINE=1`·[CLS ; 패치
   평균](앞 토큰 수만큼 뺌)을 본다(진짜 timm·가중치는 안 쓴다) · `report` 기록에 kNN 의 head·k·T. 규칙 넷(온도·앞 토큰·오프라인·k 자르기)을
-  사본에서 하나씩 끄고 돌려 전부 실패하는 것을 봤다.
+  사본에서 하나씩 끄고 돌려 전부 실패하는 것을 봤다. 같은 날 `ensemble`: logits 가 아니라 softmax 를 평균하는가(둘이 갈리는 입력),
+  클래스 순서가 거꾸로인 실행을 이름으로 맞추는가, report 가 읽는가, 크롭 세트·빠진 크롭·바뀐 fold·하나뿐인 실행·있는 폴더에서 멈추고
+  폴더를 안 만드는가 — 규칙 일곱을 사본에서 끄면 전부 실패.
 - `tests/test_deps.py`(11-28, 포터블 앱 7단계)는 `pyproject.toml`·`locks/*.txt`·`requirements.txt` 를 읽어 견주기만 한다(네트워크·설치
   없음 — `tomllib`·`packaging`, `packaging` 이 없으면 건너뛴다). 패키지(src/autolabel)·tests·wsl·tools 의 바깥 import 를 ast 로 모아 범위에
   있는지 보는데, import 이름과 배포 이름이 다른 것은 `DIST`(PIL→pillow 등), 일부러 뺀 것은 `ELSEWHERE`(transformers — ovd_propose 의 다른
