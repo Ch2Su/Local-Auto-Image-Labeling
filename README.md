@@ -51,7 +51,7 @@ GitHub Actions 가 세 OS 에서 회귀 테스트를 돌립니다 — 다만 그
 
 두 PC 에 구성되어 있습니다. 다른 PC 에서는 아래 [새 PC 에서 시작하기](#새-pc-에서-시작하기)를 따르세요.
 
-| 항목 | 노트북 (`E:\local_auto_labeling`) | 집 데스크탑 (`C:\local_auto_labeling`, 2026-11-15 부터) |
+| 항목 | 노트북 (`E:\local_auto_labeling`) | 데스크탑 (`C:\local_auto_labeling`, 2026-11-15 부터) |
 |---|---|---|
 | Python | 3.14.3 | 3.15.2 |
 | PyTorch | 2.14.0+cu130 (CUDA 13.0) | 2.15.0+cu134 (CUDA 13.4) |
