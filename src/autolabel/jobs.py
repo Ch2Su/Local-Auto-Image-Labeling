@@ -119,6 +119,9 @@ def _install_tees() -> tuple[_ThreadTee, _ThreadTee]:
 class Job:
     id: int
     kind: str
+    # 무엇을 대상으로 도는가 — 화면의 작업 칸 제목에 붙는다(자동 라벨링의 '전체 미라벨'·'작업 3의 미라벨', 2026-11-29 GPT-6.2 Astra
+    # 제안 1번: 위쪽 메뉴는 프로젝트 전체, 작업 배치 카드는 그 배치만인데 제목은 둘 다 '자동 라벨링' 이라 다른 보기로 가면 몰랐다)
+    scope: str = ""
     status: str = "running"  # running | done | error
     started_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
     finished_at: str | None = None
@@ -144,6 +147,7 @@ class Job:
         return {
             "id": self.id,
             "kind": self.kind,
+            "scope": self.scope,
             "status": self.status,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -190,7 +194,7 @@ class JobManager:
         job.say("[중단 요청] 진행 중인 단계를 마치는 대로 종료합니다...")
         return True
 
-    def start(self, kind: str, fn: Callable[[Job], dict]) -> Job:
+    def start(self, kind: str, fn: Callable[[Job], dict], scope: str = "") -> Job:
         with self._lock:
             if self.busy:
                 raise RuntimeError(
@@ -198,7 +202,7 @@ class JobManager:
                 )
             if kind in _GPU_KINDS:
                 _claim_gpu(self.label, kind)     # 다른 프로젝트가 GPU 를 쓰면 여기서 막힌다
-            job = Job(id=self._next_id, kind=kind)
+            job = Job(id=self._next_id, kind=kind, scope=scope)
             self._jobs[job.id] = job
             self._next_id += 1
             self._current = job

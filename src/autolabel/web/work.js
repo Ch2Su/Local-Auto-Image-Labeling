@@ -49,6 +49,14 @@ function workFirstStatus(b) {
   return ["pending", "unlabeled", "reviewed"].find((s) => c[s]) || "live";
 }
 
+/** 카드의 주 단추 글 — 누르면 처음 보일 상태와 그 장수(workFirstStatus 와 같은 판단 — 2026-11-29, GPT-6.2 Astra 제안 2번: 전에는
+ *  '열기' 뿐이라 어느 이미지로 가는지 눌러 봐야 알았다). 할 일이 없는 배치는 '열기'(휴지통 빼고 전체). 다른 상태는 위의 칩으로. */
+function workOpenLabel(b) {
+  const s = workFirstStatus(b);
+  const name = (WK_STATUS.find(([k]) => k === s) || [])[1];
+  return name ? `${name} ${b.counts[s].toLocaleString()}장 열기` : "열기";
+}
+
 /* ───────────────────────── 보기 들어오고 나가기 ───────────────────────── */
 
 async function workShow() {
@@ -101,7 +109,10 @@ function workCard(b) {
     + `<div class="wk-bar" title="상태별 몫 (휴지통 제외 ${live}장)">${segs}</div>`
     + `<div class="wk-chips">${chips || '<span class="dim">이미지 없음</span>'}</div>`
     + '<div class="wk-acts">'
-    + '<button class="btn btn-sm btn-primary" data-act="open">열기</button>'
+    // 주 단추는 갈 곳을 글로 적고(workOpenLabel) 그 상태를 그대로 넘긴다 — 적힌 대로 열린다
+    + `<button class="btn btn-sm btn-primary" data-act="open" data-status="${workFirstStatus(b)}"`
+    + ` title="이 배치를 라벨링에서 엽니다 — 할 일이 있는 상태부터(검수 대기 → 미라벨 → 검수 끝, 없으면 휴지통 빼고 전체). 다른 상태는 위의 칩을 누르세요">`
+    + `${workOpenLabel(b)}</button>`
     + `<button class="btn btn-sm" data-act="predict" ${c.unlabeled ? "" : "disabled"} title="이 배치의 미라벨 이미지만 자동 라벨링합니다(검수 대기로 들어갑니다). 미라벨이 없으면 할 것이 없습니다">자동 라벨링${c.unlabeled ? ` (미라벨 ${c.unlabeled}장)` : ""}</button>`
     + `<button class="btn btn-sm" data-act="predict-tiles" ${c.unlabeled ? "" : "disabled"} title="같은 일을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡지만 오검출이 늘고 시간이 약 2배입니다">타일</button>`
     + (c.reviewed ? `<button class="btn btn-sm wk-add" data-act="add" title="이 배치에서 '검수 끝' 인 이미지를 전부 승인(데이터셋)으로 올립니다 — 검수 대기·미라벨은 그대로 둡니다. 한 번 묻습니다">검수 끝 ${c.reviewed}장 데이터셋에 추가</button>` : "")

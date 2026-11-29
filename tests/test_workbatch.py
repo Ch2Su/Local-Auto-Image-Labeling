@@ -512,9 +512,12 @@ def test_the_predict_job_takes_only_the_images_of_that_batch(client, store, add_
 
     job = wait_job(client, client.post("/api/jobs/predict", json={"work_batch": a}).json())
     assert job["status"] == "done" and job["result"]["work_batch"] == a and job["result"]["processed"] == 2
+    # 작업 칸 제목에 붙는 범위 (2026-11-29, GPT-6.2 Astra 제안 1번 — 위쪽 메뉴는 전체, 배치 카드는 그 배치만)
+    assert job["scope"] == f"작업 {a}의 미라벨"
     job = wait_job(client, client.post("/api/jobs/predict", json={"work_batch": a, "include_pending": True, "tiles": True}).json())
-    assert job["status"] == "done"
-    wait_job(client, client.post("/api/jobs/predict", json={}).json())       # 배치를 안 주면 전처럼 미라벨 전부(None)
+    assert job["status"] == "done" and job["scope"] == f"작업 {a}의 미라벨·검수 대기 · 타일"
+    job = wait_job(client, client.post("/api/jobs/predict", json={}).json())   # 배치를 안 주면 전처럼 미라벨 전부(None)
+    assert job["scope"] == "전체 미라벨"
     assert FakeLabeler.asked == [(fresh, False), (sorted([*fresh, waiting]), True), (None, False)]
     # 검수 끝·승인은 어느 쪽으로도 대상이 아니다 — 사람이 본 박스를 예측으로 덮지 않는다
     assert held not in FakeLabeler.asked[1][0] and okd not in FakeLabeler.asked[1][0]

@@ -1410,7 +1410,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             return {"processed": report.processed, "boxes": report.boxes, "work_batch": wb,
                     "skipped_changed": report.skipped_changed, "tiled": report.tiled if payload.tiles else None}
 
-        return _start(jobs, "predict", work)
+        # 무엇을 돌리는지를 작업 칸 제목에 남긴다 (2026-11-29, GPT-6.2 Astra 제안 1번 — 위쪽 메뉴는 프로젝트 전체, 작업 배치 카드는
+        # 그 배치만인데 둘 다 '자동 라벨링' 이었다)
+        what = "미라벨·검수 대기" if payload.include_pending else "미라벨"
+        scope = (f"작업 {wb}의 {what}" if wb is not None else f"전체 {what}") + (" · 타일" if payload.tiles else "")
+        return _start(jobs, "predict", work, scope)
 
     @app.post("/api/jobs/train")
     def job_train(payload: TrainIn) -> dict:
@@ -2101,9 +2105,9 @@ _JOB_NAMES = {"scan": "폴더 스캔", "predict": "자동 라벨링", "train": "
               "camera_rename": "카메라 키 바꾸기", "camera_move": "카메라 옮기기"}
 
 
-def _start(jobs: JobManager, kind: str, work) -> dict:
+def _start(jobs: JobManager, kind: str, work, scope: str = "") -> dict:
     try:
-        job = jobs.start(kind, work)
+        job = jobs.start(kind, work, scope)
     except RuntimeError as exc:
         # 이미 다른 작업이 도는 중. 프런트에서 토스트로 그대로 보여준다.
         raise HTTPException(409, str(exc)) from exc

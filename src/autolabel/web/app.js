@@ -3670,6 +3670,9 @@ async function loadState({ lists = true } = {}) {
     (c.trashed ? `<span class="trash-count">휴지통 <b>${c.trashed}</b></span>` : "");
   $("#btn-predict").disabled = false;
   $("#btn-predict-tiles").disabled = false;
+  const pm = predictMenuText(c);
+  $("#btn-predict").textContent = pm.plain;
+  $("#btn-predict-tiles").textContent = pm.tiles;
   renderClassList();
   // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다. 없어진 클래스는 선택에서 뺀다.
   [...S.filterClasses].filter((i) => i >= S.classes.length).forEach((i) => S.filterClasses.delete(i));
@@ -4305,6 +4308,24 @@ async function syncCurrentAfterJob() {
   await loadImage(id);
 }
 
+// 작업 칸 제목의 작업 이름
+const JOB_NAME = { scan: "폴더 스캔", predict: "자동 라벨링", train: "학습", resume: "이어서 학습", train_wsl: "WSL 학습", resume_wsl: "WSL 이어하기", tidy: "정리", purge: "휴지통 비우기", export: "내보내기", camera_rename: "카메라 키 바꾸기", camera_move: "카메라 옮기기" };
+
+/** 작업 칸 제목 — 작업 이름에 서버가 적은 범위를 붙인다(자동 라벨링의 '전체 미라벨'·'작업 3의 미라벨', 2026-11-29 GPT-6.2 Astra
+ *  제안 1번 — 다른 보기로 가도 무엇이 도는지 알게). 범위를 모르는 옛 서버·다른 작업은 이름만. */
+function jobTitle(job) {
+  const name = JOB_NAME[job.kind] || job.kind;
+  return job.scope ? `${name} — ${job.scope}` : name;
+}
+
+/** 위쪽 '모델' 메뉴의 자동 라벨링 두 줄에 범위를 적는다 — 이 메뉴는 작업 배치를 열어 두었어도 **프로젝트 전체**의 미라벨을
+ *  돌린다(한 배치만은 작업 배치 카드의 자동 라벨링). 장수는 /api/state 의 미라벨 수(loadState 가 부른다, 2026-11-29 Astra 제안 1번). */
+function predictMenuText(counts) {
+  const n = counts && counts.unlabeled != null ? `${counts.unlabeled.toLocaleString()}장` : "";
+  const scope = `전체 미라벨${n ? ` ${n}` : ""}`;
+  return { plain: `자동 라벨링 — ${scope}`, tiles: `자동 라벨링 (타일) — ${scope}` };
+}
+
 function watchJob(id) {
   clearInterval(S.jobPoll);
   $("#job").classList.remove("hidden");
@@ -4318,7 +4339,7 @@ function watchJob(id) {
       return;
     }
     S.jobKind = job.status === "running" ? job.kind : null;     // 도는 작업 — 자동 라벨링 중 승인 확인(setStatusNow)
-    $("#job-kind").textContent = { scan: "폴더 스캔", predict: "자동 라벨링", train: "학습", resume: "이어서 학습", train_wsl: "WSL 학습", resume_wsl: "WSL 이어하기", tidy: "정리", purge: "휴지통 비우기", export: "내보내기", camera_rename: "카메라 키 바꾸기", camera_move: "카메라 옮기기" }[job.kind] || job.kind;
+    $("#job-kind").textContent = jobTitle(job);
     $("#job-status").textContent = { running: "진행 중…", done: "완료", error: "실패" }[job.status];
     $("#job-status").className = job.status;
     const stopBtn = $("#job-stop");

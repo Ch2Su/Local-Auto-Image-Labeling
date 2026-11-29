@@ -479,6 +479,12 @@
     `tools/work_batch.py`(기본은 보기만, 읽기 전용으로 열어 열도 안 더한다).
   - **배치 자동 라벨링:** `POST /api/jobs/predict {work_batch}` 는 `store.work_batch_image_ids(그 배치, 미라벨[+검수 대기])` 를
     대상으로 — **빈 목록이면 빈 목록 그대로**(None 이면 `AutoLabeler.run` 이 미라벨 전부를 돈다). GPU 잠금은 그대로다.
+    **범위를 글로 남긴다 (2026-11-29, GPT-6.2 Astra 제안 1·2번):** 작업(`jobs.Job`)에 `scope`(predict 는 서버가 `전체 미라벨`·`작업 N의
+    미라벨`·`…·검수 대기`·`… · 타일`)를 두고 `to_dict` 로 내보내면 화면 작업 칸 제목이 `jobTitle` 로 `자동 라벨링 — 작업 3의 미라벨`
+    처럼 붙인다(다른 작업은 빈 값 — 이름만). 위쪽 `모델` 메뉴의 두 줄은 `loadState` 가 `predictMenuText` 로 `자동 라벨링 — 전체
+    미라벨 N장` 으로 적는다(작업 배치를 열어 두었어도 전체다). 배치 카드의 주 단추는 `workOpenLabel`(= `workFirstStatus` 의 상태와
+    장수, `검수 대기 12장 열기`)을 적고 그 상태를 `data-status` 로 그대로 넘긴다(적힌 대로 열린다). `tests/test_js_hints.py`·
+    `tests/test_workbatch.py`.
   - **목록 필터:** `_list_where(work=)` — 번호 또는 `NO_WORK`('배치 없음'), API `wb=`. 화면은 `S.filterWork` 이고 `noFilters`·
     `filterState`·`setFilters`·`listUrl`·`renderFilterSummary`·`syncListControls` 에 들어 있다(새 필터 규칙 그대로). 목록 위 머리줄
     (`#work-bar`, `renderWorkBar`)은 `setFilters` 가 맞추고, 배치 목록(`S.works`)은 `loadState` 마다 `loadWorks` 가 받는다.

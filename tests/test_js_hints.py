@@ -25,7 +25,7 @@ import re
 import pytest
 
 from helpers import WEB, run_node
-from test_js_parity import find_node, js_const, js_function
+from test_js_parity import find_node, js_const, js_const_lines, js_function
 
 DRAW_PARTS = ("rectDrawing", "panDrawing", "drawingKind", "renderDrawState")
 EMPTY_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "emptyHintNodes", "emptyAction")
@@ -437,3 +437,73 @@ def test_the_polygon_point_count_moves_to_the_drawing_banner(modes):
     assert modes["box"]["polyN"] == ""                             # 그리는 중이 아니면 건드리지 않는다
     html = (WEB / "index.html").read_text(encoding="utf-8")
     assert '<span id="poly-n">' in _between(html, "hints-poly")
+
+
+# ----------------------------------------------------------------- 누르기 전에 무엇을 하게 되는지 (같은 날 Astra 제안 1·2번)
+
+@pytest.fixture(scope="module")
+def labels(node, app, tmp_path_factory) -> dict:
+    """위쪽 메뉴의 자동 라벨링 글(predictMenuText)·작업 칸 제목(jobTitle)·작업 배치 카드의 주 단추(workOpenLabel·workCard)."""
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    cards = {
+        "mixed": {"pending": 12, "unlabeled": 6},
+        "unlabeled_only": {"unlabeled": 6},
+        "reviewed_left": {"reviewed": 3, "approved": 5},
+        "done": {"approved": 5, "skipped": 1},
+        "many": {"pending": 1234},
+    }
+    script = "\n".join([
+        f"const CARDS = {json.dumps(cards)};",
+        js_const(app, "JOB_NAME"),
+        js_const_lines(work, "WK_STATUS"),
+        *(js_function(app, n) for n in ("jobTitle", "predictMenuText")),
+        *(js_function(work, n) for n in ("workFirstStatus", "workOpenLabel", "workCard")),
+        "const W = { busy: new Set() };",
+        "const camLabel = (c) => c.key, wkWhen = () => '';",
+        "const fake = () => ({ textContent: '', title: '' });",
+        "const document = { createElement: () => { const parts = { '.wk-name': fake(), '.wk-meta': fake() };",
+        "  return { dataset: {}, className: '', innerHTML: '', querySelector: (s) => parts[s] }; } };",
+        "const out = { menu: [predictMenuText({ unlabeled: 1234 }), predictMenuText(null), predictMenuText({ unlabeled: 0 })],",
+        "  titles: [jobTitle({ kind: 'predict', scope: '작업 3의 미라벨' }), jobTitle({ kind: 'predict' }),",
+        "           jobTitle({ kind: 'scan', scope: '' }), jobTitle({ kind: 'mystery' })], cards: {} };",
+        "for (const [name, counts] of Object.entries(CARDS)) {",
+        "  const b = { id: 7, kind: 'scan', name: null, counts, total: Object.values(counts).reduce((a, n) => a + n, 0), cameras: [] };",
+        "  const html = workCard(b).innerHTML;",
+        r"""  const main = html.match(/<button class="btn btn-sm btn-primary" data-act="open" data-status="(\w+)"[^>]*>([^<]*)<\/button>/);""",
+        r"""  const predict = html.match(/data-act="predict"[^>]*>([^<]*)<\/button>/);""",
+        "  out.cards[name] = { label: workOpenLabel(b), status: main && main[1], button: main && main[2], predict: predict && predict[1] };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("labels"))
+
+
+def test_the_menu_says_auto_labeling_runs_over_the_whole_project(labels, app):
+    assert labels["menu"][0] == {"plain": "자동 라벨링 — 전체 미라벨 1,234장", "tiles": "자동 라벨링 (타일) — 전체 미라벨 1,234장"}
+    assert labels["menu"][1]["plain"] == "자동 라벨링 — 전체 미라벨"          # 수를 모르면 범위만
+    assert labels["menu"][2]["plain"] == "자동 라벨링 — 전체 미라벨 0장"
+    state = js_function(app, "loadState")
+    assert "predictMenuText(c)" in state and '$("#btn-predict").textContent = pm.plain;' in state
+    assert '$("#btn-predict-tiles").textContent = pm.tiles;' in state
+
+
+def test_the_job_title_carries_what_it_runs_over(labels, app):
+    assert labels["titles"] == ["자동 라벨링 — 작업 3의 미라벨", "자동 라벨링", "폴더 스캔", "mystery"]
+    assert '$("#job-kind").textContent = jobTitle(job);' in js_function(app, "watchJob")
+
+
+@pytest.mark.parametrize("name, status, button", [
+    ("mixed", "pending", "검수 대기 12장 열기"),          # 검수 대기 → 미라벨 → 검수 끝 순(workFirstStatus)
+    ("unlabeled_only", "unlabeled", "미라벨 6장 열기"),   # 손으로 시작하는 길도 보인다
+    ("reviewed_left", "reviewed", "검수 끝 3장 열기"),
+    ("done", "live", "열기"),                             # 할 일이 없으면 휴지통 빼고 전체
+    ("many", "pending", "검수 대기 1,234장 열기"),
+])
+def test_the_batch_card_names_where_open_goes(labels, name, status, button):
+    card = labels["cards"][name]
+    assert (card["status"], card["button"], card["label"]) == (status, button, button)   # 적힌 상태를 그대로 넘긴다
+
+
+def test_the_batch_card_keeps_its_own_auto_label_count(labels):
+    assert labels["cards"]["mixed"]["predict"] == "자동 라벨링 (미라벨 6장)"
+    assert labels["cards"]["done"]["predict"] == "자동 라벨링"

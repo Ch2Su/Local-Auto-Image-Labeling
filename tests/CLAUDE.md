@@ -258,6 +258,10 @@
   on·Ctrl 반전 temp·SAM busy·`aria-pressed` 를 다는가(가짜 단추 넷), 다각형 꼭짓점 수가 띠로 갔는가, 좁은 창 CSS. 그날 규칙 스물여섯을
   화면 파일 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤고, 합성 그림 사본 서버에서 브라우저로(진짜 클릭·키와 DOM 이벤트로) 다각형·
   사각형·빈 DB·폴더 스캔 단추·상태 단추·작업 배치 필터의 빈 목록·필터 풀기·도구 단추·B·Ctrl·아래 줄의 도메인 단추와 1100·1400·
-  1920px 창의 두 줄 넓이를 봤다.
+  1920px 창의 두 줄 넓이를 봤다. **같은 날 Astra 제안 1·2번:** 위쪽 메뉴의 자동 라벨링 글(`predictMenuText` — 전체 미라벨 N장)·
+  작업 칸 제목(`jobTitle` — 서버의 `scope`)·작업 배치 카드의 주 단추(`workOpenLabel`·`workCard` 를 가짜 마디로 — 글과 `data-status`
+  가 `workFirstStatus` 와 같은가). 서버의 `scope` 는 `tests/test_workbatch.py` 의 배치 자동 라벨링 테스트가 본다. 규칙 다섯을 더
+  깨뜨려(모두 서른하나) 전부 실패하는 것을 봤고, 사본 서버에서 메뉴 글·카드 단추·배치 자동 라벨링(CPU, 운영 가중치)의 작업 칸
+  제목·끝난 뒤 카드가 `검수 대기 4장 열기` 로 바뀌고 누르면 그 상태로 열리는 것을 봤다.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.
