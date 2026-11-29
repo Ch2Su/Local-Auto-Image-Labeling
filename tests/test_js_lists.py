@@ -17,7 +17,7 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
-PARTS = ("listRequest", "listStale", "loadSplits", "loadState")
+PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText")   # 뒤의 것은 loadState 가 메뉴 글에 쓴다(11-29)
 
 
 @pytest.fixture(scope="module")
