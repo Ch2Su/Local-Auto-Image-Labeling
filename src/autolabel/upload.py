@@ -19,7 +19,8 @@
   한 묶음으로 올리면 한 카메라로 묶인다(같은 분할로 간다 — 새는 쪽이 아니라 안전한 쪽). 알게 되면 이미지 보기의
   '옮기기'·영상 캡처 탭의 '고치기…' 로 나눈다. 등록한 키는 그 묶음(`Session.camera`)에 적어 두어, 옮기다 멈춘 넣기를
   다시 하면 같은 키로 잇는다(2026-11-29 — 전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서
-  빠졌다). 한 장도 못 옮겨 등록을 되돌리면 다시 None 이다.
+  빠졌다). 한 장도 못 옮겨 등록을 되돌리면 다시 None 이다 — 되돌리기가 실패하면(등록 파일을 못 씀) 그 키를 그대로 든다
+  (2026-11-29, GPT-6.2 Astra 리뷰 — 늘 비우던 때는 다시 넣을 때 다음 번호를 또 등록하거나 같은 새 키에 409 로 막혔다).
 - **새 카메라를 키와 함께 적어 넣을 수도 있다 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `begin(new_camera={key,
   place, kind, …})` 은 영상 캡처의 '＋ 새로' 와 같은 검사(`provenance.check_new_camera` — 키 꼴·`ah-` 규칙·값 규칙·이미 등록된
   키)에 더해, 등록에는 없지만 DB 이미지·카메라 폴더의 파일이 쓰는 키와 넣기를 기다리는 다른 묶음의 새 키를 파일을 받기 전에
@@ -397,21 +398,37 @@ class UploadManager:
             return key
         raise UploadError(409, "이 묶음용 카메라 키를 정하지 못했습니다 — 다시 넣어 보세요.")
 
-    def _drop_auto(self, key: str) -> None:
-        """넣기가 등록한 카메라(자동 vid-NN·새 카메라)를 되돌린다 — 옮긴 것이 없을 때."""
+    def _drop_auto(self, key: str) -> bool:
+        """넣기가 등록한 카메라(자동 vid-NN·새 카메라)를 되돌린다 — 옮긴 것이 없을 때. 되돌렸으면 True. 못 되돌렸으면 등록이
+        남아 있으니 부르는 쪽은 묶음의 키를 비우지 않는다(commit 의 `drop_created`)."""
         try:
             remove_cameras(self.cfg.cameras, [key], backup_dir=self.cfg.db.parent / "backups")
         except (ValueError, OSError) as exc:
-            print(f"[올리기] 넣기가 등록한 카메라 {key} 를 되돌리지 못했습니다(빈 등록이 남음): {exc}")
+            print(f"[올리기] 넣기가 등록한 카메라 {key} 를 되돌리지 못했습니다(등록이 남음 — 다시 넣으면 그 키로): {exc}")
+            return False
+        return True
 
-    def _duplicates(self, s: Session, files: list[dict]) -> dict[str, dict]:
+    def _duplicates(self, s: Session, files: list[dict], prior: Path | None = None) -> dict[str, dict]:
         """받은 파일 가운데 내용(바이트)이 이미 있는 이미지나 같은 묶음의 앞 파일과 같은 것 — {이름: 같은 줄}.
-        옮기기 **전에** 전부 본다(DupIndex 는 견줄 때 그 경로의 파일을 읽는다)."""
+        옮기기 **전에** 전부 본다(DupIndex 는 견줄 때 그 경로의 파일을 읽는다).
+
+        `prior` 는 이 묶음이 옮겨 갈 폴더다. 옮기다 멈춘 넣기를 다시 하면 앞에서 옮긴 파일(임시 폴더에 없고 prior 에 있는
+        것 — commit 이 `mine` 으로 치는 것과 같은 판정)도 짝으로 넣는다 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 임시 폴더만
+        읽어, 첫 넣기에서 그 파일과 같다고 건너뛴 파일이 다시 넣을 때는 짝을 못 찾고 unlabeled 로 갔다). 옮긴 파일 자신은
+        견주지 않는다 — 이미 unlabeled 에 있어 여기서 빼면 등록 안 된 사본으로 남는다(그사이 같은 그림이 등록됐으면 스캔이
+        알린다). 순서와 상관없게 옮긴 파일을 먼저 넣는다."""
         if self.dup_rows is None or bool(self.cfg.get("data.allow_duplicates", False)):
             return {}
         idx = DupIndex(self.dup_rows())
         out: dict[str, dict] = {}
+        waiting: list[dict] = []
         for f in files:
+            done = prior / f["name"] if prior is not None else None
+            if done is not None and not (s.files_dir / f["name"]).exists() and done.exists():
+                idx.add(str(done), {"id": None, "path": str(done), "name": f["name"]})
+            else:
+                waiting.append(f)
+        for f in waiting:
             path = str(s.files_dir / f["name"])
             hit = idx.find(path)
             if hit is not None:
@@ -462,7 +479,9 @@ class UploadManager:
                     s.touched = time.monotonic()
 
             try:
-                dups = self._duplicates(s, files)
+                # 카메라가 정해져 있으면 앞선 넣기가 옮기다 멈춘 파일이 아래 dest 와 같은 자리에 있을 수 있다
+                prior = self.cfg.unlabeled / camera / f"up{sid[:15]}" if camera is not None else None
+                dups = self._duplicates(s, files, prior)
             except BaseException:
                 reopen()
                 raise
@@ -489,10 +508,16 @@ class UploadManager:
                     s.camera = camera
             created = auto == "new" or new_cam == "new"     # 이 넣기가 등록한 카메라 — 옮긴 것이 없으면 되돌린다
 
-            def drop_created() -> None:
-                self._drop_auto(camera)
+            def drop_created() -> bool:
+                """등록을 되돌린다. **되돌렸을 때만** 묶음의 키를 비운다 — 다시 넣으면 새로 등록한다. 못 되돌렸으면 등록이
+                남았으니 키를 그대로 두어 다시 넣을 때 그 키를 쓴다(그동안 그 카메라는 지울 수 없다 — `using`) (2026-11-29,
+                GPT-6.2 Astra 리뷰 — 전에는 늘 비워, 자동 카메라는 다음 번호를 또 등록해 빈 등록을 하나 더 남겼고 적어 준
+                새 키는 같은 키를 또 등록하려다 409 로 막혀 묶음을 버려야 했다)."""
+                if not self._drop_auto(camera):
+                    return False
                 with s.lock:
-                    s.camera = None               # 다시 넣으면 새로 등록한다
+                    s.camera = None
+                return True
 
             out: dict = {"camera": camera, "auto": auto, "new_camera": new_cam, "files": len(files), "moved": 0, "exists": 0,
                          "missing": 0,
@@ -531,9 +556,8 @@ class UploadManager:
                     drop_created()
                 reopen()
                 raise UploadError(500, f"{len(moved)}장을 옮긴 뒤 멈췄습니다 ({dest}): {exc} — 다시 넣으면 남은 것만 옮깁니다.") from exc
-            if created and not mine:
-                drop_created()                    # 옮긴 것이 없다 — 빈 등록을 남기지 않는다
-                out["auto" if auto == "new" else "new_camera"] = "dropped"
+            if created and not mine and drop_created():     # 옮긴 것이 없다 — 빈 등록을 남기지 않는다
+                out["auto" if auto == "new" else "new_camera"] = "dropped"    # 못 되돌렸으면 'new' 그대로(등록이 남았다)
             out.update(moved=len(moved), exists=len(exists), exists_names=exists[:5], dest=str(dest))
 
             if mine:

@@ -396,6 +396,38 @@ def test_a_move_that_stops_halfway_can_be_finished_by_committing_again(cfg, cams
     assert not (cfg.db.parent / "upload" / sid).exists()
 
 
+def test_a_duplicate_skipped_before_a_halted_move_stays_out_when_committing_again(cfg, cams, monkeypatch):
+    """옮기다 멈춘 넣기를 다시 할 때는 앞에서 옮긴 그림도 중복 비교에 든다 (2026-11-29, GPT-6.2 Astra 리뷰). 전에는 임시 폴더에
+    남은 파일만 견주어, 첫 넣기에서 a 와 같다고 건너뛴 b 가 다시 넣을 때는 짝(이미 옮긴 a)을 못 찾고 unlabeled 로 갔다
+    (결과도 duplicates 0)."""
+    asked: list = []
+    man = manager(cfg, asked, dup_rows=lambda: [])
+    sid = man.begin("cam-01", "묶음")["sid"]
+    stage(man, sid, "a.jpg", jpeg(10))
+    stage(man, sid, "b.jpg", jpeg(10))                                              # a 와 바이트까지 같은 그림
+    stage(man, sid, "c.jpg", jpeg(20))
+    real, moved = upload._rename, []
+
+    def failing(src, dst):
+        if moved:
+            raise PermissionError("다른 프로그램이 쓰는 중")
+        real(src, dst)
+        moved.append(dst)
+
+    monkeypatch.setattr(upload, "_rename", failing)
+    with pytest.raises(UploadError):
+        man.commit(sid)                                                             # a 를 옮긴 뒤 c 에서 멈춤
+    dest = cfg.unlabeled / "cam-01" / f"up{sid[:15]}"
+    assert sorted(p.name for p in dest.iterdir()) == ["a.jpg"]
+
+    monkeypatch.setattr(upload, "_rename", real)
+    out = man.commit(sid)
+    assert (out["moved"], out["duplicates"]) == (1, 1)
+    assert out["duplicate_names"] == [{"name": "b.jpg", "same_as": None}]
+    assert sorted(p.name for p in dest.iterdir()) == ["a.jpg", "c.jpg"]             # b 는 unlabeled 로 가지 않았다
+    assert asked == [(["a.jpg", "c.jpg"], "이미지 2장", "묶음")]
+
+
 def test_an_auto_camera_is_taken_back_when_nothing_could_be_moved(cfg, cams, monkeypatch):
     man = manager(cfg)
     sid = man.begin(None)["sid"]
@@ -771,3 +803,49 @@ def test_a_new_camera_move_that_stops_halfway_keeps_its_registration(cfg, cams, 
     assert (out["camera"], out["moved"], out["new_camera"]) == ("cam-02", 1, None)       # 이번 넣기는 등록하지 않았다
     assert asked == [(["a.jpg", "b.jpg"], "이미지 2장", None)]
     assert sorted(p.name for p in (cfg.unlabeled / "cam-02").rglob("*.jpg")) == ["a.jpg", "b.jpg"]
+
+
+@pytest.mark.parametrize("new", [None, NEW], ids=["auto", "typed"])
+def test_a_registration_that_could_not_be_taken_back_is_used_again(cfg, cams, monkeypatch, new):
+    """한 장도 못 옮겼는데 등록 되돌리기도 실패했으면(cameras.yaml 을 못 씀) 묶음은 그 키를 그대로 들고 있다가 다시 넣을 때
+    쓴다 (2026-11-29, GPT-6.2 Astra 리뷰). 전에는 되돌렸든 못 했든 키를 비워, 자동 카메라는 다음 번호를 또 등록했고(빈 등록이
+    하나 남음) 적어 준 새 키는 같은 키를 또 등록하려다 409 로 막혔다. 들고 있는 동안은 그 카메라를 지울 수 없다(`using`)."""
+    man = manager(cfg)
+    sid = man.begin(None, new_camera=new)["sid"]
+    stage(man, sid, "a.jpg", jpeg(10))
+    real_rename, real_remove = upload._rename, upload.remove_cameras
+
+    def failing(*args, **kwargs):
+        raise PermissionError("다른 프로그램이 쓰는 중")
+
+    monkeypatch.setattr(upload, "_rename", failing)
+    monkeypatch.setattr(upload, "remove_cameras", failing)
+    with pytest.raises(UploadError):
+        man.commit(sid)
+    key = man.get(sid).camera
+    assert key is not None and key == (new["key"] if new else key) and key.startswith("cam-02" if new else "vid-")
+    assert sorted(load_cameras(cfg.cameras)) == ["cam-01", key] and man.using([key]) == {key: 1}
+
+    monkeypatch.setattr(upload, "_rename", real_rename)
+    monkeypatch.setattr(upload, "remove_cameras", real_remove)
+    out = man.commit(sid)
+    assert (out["camera"], out["moved"]) == (key, 1)
+    assert sorted(load_cameras(cfg.cameras)) == ["cam-01", key]                          # 번호를 또 쓰지 않았다
+    assert sorted(p.name for p in (cfg.unlabeled / key).rglob("*.jpg")) == ["a.jpg"]
+
+
+def test_a_registration_left_in_place_is_not_reported_as_taken_back(cfg, cams, monkeypatch):
+    """옮길 파일이 하나도 없어(임시 폴더에서 사라짐) 등록을 되돌리려다 실패했으면 'dropped'(화면: 등록을 되돌렸습니다)라고
+    하지 않는다 — 등록은 남아 있다(2026-11-29, 같은 리뷰를 고치며)."""
+    man = manager(cfg)
+    sid = man.begin(None, new_camera=NEW)["sid"]
+    stage(man, sid, "a.jpg", jpeg(10))
+    (man.get(sid).files_dir / "a.jpg").unlink()
+
+    def failing(*args, **kwargs):
+        raise PermissionError("다른 프로그램이 쓰는 중")
+
+    monkeypatch.setattr(upload, "remove_cameras", failing)
+    out = man.commit(sid)
+    assert (out["camera"], out["new_camera"], out["missing"], out["moved"]) == ("cam-02", "new", 1, 0)
+    assert "cam-02" in load_cameras(cfg.cameras)

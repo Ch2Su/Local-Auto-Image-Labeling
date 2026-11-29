@@ -491,7 +491,9 @@
     **카메라 없이는 넣지 않는다**(등록 키 또는 None = 자동 `vid-NN` — 번호는 `capture.taken_camera_keys`·`next_auto_key` 로 영상
     캡처와 같은 줄, 한 장도 못 넣으면 등록을 되돌린다 — 등록한 키는 `Session.camera` 에 적어 옮기다 멈춘 넣기를 다시 하면 같은
     키로 잇는다: 11-29 전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서 빠졌다). 이미 있는 그림과 바이트가 같은 파일은 **옮기기 전에** 거른다
-    (`dupcheck.DupIndex` — 옮긴 뒤 스캔이 막으면 등록 안 된 사본이 unlabeled 에 남는다). 넣기는 `capman.commit_lock` → `ingest_lock`
+    (`dupcheck.DupIndex` — 옮긴 뒤 스캔이 막으면 등록 안 된 사본이 unlabeled 에 남는다). 옮기다 멈춘 넣기를 다시 할 때는 앞에서
+    옮긴 파일도 짝으로 넣는다(`_duplicates` 의 `prior` — 11-29 GPT-6.2 Astra 리뷰: 전에는 임시 폴더만 읽어, 첫 넣기에서 앞 파일과
+    같다고 건너뛴 그림이 다시 넣을 때는 짝을 못 찾고 옮겨졌다). 넣기는 `capman.commit_lock` → `ingest_lock`
     순서·`_capture_blocker` 를 따른다. 서버를 켜면 넣지 않은 세션 폴더는 지운다(그 이름 꼴만).
     **키를 적은 새 카메라 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `POST /api/upload {new_camera: CameraIn}`(camera 와
     함께면 400) → `upload.begin` 이 파일을 받기 전에 `provenance.check_new_camera`(add_camera 와 같은 값 검사 + 이미 등록 → 409,
@@ -500,7 +502,9 @@
     잠금 안, 자동 카메라와 같은 자리, 같은 `add_camera`·주석 `… 검수 UI '이미지 넣기' 에서 등록`): 그사이 같은 키가 등록됐으면
     409(묶음은 열린 채 — 카메라를 바꾸는 길이 없으니 버리고 다시), 한 장도 못 옮기면 `remove_cameras` 로 되돌린다(결과
     `new_camera` 가 new·dropped). 등록한 뒤에는 `Session.camera` 를 그 키로 바꾼다 — 옮기다 멈춘 넣기를 다시 할 때 같은 키를 또
-    등록하려다 409 가 나지 않게(되돌렸으면 다시 None). 화면은 `work.js` 의 `WK_NEW`(카메라 칸의 '＋ 새 카메라')·`workNewSpec`·
+    등록하려다 409 가 나지 않게(되돌렸으면 다시 None). **되돌리기가 실패하면(등록 파일을 못 씀) 키를 그대로 든다**(같은 날
+    GPT-6.2 Astra 리뷰 — 늘 비우던 때는 다시 넣을 때 자동 카메라는 다음 번호를 또 등록했고 적은 새 키는 409 로 막혔다. 드는
+    동안은 `using` 이 그 카메라 지우기를 막는다. 결과도 그때는 'dropped' 가 아니라 'new' 다). 화면은 `work.js` 의 `WK_NEW`(카메라 칸의 '＋ 새 카메라')·`workNewSpec`·
     `workNewProblem`·`upBeginBody`·`workNewHint`(다음 번호 칩은 `capKeySeries(S.camReg)` — `/api/cameras` 의 `registered` 에
     `mount` 를 더했다). `tests/test_upload.py`·`tests/test_js_work.py`.
     **쓰는 중인 파일이 있으면 넣지 않는다 (11-25, Gemini 리뷰 묶음 6 — `Session.inflight`, 409).** 자리를 잡은(`reserve`)
