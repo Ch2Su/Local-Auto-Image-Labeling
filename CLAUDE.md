@@ -149,15 +149,15 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 프로젝트(데이터셋) 탭
 
 지금 프로젝트는 **가시광 하나다**(열화상·화재는 09-28 에 뺐고, 화재 데이터는 이제 어디에도 없다). 목록은 `projects.yaml`,
-프로젝트 하나 = config 파일 하나다(데이터 폴더·DB·가중치·`runs` 이름이 config 로 갈린다). 항목이 하나면 탭 줄을 그리지
-않는다. `labeler.py review` 는 모든 프로젝트를 `/p/<이름>/` 에 띄우고(`/` 는 첫 프로젝트로, `/api/projects` 는 탭 목록),
-`labeler.py --config <설정> review` 는 그 하나만 띄운다(탭 없음).
+프로젝트 하나 = config 파일 하나다(데이터 폴더·DB·가중치·`runs` 이름이 config 로 갈린다). 항목이 하나면 상단의 프로젝트
+고르기를 그리지 않는다(11-30 전에는 탭 줄 — app.js `renderProjects`). `labeler.py review` 는 모든 프로젝트를 `/p/<이름>/` 에
+띄우고(`/` 는 첫 프로젝트로, `/api/projects` 는 프로젝트 목록), `labeler.py --config <설정> review` 는 그 하나만 띄운다(고르기 없음).
 - 서버 안에서 앱을 프로젝트마다 따로 만든다(`server.create_multi_app` — Store·작업큐·SAM 이 따로다). **'현재 프로젝트' 를 서버에
   하나 두고 바꾸는 방식은 쓰지 말 것** — 자동 저장 때문에 브라우저 탭 두 개가 엉뚱한 프로젝트에 저장한다.
 - **GPU 작업(predict·train·resume·train_wsl·resume_wsl)은 프로젝트를 가로질러 하나만 돈다**(`jobs._claim_gpu`, 막히면 409).
   SAM 도 프로세스에 하나만 올린다(`segmenter._active`).
-- **웹 UI 의 API 주소는 전부 현재 경로 기준이다**(`app.js` 의 `BASE`·`url()`) — 절대경로 `/api/...` 를 새로 쓰면 탭에서 깨진다
-  (탭 목록과 새 프로젝트 만들기만 루트의 `/api/projects…` 를 부른다 — `web/project.js` 의 `rootApi`).
+- **웹 UI 의 API 주소는 전부 현재 경로 기준이다**(`app.js` 의 `BASE`·`url()`) — 절대경로 `/api/...` 를 새로 쓰면 `/p/<이름>/` 에서
+  깨진다(프로젝트 목록과 새 프로젝트 만들기만 루트의 `/api/projects…` 를 부른다 — `web/project.js` 의 `rootApi`).
 - **새 프로젝트는 검수 UI '데이터 → 새 프로젝트…' 로도 만든다 (2026-11-29 — `projects.create_project`·`classmap.py`·`web/project.js`,
   사용법 README '3. 새 프로젝트').** 시작 가중치의 `model.names` 에서 클래스를 골라(이름 바꾸기·합치기·손 클래스 더하기) 만들고 서버를
   다시 켜지 않고 붙인다. 목록은 `projects.yaml` 이 아니라 **`data/projects_added.yaml`**(git 밖 — 사람이 적은 제목이 공개 저장소에

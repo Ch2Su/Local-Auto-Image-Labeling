@@ -750,6 +750,18 @@ function renderMode() {
   // 다각형의 꼭짓점 수 — 모드 표시에 있던 것을 그리는 중 안내 띠로
   const n = $("#poly-n");
   if (n && S.poly) n.textContent = String(S.poly.pts.length);
+  // 가릴 영역 템플릿 칸은 가릴 영역(M) 도구일 때만 (2026-11-30, GPT-6.2 Astra 비평 2단계). Ctrl 로 잠시 화면 끌기가 된 동안은
+  // 그대로 둔다(S.mode — eff 가 아니다, 칸이 깜박이지 않게). 숨기는 칸 위에 마우스가 있으면 mouseleave 가 오지 않으니
+  // 템플릿 미리 보기(점선)도 여기서 끈다
+  const tpl = $("#sec-mtpl");
+  if (tpl) {
+    const show = S.mode === "mask";
+    tpl.classList.toggle("hidden", !show);
+    if (!show && S.tplGhost) {
+      S.tplGhost = null;
+      if (S.cur && S.imgId === S.cur.id) draw();
+    }
+  }
 }
 
 /* ───────────────────────────── SAM ───────────────────────────── */
@@ -2412,7 +2424,7 @@ function renderTagList() {
   if (!S.tags.length) {
     const li = document.createElement("li");
     li.className = "empty";
-    li.textContent = "태그가 없습니다 — 아래에 이름을 넣어 만드세요";
+    li.textContent = "태그가 없습니다 — 제목 옆의 + 로 만드세요";
     ul.appendChild(li);
     return;
   }
@@ -2521,6 +2533,7 @@ async function createTag(input = $("#new-tag")) {
   saveCurTag();
   await loadTags();
   toast(`태그 '${name}' 를 만들었습니다 — T 로 붙입니다`);
+  return true;
 }
 
 async function renameTag(t) {
@@ -4819,12 +4832,14 @@ $("#mtpl-name").addEventListener("keydown", (e) => {
   if (e.key === "Enter") saveMaskTemplate();
   if (e.key === "Escape") e.target.blur();
 });
-$("#btn-add-tag").onclick = () => createTag();
+// 만들면 칸을 닫는다 (2026-11-30 — 칸 제목 옆의 + 가 다시 연다, openAddRow)
+const addTagHere = async () => { if (await createTag()) openAddRow("tag", false); };
+$("#btn-add-tag").onclick = addTagHere;
 $("#new-tag").addEventListener("keydown", (e) => {
   // 한글 조합 중의 Enter 는 조합을 끝내는 몫이다 — 받으면 조합을 끝내는 Enter 와 그 뒤 Enter 로 두 번 만들려 했다 (2026-11-05)
   if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Enter") createTag();
-  if (e.key === "Escape") e.target.blur();
+  if (e.key === "Enter") addTagHere();
+  if (e.key === "Escape") { e.preventDefault(); openAddRow("tag", false); }
 });
 $("#tag-q").addEventListener("input", renderTagList);
 $("#tag-q").addEventListener("keydown", (e) => {
@@ -5043,6 +5058,37 @@ window.addEventListener("hashchange", () => {
   if (ids) openIds(ids).catch((err) => toast(err.message, true));
 });
 
+/* 클래스·태그 추가 칸 (2026-11-30, GPT-6.2 Astra 비평 2단계): 전에는 목록 아래에 이름 칸이 늘 떠 있었다 — 이제 칸 제목 옆의 + 가
+ * 연다(비평은 클래스만 말했는데, 같은 칸 안의 태그도 같은 모양으로). 접힌 칸이면 먼저 편다(접힌 채로 열면 칸이 안 보인다). 넣거나
+ * Esc 면 닫고 포커스를 놓는다(단축키가 다시 먹게). */
+const ADD_ROWS = {
+  class: { row: "#add-class-row", btn: "#btn-new-class", input: "#new-class" },
+  tag: { row: "#add-tag-row", btn: "#btn-new-tag", input: "#new-tag" },
+};
+function openAddRow(kind, open = true) {
+  const ids = ADD_ROWS[kind], row = ids && $(ids.row);
+  if (!row) return;
+  if (open) {
+    const sec = row.closest(".sec");
+    if (sec && sec.classList.contains("collapsed")) {
+      setSecClosed(sec, false);
+      const all = loadSecClosed();
+      all[sec.dataset.sec] = false;
+      try { localStorage.setItem(SEC_KEY, JSON.stringify(all)); } catch { /* 저장 못 해도 그만 */ }
+    }
+  }
+  row.classList.toggle("hidden", !open);
+  $(ids.btn)?.setAttribute("aria-expanded", String(open));
+  const input = $(ids.input);
+  if (open) input.focus();
+  else { input.value = ""; input.blur(); }
+}
+for (const kind of Object.keys(ADD_ROWS)) {
+  $(ADD_ROWS[kind].btn).onclick = (e) => {
+    e.currentTarget.blur();
+    openAddRow(kind, $(ADD_ROWS[kind].row).classList.contains("hidden"));
+  };
+}
 $("#btn-add-class").onclick = async () => {
   const name = $("#new-class").value.trim();
   if (!name) return;
@@ -5052,6 +5098,7 @@ $("#btn-add-class").onclick = async () => {
     $("#new-class").value = "";
     renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)
     setClass(res.index);
+    openAddRow("class", false);
   } catch (err) {
     toast(err.message, true);
   }
@@ -5059,14 +5106,73 @@ $("#btn-add-class").onclick = async () => {
 $("#new-class").addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return;     // 한글 조합 중의 Enter (#new-tag 와 같다)
   if (e.key === "Enter") $("#btn-add-class").click();
+  else if (e.key === "Escape") { e.preventDefault(); openAddRow("class", false); }
 });
+
+/* 단축키 전체 (2026-11-30, GPT-6.2 Astra 비평 2단계 — ? 키나 아래 줄의 '단축키' 단추). 아래 줄의 단축키 줄에는 몇 개만 두고
+ * 전부는 여기에 적는다. 줄마다 [키들, 하는 일] — 키 이름은 tests/test_js_hints.py 가 실제 처리기(onKeydown·viewKeydown·polyKey·
+ * rectKey·PAN_DIR·캔버스 wheel)에 있는지 본다. 키를 바꾸거나 더하면 여기도 고칠 것. "1–9" 는 두 키 사이의 범위다 */
+const KEY_SHEET = [
+  ["한 장 끝내기", [
+    [["Space", "Enter"], "승인 후 다음 ('모아서 한꺼번에' 작업 배치면 검수 끝)"],
+    [["S"], "건너뛰기 — 검수 대기면 '건너뜀' 으로(한 번 묻는다), 그 밖은 상태 그대로 다음"],
+    [["↑", "↓"], "이전 · 다음 이미지 — 누르고 있으면 계속 넘어간다"],
+    [["Q", "W", "E"], "촬영 형태를 CCTV · 비CCTV · 드론으로 정하고 다음"],
+    [["T"], "고른 태그를 붙이고 다음"],
+  ]],
+  ["그리는 도구", [
+    [["B"], "새 박스"],
+    [["C"], "SAM 클릭"],
+    [["M"], "가릴 영역"],
+    [["D"], "화면 끌기"],
+    [["Ctrl"], "누르고 있는 동안 화면 끌기 (화면 끌기에서는 새 박스)"],
+    [["P"], "예측 비교 켜고 끄기"],
+    [["A"], "예측 비교의 맨 위 항목 받기"],
+  ]],
+  ["박스 · 영역", [
+    [["1–9"], "클래스 고르기 — 고른 박스가 있으면 그 박스를 그 클래스로"],
+    [["Del", "Backspace"], "고른 박스 · 영역 지우기"],
+    [["Ctrl+Z"], "되돌리기"],
+    [["R"], "고른 박스를 SAM 으로 다듬기"],
+    [["G"], "고른 박스의 클래스를 같은 자리 박스에 한꺼번에"],
+    [["Esc"], "고르기 풀기"],
+  ]],
+  ["화면", [
+    [["F"], "화면에 맞추기"],
+    [["휠"], "확대 · 축소"],
+    [["H"], "변경 내역 열고 닫기"],
+    [["V"], "라벨링 ↔ 이미지 보기"],
+    [["?"], "이 목록 열고 닫기"],
+  ]],
+  ["가릴 영역을 그리는 동안", [
+    [["Enter"], "다각형 닫기 (첫 점을 눌러도)"],
+    [["Backspace"], "다각형의 마지막 점 지우기"],
+    [["Esc"], "그리던 것 버리기"],
+    [["W", "A", "S", "D"], "화면 옮기기 — Shift 와 함께면 빠르게"],
+    [[], "승인 · Q · E · T 는 다 그린 뒤에"],
+  ]],
+];
+
+/** KEY_SHEET 를 대화상자 본문으로. 글은 전부 esc 를 지난다. */
+function keySheetHtml(sheet) {
+  const kbd = (k) => k.split("–").map((p) => `<kbd>${esc(p)}</kbd>`).join("–");
+  return '<div class="keys-sheet">' + sheet.map(([title, rows]) =>
+    `<section><h4>${esc(title)}</h4><dl>`
+    + rows.map(([keys, text]) => `<dt>${keys.map(kbd).join(" ")}</dt><dd>${esc(text)}</dd>`).join("")
+    + "</dl></section>").join("") + "</div>";
+}
+
+function openKeys() {
+  openModal("단축키", keySheetHtml(KEY_SHEET));
+}
+$("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };
 
 /** 라벨링 화면의 keydown (2026-11-20 에 이름을 붙였다 — tests/test_js_pan.py 가 글자로 떼어 그대로 돌린다). */
 function onKeydown(e) {
   // 대화상자가 떠 있는 동안에는 Esc 말고는 아무것도 하지 않는다 — Space 가 뒤에서
-  // 승인을 눌러 버리면 안 된다.
+  // 승인을 눌러 버리면 안 된다. 단축키 목록(?)은 ? 로도 닫는다
   if (modalOpen()) {
-    if (e.key === "Escape") { e.preventDefault(); closeModal(); }
+    if (e.key === "Escape" || (e.key === "?" && $("#modal-body .keys-sheet"))) { e.preventDefault(); closeModal(); }
     return;
   }
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
@@ -5124,6 +5230,7 @@ function onKeydown(e) {
     case "w": case "W": case "ㅈ": case "ㅉ": e.preventDefault(); setDomain("noncctv"); break;
     case "e": case "E": case "ㄷ": case "ㄸ": e.preventDefault(); setDomain("drone"); break;
     case "t": case "T": case "ㅅ": case "ㅆ": e.preventDefault(); tagAndNext(); break;
+    case "?": e.preventDefault(); openKeys(); break;     // 단축키 전체 (2026-11-30)
     case "a": case "A": case "ㅁ":
       // 예측 비교의 맨 위 항목 받기 (빠짐 = 추가, 클래스 = 바꾸기, 박스 = 맞추기)
       if (S.predOn) {
@@ -5158,12 +5265,11 @@ window.addEventListener("beforeunload", (e) => {
 
 /* ───────────────────────── 시작 ───────────────────────── */
 
-/* 상단 프로젝트 탭. 목록은 루트 앱이 준다(/api/projects — BASE 를 붙이지 않는다).
- * `--config` 로 하나만 띄웠으면 그 주소가 없으므로 탭도 그리지 않는다. 탭 서버면 '데이터 → 새 프로젝트…' 를 보인다
+/* 상단 프로젝트 고르기. 목록은 루트 앱이 준다(/api/projects — BASE 를 붙이지 않는다).
+ * `--config` 로 하나만 띄웠으면 그 주소가 없으므로 고르기도 그리지 않는다. 탭 서버면 '데이터 → 새 프로젝트…' 를 보인다
  * (`can_create`, 2026-11-29 — project.js. 그 대화상자의 주소도 루트의 /api/projects… 다). */
 async function loadProjects() {
-  const bar = $("#projects");
-  if (!bar) return;
+  if (!$("#projects")) return;
   let list = [];
   try {
     const res = await fetch("/api/projects");
@@ -5172,20 +5278,32 @@ async function loadProjects() {
     list = data.projects || [];
     for (const id of ["#btn-new-project", "#new-project-sep"]) $(id)?.classList.toggle("hidden", !data.can_create);
   } catch (err) {
-    return;                       // 탭이 없어도 검수는 되어야 한다
+    return;                       // 고르기가 없어도 검수는 되어야 한다
   }
+  renderProjects(list);
+}
+
+/** 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭, GPT-6.2 Astra 비평 '선택기 하나로'). 단추에 지금 프로젝트의 제목,
+ *  펼치면 프로젝트마다 그 주소로 가는 링크(지금 것에 on — ✓). 둘 이상일 때만 보인다. 제목은 사람이 적으니 글자로만 넣는다.
+ *  여닫기는 '데이터'·'모델' 과 같은 .menu 코드다(링크를 누르면 메뉴를 닫고 그 주소로 간다 — 고치던 것은 beforeunload 가 묻는다). */
+function renderProjects(list) {
+  const box = $("#projects"), ul = $("#proj-list");
+  if (!box || !ul) return;
+  const cur = list.find((p) => p.base === BASE);
+  box.classList.toggle("hidden", list.length < 2);
   if (list.length < 2) return;
-  bar.innerHTML = "";
+  ul.innerHTML = "";
   for (const p of list) {
     const a = document.createElement("a");
-    a.className = "tab" + (p.base === BASE ? " on" : "");
+    const on = p === cur;
+    a.className = "menu-item proj-item" + (on ? " on" : "");
     a.href = p.base;
     a.textContent = p.title;
-    a.title = `${p.title} 프로젝트로 이동 (${p.base})`;
-    bar.appendChild(a);
+    a.title = on ? `지금 프로젝트 (${p.base})` : `${p.title} 프로젝트로 이동 (${p.base})`;
+    if (on) a.setAttribute("aria-current", "page");
+    ul.appendChild(a);
   }
-  bar.classList.remove("hidden");
-  const cur = list.find((p) => p.base === BASE);
+  $("#proj-cur").textContent = cur ? cur.title : "프로젝트";
   if (cur) document.title = `${cur.title} · 로컬 자동 라벨링`;
 }
 

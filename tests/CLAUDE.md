@@ -132,7 +132,7 @@
   빠지는 것을 봤다(스크래치 스크립트 — 모델이 필요해 테스트로 두지 않았다). **Ultralytics 를 올리면 이 테스트도 볼 것** —
   `update_metrics`·예측 사전 꼴·`scale_boxes` 에 기댄다(꼴이 다르면 검증기가 멈춘다).
 - `tests/test_its_incident_clips.py`(11-24)는 `tools/its_incident_clips.py` 의 고르기를 네트워크·키 없이 본다 — 반경 안 가장
-  가까운 카메라, 칸(약 2km)보다 넓은 반경, 돌발과 같은 도로 유형의 카메라만, 드문 유형·최근 것 먼저, 같은 카메라는 한 번,
+  가까운 카메라, 칸(약 2km)보다 넓은 반경, 돌발과 같은 도로 유형의 카메라만, 드문 유형 → 차로 돌발 → 최근 것 순서, 기본 반경 200m(11-30), 같은 카메라는 한 번,
   끝난 돌발·현장이 없는 돌발(정체·이동 작업) 빼기, 좌표·주소 없는 줄 버리기, 오류 글에서 키 지우기, mp4 가 아닌 응답은 파일을
   남기지 않기(`urlopen` 을 대역으로).
 - `tests/test_segmenter.py`(11-25)는 SAM 클릭의 '작게 나오면 주변만 잘라 다시'(`segmenter._ask_crop`)를 가짜 predictor 로 본다 —
@@ -304,6 +304,15 @@
   가 `workFirstStatus` 와 같은가). 서버의 `scope` 는 `tests/test_workbatch.py` 의 배치 자동 라벨링 테스트가 본다. 규칙 다섯을 더
   깨뜨려(모두 서른하나) 전부 실패하는 것을 봤고, 사본 서버에서 메뉴 글·카드 단추·배치 자동 라벨링(CPU, 운영 가중치)의 작업 칸
   제목·끝난 뒤 카드가 `검수 대기 4장 열기` 로 바뀌고 누르면 그 상태로 열리는 것을 봤다.
+- `tests/test_js_review_layout.py`(11-30, GPT-6.2 Astra 비평 2단계 — 사용자 '넷 다 진행')는 라벨링 화면의 배치를 본다: 오른쪽 칸 순서
+  (index.html 을 글자로)·박스 칸 최소 높이, `renderMode` 가 템플릿 칸(`#sec-mtpl`)을 `S.mode` 로 가르는가(Ctrl 반전·미리 보기 끄기·사진이 안
+  뜬 때 그리지 않기 — 가짜 마디), `openAddRow`(가짜 마디·`localStorage` — 접힌 칸 펴기·닫으면 비우기), 단축키 전체의 키마다 실제 처리기가
+  있는가(`KEY_SHEET` 를 묶음별로 읽어 — 그리는 동안의 W·A·S·D 는 `PAN_DIR`, 평소 S·W 는 건너뛰기·비CCTV)·단추에 적힌 키가 목록에 있는가,
+  `keySheetHtml` 의 이스케이프, `onKeydown` 을 그대로(이름 모를 화면 함수는 부른 이름만 적는 대역 — test_js_pan 의 하네스와 같은 `with`
+  Proxy)로 `?` 열기·단축키 목록만 `?` 로 닫기, `renderProjects`(가짜 마디 — `innerHTML` 에 글을 넣으면 던진다), 상단바 CSS. 아래 두 줄의
+  자리는 test_js_hints.py 의 `test_tools_sit_above…` 가 본다(아랫줄에 id 없는 마디가 끼어도 실패). 그날 규칙 열일곱(칸 순서·템플릿 숨기기·
+  Ctrl 깜박임·미리 보기·접힌 칸·값 비우기·목록에 없는 키·`?` 처리·아무 대화상자나 닫기·이스케이프·제목 innerHTML·하나일 때 숨기기·
+  aria-current·아랫줄의 도메인·칠한 보기 탭·`createTag` 의 true·'지정 후 다음' 글)을 저장소 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다.
 - `tests/test_project_classes.py`(11-29 — 새 프로젝트를 시작 모델에서 만들기, `classmap.py`·`projects.create_project`)는 가짜 모델(정해 둔
   names 와 검출을 Ultralytics `Boxes` 로 — test_predictor 와 같은 방식)로 `AutoLabeler.run`·`LiveDetector.predict` 를 돌려 DB 에 저장된 클래스
   번호를 본다: 모델의 일부만 고른 경우(모델 번호 ≠ 프로젝트 번호, 고르지 않은 것은 버림), `traffic cone` → `cone` 으로 만든 프로젝트를

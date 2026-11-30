@@ -1,0 +1,363 @@
+"""라벨링 화면의 배치 2단계 (2026-11-30, GPT-6.2 Astra 비평 — 사용자 '넷 다 진행').
+
+지키는 것:
+
+- **오른쪽 칸은 클래스 → 박스 → (가릴 영역 템플릿) → 태그 순서다.** 장마다 쓰는 클래스·박스 목록이 위에 있고, 템플릿 칸은 가릴
+  영역(M) 도구일 때만 보인다(`renderMode` 가 `#sec-mtpl` 에 hidden). Ctrl 로 잠시 화면 끌기가 된 동안은 그대로 두고(`S.mode` —
+  칸이 깜박이지 않게), 숨길 때 템플릿 미리 보기(점선)를 끈다(숨는 줄은 mouseleave 를 주지 않는다).
+- **클래스·태그 추가는 칸 제목 옆의 + 가 이름 칸을 연다**(`openAddRow`) — 접힌 칸이면 펴고(그 상태도 남긴다), 열면 이름 칸에
+  포커스, 닫으면 비우고 포커스를 놓는다(단축키가 다시 먹게).
+- **단축키 전체는 ?**(`KEY_SHEET` → `keySheetHtml` → 대화상자). 목록에 적은 키가 실제 처리기에 있는가 — 키를 바꾸고 목록을
+  잊지 않게. 글은 esc 를 지난다. ? 는 열고, 단축키 목록이 떠 있으면 ? 로도 닫는다(다른 대화상자는 ? 로 안 닫힌다).
+- **프로젝트는 고르기 하나**(`renderProjects` — 전에는 탭 줄). 둘 이상일 때만 보이고, 지금 프로젝트에 on·aria-current, 제목은
+  글자로만 넣는다. 지금 보기는 밑줄(style.css `.seg-btn.on`).
+
+함수는 test_js_parity.py 와 같은 규칙으로 글자로 뗀다 — 이름이나 모양을 바꾸면 아래 목록도 맞출 것. 화면에서 실제로 그려지는지는
+DB 사본 서버에서 브라우저로 봤다(2026-11-30 — 1100·1181·1280·1400·1920px 창).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from helpers import WEB, run_node
+from test_js_parity import find_node, js_const_lines, js_function
+
+
+@pytest.fixture(scope="module")
+def node() -> str:
+    found = find_node()
+    if found is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    return found
+
+
+@pytest.fixture(scope="module")
+def app() -> str:
+    return (WEB / "app.js").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def html() -> str:
+    return (WEB / "index.html").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="module")
+def css() -> str:
+    return re.sub(r"\s+", " ", (WEB / "style.css").read_text(encoding="utf-8"))
+
+
+# ----------------------------------------------------------------- 오른쪽 칸
+
+def _panel(html: str) -> str:
+    start = html.index('<aside class="panel panel-right" id="panel-label">')
+    return html[start:html.index("</aside>", start)]
+
+
+def test_right_panel_order_and_the_add_rows(html, css):
+    panel = _panel(html)
+    secs = re.findall(r'<section class="sec[^"]*" data-sec="(\w+)"', panel)
+    assert secs == ["classes", "boxes", "mtpl", "tags"]
+    assert re.search(r'<section class="sec hidden" data-sec="mtpl" id="sec-mtpl">', panel)   # 처음엔 숨김(새 박스 도구)
+    assert re.search(r'<section class="sec grow" data-sec="boxes">', panel)                    # 남는 높이는 박스 칸이
+    for sec, btn, row, inp in (("classes", "btn-new-class", "add-class-row", "new-class"),
+                               ("tags", "btn-new-tag", "add-tag-row", "new-tag")):
+        body = panel[panel.index(f'data-sec="{sec}"'):]
+        body = body[:body.index("</section>")]
+        head = body[:body.index('class="sec-body"')]
+        assert re.search(rf'<button id="{btn}" class="linkbtn head-add"[^>]*aria-expanded="false">\+</button>', head), sec
+        assert re.search(rf'<div class="add-class hidden" id="{row}">\s*<input id="{inp}"', body), sec
+    # 클래스 이름 칸은 목록 위(열면 머리 바로 아래)에
+    classes = panel[panel.index('data-sec="classes"'):panel.index('data-sec="boxes"')]
+    assert classes.index('id="add-class-row"') < classes.index('id="class-list"')
+    # 박스 칸은 오른쪽 칸의 26% 아래로 줄지 않고 태그 목록이 먼저 줄어든다(1280×720 에서 박스가 세 줄에 머물렀다)
+    assert "#panel-label .sec.grow:not(.collapsed) { min-height: max(136px, 26%); }" in css
+    assert re.search(r'#panel-label \.sec\[data-sec="tags"\]:not\(\.collapsed\) \{ flex: 0 1 auto; min-height: 134px; \}', css)
+
+
+MODE_CASES = {
+    "box": {"mode": "box"},
+    "mask": {"mode": "mask"},
+    "mask_ctrl": {"mode": "mask", "ctrl": True},                  # Ctrl 로 잠시 화면 끌기 — 칸은 그대로
+    "pan_ctrl": {"mode": "pan", "ctrl": True},                    # 화면 끌기에서 Ctrl 은 새 박스 — 칸은 숨김
+    "sam": {"mode": "sam"},
+    "box_ghost": {"mode": "box", "ghost": True},                  # 템플릿 줄 위에서 B 를 눌렀다
+    "mask_ghost": {"mode": "mask", "ghost": True},                # 가릴 영역 그대로면 미리 보기도 그대로
+    "box_ghost_loading": {"mode": "box", "ghost": True, "loading": True},   # 사진이 아직 안 떴으면 그리지 않는다
+}
+
+
+@pytest.fixture(scope="module")
+def tpl_modes(node, app, tmp_path_factory) -> dict:
+    script = "\n".join([
+        f"const CASES = {json.dumps(MODE_CASES)};",
+        "let S, drag = null, draws = 0;",
+        "const draw = () => { draws++; };",
+        "const canvas = { style: {} };",
+        "const tpl = { cls: new Set(['hidden']), classList: { toggle(n, on) { if (on) tpl.cls.add(n); else tpl.cls.delete(n); } } };",
+        "const document = { body: { classList: { toggle() {} } }, querySelectorAll: () => [] };",
+        "const $ = (sel) => (sel === '#sec-mtpl' ? tpl : null);",
+        *(js_function(app, n) for n in ("effectiveMode", "rectDrawing", "drawingKind", "renderDrawState", "renderMode")),
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) {",
+        "  tpl.cls = new Set(['hidden']); draws = 0;",
+        "  S = { mode: c.mode, ctrl: !!c.ctrl, samBusy: false, cur: { id: 1 }, imgId: c.loading ? 0 : 1, poly: null,",
+        "        tplGhost: c.ghost ? [{ x1: 0 }] : null };",
+        "  renderMode();",
+        "  out[name] = { hidden: tpl.cls.has('hidden'), ghost: S.tplGhost !== null, draws };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("tpl"))
+
+
+@pytest.mark.parametrize("name, hidden, ghost, draws", [
+    ("box", True, False, 0), ("mask", False, False, 0), ("mask_ctrl", False, False, 0), ("pan_ctrl", True, False, 0),
+    ("sam", True, False, 0), ("box_ghost", True, False, 1), ("mask_ghost", False, True, 0),
+    ("box_ghost_loading", True, False, 0),
+])
+def test_mask_templates_show_only_with_the_mask_tool(tpl_modes, name, hidden, ghost, draws):
+    assert tpl_modes[name] == {"hidden": hidden, "ghost": ghost, "draws": draws}
+
+
+@pytest.fixture(scope="module")
+def add_rows(node, app, tmp_path_factory) -> dict:
+    """openAddRow 를 가짜 마디로 — 접힌 칸에서 열기, 다시 닫기, 없는 종류."""
+    script = "\n".join([
+        "const els = {};",
+        "const mk = (id, extra = {}) => (els[id] = { id, cls: new Set(extra.cls || []), attrs: {}, value: extra.value || '',",
+        "  focused: 0, blurred: 0, dataset: extra.dataset || {}, sec: extra.sec || null,",
+        "  classList: { toggle(n, on) { const c = els[id].cls; if (on === undefined) on = !c.has(n); if (on) c.add(n); else c.delete(n); return on; },",
+        "               contains(n) { return els[id].cls.has(n); } },",
+        "  setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused++; }, blur() { this.blurred++; },",
+        "  closest() { return this.sec; } });",
+        "const sec = mk('sec-classes', { cls: ['sec', 'collapsed'], dataset: { sec: 'classes' } });",
+        "mk('#add-class-row', { cls: ['add-class', 'hidden'], sec }); mk('#btn-new-class'); mk('#new-class', { value: 'old' });",
+        "const $ = (sel) => els[sel] || null;",
+        "const store = { secClosed: JSON.stringify({ classes: true, tags: true }) };",
+        "const localStorage = { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); } };",
+        "const secCalls = [];",
+        "function setSecClosed(s, closed) { secCalls.push([s.dataset.sec, closed]); s.classList.toggle('collapsed', closed); }",
+        js_const_lines(app, "SEC_KEY"),
+        js_function(app, "loadSecClosed"),
+        js_const_lines(app, "ADD_ROWS"),
+        js_function(app, "openAddRow"),
+        "const look = () => ({ row: [...els['#add-class-row'].cls].sort(), exp: els['#btn-new-class'].attrs['aria-expanded'],",
+        "  focused: els['#new-class'].focused, blurred: els['#new-class'].blurred, value: els['#new-class'].value,",
+        "  sec: [...sec.cls].sort(), stored: JSON.parse(store.secClosed) });",
+        "openAddRow('class', true); const opened = look();",
+        "openAddRow('class', false); const closed = look();",
+        "openAddRow('nothing', true);       // 없는 종류는 아무것도 안 한다",
+        "process.stdout.write(JSON.stringify({ opened, closed, secCalls, after: look() }));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("addrow"))
+
+
+def test_the_plus_opens_the_name_row_and_unfolds_a_folded_section(add_rows):
+    o = add_rows["opened"]
+    assert o["row"] == ["add-class"] and o["exp"] == "true" and o["focused"] == 1
+    assert o["sec"] == ["sec"] and o["stored"] == {"classes": False, "tags": True}     # 편 것을 남긴다(다른 칸은 그대로)
+    c = add_rows["closed"]
+    assert c["row"] == ["add-class", "hidden"] and c["exp"] == "false" and c["blurred"] == 1 and c["value"] == ""
+    assert add_rows["secCalls"] == [["classes", False]]          # 닫을 때는 칸을 접지 않는다
+    assert add_rows["after"] == c
+
+
+def test_the_plus_buttons_and_name_rows_are_wired(app):
+    """+ 는 열고 닫고(포커스를 놓고), 넣으면 닫고, Esc 는 닫는다. 칸 머리를 누르면 접히는데 머리 안의 단추는 그 처리에서 빠진다."""
+    assert re.search(r'for \(const kind of Object\.keys\(ADD_ROWS\)\) \{\s*\$\(ADD_ROWS\[kind\]\.btn\)\.onclick = \(e\) => \{\s*'
+                     r'e\.currentTarget\.blur\(\);\s*openAddRow\(kind, \$\(ADD_ROWS\[kind\]\.row\)\.classList\.contains\("hidden"\)\);',
+                     app)
+    add_class = app[app.index('$("#btn-add-class").onclick'):]
+    add_class = add_class[:add_class.index("\n};")]
+    assert add_class.index("setClass(res.index);") < add_class.index('openAddRow("class", false);')
+    assert re.search(r'\$\("#new-class"\)\.addEventListener\("keydown", \(e\) => \{[^}]*e\.key === "Escape"\) \{ '
+                     r'e\.preventDefault\(\); openAddRow\("class", false\); \}', app)
+    assert 'const addTagHere = async () => { if (await createTag()) openAddRow("tag", false); };' in app
+    assert js_function(app, "createTag").rstrip("}").rstrip().endswith("return true;")      # 만든 때만 닫는다
+    assert re.search(r'if \(e\.key === "Escape"\) \{ e\.preventDefault\(\); openAddRow\("tag", false\); \}', app)
+    assert 'if (e.target.closest("button, input, kbd")) return;' in app
+
+
+# ----------------------------------------------------------------- 단축키 전체 (?)
+
+def _handled(app: str) -> dict[str, bool]:
+    """KEY_SHEET 의 키 이름 → 그 키를 실제로 받는 처리기가 있는가."""
+    keydown = js_function(app, "onKeydown")
+    poly, rect = js_function(app, "polyKey"), js_function(app, "rectKey")
+    pan_dir = js_const_lines(app, "PAN_DIR")
+
+    def case(ch: str) -> bool:
+        return re.search(rf'case "{ch.lower()}": case "{ch.upper()}":', keydown) is not None
+
+    got = {k: case(k) for k in "SQWETBCMDPARGFH"}
+    got.update({
+        "Space": 'case " ":' in keydown,
+        "Enter": 'case "Enter":' in keydown and 'k === "Enter"' in poly,
+        "↑": 'case "ArrowUp":' in keydown, "↓": 'case "ArrowDown":' in keydown,
+        "Ctrl": 'e.key === "Control"' in keydown,
+        "Ctrl+Z": 'e.code === "KeyZ"' in keydown,
+        "Del": 'case "Delete":' in keydown,
+        "Backspace": 'case "Backspace":' in keydown and 'k === "Backspace"' in poly,
+        "Esc": 'case "Escape":' in keydown and 'k === "Escape"' in poly and 'k === "Escape"' in rect,
+        "1": "/^[1-9]$/.test(e.key)" in keydown, "9": "/^[1-9]$/.test(e.key)" in keydown,
+        "V": '(e.key === "v" || e.key === "V"' in js_function(app, "viewKeydown"),
+        "?": 'case "?": e.preventDefault(); openKeys(); break;' in keydown,
+        "휠": 'canvas.addEventListener("wheel"' in app,
+    })
+    # 그리는 동안의 W·A·S·D 는 화면 이동(PAN_DIR), Shift 와 함께면 빠르게(panKeyDown)
+    for k in "WASD":
+        got[f"draw:{k}"] = f"Key{k}" in pan_dir
+    return got
+
+
+def test_every_key_in_the_sheet_is_taken_by_a_real_handler(app):
+    sheet = js_const_lines(app, "KEY_SHEET")
+    handled = _handled(app)
+    parts = re.split(r'^  \["([^"]+)", \[\r?$', sheet, flags=re.M)      # [앞, 제목, 몸, 제목, 몸 …]
+    groups = dict(zip(parts[1::2], parts[2::2]))
+    assert list(groups) == ["한 장 끝내기", "그리는 도구", "박스 · 영역", "화면", "가릴 영역을 그리는 동안"]
+    seen, rows = set(), 0
+    for title, body in groups.items():
+        for keys in re.findall(r"^    \[\[([^\]]*)\], ", body, flags=re.M):
+            rows += 1
+            for raw in re.findall(r'"([^"]+)"', keys):
+                for k in raw.split("–"):                  # "1–9" 는 두 키
+                    # 그리는 동안의 W·A·S·D 는 화면 이동이다(평소의 S 는 건너뛰기, W 는 비CCTV)
+                    name = f"draw:{k}" if title == "가릴 영역을 그리는 동안" and k in "WASD" else k
+                    assert handled.get(name), f"단축키 목록({title})의 {raw} 를 받는 처리기를 찾지 못했습니다"
+                    seen.add(k)
+    assert rows == sheet.count("\n    [[") and rows > 20                # 줄을 하나도 빠뜨리지 않고 읽었다
+    # 단추에 적힌 키(위 줄의 도구·예측 비교, 아래 줄)는 목록에도 있다
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    stage = html[html.index('<section class="stage">'):html.index("</section>", html.index('<section class="stage">'))]
+    for k in re.findall(r"<button[^>]*>[^<]*<kbd>([^<]+)</kbd></button>", stage):
+        assert k in seen, f"단추의 키 {k} 가 단축키 목록에 없습니다"
+
+
+@pytest.fixture(scope="module")
+def sheet_html(node, app, tmp_path_factory) -> str:
+    script = "\n".join([
+        js_const_lines(app, "esc"),
+        js_function(app, "keySheetHtml"),
+        "const SHEET = [['<b>묶음</b>', [[['1–9'], '고르기'], [['Ctrl+Z', '?'], '<i>되돌리기</i>'], [[], '키 없음']]]];",
+        "process.stdout.write(JSON.stringify(keySheetHtml(SHEET)));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("sheet"))
+
+
+def test_the_sheet_escapes_text_and_draws_ranges(sheet_html):
+    assert sheet_html.startswith('<div class="keys-sheet"><section><h4>&lt;b&gt;묶음&lt;/b&gt;</h4><dl>')
+    assert "<dt><kbd>1</kbd>–<kbd>9</kbd></dt><dd>고르기</dd>" in sheet_html
+    assert "<dt><kbd>Ctrl+Z</kbd> <kbd>?</kbd></dt><dd>&lt;i&gt;되돌리기&lt;/i&gt;</dd>" in sheet_html
+    assert "<dt></dt><dd>키 없음</dd>" in sheet_html
+
+
+KEY_CASES = {
+    "open": {"modal": False, "key": "?"},
+    "close_sheet": {"modal": True, "sheet": True, "key": "?"},
+    "other_modal": {"modal": True, "sheet": False, "key": "?"},          # 다른 대화상자는 ? 로 안 닫힌다
+    "esc_other": {"modal": True, "sheet": False, "key": "Escape"},
+    "space_under_sheet": {"modal": True, "sheet": True, "key": " "},     # 목록이 떠 있는 동안 승인 안 됨
+}
+
+
+@pytest.fixture(scope="module")
+def keyed(node, app, tmp_path_factory) -> dict:
+    """onKeydown 을 그대로 — 부르는 화면 함수는 이름만 적는 대역(test_js_pan 의 하네스와 같은 방식)."""
+    script = "\n".join([
+        f"const CASES = {json.dumps(KEY_CASES)};",
+        "let calls = [], C;",
+        "const world = { modalOpen: () => C.modal, $: (sel) => (sel === '#modal-body .keys-sheet' && C.sheet ? {} : null),",
+        "  viewKeydown: () => false, panKeyDown: () => false, rectDrawing: () => false,",
+        "  S: { poly: null, ctrl: false, msel: -1, sel: -1, predOn: false }, document: { querySelector: () => null } };",
+        "const env = new Proxy(world, { has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),",
+        "  get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : (...a) => { calls.push(k); }) });",
+        "const SRC = " + json.dumps(js_function(app, "onKeydown")) + ";",
+        "const onKeydown = new Function('env', 'with (env) { return ' + SRC + '; }')(env);",
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) {",
+        "  C = c; calls = [];",
+        "  const e = { key: c.key, code: '', repeat: false, shiftKey: c.key === '?', ctrlKey: false, metaKey: false, altKey: false,",
+        "    target: { tagName: 'BODY' }, prevented: false, preventDefault() { this.prevented = true; } };",
+        "  onKeydown(e);",
+        "  out[name] = { calls, prevented: e.prevented };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("keys"))
+
+
+@pytest.mark.parametrize("name, calls, prevented", [
+    ("open", ["openKeys"], True), ("close_sheet", ["closeModal"], True), ("other_modal", [], False),
+    ("esc_other", ["closeModal"], True), ("space_under_sheet", [], False),
+])
+def test_question_mark_opens_and_closes_the_sheet(keyed, name, calls, prevented):
+    assert keyed[name] == {"calls": calls, "prevented": prevented}
+
+
+def test_the_keys_button_and_the_sheet_css(app, html, css):
+    assert '<button id="btn-keys"' in html and "<kbd>?</kbd>" in html[html.index('id="btn-keys"'):][:120]
+    assert '$("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };' in app
+    assert 'openModal("단축키", keySheetHtml(KEY_SHEET));' in js_function(app, "openKeys")
+    assert ".keys-sheet section { break-inside: avoid;" in css
+
+
+# ----------------------------------------------------------------- 프로젝트 고르기·지금 보기
+
+PROJECTS = [{"name": "visible", "title": "가시광", "base": "/p/visible/"},
+            {"name": "cones", "title": "<b>라바콘</b>", "base": "/p/cones/"}]
+
+
+@pytest.fixture(scope="module")
+def projects(node, app, tmp_path_factory) -> dict:
+    script = "\n".join([
+        f"const LIST = {json.dumps(PROJECTS)};",
+        "const mk = () => { const c = new Set(); return { cls: c, children: [], attrs: {}, textContent: '', _html: null,",
+        "  classList: { toggle(n, on) { if (on) c.add(n); else c.delete(n); } },",
+        "  set innerHTML(v) { if (v !== '') throw new Error('innerHTML 로 글을 넣었다: ' + v); this.children = []; },",
+        "  appendChild(x) { this.children.push(x); }, setAttribute(k, v) { this.attrs[k] = v; } }; };",
+        "const els = { '#projects': mk(), '#proj-list': mk(), '#proj-cur': mk() };",
+        "els['#projects'].cls.add('hidden');",
+        "const $ = (sel) => els[sel] || null;",
+        "const document = { title: '처음', createElement: () => mk() };",
+        "let BASE;",
+        js_function(app, "renderProjects"),
+        "const look = () => ({ hidden: els['#projects'].cls.has('hidden'), cur: els['#proj-cur'].textContent, title: document.title,",
+        "  items: els['#proj-list'].children.map((a) => ({ cls: a.className, href: a.href, text: a.textContent, title: a.title,",
+        "    current: a.attrs['aria-current'] || null })) });",
+        "BASE = '/p/cones/'; renderProjects(LIST); const two = look();",
+        "BASE = '/p/visible/'; renderProjects(LIST.slice(0, 1)); const one = look();",
+        "BASE = '/p/gone/'; renderProjects(LIST); const unknown = look();",
+        "process.stdout.write(JSON.stringify({ two, one, unknown }));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("proj"))
+
+
+def test_projects_are_one_selector(projects):
+    two = projects["two"]
+    assert two["hidden"] is False and two["cur"] == "<b>라바콘</b>" and two["title"] == "<b>라바콘</b> · 로컬 자동 라벨링"
+    assert [i["href"] for i in two["items"]] == ["/p/visible/", "/p/cones/"]
+    assert [i["cls"] for i in two["items"]] == ["menu-item proj-item", "menu-item proj-item on"]
+    assert [i["current"] for i in two["items"]] == [None, "page"]
+    assert two["items"][1]["text"] == "<b>라바콘</b>"                 # 제목은 글자로 — innerHTML 이면 대역이 던진다
+    assert projects["one"]["hidden"] is True                           # 하나뿐이면 숨는다
+    assert projects["unknown"]["cur"] == "프로젝트" and all(i["current"] is None for i in projects["unknown"]["items"])
+
+
+def test_the_top_bar_markup_and_css(app, html, css):
+    top = html[html.index('<header class="topbar">'):html.index("</header>")]
+    assert re.search(r'<div class="menu proj-menu hidden" id="projects">\s*<button class="btn menu-btn proj-btn"', top)
+    assert 'id="proj-list"' in top and 'class="tabs' not in top and ".tabs" not in css
+    assert "renderProjects(list);" in js_function(app, "loadProjects")
+    assert ".proj-menu .menu-list { left: 0; right: auto; }" in css           # 왼쪽에 있는 메뉴는 왼쪽에 맞춘다
+    # 지금 보기는 밑줄 — 칠한 바탕이 아니다
+    on = re.search(r"\.seg-btn\.on \{([^}]*)\}", css).group(1)
+    assert "border-bottom-color: var(--accent)" in on and "background" not in on
+    assert re.search(r"\.seg \{[^}]*align-self: stretch;", css)                # 밑줄이 상단바 아래 선에 닿는다
+    # 좁은 창: 수치가 줄고 단추 글은 꺾이지 않는다
+    assert re.search(r"\.counts \{[^}]*white-space: nowrap; min-width: 0; overflow: hidden;", css)
+    assert ".actions .btn { white-space: nowrap; }" in css

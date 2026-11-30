@@ -344,21 +344,31 @@ def _bars() -> tuple[str, str]:
 
 
 def test_tools_sit_above_the_canvas_and_finishing_actions_below(app):
-    """Astra 제안 1번(사용자 '위 줄 하나로') — 위 줄은 그리는 도구와 예측 비교, 아래 줄은 이전·건너뛰기·승인·저장 상태·도메인
-    순서로 늘 같은 자리, 휴지통은 맨 오른쪽(승인에서 떨어져)."""
+    """Astra 제안 1번(사용자 '위 줄 하나로') — 위 줄은 그리는 도구와 예측 비교, 아래는 끝내는 동작.
+    2026-11-30 (Astra 비평 2단계, 사용자 '넷 다 진행'): 아래를 두 줄로 — 윗줄(foot-meta)은 촬영 형태(앞에 '지정 후 다음')·평소 단축키·
+    단축키 전체(?)·휴지통(오른쪽 끝, 승인과 다른 줄), 아랫줄(foot-main)은 이전·건너뛰기·승인·검수 대기로·저장 상태**만**."""
     head, foot = _bars()
     tools = re.findall(r'<button[^>]*class="btn btn-sm tool" data-mode="(\w+)"[^>]*>[^<]*<kbd>(\w)</kbd>', head)
     assert tools == list(TOOL_KEYS.items())                       # 새 박스·SAM·가릴 영역·화면 끌기, 단추마다 그 키
     assert 'id="btn-pred"' in head and 'class="tool-bar"' in head
     for later in ('class="domain-bar"', 'id="save-state"', 'id="btn-approve"', 'id="btn-trash"'):
         assert later not in head, later
-    order = ['id="btn-prev"', 'id="btn-skip"', 'id="btn-approve"', 'id="save-state"', 'class="domain-bar"',
-             'id="hints-idle"', 'id="btn-trash"']
-    at = [foot.index(x) for x in order]
-    assert at == sorted(at), dict(zip(order, at))
+    assert foot.index('class="foot-row foot-meta"') < foot.index('class="foot-row foot-main"')   # 승인 줄이 맨 아래
+    meta = foot[foot.index('class="foot-row foot-meta"'):foot.index('class="foot-row foot-main"')]
+    main = foot[foot.index('class="foot-row foot-main"'):]
+    for row, order in ((meta, ['class="domain-bar"', 'id="hints-idle"', 'id="btn-keys"', 'id="btn-trash"', 'id="btn-purge"']),
+                       (main, ['id="btn-prev"', 'id="btn-skip"', 'id="btn-approve"', 'id="btn-to-pending"', 'id="save-state"'])):
+        at = [row.index(x) for x in order]
+        assert at == sorted(at), dict(zip(order, at))
+    # 아랫줄엔 그 밖의 것이 없다 — id 없는 마디(도메인 묶음 같은)도
+    tags = re.findall(r"<(?:button|span|div)\b[^>]*>", main)
+    assert [re.search(r'id="([\w-]+)"', t).group(1) if 'id="' in t else t for t in tags] == [
+        "btn-prev", "btn-skip", "btn-approve", "btn-to-pending", "save-state"]
+    domain = meta[meta.index('class="domain-bar"'):meta.index('id="hints-idle"')]
+    assert "지정 후 다음" in domain.split("<button")[0]        # 단추 앞의 글 — 토글이 아니라 정하고 다음 장으로
     assert "tool-bar" not in foot and "btn-pred" not in foot
     css = re.sub(r"\s+", " ", (WEB / "style.css").read_text(encoding="utf-8"))
-    assert re.search(r"\.stage-foot #btn-trash, \.stage-foot #btn-purge \{ margin-left: auto;", css)   # 맨 오른쪽
+    assert re.search(r"\.foot-meta #btn-keys \{ margin-left: auto;", css)        # 단축키·휴지통은 윗줄의 오른쪽 끝
     # 가운데 칸이 좁으면(760px 아래): 단추의 키 표시를 뺀다 — 1100px 창에서 두 줄이 가운데 폭을 넘었다. 2026-11-30 부터 창 폭(@media
     # 1180px)이 아니라 가운데 칸의 폭(@container stage)으로 가른다: 가운데 폭은 끌어 넓히는 왼쪽 목록에도 달려, 1181–1279px 창에서
     # 위 줄이 넘쳐 '맞춤' 이, 아래 줄이 넘쳐 휴지통이 잘렸다(브라우저로 봄)
@@ -367,8 +377,9 @@ def test_tools_sit_above_the_canvas_and_finishing_actions_below(app):
     narrow = narrow[:narrow.index("} }") + 3]
     assert ".stage-head .btn kbd, .stage-foot .btn kbd { display: none; }" in narrow
     assert "@media (max-width: 1180px)" not in css                                              # 창 폭으로 가르지 않는다
-    # 그래도 넘치면 아래 줄은 잘리지 말고 둘째 줄로 — 어느 폭에서나(1280px 창에서 휴지통이 잘렸다, Astra 비평)
-    assert re.search(r"\.stage-foot \{ gap: 8px; flex-wrap: wrap;", css)
+    # 그래도 넘치면 아래 줄은 잘리지 말고 둘째 줄로 — 어느 폭에서나(1280px 창에서 휴지통이 잘렸다, Astra 비평). 11-30 부터 두 줄 각각
+    assert re.search(r"\.foot-row \{ gap: 8px; flex-wrap: wrap;", css)
+    assert re.search(r"\.stage-foot \{ display: flex; flex-direction: column;", css)
     assert re.search(r"\.stage-head \.img-name \{ flex-shrink: 0; max-width: 30%; \}", css)       # 이름은 지킨다
     # 좁은 칸 규칙은 같은 무게의 바탕 규칙(.tool-bar .tool·.img-name)보다 뒤에 있어야 이긴다
     base = [css.index(".tool-bar .tool { padding:"), css.index(".stage-head .img-name { flex-shrink: 0")]

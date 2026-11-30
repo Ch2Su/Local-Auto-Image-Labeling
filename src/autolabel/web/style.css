@@ -63,43 +63,41 @@ kbd {
 }
 .brand { font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
 
-/* 프로젝트 탭 (projects.yaml 에 둘 이상일 때만 보인다). 각 탭은 /p/<이름>/ 로 가는 링크다 —
-   프로젝트마다 서버 앱이 따로라 누르면 그쪽으로 이동한다. */
-.tabs { display: flex; gap: 4px; }
-.tabs .tab {
-  color: var(--fg-dim);
-  text-decoration: none;
-  padding: 5px 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--bg-3);
-  white-space: nowrap;
-}
-.tabs .tab:hover { color: var(--fg); border-color: var(--accent); }
-.tabs .tab.on {
-  color: var(--fg);
-  background: var(--accent-2);
-  border-color: var(--accent);
-  font-weight: 600;
-}
+/* 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭이었고 지금 것이 채운 파랑이었다. GPT-6.2 Astra 비평 '선택기 하나로').
+   둘 이상일 때만 보인다(app.js renderProjects). 항목은 /p/<이름>/ 로 가는 링크다 — 프로젝트마다 서버 앱이 따로라 누르면 그쪽으로
+   이동한다. 메뉴는 '데이터'·'모델' 과 같은 .menu 인데, 왼쪽에 있어 펼친 목록을 왼쪽에 맞춘다 */
+.proj-menu { flex: none; }
+.proj-btn { display: flex; align-items: center; gap: 6px; max-width: 220px; font-weight: 600; }
+.proj-cur { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-menu .menu-list { left: 0; right: auto; }
+.proj-menu .menu-item { display: block; text-decoration: none; color: var(--fg-dim); }
+.proj-menu .menu-item::before { content: ""; display: inline-block; width: 16px; }
+.proj-menu .menu-item.on { color: var(--fg); font-weight: 600; }
+.proj-menu .menu-item.on::before { content: "✓"; color: var(--ok); }
 
-.counts { display: flex; gap: 12px; color: var(--fg-dim); }
+/* 좁은 창에서는 수치가 먼저 줄어든다(오른쪽 끝이 잘림) — 전에는 수치가 두 줄로 꺾이고 '데이터 ▾'·'변경 기록' 단추 글이 두 줄로
+   꺾였다(2026-11-30, 1100px 창 + 프로젝트 고르기 — 브라우저로 봄). 단추는 줄지 않는다 */
+.counts { display: flex; gap: 12px; color: var(--fg-dim); white-space: nowrap; min-width: 0; overflow: hidden; }
+.counts span { flex: none; }
 .counts b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .counts .trash-count { color: var(--err); }
 .counts .trash-count b { color: var(--err); }
 
-.actions { margin-left: auto; display: flex; gap: 6px; }
+.actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.actions .btn { white-space: nowrap; }
+/* 프로젝트 고르기가 보이는 좁은 창에서는 앱 이름을 뺀다 — 1100px 창에서 수치가 '대기' 하나만 남았다. 프로젝트 이름이 그 자리를 맡는다 */
+@media (max-width: 1199px) { .topbar:has(.proj-menu:not(.hidden)) .brand { display: none; } }
 
-/* 보기 전환 (2026-11-04): 라벨링 ↔ 이미지 보기 */
-.seg { display: flex; flex: none; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+/* 보기 전환 (2026-11-04): 라벨링 ↔ 이미지 보기. 2026-11-30 (Astra 비평 2단계): 테두리 상자 안의 칠한 칸 대신 글자 탭 + 지금
+   보기의 밑줄 — 밑줄은 상단바 아래 선에 닿는다(줄의 높이를 다 쓴다). 밑줄 2px 파랑은 고른 줄의 왼쪽 선과 같은 표시다 */
+.seg { display: flex; flex: none; align-self: stretch; gap: 2px; }
 .seg-btn {
-  background: var(--bg-3); color: var(--fg-dim); border: none;
-  padding: 5px 13px; font: inherit; cursor: pointer; white-space: nowrap;
+  background: none; color: var(--fg-dim); border: none;
+  border-top: 2px solid transparent; border-bottom: 2px solid transparent;
+  padding: 0 10px; font: inherit; cursor: pointer; white-space: nowrap;
 }
-.seg-btn + .seg-btn { border-left: 1px solid var(--line); }
 .seg-btn:hover { color: var(--fg); }
-/* 지금 보기 — 채운 파랑 대신 한 단계 밝은 회색 (2026-11-30) */
-.seg-btn.on { background: #313844; color: var(--fg); font-weight: 600; }
+.seg-btn.on { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 
 /* 상단 메뉴 (2026-11-04): 작업 버튼을 '데이터'·'모델' 로 묶었다 */
 .menu { position: relative; }
@@ -234,6 +232,13 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
    넘친 아래쪽(변경 내역의 끝)이 잘려 닿을 수 없었다 */
 .sec.grow:not(.collapsed) { min-height: 136px; }
 #panel-label { overflow-y: auto; }
+/* 박스 칸이 클래스 바로 아래로 온 뒤 (2026-11-30, Astra 비평 2단계): 1280×720 에서 아래의 태그 칸(찾기 + 목록 180px)이 높이를 먼저
+   가져가 박스 칸이 최소 높이(네 줄)에 머물렀다. 박스 칸은 오른쪽 칸의 26% 아래로 줄지 않고, 모자라면 태그 목록이 세 줄(69px)까지
+   줄어든다 — 태그 칸은 머리·찾기·세 줄(134px) 아래로는 안 준다(더 낮은 창은 오른쪽 칸을 통째로 굴린다) */
+#panel-label .sec.grow:not(.collapsed) { min-height: max(136px, 26%); }
+#panel-label .sec[data-sec="tags"]:not(.collapsed) { flex: 0 1 auto; min-height: 134px; }
+#panel-label .sec[data-sec="tags"]:not(.collapsed) .sec-body { display: flex; flex-direction: column; min-height: 0; }
+#panel-label .sec[data-sec="tags"] .tag-list { min-height: 69px; }
 
 /* ── 이미지 목록 ──────────────────────────────────── */
 .image-list, .class-list, .box-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
@@ -352,6 +357,13 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .cls-cols.c-all  { min-width: 42px; }
 .cls-cols.c-idx  { width: 10px; }
 .sec.collapsed .cls-cols { visibility: hidden; }
+/* 칸 제목 옆의 + (2026-11-30, Astra 비평 2단계) — 클래스 추가 칸(#add-class-row)을 연다. 연 동안은 밝게 */
+.head-add {
+  flex: none; text-decoration: none; font-size: 15px; line-height: 1; font-weight: normal;
+  padding: 0 5px; border-radius: 4px;
+}
+.head-add:hover { background: var(--bg-2); }
+.head-add[aria-expanded="true"] { color: var(--fg); background: var(--bg-3); }
 /* 데이터셋 전체 개수 — 참고용이라 흐리게 */
 .class-list .cnt {
   font-size: 11px; color: var(--fg-dim);
@@ -626,6 +638,13 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; font: inherit;
 }
 .modal-body .warn { color: var(--warn); }
+/* 단축키 전체 (2026-11-30, ? — app.js KEY_SHEET). 묶음마다 키 | 하는 일, 대화상자가 넓으면 두 단으로 */
+.keys-sheet { columns: 2 340px; column-gap: 28px; }
+.keys-sheet section { break-inside: avoid; margin: 0 0 14px; }
+.keys-sheet h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--fg-dim); }
+.keys-sheet dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; align-items: baseline; }
+.keys-sheet dt { white-space: nowrap; color: var(--fg-dim); }
+.keys-sheet dd { margin: 0; }
 /* 새 프로젝트 대화상자 (2026-11-29, project.js) — 두 칸(모델 클래스 | 프로젝트 클래스)이라 넓게 */
 .modal-box:has(.np) { width: min(1100px, 96vw); max-height: 92vh; }
 .np { display: flex; flex-direction: column; gap: 10px; }
@@ -696,16 +715,22 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 /* ── 캔버스 ───────────────────────────────────────── */
 .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
-.stage-head, .stage-foot {
+.stage-head, .foot-row {
   display: flex; align-items: center; gap: 10px;
   flex: none; padding: 7px 12px;
   background: var(--bg-2);
 }
 .stage-foot .btn { white-space: nowrap; }
 .stage-head > * { white-space: nowrap; }
-/* 아래 줄이 1280px 창에서 25px 넘쳐 맨 오른쪽 휴지통이 잘렸다(2026-11-30, Astra 비평 — 승인된 장이라 '검수 대기로' 까지 보일 때).
-   간격·단추 여백을 조금 줄이고, 그래도 넘치면(저장 상태 '저장됨 · 박스 72→71' 처럼 긴 글) 잘리지 말고 둘째 줄로 */
-.stage-foot { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
+/* 아래는 두 줄 (2026-11-30, Astra 비평 2단계 — index.html 주석): 윗줄(foot-meta)은 촬영 형태·단축키·휴지통, 아랫줄(foot-main)은
+   끝내는 동작. 윗줄은 작은 단추라 위아래 여백을 줄여 캔버스를 덜 먹는다(두 줄 합쳐 48 → 80px, 32px 높다 — 1280×720 에서 캔버스
+   580 → 548px, 스크린샷으로 잼) */
+.stage-foot { display: flex; flex-direction: column; flex: none; }
+.foot-meta { padding-top: 3px; padding-bottom: 3px; border-bottom: 1px solid var(--bg-3); }
+.foot-meta .btn-sm { padding-top: 2px; padding-bottom: 2px; }
+/* 1280px 창에서 아래 줄이 25px 넘쳐 맨 오른쪽 휴지통이 잘렸다(2026-11-30 1단계, Astra 비평 — 승인된 장이라 '검수 대기로' 까지
+   보일 때). 간격·단추 여백을 조금 줄이고, 그래도 넘치면(저장 상태 '저장됨 · 박스 72→71' 처럼 긴 글) 잘리지 말고 둘째 줄로 */
+.foot-row { gap: 8px; flex-wrap: wrap; row-gap: 6px; }
 .stage-foot .btn:not(.btn-sm) { padding-left: 10px; padding-right: 10px; }
 
 /* 힌트는 절대 줄바꿈되지 않게 한다. 줄바꿈되면 하단 바가 커지면서 캔버스를 잡아먹는다. */
@@ -737,6 +762,9 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .domain-bar .btn { color: var(--fg-dim); padding-left: 7px; padding-right: 7px; }
 .domain-bar .btn.on { background: var(--bg-3); border-color: var(--hover-line); color: var(--fg); font-weight: 600; }
 .domain-bar .btn.on::before { content: "✓"; margin-right: 4px; color: var(--ok); }
+/* 단추 앞의 글 (2026-11-30, Astra 비평 2단계) — 단추가 켜고 끄는 토글이 아니라 '정하고 다음 장으로' 가는 동작임을 글로 */
+.domain-label { font-size: 11px; color: var(--fg-dim); margin-right: 4px; white-space: nowrap; }
+.domain-then { color: var(--fg-mute); }
 .stage-foot { border-top: 1px solid var(--line); }
 
 /* 이름이 길면 이름 쪽이 줄어든다 — 오른쪽 도구 단추가 밀려나면 안 된다 */
@@ -745,12 +773,13 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .stage-head .img-name { flex-shrink: 0; max-width: 30%; }
 .img-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stage-head .linkbtn, .stage-head .tool-bar, .stage-head #btn-pred { flex: none; }
-/* 아래 줄 (2026-11-29 재배치): 이전·건너뛰기·승인·저장 상태·도메인은 늘 같은 자리, 평소 단축키 줄이 남는 폭을 쓰고(줄임표),
-   휴지통은 맨 오른쪽 — 단축키 줄이 숨어도(좁은 창·그리는 중) 오른쪽에 붙는다 */
+/* 아래 줄 (2026-11-29 재배치, 11-30 두 줄로): 아랫줄의 이전·건너뛰기·승인·저장 상태는 늘 같은 자리. 윗줄은 촬영 형태 뒤로 평소
+   단축키 줄이 남는 폭을 쓰고(줄임표), 단축키(?)·휴지통은 오른쪽 끝 — 단축키 줄이 숨어도(좁은 칸·그리는 중) 오른쪽에 붙는다 */
 .stage-foot .save-state, .stage-foot .domain-bar { flex: none; }
 .stage-foot .save-state { text-align: left; }
 .stage-foot #hints-idle { flex: 1 1 0; }
-.stage-foot #btn-trash, .stage-foot #btn-purge { margin-left: auto; flex: none; }
+.foot-meta #btn-keys { margin-left: auto; flex: none; }
+.foot-meta #btn-trash, .foot-meta #btn-purge { flex: none; }
 .img-meta, .hints { color: var(--fg-dim); font-size: 11px; }
 .save-state { font-size: 11px; color: var(--fg-dim); min-width: 52px; text-align: right; }
 .save-state.dirty { color: var(--warn); }
@@ -790,11 +819,11 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 /* 가운데 칸이 좁을 때 (2026-11-30 — 전에는 창 폭 1180px 아래 @media 였다). 가운데 폭은 창 폭이 아니라 왼쪽 목록 폭(끌어서 넓힌다)
    에도 달려, 창 폭으로 가르면 1181–1279px 창이나 목록을 넓힌 창에서 위 줄이 넘쳐 '맞춤' 이 잘리고 아래 줄의 휴지통이 잘렸다
    (1281px 창: 위 743/661px). 그래서 .stage 의 폭으로 가른다 — 760px(1280 창의 가운데 폭)이면 키 표시까지 두 줄에 다 든다.
-   좁으면 위·아래 줄 단추의 키 표시를 빼고(키는 단추 title·README) 간격·도구 단추 여백을 줄이고 이름은 24% 까지(전체는 title).
-   그래도 넘치면 아래 줄은 둘째 줄로 간다(위 .stage-foot 의 flex-wrap — 어느 폭에서나). 바탕 규칙보다 뒤에 있어야 이긴다 */
+   좁으면 위·아래 줄 단추의 키 표시를 빼고(키는 단추 title·? 의 단축키 전체) 간격·도구 단추 여백을 줄이고 이름은 24% 까지(전체는 title).
+   그래도 넘치면 아래 두 줄은 각각 둘째 줄로 간다(위 .foot-row 의 flex-wrap — 어느 폭에서나). 바탕 규칙보다 뒤에 있어야 이긴다 */
 .stage { container: stage / inline-size; }
 @container stage (max-width: 759px) {
-  .stage-head, .stage-foot { gap: 6px; }
+  .stage-head, .foot-row { gap: 6px; }
   .stage-head .btn kbd, .stage-foot .btn kbd { display: none; }
   .stage-head .img-name { max-width: 24%; }
   .tool-bar .tool { padding-left: 6px; padding-right: 6px; }

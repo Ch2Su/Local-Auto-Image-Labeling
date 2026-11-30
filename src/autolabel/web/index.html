@@ -11,11 +11,17 @@
 <header class="topbar">
   <div class="brand">로컬 자동 라벨링</div>
 
-  <!-- 프로젝트 탭. 목록은 /api/projects 가 준다 (projects.yaml). 하나뿐이면 숨는다. -->
-  <nav class="tabs hidden" id="projects"></nav>
+  <!-- 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭이었다. GPT-6.2 Astra 비평 '선택기 하나로'). 목록은 /api/projects 가
+       준다(projects.yaml·data/projects_added.yaml). 둘 이상일 때만 보인다. 고르면 그 프로젝트의 주소(/p/<이름>/)로 간다 —
+       app.js 의 renderProjects. 메뉴를 여닫는 것은 '데이터'·'모델' 메뉴와 같은 코드(.menu)다 -->
+  <div class="menu proj-menu hidden" id="projects">
+    <button class="btn menu-btn proj-btn" aria-haspopup="true" aria-expanded="false" title="프로젝트 바꾸기"><span id="proj-cur" class="proj-cur"></span><span class="caret">▾</span></button>
+    <div class="menu-list hidden" id="proj-list"></div>
+  </div>
 
   <!-- 보기 전환 (2026-11-04): 라벨링 ↔ 이미지 보기. 같은 페이지라 왼쪽 필터와 지금 이미지가 그대로 남는다. V 로도 바꾼다.
-       영상 캡처(2026-11-10, capture.js)는 데이터를 넣는 앞 단계라 따로 둔다 — V 로는 가지 않는다 -->
+       영상 캡처(2026-11-10, capture.js)는 데이터를 넣는 앞 단계라 따로 둔다 — V 로는 가지 않는다.
+       지금 보기는 밑줄로 (2026-11-30, Astra 비평 — 전에는 테두리 상자 안의 칠한 칸) -->
   <div class="seg" id="view-switch">
     <button class="seg-btn on" data-view="label" title="라벨링 — 한 장씩 박스를 고치고 승인합니다 (V)">라벨링</button>
     <button class="seg-btn" data-view="gallery" title="이미지 보기 — 여러 장을 한눈에 보고 골라서 태그·도메인을 한꺼번에 바꿉니다 (V)">이미지 보기</button>
@@ -216,72 +222,56 @@
       </div>
     </div>
     <div class="stage-foot">
-      <!-- 한 장을 끝내는 동작 (2026-11-29 재배치): 이전·건너뛰기·승인을 늘 같은 자리에, 그 옆에 저장 상태, 그다음 도메인(정하고
-           다음 장으로 — 위 줄에서 내려왔다). 휴지통은 잘못 누르지 않게 승인에서 떼어 맨 오른쪽에 둔다(키가 없어 메뉴에 넣지 않았다) -->
-      <button id="btn-prev"    class="btn" title="이전 이미지 (↑). 다음은 ↓">↑ 이전</button>
-      <button id="btn-skip"    class="btn">건너뛰기 <kbd>S</kbd></button>
-      <button id="btn-approve" class="btn btn-primary">승인 후 다음 <kbd>Space</kbd></button>
-      <button id="btn-to-pending" class="btn hidden" title="승인됨·검수 끝·건너뜀·휴지통 이미지를 검수 대기로 되돌리고 다음 이미지로 넘어갑니다. 박스는 그대로이고, 승인됨이었으면 다시 승인할 때까지 학습에서 빠집니다. 누르면 한 번 묻습니다.">검수 대기로</button>
-      <span id="save-state" class="save-state"></span>
-      <!-- 도메인 정하기 (2026-11-03). 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
-      <span class="domain-bar" title="이 이미지의 촬영 형태를 정하고 다음 이미지로 넘어갑니다. 이미 그 값이어도 풀리지 않습니다 — 바꾸려면 다른 버튼을 누르세요.">
-        <button class="btn btn-sm" data-domain="cctv">CCTV <kbd>Q</kbd></button>
-        <button class="btn btn-sm" data-domain="noncctv">비CCTV <kbd>W</kbd></button>
-        <button class="btn btn-sm" data-domain="drone">드론 <kbd>E</kbd></button>
-      </span>
-      <!-- 평소의 단축키 줄(남는 폭만큼 — 줄임표로 줄어든다). 가릴 영역을 그리는 동안(body.drawing)은 숨고 캔버스 위쪽의 그리는 중
-           안내(hints-poly·hints-rect)가 대신 뜬다 (2026-11-29) -->
-      <span class="hints" id="hints-idle">
-        <kbd>↓</kbd>=다음 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Del</kbd>=삭제 · <kbd>Ctrl+Z</kbd>=되돌리기 · <kbd>R</kbd>=고른 박스 SAM 으로 다듬기 ·
-        <kbd>Ctrl</kbd>=누른 동안 화면 끌기 · 휠=확대 · <kbd>F</kbd>=맞춤
-      </span>
-      <button id="btn-trash"   class="btn btn-danger" title="휴지통으로 보냅니다. 되돌릴 수 있습니다.">휴지통</button>
-      <button id="btn-purge"   class="btn btn-danger hidden" title="휴지통을 비웁니다. 원본 파일까지 영구 삭제됩니다.">휴지통 비우기</button>
+      <!-- 아래 두 줄 (2026-11-30 — GPT-6.2 Astra 비평 2단계, 사용자 '넷 다 진행'). 전에는 한 줄에 끝내는 동작·도메인·단축키·휴지통이
+           다 있어, 도메인 단추가 '정하고 다음 장으로' 가는 동작인지 보이지 않았다.
+           윗줄(foot-meta) = 촬영 형태 정하기(그 뜻을 글로 앞에) · 평소 단축키 몇 개 · 전체 단축키(?) · 휴지통(잘못 누르지 않게 승인과
+           다른 줄의 맨 오른쪽 — 키가 없어 메뉴에 넣지 않았다).
+           아랫줄(foot-main) = 한 장을 끝내는 동작만 — 이전·건너뛰기·승인·(검수 대기로)·저장 상태. 승인은 전처럼 맨 아래 왼쪽이다 -->
+      <div class="foot-row foot-meta">
+        <!-- 도메인 정하기 (2026-11-03). 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
+        <span class="domain-bar" title="이 이미지의 촬영 형태를 정하고 다음 이미지로 넘어갑니다. 이미 그 값이어도 풀리지 않습니다 — 바꾸려면 다른 버튼을 누르세요.">
+          <span class="domain-label">촬영 형태 <span class="domain-then">지정 후 다음 →</span></span>
+          <button class="btn btn-sm" data-domain="cctv">CCTV <kbd>Q</kbd></button>
+          <button class="btn btn-sm" data-domain="noncctv">비CCTV <kbd>W</kbd></button>
+          <button class="btn btn-sm" data-domain="drone">드론 <kbd>E</kbd></button>
+        </span>
+        <!-- 평소의 단축키 줄(남는 폭만큼 — 줄임표로 줄어든다). 전부는 ? 로 (2026-11-30). 가릴 영역을 그리는 동안(body.drawing)은 숨고
+             캔버스 위쪽의 그리는 중 안내(hints-poly·hints-rect)가 대신 뜬다 (2026-11-29) -->
+        <span class="hints" id="hints-idle">
+          <kbd>↓</kbd>=다음 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Del</kbd>=삭제 · <kbd>Ctrl+Z</kbd>=되돌리기
+        </span>
+        <button id="btn-keys"    class="btn btn-sm" title="단축키 전체 (?)">단축키 <kbd>?</kbd></button>
+        <button id="btn-trash"   class="btn btn-sm btn-danger" title="휴지통으로 보냅니다. 되돌릴 수 있습니다.">휴지통</button>
+        <button id="btn-purge"   class="btn btn-sm btn-danger hidden" title="휴지통을 비웁니다. 원본 파일까지 영구 삭제됩니다.">휴지통 비우기</button>
+      </div>
+      <div class="foot-row foot-main">
+        <button id="btn-prev"    class="btn" title="이전 이미지 (↑). 다음은 ↓">↑ 이전</button>
+        <button id="btn-skip"    class="btn">건너뛰기 <kbd>S</kbd></button>
+        <button id="btn-approve" class="btn btn-primary">승인 후 다음 <kbd>Space</kbd></button>
+        <button id="btn-to-pending" class="btn hidden" title="승인됨·검수 끝·건너뜀·휴지통 이미지를 검수 대기로 되돌리고 다음 이미지로 넘어갑니다. 박스는 그대로이고, 승인됨이었으면 다시 승인할 때까지 학습에서 빠집니다. 누르면 한 번 묻습니다.">검수 대기로</button>
+        <span id="save-state" class="save-state"></span>
+      </div>
     </div>
   </section>
 
   <!-- ── 우: 클래스 / 박스 ────────────────────────────── -->
-  <!-- 칸마다 머리를 누르면 접고 편다 (2026-11-04). 접은 것은 다시 열어도 남는다 -->
+  <!-- 칸마다 머리를 누르면 접고 편다 (2026-11-04). 접은 것은 다시 열어도 남는다.
+       순서 (2026-11-30 — GPT-6.2 Astra 비평 2단계): 장마다 쓰는 클래스·박스를 위에, 태그는 그 아래, 가릴 영역 템플릿은 가릴 영역(M)
+       도구일 때만 보인다(app.js renderMode). 전에는 클래스·태그·템플릿·박스 순이라 박스 목록이 맨 아래로 밀렸다 -->
   <aside class="panel panel-right" id="panel-label">
     <section class="sec" data-sec="classes">
-      <!-- 열 제목 (2026-11-30): 줄의 숫자 둘 — 이 이미지의 박스 수(현재)와 데이터 전체(전체). 폭은 style.css .cls-cols 가 줄과 맞춘다 -->
-      <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span><span class="spacer"></span>
+      <!-- 열 제목 (2026-11-30): 줄의 숫자 둘 — 이 이미지의 박스 수(현재)와 데이터 전체(전체). 폭은 style.css .cls-cols 가 줄과 맞춘다.
+           클래스 추가는 제목 옆의 + (같은 날 — 전에는 목록 아래에 이름 칸이 늘 떠 있었다). 누르면 이름 칸이 열린다(app.js openAddClass) -->
+      <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span>
+        <button id="btn-new-class" class="linkbtn head-add" title="새 클래스 추가 — 이름 칸을 엽니다. 클래스는 목록의 뒤에만 붙습니다(번호가 박스를 가리킨다)" aria-expanded="false">+</button>
+        <span class="spacer"></span>
         <span class="cls-cols c-here" title="지금 이미지의 그 클래스 박스 수">현재</span><span class="cls-cols c-all" title="데이터 전체의 그 클래스 박스 수">전체</span><span class="cls-cols c-idx"></span></div>
       <div class="sec-body">
-        <ul id="class-list" class="class-list"></ul>
-        <div class="add-class">
-          <input id="new-class" type="text" placeholder="새 클래스 이름" autocomplete="off">
+        <div class="add-class hidden" id="add-class-row">
+          <input id="new-class" type="text" placeholder="새 클래스 이름 (Enter 추가 · Esc 닫기)" autocomplete="off">
           <button id="btn-add-class" class="btn btn-sm">추가</button>
         </div>
-      </div>
-    </section>
-
-    <!-- 태그 (2026-11-03): 비슷한 이미지끼리 묶는 이름표. 라벨이 아니라 학습에는 쓰이지 않는다.
-         칸을 누르면 이 이미지에 붙이거나 떼고, 줄을 누르면 T 로 붙일 태그로 고른다. -->
-    <section class="sec" data-sec="tags">
-      <div class="panel-head sec-head"><span class="caret">▾</span><span>태그</span><span id="tag-count" class="dim"></span>
-        <span class="spacer"></span><span id="tag-cur" class="tag-cur"></span>
-        <kbd title="고른 태그를 이 이미지에 붙이고 다음 이미지로">T</kbd></div>
-      <div class="sec-body">
-        <div class="tag-search"><input id="tag-q" type="search" placeholder="태그 찾기" autocomplete="off"></div>
-        <ul id="tag-list" class="tag-list"></ul>
-        <div class="add-class">
-          <input id="new-tag" type="text" placeholder="새 태그 이름" maxlength="40" autocomplete="off">
-          <button id="btn-add-tag" class="btn btn-sm">추가</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 가릴 영역 템플릿 (2026-11-10): 같은 자리를 여러 장에 덮을 때 이름을 붙여 둔 영역 묶음. 적용하면 이 이미지의 영역으로
-         복사된다(템플릿을 고치거나 지워도 이미 적용한 이미지는 그대로). 여러 장에는 이미지 보기 오른쪽에서 -->
-    <section class="sec" data-sec="mtpl">
-      <div class="panel-head sec-head"><span class="caret">▾</span><span>가릴 영역 템플릿</span><span id="mtpl-count" class="dim"></span></div>
-      <div class="sec-body">
-        <ul id="mtpl-list" class="tag-list mtpl-list"></ul>
-        <div class="add-class">
-          <input id="mtpl-name" type="text" placeholder="이름 (예: 카메라A_1)" maxlength="40" autocomplete="off">
-          <button id="btn-mtpl-save" class="btn btn-sm" title="이 이미지의 가릴 영역 전부를 이 이름의 템플릿으로 남깁니다. 같은 이름이 있으면 바꿀지 묻습니다 (Enter)">지금 영역 저장</button>
-        </div>
+        <ul id="class-list" class="class-list"></ul>
       </div>
     </section>
 
@@ -293,6 +283,38 @@
       </div>
       <div class="sec-body">
         <ul id="box-list" class="box-list"></ul>
+      </div>
+    </section>
+
+    <!-- 가릴 영역 템플릿 (2026-11-10): 같은 자리를 여러 장에 덮을 때 이름을 붙여 둔 영역 묶음. 적용하면 이 이미지의 영역으로
+         복사된다(템플릿을 고치거나 지워도 이미 적용한 이미지는 그대로). 여러 장에는 이미지 보기 오른쪽에서.
+         가릴 영역(M) 도구일 때만 보인다 (2026-11-30 — app.js renderMode 가 hidden 을 단다) -->
+    <section class="sec hidden" data-sec="mtpl" id="sec-mtpl">
+      <div class="panel-head sec-head"><span class="caret">▾</span><span>가릴 영역 템플릿</span><span id="mtpl-count" class="dim"></span></div>
+      <div class="sec-body">
+        <ul id="mtpl-list" class="tag-list mtpl-list"></ul>
+        <div class="add-class">
+          <input id="mtpl-name" type="text" placeholder="이름 (예: 카메라A_1)" maxlength="40" autocomplete="off">
+          <button id="btn-mtpl-save" class="btn btn-sm" title="이 이미지의 가릴 영역 전부를 이 이름의 템플릿으로 남깁니다. 같은 이름이 있으면 바꿀지 묻습니다 (Enter)">지금 영역 저장</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 태그 (2026-11-03): 비슷한 이미지끼리 묶는 이름표. 라벨이 아니라 학습에는 쓰이지 않는다.
+         칸을 누르면 이 이미지에 붙이거나 떼고, 줄을 누르면 T 로 붙일 태그로 고른다. -->
+    <section class="sec" data-sec="tags">
+      <div class="panel-head sec-head"><span class="caret">▾</span><span>태그</span><span id="tag-count" class="dim"></span>
+        <button id="btn-new-tag" class="linkbtn head-add" title="새 태그 만들기 — 이름 칸을 엽니다" aria-expanded="false">+</button>
+        <span class="spacer"></span><span id="tag-cur" class="tag-cur"></span>
+        <kbd title="고른 태그를 이 이미지에 붙이고 다음 이미지로">T</kbd></div>
+      <div class="sec-body">
+        <!-- 새 태그 이름 칸은 제목 옆의 + 가 연다 (2026-11-30 — 클래스와 같다, app.js openAddRow) -->
+        <div class="add-class hidden" id="add-tag-row">
+          <input id="new-tag" type="text" placeholder="새 태그 이름 (Enter 만들기 · Esc 닫기)" maxlength="40" autocomplete="off">
+          <button id="btn-add-tag" class="btn btn-sm">만들기</button>
+        </div>
+        <div class="tag-search"><input id="tag-q" type="search" placeholder="태그 찾기" autocomplete="off"></div>
+        <ul id="tag-list" class="tag-list"></ul>
       </div>
     </section>
 
