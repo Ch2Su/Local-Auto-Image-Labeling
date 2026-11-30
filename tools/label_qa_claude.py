@@ -77,7 +77,8 @@ _Norm = namedtuple("_Norm", "cx cy w h")    # masks.covered 가 읽는 박스 �
 # 가 견준다). 같은 날 Gemini 리뷰 — 문서는 'AI Hub 그림 = `ah-*`' 인데 `ah-NNNN` 만 잡아서, 손으로 등록하다 키를 `ah-101` 처럼
 # 틀리면(scan 은 출처를 collected 로 적는다) 그 그림이 밖으로 나갈 수 있었다. 더 막는 쪽으로 틀리는 것은 괜찮다.
 # 출처와 카메라 키 **어느 쪽이든** 걸리면 뺀다 — 몇 장만 다른 카메라로 옮기면 키는 바뀌고 출처는 남는다.
-LOCAL_ONLY_SOURCES = frozenset({"aihub_pm"})
+# 2026-11-30 — AI Hub '다각도 CCTV 생활안전'(`tools/import_aihub_mv.py` 의 `SOURCE`)도 같은 약관이라 더했다.
+LOCAL_ONLY_SOURCES = frozenset({"aihub_pm", "aihub_mv"})
 LOCAL_ONLY_CAMERA = re.compile(r"^ah-")
 
 
