@@ -43,6 +43,10 @@ EVENT_ORDER = ("교통사고", "기타돌발", "공사")
 # 현장이 그 자리에 없는 돌발 — 정체 알림, 움직이며 하는 작업(제설·제설제 살포·이동 도색·이동 세척). 11-24 첫 미리 보기에서
 # 고른 20개 중 11개가 이것이었다. 글(message)과 세부 유형(eventDetailType)에서 찾는다.
 SKIP = r"정체|이동|살포|제설"
+# 11-24 에 받은 20개를 사용자가 봤다(11-30 — docs/next.md 7번): 현장이 보이는 6개는 전부 190m 안이었고 200m 넘는 4개는 하나도
+# 안 보였다 → 기본 반경 200m. 글에 차로가 적힌 돌발은 11개 중 5개, 갓길은 9개 중 1개가 보였다 → 같은 유형 안에서 차로 먼저.
+RADIUS = 200.0
+SHOULDER = "갓길"
 MAX_CLIP = 40 * 1024 * 1024                    # 30초 영상은 3–4 MB(720×480)·15 MB 안팎(1080p)이었다
 
 _KEY = ""
@@ -145,11 +149,16 @@ def parse_events(obj: dict) -> list[dict]:
     return out
 
 
-def choose(events: list[dict], cams: list[dict], *, radius: float = 500.0, per_event: int = 1, limit: int = 20,
+def in_lane(e: dict) -> bool:
+    """돌발 글에 차로가 적혀 있고 갓길이 아닌가 — 차로를 막은 현장이 갓길 작업보다 카메라에 잘 잡혔다."""
+    return "차로" in e["message"] and SHOULDER not in e["message"]
+
+
+def choose(events: list[dict], cams: list[dict], *, radius: float = RADIUS, per_event: int = 1, limit: int = 20,
            types: tuple[str, ...] = EVENT_ORDER, now: str = "", skip: str = SKIP) -> list[dict]:
     """돌발마다 반경 안의 가까운 카메라를 per_event 대까지 — 같은 카메라는 한 번만, 모두 limit 대까지.
 
-    돌발은 types 의 순서대로, 같은 유형 안에서는 최근에 시작한 것부터 본다. 돌발과 도로 유형이 같은 카메라만 본다
+    돌발은 types 의 순서대로, 같은 유형 안에서는 차로를 막은 것(`in_lane`) 먼저, 그 안에서는 최근에 시작한 것부터 본다. 돌발과 도로 유형이 같은 카메라만 본다
     (고속도로 돌발에 옆 국도 카메라를 붙이지 않는다). 끝난 돌발(endDate 가 now 보다 이름)과, 글·세부 유형이
     skip(정규식 — 빈 글이면 안 거른다)에 걸리는 돌발은 뺀다."""
     import re
@@ -162,7 +171,7 @@ def choose(events: list[dict], cams: list[dict], *, radius: float = 500.0, per_e
     todo = [e for e in events if e["type"] in rank and e["road"] in ROADS and not (now and e["end"] and e["end"] < now)
             and not (bad and bad.search(e["message"] + " " + e["detail"]))]
     todo.sort(key=lambda e: e["start"], reverse=True)       # 최근 것부터(안정 정렬 — 아래에서 유형 순으로 다시)
-    todo.sort(key=lambda e: rank[e["type"]])
+    todo.sort(key=lambda e: (rank[e["type"]], not in_lane(e)))
     seen: set[tuple[str, str]] = set()
     out: list[dict] = []
     for e in todo:
@@ -255,7 +264,7 @@ def main() -> int:
         s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--apply", action="store_true", help="영상을 받는다(없으면 미리 보기)")
-    ap.add_argument("--radius", type=float, default=500.0, help="돌발 지점에서 카메라까지(m, 기본 500)")
+    ap.add_argument("--radius", type=float, default=RADIUS, help=f"돌발 지점에서 카메라까지(m, 기본 {RADIUS:.0f})")
     ap.add_argument("--per-event", type=int, default=1, help="돌발 하나에 카메라 몇 대까지(기본 1)")
     ap.add_argument("--max", type=int, default=20, help="한 번에 받는 영상 수(기본 20)")
     ap.add_argument("--types", default=",".join(EVENT_ORDER), help="돌발 유형, 받는 순서대로(기본 교통사고,기타돌발,공사)")

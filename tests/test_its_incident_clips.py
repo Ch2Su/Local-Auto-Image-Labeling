@@ -71,7 +71,7 @@ def test_radius_wider_than_one_grid_cell():
 
 def test_camera_must_be_on_the_same_kind_of_road():
     cams = [cam(1, 36.0, road="its"), cam(2, 36 + 200 * DEG_PER_M, road="ex")]
-    assert [p["cam"]["id"] for p in T.choose([ev(36.0, road="고속도로")], cams)] == ["2"]
+    assert [p["cam"]["id"] for p in T.choose([ev(36.0, road="고속도로")], cams, radius=500)] == ["2"]
     assert [p["cam"]["id"] for p in T.choose([ev(36.0, road="국도")], cams)] == ["1"]
     assert T.choose([ev(36.0, road="시군도")], cams) == []
 
@@ -83,6 +83,23 @@ def test_rare_types_first_then_recent_and_camera_once():
     got = T.choose(events, cams)
     assert [(p["event"]["type"], p["cam"]["id"]) for p in got] == [("교통사고", "1"), ("공사", "2")]
     assert got[1]["event"]["start"] == "20261124110000"          # 같은 유형은 최근 것이 카메라를 가져간다
+
+
+def test_default_radius_is_200m():
+    cams = [cam(1, 36 + 190 * DEG_PER_M), cam(2, 37 + 260 * DEG_PER_M)]
+    assert [p["cam"]["id"] for p in T.choose([ev(36.0), ev(37.0)], cams)] == ["1"]
+    assert len(T.choose([ev(36.0), ev(37.0)], cams, radius=500)) == 2
+
+
+def test_lane_events_before_shoulder_within_a_type():
+    cams = [cam(i, 36 + i) for i in range(4)]
+    events = [dict(ev(36.0, "공사", start="20261124120000"), message="(갓길)청소작업중"),
+              dict(ev(37.0, "공사", start="20261124080000"), message="(2,3차로)교면재포장 작업중"),
+              dict(ev(38.0, "기타돌발", start="20261124070000"), message="(갓길)고장차 처리중"),
+              dict(ev(39.0, "공사", start="20261124110000"), message="(진출입로 갓길 1차로) 시설물 점검")]
+    got = [p["cam"]["id"] for p in T.choose(events, cams)]
+    assert got == ["2", "1", "0", "3"]           # 드문 유형 → 차로 → 갓길(최근 것부터). 갓길과 함께 적힌 차로는 갓길로
+    assert [p["cam"]["id"] for p in T.choose(events, cams, limit=2)] == ["2", "1"]
 
 
 def test_skips_unwanted_types_ended_events_and_respects_limit():
