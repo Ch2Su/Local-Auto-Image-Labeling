@@ -8,7 +8,7 @@
 #   bash <저장소>/wsl/pretrain_014.sh resume          # 정지 파일로 멈춘 것을 잇는다
 #   touch ~/new_env/yolo/runs_cmp/STOP                # 멈추기 (다음 배치에서 멈추고 resume.pt 를 남긴다)
 #
-# 결과는 ~/new_env/yolo/runs_cmp/<NAME> — 웹 UI 'WSL 이어하기' 가 집어 가지 않게 비교 학습 자리에 둔다(CLAUDE.md 'WSL 학습').
+# 결과는 ~/new_env/yolo/runs_cmp/<RUN_NAME> — 웹 UI 'WSL 이어하기' 가 집어 가지 않게 비교 학습 자리에 둔다(CLAUDE.md 'WSL 학습').
 #
 # GPU 는 GPU=1 처럼 고른다(기본 1 — 집 데스크탑에서 화면이 안 붙은 쪽, CLAUDE.md 'WSL 학습' 의 16GB 표). 다른 작업이 GPU 를
 # 쓰는 동안은 돌리지 말 것 — 넘치면 오류 없이 느려진다(함정 9).
@@ -18,10 +18,10 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="${SRC:-/mnt/c/datasets/aihub014_yolo}"
+SRC="${SRC:-$(wslpath -u 'C:\datasets\aihub014_yolo')}"   # build_aihub014_pretrain.py 의 기본 --out
 DST="${DST:-$HOME/datasets/aihub014}"
 PY="${PY:-$HOME/miniconda3/envs/yolo_final/bin/python}"
-NAME="${NAME:-pre014_m640}"
+RUN_NAME="${RUN_NAME:-pre014_m640}"   # NAME 은 WSL 이 호스트 이름으로 채워 둔다
 PROJECT="${PROJECT:-$HOME/new_env/yolo/runs_cmp}"
 GPU="${GPU:-1}"
 
@@ -39,10 +39,10 @@ case "$cmd" in
     [ -f "$DST/data.yaml" ] || { echo "$DST/data.yaml 이 없습니다 — 먼저 sync"; exit 1; }
     # 41만 장이라 ram 캐시는 안 들어간다(cache false). epoch 하나가 길어 close_mosaic 는 끝의 2 epoch.
     CUDA_VISIBLE_DEVICES="$GPU" "$PY" "$REPO/wsl/train_wsl.py" --data "$DST/data.yaml" --model "$REPO/weights/yolo26m.pt" \
-      --name "$NAME" --project "$PROJECT" --epochs 15 --imgsz 640 --batch 20 --cache false --workers 8 --patience 100 --close-mosaic 2 "$@"
+      --name "$RUN_NAME" --project "$PROJECT" --epochs 15 --imgsz 640 --batch 20 --cache false --workers 8 --patience 100 --close-mosaic 2 "$@"
     ;;
   resume)
-    CUDA_VISIBLE_DEVICES="$GPU" "$PY" "$REPO/wsl/train_wsl.py" --name "$NAME" --project "$PROJECT" --resume "$@"
+    CUDA_VISIBLE_DEVICES="$GPU" "$PY" "$REPO/wsl/train_wsl.py" --name "$RUN_NAME" --project "$PROJECT" --resume "$@"
     ;;
   *)
     sed -n '2,17p' "$0"; exit 2 ;;
