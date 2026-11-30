@@ -359,12 +359,20 @@ def test_tools_sit_above_the_canvas_and_finishing_actions_below(app):
     assert "tool-bar" not in foot and "btn-pred" not in foot
     css = re.sub(r"\s+", " ", (WEB / "style.css").read_text(encoding="utf-8"))
     assert re.search(r"\.stage-foot #btn-trash, \.stage-foot #btn-purge \{ margin-left: auto;", css)   # 맨 오른쪽
-    # 좁은 창(1180px 아래): 단추의 키 표시를 빼고, 그래도 넘치면 아래 줄은 둘째 줄로 — 1100px 에서 두 줄이 가운데 폭을 넘었다
-    narrow = css[css.index("@media (max-width: 1180px)"):]
+    # 가운데 칸이 좁으면(760px 아래): 단추의 키 표시를 뺀다 — 1100px 창에서 두 줄이 가운데 폭을 넘었다. 2026-11-30 부터 창 폭(@media
+    # 1180px)이 아니라 가운데 칸의 폭(@container stage)으로 가른다: 가운데 폭은 끌어 넓히는 왼쪽 목록에도 달려, 1181–1279px 창에서
+    # 위 줄이 넘쳐 '맞춤' 이, 아래 줄이 넘쳐 휴지통이 잘렸다(브라우저로 봄)
+    assert re.search(r"\.stage \{ container: stage / inline-size; \}", css)
+    narrow = css[css.index("@container stage (max-width: 759px)"):]
     narrow = narrow[:narrow.index("} }") + 3]
     assert ".stage-head .btn kbd, .stage-foot .btn kbd { display: none; }" in narrow
-    assert re.search(r"\.stage-foot \{ flex-wrap: wrap;", narrow)
+    assert "@media (max-width: 1180px)" not in css                                              # 창 폭으로 가르지 않는다
+    # 그래도 넘치면 아래 줄은 잘리지 말고 둘째 줄로 — 어느 폭에서나(1280px 창에서 휴지통이 잘렸다, Astra 비평)
+    assert re.search(r"\.stage-foot \{ gap: 8px; flex-wrap: wrap;", css)
     assert re.search(r"\.stage-head \.img-name \{ flex-shrink: 0; max-width: 30%; \}", css)       # 이름은 지킨다
+    # 좁은 칸 규칙은 같은 무게의 바탕 규칙(.tool-bar .tool·.img-name)보다 뒤에 있어야 이긴다
+    base = [css.index(".tool-bar .tool { padding:"), css.index(".stage-head .img-name { flex-shrink: 0")]
+    assert css.index("@container stage (max-width: 759px)") > max(base)
     # 전의 모드 표시는 남지 않았다(주석의 옛 이름은 괜찮다)
     assert '$("#mode-badge")' not in app and 'id="mode-badge"' not in head + foot and ".mode-badge" not in css
 

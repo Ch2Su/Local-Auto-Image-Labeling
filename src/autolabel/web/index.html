@@ -244,7 +244,9 @@
   <!-- 칸마다 머리를 누르면 접고 편다 (2026-11-04). 접은 것은 다시 열어도 남는다 -->
   <aside class="panel panel-right" id="panel-label">
     <section class="sec" data-sec="classes">
-      <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span></div>
+      <!-- 열 제목 (2026-11-30): 줄의 숫자 둘 — 이 이미지의 박스 수(현재)와 데이터 전체(전체). 폭은 style.css .cls-cols 가 줄과 맞춘다 -->
+      <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span><span class="spacer"></span>
+        <span class="cls-cols c-here" title="지금 이미지의 그 클래스 박스 수">현재</span><span class="cls-cols c-all" title="데이터 전체의 그 클래스 박스 수">전체</span><span class="cls-cols c-idx"></span></div>
       <div class="sec-body">
         <ul id="class-list" class="class-list"></ul>
         <div class="add-class">
