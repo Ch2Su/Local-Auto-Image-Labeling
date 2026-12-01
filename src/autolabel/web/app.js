@@ -3668,6 +3668,7 @@ function drawFindings() {
   if (!S.pred || !S.findings.length) return;
   ctx.save();
   ctx.font = "11px 'Malgun Gothic', Consolas, monospace";
+  const placed = [];
   S.findings.forEach((f, k) => {
     const b = f.kind === "class" || f.kind === "unseen" ? S.boxes[f.label] : S.pred.preds[f.pred];
     if (!b) return;
@@ -3679,14 +3680,35 @@ function drawFindings() {
     ctx.lineWidth = hot ? 3.5 : 2;
     ctx.setLineDash(hot ? [] : [7, 4]);
     ctx.strokeRect(x - 2, y - 2, w + 4, h + 4);
-    const t = `${FIND.label[f.kind]}: ${findText(f)}`;
+    // '못 봄' 은 오른쪽 목록의 글('car — 모델이 못 봄')을 그대로 붙이면 '못 봄: car — 모델이 못 봄' 으로 겹친다 — 캔버스에는 클래스만
+    const t = f.kind === "unseen" ? `${FIND.label.unseen}: ${clsName(S.boxes[f.label].cls)}` : `${FIND.label[f.kind]}: ${findText(f)}`;
     const tw = ctx.measureText(t).width + 8;
-    const ty = y + h + 4;
-    ctx.fillRect(x - 2, ty, tw, 15);
+    const [lx, ly] = placeFindLabel(x - 2, y - 2, w + 4, h + 4, tw, FIND_LABEL_H, canvas.clientWidth, canvas.clientHeight, placed);
+    placed.push([lx, ly, tw, FIND_LABEL_H]);
+    ctx.fillRect(lx, ly, tw, FIND_LABEL_H);
     ctx.fillStyle = "#14161a";
-    ctx.fillText(t, x + 2, ty + 11);
+    ctx.fillText(t, lx + 4, ly + 11);
   });
   ctx.restore();
+}
+
+const FIND_LABEL_H = 15;
+
+/** 예측 비교 꼬리표 자리 (2026-12-02, Gemini 리뷰 묶음 11) — 전에는 늘 박스 바로 아래라 붙은 박스끼리 꼬리표가 겹치고, 화면 맨 아래
+ * 박스의 꼬리표는 캔버스 밖으로 나갔다. 박스 아래 → 위 순서로, 앞서 그린 꼬리표(placed — [x, y, w, h])와 겹치면 한 줄씩 비켜 보고,
+ * 캔버스(W×H) 안에 든 첫 자리를 쓴다. 다 안 되면 박스 아래를 캔버스 안으로 밀어 넣는다. 좌표는 화면(CSS) 픽셀, (bx, by, bw, bh) 는
+ * 그린 테두리. */
+function placeFindLabel(bx, by, bw, bh, tw, th, W, H, placed) {
+  const lx = Math.max(0, Math.min(bx, W - tw));
+  const hit = (y) => placed.some(([px, py, pw, ph]) => lx < px + pw && px < lx + tw && y < py + ph && py < y + th);
+  const inside = (y) => y >= 0 && y + th <= H;
+  for (const [y0, step] of [[by + bh + 2, th + 1], [by - th - 2, -(th + 1)]]) {
+    for (let k = 0, y = y0; k < 4; k++, y += step) {
+      if (!inside(y)) break;
+      if (!hit(y)) return [lx, y];
+    }
+  }
+  return [lx, Math.max(0, Math.min(by + bh + 2, H - th))];
 }
 
 function acceptFinding(f) {
@@ -3823,14 +3845,17 @@ async function loadState({ lists = true } = {}) {
   S.counts = st.counts;
   S.paths = st.paths || {};
   const c = st.counts;
+  // 좁은 창에서는 .minor(검수 끝·미라벨·건너뜀)가 먼저 빠진다 — style.css .counts. 빠져도 전부는 title 로 본다(2026-12-02, Gemini 리뷰 묶음 11)
   $("#counts").innerHTML =
     `<span>대기 <b>${c.pending}</b></span>` +
     // 검수 끝(작업 배치의 '모아서 한꺼번에' — 아직 데이터셋에 넣지 않은 것)은 있을 때만. 옛 서버는 이 수를 주지 않는다
-    (c.reviewed ? `<span title="검수는 끝났지만 아직 데이터셋(승인)에 넣지 않은 이미지">검수 끝 <b>${c.reviewed}</b></span>` : "") +
+    (c.reviewed ? `<span class="minor" title="검수는 끝났지만 아직 데이터셋(승인)에 넣지 않은 이미지">검수 끝 <b>${c.reviewed}</b></span>` : "") +
     `<span>승인 <b>${c.approved}</b></span>` +
-    `<span>미라벨 <b>${c.unlabeled}</b></span>` +
-    `<span>건너뜀 <b>${c.skipped}</b></span>` +
+    `<span class="minor">미라벨 <b>${c.unlabeled}</b></span>` +
+    `<span class="minor">건너뜀 <b>${c.skipped}</b></span>` +
     (c.trashed ? `<span class="trash-count">휴지통 <b>${c.trashed}</b></span>` : "");
+  $("#counts").title = [`대기 ${c.pending}`, c.reviewed ? `검수 끝 ${c.reviewed}` : "", `승인 ${c.approved}`,
+    `미라벨 ${c.unlabeled}`, `건너뜀 ${c.skipped}`, c.trashed ? `휴지통 ${c.trashed}` : ""].filter(Boolean).join(" · ");
   $("#btn-predict").disabled = false;
   $("#btn-predict-tiles").disabled = false;
   const pm = predictMenuText(c);
@@ -5052,7 +5077,37 @@ $("#cf-toggle").onclick = (e) => {
   const panel = $("#cf-panel");
   const open = panel.classList.toggle("hidden");
   $("#cf-toggle").setAttribute("aria-expanded", String(!open));
+  if (!open) fitClassFilter(panel);
 };
+
+/** 클래스 필터 칸을 창 아래까지 쓰게 한다 (2026-12-02, Gemini 리뷰 묶음 11) — 높이가 300px 로 박혀 있어 클래스가 10개만 돼도
+ * 마지막 줄('박스 없음')이 칸 안 스크롤 아래로 숨었다. 창이 낮으면 그만큼 줄인다(그때는 칸 안에서 구른다). */
+function fitClassFilter(panel) {
+  const top = panel.getBoundingClientRect().top;
+  panel.style.maxHeight = `${Math.max(120, Math.floor(window.innerHeight - top - 12))}px`;
+}
+
+/** 클래스 필터 칸을 닫는다 — 닫았으면 true. 칸 안에 있던 포커스는 놓는다(필터 칸은 고른 뒤 포커스를 놓는 관례 — 남으면 Space·↑·↓ 가
+ * 승인·이미지 넘기기 대신 그 칸으로 간다). */
+function closeClassFilter() {
+  const panel = $("#cf-panel");
+  if (panel.classList.contains("hidden")) return false;
+  panel.classList.add("hidden");
+  $("#cf-toggle").setAttribute("aria-expanded", "false");
+  const f = document.activeElement;
+  if (f && f !== document.body && panel.contains(f) && typeof f.blur === "function") f.blur();
+  return true;
+}
+
+/** Esc 로 클래스 필터 칸을 닫는다 (2026-12-02, Gemini 리뷰 묶음 11 — 위 메뉴·태그 칸은 닫혔는데 이것만 남았다). 칸 안 체크박스에
+ * 포커스가 있으면 onKeydown 은 입력 칸이라 받지 않으므로 캡처 단계에서 먼저 본다. 닫았으면 그 Esc 는 다른 일(고른 박스 놓기 등)로
+ * 가지 않는다. */
+function classFilterKey(e) {
+  if (e.key !== "Escape" || !closeClassFilter()) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+document.addEventListener("keydown", classFilterKey, true);
 $("#cf-clear").onclick = () => {
   S.filterClasses.clear();
   S.filterEmpty = false;
@@ -5064,8 +5119,7 @@ document.addEventListener("click", (e) => {
   const panel = $("#cf-panel");
   if (panel.classList.contains("hidden")) return;
   if (panel.contains(e.target) || e.target.id === "cf-toggle") return;
-  panel.classList.add("hidden");
-  $("#cf-toggle").setAttribute("aria-expanded", "false");
+  closeClassFilter();
 });
 
 $("#goto-ids").addEventListener("keydown", async (e) => {

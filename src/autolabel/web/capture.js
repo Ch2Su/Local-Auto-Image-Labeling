@@ -681,6 +681,14 @@ function capRenderCameras() {
   if (cur && !C.cameras.some((c) => c.key === cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)} (등록 안 됨)</option>`);
   sel.innerHTML = opts.join("");
   sel.value = cur;
+  // 고칠·지울 카메라가 없으면 그 단추를 끈다 (2026-12-02, Gemini 리뷰 묶음 11 — 눌러도 빈 칸만 열렸다). 새로 등록은 그대로
+  const none = !C.cameras.length;
+  for (const id of ["#cap-cam-edit", "#cap-cam-del"]) {
+    const b = $(id);
+    if (b.dataset.title === undefined) b.dataset.title = b.title;      // index.html 의 설명 — 카메라가 생기면 되돌린다
+    b.disabled = none;
+    b.title = none ? "등록된 카메라가 없습니다 — ＋ 새로 로 등록합니다" : b.dataset.title;
+  }
 }
 
 function capRenderCommit() {

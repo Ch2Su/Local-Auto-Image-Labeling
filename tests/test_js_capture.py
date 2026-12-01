@@ -67,7 +67,7 @@ def cams(tmp_path_factory) -> dict:
     script = "\n".join([
         js_const_lines(app, "esc"),
         "const els = {};",
-        "const $ = (q) => els[q] || (els[q] = { innerHTML: '', value: '', title: '', textContent: '', disabled: false,",
+        "const $ = (q) => els[q] || (els[q] = { innerHTML: '', value: '', title: '', textContent: '', disabled: false, dataset: {},",
         "  classList: { add() {}, remove() {}, toggle() {} }, querySelectorAll: () => [] });",
         "const toast = () => {}, capCamDelClose = () => {}, capCamEditFill = () => {};",
         "const capLoadList = () => new Promise(() => {});          // 목록을 다시 받는 것은 여기서 보지 않는다",

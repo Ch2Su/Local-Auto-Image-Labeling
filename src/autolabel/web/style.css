@@ -50,6 +50,13 @@ kbd {
   color: var(--fg-dim);
 }
 
+/* 키보드 포커스 (2026-12-02, Gemini 리뷰 묶음 11) — 어두운 바탕에서 Tab 으로 옮긴 포커스가 거의 안 보였다(keyForControl 로 Tab 으로
+   간 단추의 Enter 를 그 단추에 맡기는데 어디에 있는지 안 보였다). 마우스로 누른 것에는 안 그린다(:focus-visible). :where 라 무게가
+   가벼워 아래에서 따로 정한 포커스 표시(.g-cell.focus 등)·outline: none 이 이긴다 */
+:where(button, a, select, input, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+
 .spacer { flex: 1; }
 .dim { color: var(--fg-dim); font-weight: normal; }
 .hidden { display: none !important; }
@@ -79,6 +86,11 @@ kbd {
    꺾였다(2026-11-30, 1100px 창 + 프로젝트 고르기 — 브라우저로 봄). 단추는 줄지 않는다 */
 .counts { display: flex; gap: 12px; color: var(--fg-dim); white-space: nowrap; min-width: 0; overflow: hidden; }
 .counts span { flex: none; }
+/* 들어가지 않는 수치는 글자 중간에서 잘리지 말고 통째로 빠진다 (2026-12-02, Gemini 리뷰 묶음 11 — 1024px 창에서 '미라벨' 이 '미리' 에서
+   끊겼다): 한 줄 높이로 막고 넘치는 칸은 둘째 줄(안 보임)로 감긴다. 감기는 순서는 order — 대기·승인·휴지통(빨강)이 먼저 남고 검수 끝·
+   미라벨·건너뜀이 먼저 빠진다(app.js loadState 가 .minor 를 단다). 빠진 수치까지 전부는 #counts 의 title */
+.counts { flex-wrap: wrap; height: 19px; line-height: 19px; row-gap: 0; }
+.counts .minor { order: 1; }
 .counts b { color: var(--fg); font-variant-numeric: tabular-nums; }
 .counts .trash-count { color: var(--err); }
 .counts .trash-count b { color: var(--err); }
@@ -838,6 +850,13 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 /* 평소 단축키 줄은 가운데가 860px 은 돼야 읽을 만큼(120px 남짓) 남는다 — 그보다 좁으면 0px 로 줄어 보이지도 않으면서 앞뒤 간격만
    차지해 1280px 창에서 휴지통을 밀어냈다. 위 줄의 정보 줄·태그도 같다(1280px 창에서 10px 남아 '1' 한 글자만 보였다 — 이름의 title 이 있다) */
 @container stage (max-width: 859px) { .hints, .stage-head .img-meta, .stage-head .img-tags { display: none; } }
+/* 가운데가 더 좁으면(1024px 창의 기본 폭 504px — 키 표시를 빼고도 도구 넷·예측 비교·맞춤에 444px 남짓 + 이름) 위 줄이 넘쳐 '맞춤' 이
+   밖으로 밀렸다(2026-12-02, Gemini 리뷰 묶음 11 — 사본 서버에서 547/504px). 이름이 한 줄을 다 쓰고 도구는 다음 줄 오른쪽으로 간다
+   (캔버스가 한 줄만큼 줄어든다 — 이 폭에서만). 더 좁으면(목록을 끌어 넓힌 때) 그 줄도 다시 감긴다 */
+@container stage (max-width: 619px) {
+  .stage-head { flex-wrap: wrap; row-gap: 4px; }
+  .stage-head .img-name { flex-basis: 100%; max-width: none; }
+}
 
 .empty-hint {
   position: absolute; inset: 0;

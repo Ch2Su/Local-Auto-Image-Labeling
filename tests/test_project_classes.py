@@ -645,6 +645,28 @@ def test_change_model_writes_nothing_when_it_should_not(root, template, monkeypa
         projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt")
 
 
+def test_a_bare_weights_name_is_found_in_weights_like_the_start_model(multi, root, monkeypatch):
+    """설정의 `model.base` 를 이름만(`yolo26n.pt`) 적은 프로젝트 — `GET /api/model` 은 `weights/<이름>` 으로 찾아 '있다' 고 알리고 화면은
+    그 글자를 그대로 미리 보기로 보낸다. 미리 보기도 같은 자리를 찾아야 한다 (2026-12-02, Gemini 리뷰 묶음 11 — 전에는 사용자 데이터
+    폴더 바로 아래만 봐서 '시작 모델 바꾸기' 를 열자마자 404 였다)."""
+    from autolabel import projects
+
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    assert projects.weights_path("yolo26n.pt") == coco
+    assert projects.weights_path("weights/yolo26n.pt") == root / "weights" / "yolo26n.pt"
+    (root / "yolo26n.pt").write_bytes(b"here")                       # 사용자 데이터 바로 아래에 있으면 그것이 먼저(pretrained_path 와 같다)
+    assert projects.weights_path("yolo26n.pt") == root / "yolo26n.pt"
+    (root / "yolo26n.pt").unlink()
+    assert projects.weights_path("none.pt") == root / "none.pt"        # 어디에도 없으면 전처럼(404 는 부르는 쪽)
+    body = {"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt", "classes": [{"name": "person", "model": 0}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "yolo26n.pt"})
+    assert plan.status_code == 200, plan.text
+
+
 def test_server_changes_the_start_model(multi, root, monkeypatch):
     from autolabel import jobs as jobs_mod, projects
 

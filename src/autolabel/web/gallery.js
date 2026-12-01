@@ -398,7 +398,7 @@ function renderGalleryMtpl() {
     sel.innerHTML = S.mtpls.length
       ? S.mtpls.map((t) => `<option value="${t.id}">${esc(t.name)} (${t.rects.length}개`
         + `${t.width ? ` · ${t.width}×${t.height}` : ""})</option>`).join("")
-      : '<option value="">템플릿 없음 — 라벨링 화면 오른쪽에서 만듭니다</option>';
+      : '<option value="">템플릿 없음</option>';      // 만드는 곳은 칸의 title(270px 칸 안에서 긴 글이 꺾였다 — 2026-12-02)
     if (S.mtpls.some((t) => String(t.id) === want)) sel.value = want;
     $("#gs-mtpl-n").textContent = S.mtpls.length ? `${S.mtpls.length}개` : "";
   }
@@ -481,7 +481,7 @@ function renderGalleryCam() {
       o.value = value; o.textContent = text; o.title = title;
       sel.appendChild(o);
     };
-    if (!reg.length) add("", "등록된 카메라 없음 — 영상 캡처 탭에서 등록합니다");
+    if (!reg.length) add("", "등록된 카메라 없음", "새 카메라는 영상 캡처 탭의 '＋ 새로' 로 등록합니다");   // 긴 안내는 title 로(2026-12-02)
     for (const c of reg) {
       add(c.key, camLabel(c, c.n),
           [c.place, c.kind, c.split && `split 고정 ${c.split}`].filter(Boolean).join(" · "));

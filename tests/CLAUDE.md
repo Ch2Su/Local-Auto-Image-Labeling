@@ -384,5 +384,12 @@
   있다)는 안 비우고, 없는·빈·표식 있는·기본 자리 아래 폴더만 비우는가(기본 자리는 `OWN_ROOTS` 를 임시 폴더로 갈아 — 저장소 runs/ 를 안 건드리게),
   `#` 경로의 DB 를 test_baseline·legacy_groups 가 읽기 전용으로 읽는가, 그리고 sqlite 주소를 `f"file:{…}` 로 이어 붙이는 줄이 tools·패키지·wsl
   어디에도 없는가(글자로 — 주석에 그 꼴을 예로 쓰면 걸린다).
+- **Gemini 리뷰 묶음 11 (2026-12-02)** — 고친 파일만 되돌려 새 테스트가 실패하는 것을 봤다. `test_project_classes.py` 의 이름만 적은 가중치
+  (`weights_path("yolo26n.pt")` → `weights/` · 서버 미리 보기 200), `test_js_review_layout.py` 끝의 일곱(상단 수치 `.minor`·title, 위 줄 620px
+  감기, `:focus-visible` 링, `classFilterKey`·`closeClassFilter` 를 가짜 마디로, `placeFindLabel`(아래·위·비키기·오른쪽 끝·캔버스 안)과 '못 봄'
+  꼬리표 글, `capRenderCameras` 의 카메라 0개 단추와 title 되돌리기, 짧은 빈 칸 글). 화면 배치는 테스트가 글자로만 보니 **합성 데이터 사본
+  서버**(사용자 데이터를 `LAL_USER_DATA` 로 임시 폴더에 — 프로젝트 둘·그림 12장씩·`backup.keep: 0`, `.claude/launch.json` 은 잠깐 그 서버로
+  바꿨다 되돌림)에서 1024×768·1100·1280×720·1280×480·1400×900 으로 잘린 수치 칸·위 줄 넘침·'맞춤' 위치·클래스 칸 높이·Tab 포커스 링·시작 모델
+  바꾸기 미리 보기·예측 비교 꼬리표를 브라우저로 봤다.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

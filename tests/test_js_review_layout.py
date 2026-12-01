@@ -507,3 +507,132 @@ def test_the_top_bar_markup_and_css(app, html, css):
     # 좁은 창: 수치가 줄고 단추 글은 꺾이지 않는다
     assert re.search(r"\.counts \{[^}]*white-space: nowrap; min-width: 0; overflow: hidden;", css)
     assert ".actions .btn { white-space: nowrap; }" in css
+
+
+# ----------------------------------------------------------------- Gemini 리뷰 묶음 11 (2026-12-02, 사본 서버 실기 점검에서)
+
+def test_top_counts_drop_whole_items_instead_of_cutting_a_word(app, css):
+    """좁은 창에서 상단 수치가 글자 중간('미라벨' → '미리')에서 잘렸다 — 한 줄 높이로 막고 넘치는 칸은 둘째 줄(안 보임)로 감긴다.
+    검수 끝·미라벨·건너뜀(.minor)이 먼저 빠지고 대기·승인·휴지통이 남는다. 전부는 #counts 의 title. 사본 서버에서 1024·1100·1280·1400
+    창으로 잘린 칸이 없는 것을 봤다(브라우저)."""
+    assert re.search(r"\.counts \{ flex-wrap: wrap; height: 19px; line-height: 19px; row-gap: 0; \}", css)
+    assert ".counts .minor { order: 1; }" in css
+    body = js_function(app, "loadState")
+    for name in ("검수 끝", "미라벨", "건너뜀"):
+        assert re.search(r'<span class="minor"[^>]*>' + name, body), name
+    for name in ("대기", "승인"):
+        assert f"`<span>{name} <b>" in body, name
+    assert '$("#counts").title = ' in body
+
+
+def test_stage_head_wraps_when_the_middle_is_narrow(css):
+    """가운데가 좁으면(1024px 창 504px) 위 줄이 넘쳐 '맞춤' 이 밖으로 밀렸다 — 620px 아래에서는 이름이 한 줄을 다 쓰고 도구는 다음
+    줄로. 바탕 규칙·759px 규칙보다 뒤에 있어야 이긴다."""
+    rule = "@container stage (max-width: 619px) { .stage-head { flex-wrap: wrap; row-gap: 4px; } .stage-head .img-name { flex-basis: 100%; max-width: none; } }"
+    assert rule in css
+    assert css.index(rule) > css.index("@container stage (max-width: 759px)") > css.index(".stage-head .img-name { flex-shrink: 0; max-width: 30%; }")
+
+
+def test_keyboard_focus_ring_is_light_enough_to_lose_to_specific_rules(css):
+    """Tab 포커스가 어두운 바탕에서 안 보였다 — :focus-visible 링. :where 로 가볍게 두어 따로 정한 표시가 이긴다(사본 서버에서 Tab →
+    select 에 2px 파란 테두리를 봤다)."""
+    assert (":where(button, a, select, input, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); "
+            "outline-offset: 2px; }") in css
+    assert css.index(":focus-visible") < css.index(".gallery-grid {")       # 뒤의 outline: none 이 이긴다
+
+
+CF_SCRIPT = """
+function el(cls) { const s = new Set(cls); return { attrs: {}, blurred: false,
+  classList: { contains: (c) => s.has(c), add: (c) => s.add(c), remove: (c) => s.delete(c), toggle: (c) => (s.has(c) ? (s.delete(c), false) : (s.add(c), true)) },
+  setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; }, blur() { this.blurred = true; } }; }
+let panel, tog, inner;
+const document = { body: { tag: "body" }, activeElement: null };
+const $ = (q) => (q === "#cf-panel" ? panel : q === "#cf-toggle" ? tog : null);
+%s
+%s
+function run(open, key, focusInside) {
+  panel = el(open ? [] : ["hidden"]); tog = el([]); tog.attrs["aria-expanded"] = open ? "true" : "false";
+  inner = el([]); panel.contains = (n) => n === inner; document.activeElement = focusInside ? inner : document.body;
+  const e = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+  classFilterKey(e);
+  return { hidden: panel.classList.contains("hidden"), aria: tog.attrs["aria-expanded"], prevented: e.prevented, stopped: e.stopped, blurred: inner.blurred };
+}
+process.stdout.write(JSON.stringify({ esc: run(true, "Escape", true), escBody: run(true, "Escape", false), closed: run(false, "Escape", true), other: run(true, "a", true) }));
+"""
+
+
+def test_escape_closes_the_class_filter_popover(node, app, tmp_path):
+    """클래스 필터 칸(#cf-panel)이 Esc 로 닫히지 않았다(위 메뉴·태그 칸은 닫혔다). classFilterKey·closeClassFilter 를 가짜 마디로 그대로
+    돌린다 — 열린 칸만 닫고 그 Esc 를 막으며(다른 Esc 처리로 가지 않게) 칸 안의 포커스는 놓는다. 캡처 단계로 붙는지는 글자로."""
+    got = run_node(node, CF_SCRIPT % (js_function(app, "closeClassFilter"), js_function(app, "classFilterKey")), tmp_path)
+    assert got["esc"] == {"hidden": True, "aria": "false", "prevented": True, "stopped": True, "blurred": True}
+    assert got["escBody"]["hidden"] and not got["escBody"]["blurred"]
+    assert got["closed"] == {"hidden": True, "aria": "false", "prevented": False, "stopped": False, "blurred": False}
+    assert got["other"]["hidden"] is False and not got["other"]["prevented"]
+    assert 'document.addEventListener("keydown", classFilterKey, true);' in app
+    assert "if (!open) fitClassFilter(panel);" in app
+
+
+PLACE_SCRIPT = """
+%s
+const W = 400, H = 300, th = 15;
+const out = {};
+out.below = placeFindLabel(100, 100, 50, 40, 80, th, W, H, []);
+out.bottom = placeFindLabel(100, 260, 50, 30, 80, th, W, H, []);                 // 아래 자리는 캔버스 밖 → 위
+const placed = [[100, 142, 80, 15]];
+out.nudged = placeFindLabel(110, 100, 50, 40, 80, th, W, H, placed);          // 같은 자리가 차 있으면 한 줄 비킨다
+out.right = placeFindLabel(380, 100, 30, 30, 80, th, W, H, []);               // 오른쪽 끝을 넘지 않게
+out.cramped = placeFindLabel(10, 0, 50, 300, 80, th, W, H, []);               // 위아래 다 밖 → 캔버스 안으로 밀어 넣음
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_finding_labels_stay_inside_the_canvas_and_avoid_each_other(node, app, tmp_path):
+    """예측 비교 꼬리표가 늘 박스 바로 아래라 붙은 박스끼리 겹치고 화면 맨 아래에서는 캔버스 밖으로 나갔다 — placeFindLabel 을
+    그대로 돌린다. '못 봄' 꼬리표에는 오른쪽 목록의 긴 글을 붙이지 않는다(글자로)."""
+    got = run_node(node, PLACE_SCRIPT % js_function(app, "placeFindLabel"), tmp_path)
+    assert got["below"] == [100, 142]
+    assert got["bottom"] == [100, 260 - 15 - 2]
+    assert got["nudged"] == [110, 142 + 16]
+    assert got["right"] == [400 - 80, 132]
+    assert got["cramped"][1] == 300 - 15 and got["cramped"][0] == 10
+    body = js_function(app, "drawFindings")
+    assert 'f.kind === "unseen" ? `${FIND.label.unseen}: ${clsName(S.boxes[f.label].cls)}`' in body
+    assert "placeFindLabel(" in body
+
+
+CAP_SCRIPT = """
+function btn(title) { return { disabled: false, title, dataset: {} }; }
+const nodes = { "#cap-camera": { innerHTML: "", value: "" }, "#cap-cam-edit": btn("고치는 설명"), "#cap-cam-del": btn("지우는 설명") };
+const $ = (q) => nodes[q];
+const esc = (s) => String(s);
+const camLabel = (c) => c.key;
+const capCamFlags = () => [];
+const C = { cur: null, cameras: [] };
+%s
+capRenderCameras();
+const none = { edit: [nodes["#cap-cam-edit"].disabled, nodes["#cap-cam-edit"].title], del: [nodes["#cap-cam-del"].disabled, nodes["#cap-cam-del"].title] };
+C.cameras = [{ key: "hw-01", kind: "cctv", place: "x" }];
+capRenderCameras();
+const some = { edit: [nodes["#cap-cam-edit"].disabled, nodes["#cap-cam-edit"].title], del: [nodes["#cap-cam-del"].disabled, nodes["#cap-cam-del"].title] };
+process.stdout.write(JSON.stringify({ none, some }));
+"""
+
+
+def test_capture_edit_and_delete_are_off_without_cameras(node, tmp_path):
+    """등록된 카메라가 없으면 영상 캡처의 '고치기…'·'지우기…' 를 끈다(눌러도 빈 칸만 열렸다). 카메라가 생기면 켜고 원래 설명(title)을
+    되돌린다 — capRenderCameras 를 가짜 마디로 그대로."""
+    cap = (WEB / "capture.js").read_text(encoding="utf-8")
+    got = run_node(node, CAP_SCRIPT % js_function(cap, "capRenderCameras"), tmp_path)
+    assert got["none"]["edit"][0] is True and "등록된 카메라가 없습니다" in got["none"]["edit"][1]
+    assert got["none"]["del"][0] is True
+    assert got["some"] == {"edit": [False, "고치는 설명"], "del": [False, "지우는 설명"]}
+
+
+def test_short_empty_texts_in_narrow_fields(html):
+    """250·270px 칸 안에서 잘리거나 꺾이던 글 — id 칸의 예시는 짧게(자세한 것은 title), 이미지 보기의 빈 카메라·템플릿 칸은 짧은 이름과
+    title 로."""
+    assert 'placeholder="id 로 열기"' in html       # 'id (예: 812, 5493-5497)' 도 250px 칸에서 잘렸다(사본 서버 화면) — 예시는 title
+    gal = (WEB / "gallery.js").read_text(encoding="utf-8")
+    assert """'<option value="">템플릿 없음</option>'""" in gal
+    assert 'add("", "등록된 카메라 없음", ' in gal
