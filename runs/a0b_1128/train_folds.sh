@@ -5,6 +5,8 @@
 #   MODEL=<출발 가중치> PREFIX=<이름 앞머리> bash train_folds.sh …
 #     기본은 COCO weights/yolo26m.pt · a0b. A0b′(같은 날 밤)는 운영 m 에서 출발:
 #     MODEL=/mnt/c/local_auto_labeling/models/best_y26m_8cls.pt PREFIX=a0bp (8클래스 → 10클래스 — 분류 마지막 층만 새로 시작한다)
+#   SEED=<n> (기본 0). 2026-12-01: COCO 출발을 SEED=1 PREFIX=a0b_s1 로 한 번 더 — seed 흔들림을 재서, AI Hub 014 사전학습
+#     가중치(wsl/pretrain_014.sh 의 결과, 146클래스 → 10클래스)에서 출발한 것과 견줄 때 쓴다.
 # 결과: ~/new_env/yolo/runs_cmp/<PREFIX>_f<N>/ (운영 가중치는 그대로), 로그 ~/new_env/yolo/runs_cmp/<PREFIX>_f<N>.log
 set -euo pipefail
 GPU="$1"; shift
@@ -12,9 +14,10 @@ export CUDA_VISIBLE_DEVICES="$GPU" YOLO_AUTOINSTALL=false
 REPO=/mnt/c/local_auto_labeling
 MODEL="${MODEL:-$REPO/weights/yolo26m.pt}"
 PREFIX="${PREFIX:-a0b}"
+SEED="${SEED:-0}"
 PY="$HOME/miniconda3/envs/yolo_final/bin/python"
-RUNS="$HOME/new_env/yolo/runs_cmp"
-HYP="epochs=100 batch=5 imgsz=1280 patience=120 seed=0 pretrained=true amp=true cos_lr=true box=7.5 cls=1.5 dfl=1.5 close_mosaic=10 hsv_h=0.015 hsv_s=0.7 hsv_v=0.4 fliplr=0.5 flipud=0.0"
+RUNS="${RUNS:-$HOME/new_env/yolo/runs_cmp}"   # 정지 파일은 <RUNS>/STOP — 다른 학습과 함께 돌면 RUNS 를 갈라 둘 것
+HYP="epochs=100 batch=5 imgsz=1280 patience=120 seed=$SEED pretrained=true amp=true cos_lr=true box=7.5 cls=1.5 dfl=1.5 close_mosaic=10 hsv_h=0.015 hsv_s=0.7 hsv_v=0.4 fliplr=0.5 flipud=0.0"
 [ -f "$MODEL" ] || { echo "출발 가중치가 없습니다: $MODEL"; exit 1; }
 mkdir -p "$RUNS"
 for f in "$@"; do
