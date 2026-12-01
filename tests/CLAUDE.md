@@ -356,5 +356,10 @@
   - 폴더 링크는 `test_image_relpath.dir_link`(Windows 는 정션 — 건너뛰지 않게)를 가져다 쓴다(`test_camera_move.py`).
   - 화면 함수를 새로 떼면 그 파일의 `PARTS`·하네스의 대역도 맞춘다 — `polyAreaPx` 는 이제 `ptsBox`·`maskSlabs` 를 부른다
     (`test_js_parity.py` 의 하네스에 함께 뗐다).
+- `tests/test_js_ui_races.py` 끝(2026-12-01 사용자 — 휴지통을 누르면 다음 장이 뜰 때까지 그 자리에 '휴지통 비우기' 가 보였다)은
+  `setStatus`·`setStatusNow` 를 진짜 `renderStatusButtons`(가짜 마디)와 돌려, 서버 응답 뒤 상태판·목록을 다시 받는 동안 보이는 단추를
+  적는다: 휴지통·승인 뒤 넘어가는 장의 단추는 그대로, `S.cur.status` 는 바로 바뀜, 그 장에 머물면(묶음의 마지막·다음 장 못 받음)
+  새 상태의 단추. 고치기 전 코드로 돌려 둘(휴지통·승인)이 실패하는 것을 봤다. `advanceFrom` 대역이 다음 장이면 `S.cur` 를 바꾸고
+  단추를 그린다(`loadImage` 흉내).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

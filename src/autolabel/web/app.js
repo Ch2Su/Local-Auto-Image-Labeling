@@ -4210,19 +4210,27 @@ async function setStatusNow(status, approving = status === "approved") {
       toast(`상태를 바꾸지 못했습니다: ${err.message}`, true);
       return;
     }
-    // 이 이미지에 머물게 되면(묶음의 마지막) 화면도 새 상태를 따른다 — 휴지통으로 보낸 뒤 Space 가 승인하지 않게
+    // 상태는 바로 바꾼다 — 휴지통으로 보낸 뒤 Space 가 승인하지 않게(setStatus 가 S.cur.status 를 본다).
+    // **단추는 아직 그리지 않는다**(2026-12-01 사용자): 여기서 그리면 상태판·목록을 다시 받고 다음 장이 뜰 때까지 휴지통 자리에
+    // '휴지통 비우기'(원본까지 영구 삭제를 묻는 단추)가, 승인 뒤에는 '검수 대기로' 가 넘어가는 장에 떠 있었다. 다음 장으로 가면
+    // 그 장의 단추를 loadImage 가 그리고, 이 장에 머물면(묶음의 마지막·다음 장을 못 받음) 아래 finally 가 새 상태로 그린다.
     if (S.cur && S.cur.id === id) {
       S.cur.status = status;
       if (Number.isInteger(res.rev)) S.cur.rev = res.rev;
-      renderStatusButtons();
     }
-    await loadState();
-    // 다시 받으면 그새 필터에 맞지 않게 된 줄(Q·W·E·T)도 함께 빠진다. 보던 자리는 화면에서 그대로
-    const after = before.slice(before.indexOf(id) + 1);
-    await keepCurrentRow(async () => {
-      await loadImageList();
-      await openChunkWith(after);       // 넘어갈 줄이 닫힌 묶음으로 밀렸으면 펼친다
-    }, () => nextAfter(id, before));
+    try {
+      await loadState();
+      // 다시 받으면 그새 필터에 맞지 않게 된 줄(Q·W·E·T)도 함께 빠진다. 보던 자리는 화면에서 그대로
+      const after = before.slice(before.indexOf(id) + 1);
+      await keepCurrentRow(async () => {
+        await loadImageList();
+        await openChunkWith(after);       // 넘어갈 줄이 닫힌 묶음으로 밀렸으면 펼친다
+      }, () => nextAfter(id, before));
+      await advanceFrom(id, before);
+    } finally {
+      if (S.cur && S.cur.id === id) renderStatusButtons();
+    }
+    return;
   }
   await advanceFrom(id, before);
 }
