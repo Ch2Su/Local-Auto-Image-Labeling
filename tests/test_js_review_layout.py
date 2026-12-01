@@ -182,6 +182,47 @@ def test_the_plus_buttons_and_name_rows_are_wired(app):
     assert 'if (e.target.closest("button, input, kbd")) return;' in app
 
 
+@pytest.fixture(scope="module")
+def tag_head(node, app, tmp_path_factory) -> dict:
+    """접힌 태그 칸의 머리(imageTagSummary)와 처음 접힌 칸(secStartsClosed) — 2026-12-01 Astra 비평."""
+    script = "\n".join([
+        "const S = { tagName: { 1: 'day', 2: 'Korea', 3: 'fog' }, tagN: { 1: 197, 2: 225, 3: 99 } };",
+        *(js_function(app, n) for n in ("tagLabel", "tagsNarrowFirst", "imageTagSummary", "secStartsClosed")),
+        js_const_lines(app, "SEC_DEFAULT_CLOSED"),
+        "const out = {",
+        "  none: imageTagSummary(null), empty: imageTagSummary({ tags: [] }), missing: imageTagSummary({}),",
+        "  three: imageTagSummary({ tags: [1, 2, 3] }), unknown: imageTagSummary({ tags: [9, 1] }),",
+        "  fresh: ['classes', 'boxes', 'tags', 'mtpl'].map((n) => secStartsClosed(n, {})),",
+        "  opened: secStartsClosed('tags', { tags: false }), closedByHand: secStartsClosed('classes', { classes: true }),",
+        "  other: secStartsClosed('tags', { classes: true }),",
+        "  proto: secStartsClosed('toString', {}),",
+        "};",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("taghead"))
+
+
+def test_the_folded_tag_head_shows_this_images_tags(tag_head):
+    assert tag_head["none"] == "" and tag_head["empty"] == "태그 없음" and tag_head["missing"] == "태그 없음"
+    assert tag_head["three"] == "fog · day · Korea"                 # 좁은 것(붙은 이미지가 적은 것)부터 — 위 줄 #img-tags 와 같은 순서
+    assert tag_head["unknown"] == "day · 9"                          # 모르는 id 는 맨 뒤에 번호로
+
+
+def test_tags_start_folded_unless_the_person_chose(tag_head):
+    assert tag_head["fresh"] == [False, False, True, False]          # 고른 적이 없으면 태그만 접혀 시작
+    assert tag_head["opened"] is False and tag_head["closedByHand"] is True and tag_head["other"] is True
+    assert tag_head["proto"] is False                                # 물려받은 이름(toString)을 고른 것으로 읽지 않는다
+
+
+def test_the_tag_head_is_wired(app, html, css):
+    tags = _panel(html)[_panel(html).index('data-sec="tags"'):]
+    head = tags[:tags.index('class="sec-body"')]
+    assert '<span id="tag-here" class="dim tag-here"></span>' in head and 'id="tag-count"' in head
+    assert ".sec:not(.collapsed) .tag-here, .sec.collapsed #tag-count { display: none; }" in css   # 접히면 개수 대신 태그
+    assert "here.textContent = here.title = imageTagSummary(S.cur);" in js_function(app, "renderTagList")
+    assert "setSecClosed(sec, secStartsClosed(sec.dataset.sec, loadSecClosed()));" in app
+
+
 # ----------------------------------------------------------------- 단축키 전체 (?)
 
 def _handled(app: str) -> dict[str, bool]:

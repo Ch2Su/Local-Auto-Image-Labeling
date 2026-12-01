@@ -313,6 +313,9 @@
   자리는 test_js_hints.py 의 `test_tools_sit_above…` 가 본다(아랫줄에 id 없는 마디가 끼어도 실패). 그날 규칙 열일곱(칸 순서·템플릿 숨기기·
   Ctrl 깜박임·미리 보기·접힌 칸·값 비우기·목록에 없는 키·`?` 처리·아무 대화상자나 닫기·이스케이프·제목 innerHTML·하나일 때 숨기기·
   aria-current·아랫줄의 도메인·칠한 보기 탭·`createTag` 의 true·'지정 후 다음' 글)을 저장소 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다.
+  **12-01** 접힌 태그 칸 머리(`imageTagSummary` — 좁은 것부터·'태그 없음'·모르는 id)와 처음 접힌 칸(`secStartsClosed`·`SEC_DEFAULT_CLOSED` —
+  고른 것이 먼저, 물려받은 이름 `toString` 은 고른 것이 아님)을 node 로, 연결(머리의 `#tag-here`·CSS·`renderTagList`·칸 초기화)은 글자로.
+  규칙 여덟을 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다.
 - `tests/test_project_classes.py`(11-29 — 새 프로젝트를 시작 모델에서 만들기, `classmap.py`·`projects.create_project`)는 가짜 모델(정해 둔
   names 와 검출을 Ultralytics `Boxes` 로 — test_predictor 와 같은 방식)로 `AutoLabeler.run`·`LiveDetector.predict` 를 돌려 DB 에 저장된 클래스
   번호를 본다: 모델의 일부만 고른 경우(모델 번호 ≠ 프로젝트 번호, 고르지 않은 것은 버림), `traffic cone` → `cone` 으로 만든 프로젝트를
