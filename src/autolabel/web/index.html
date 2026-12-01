@@ -303,8 +303,11 @@
     <!-- 태그 (2026-11-03): 비슷한 이미지끼리 묶는 이름표. 라벨이 아니라 학습에는 쓰이지 않는다.
          칸을 누르면 이 이미지에 붙이거나 떼고, 줄을 누르면 T 로 붙일 태그로 고른다. -->
     <section class="sec" data-sec="tags">
-      <div class="panel-head sec-head"><span class="caret">▾</span><span>태그</span><span id="tag-count" class="dim"></span>
+      <!-- 접혀 있으면 개수 대신 이 이미지에 붙은 태그(#tag-here — 'day · Korea', app.js imageTagSummary)를 보인다 (2026-12-01 —
+           태그 칸은 처음엔 접혀 시작하고 그 높이를 박스 목록이 쓴다. 1280 창에서는 위 줄의 #img-tags 가 숨어 여기가 유일한 자리다) -->
+      <div class="panel-head sec-head"><span class="caret">▾</span><span>태그</span>
         <button id="btn-new-tag" class="linkbtn head-add" title="새 태그 만들기 — 이름 칸을 엽니다" aria-expanded="false">+</button>
+        <span id="tag-count" class="dim"></span><span id="tag-here" class="dim tag-here"></span>
         <span class="spacer"></span><span id="tag-cur" class="tag-cur"></span>
         <kbd title="고른 태그를 이 이미지에 붙이고 다음 이미지로">T</kbd></div>
       <div class="sec-body">

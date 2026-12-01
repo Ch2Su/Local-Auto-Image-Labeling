@@ -2408,6 +2408,14 @@ async function loadTags() {
   if (VIEW === "gallery") galleryTagsChanged();   // 이름·개수가 바뀌었을 수 있다 (gallery.js)
 }
 
+/** 접힌 태그 칸의 머리에 보일 '이 이미지의 태그' (2026-12-01, GPT-6.2 Astra 비평 — 접어 두고도 무엇이 붙었는지 보이게).
+ *  좁은 것부터 'day · Korea', 붙은 것이 없으면 '태그 없음', 이미지가 없으면 빈 글. */
+function imageTagSummary(cur) {
+  if (!cur) return "";
+  const ids = cur.tags || [];
+  return ids.length ? tagsNarrowFirst(ids).map(tagLabel).join(" · ") : "태그 없음";
+}
+
 /** 태그 찾기 칸의 글자를 담은 태그만 (대소문자 무시). 비었으면 전부. */
 function tagMatches(t, q) {
   return !q || t.name.toLowerCase().includes(q.trim().toLowerCase());
@@ -2421,6 +2429,8 @@ function renderTagList() {
   const mine = new Set(S.cur ? S.cur.tags || [] : []);
   $("#img-tags").textContent = S.cur && mine.size
     ? tagsNarrowFirst([...mine]).map((t) => `#${tagLabel(t)}`).join(" ") : "";
+  const here = $("#tag-here");     // 접힌 태그 칸의 머리 (2026-12-01)
+  if (here) here.textContent = here.title = imageTagSummary(S.cur);
   if (!S.tags.length) {
     const li = document.createElement("li");
     li.className = "empty";
