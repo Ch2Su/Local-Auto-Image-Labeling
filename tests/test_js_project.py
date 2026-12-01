@@ -35,6 +35,10 @@ CASES = [
     (COCO, [{"name": "#note", "model": None}, {"name": "", "model": None}, {"name": "y" * 65, "model": None}]),
     (COCO, []),
     (COCO, [{"name": "car", "model": 2}, {"name": "Car", "model": None}, {"name": "vehicle", "model": 7}]),
+    # 2026-12-01 Gemini 리뷰 묶음 10 — 빈 모델 이름·대소문자만 다른 모델 이름(다른 곳으로 / 같은 곳으로: 별칭 키는 하나)
+    ({0: "   ", 1: "car"}, [{"name": "truck", "model": 0}, {"name": "car", "model": 1}]),
+    ({0: "Car", 1: "car "}, [{"name": "auto", "model": 0}, {"name": "vehicle", "model": 1}]),
+    ({0: "Car", 1: "car "}, [{"name": "auto", "model": 0}, {"name": "auto", "model": 1}]),
 ]
 PROJECT_NAMES = ["cones", "veh5", "a", "train", "Bad", "has space", "x" * 41, "-x", "ok_name-2", "", "api"]
 

@@ -401,11 +401,48 @@ def test_enter_on_a_keyboard_focused_control_presses_it_instead_of_approving(foc
 
 
 def test_focus_origin_is_tracked_for_keyForControl(app):
-    """포커스가 마우스로 왔는지는 이름 없는 처리기 둘이 적는다 — 글자로 본다(누른 바로 뒤의 focusin 이면 마우스)."""
-    assert 'document.addEventListener("pointerdown", () => { lastPointerAt = performance.now(); }, true);' in app
-    assert ('document.addEventListener("focusin", () => { S.focusByPointer = performance.now() - lastPointerAt < 500; }, true);'
-            in app)
+    """포커스가 마우스로 왔는지는 처리기 셋이 적는다 — 연결은 글자로(누른 바로 뒤의 focusin 이면 마우스)."""
+    assert "let lastPointerAt = -Infinity;" in app
+    for line in ('document.addEventListener("pointerdown", notePointer, true);',
+                 'document.addEventListener("focusin", noteFocus, true);',
+                 'document.addEventListener("keydown", noteFocusKey, true);'):
+        assert line in app, line
     assert "if (keyForControl(e)) break;" in js_function(app, "onKeydown")
+
+
+# (이름, [(시각 ms, 일)…], 마지막 focusin 이 마우스로 쳐지는가) — 일: 'down' 누름 · 'focus' focusin · 그 밖은 keydown 의 key
+FOCUS_ORIGIN = [
+    ("click", [(0, "down"), (10, "focus")], True),
+    ("tab_right_after_click", [(0, "down"), (100, "Tab"), (110, "focus")], False),     # 2026-12-01 Gemini 리뷰 묶음 10
+    ("arrow_right_after_click", [(0, "down"), (50, "ArrowDown"), (60, "focus")], False),
+    ("other_key_keeps_the_click", [(0, "down"), (20, "a"), (30, "focus")], True),
+    ("long_after_click", [(0, "down"), (600, "focus")], False),
+    ("click_again_after_tab", [(0, "down"), (10, "Tab"), (20, "down"), (30, "focus")], True),
+    ("never_clicked", [(5, "focus")], False),
+]
+
+
+def test_tab_right_after_a_click_is_not_taken_for_the_mouse(node, app, tmp_path):
+    """단추를 누른 바로 뒤(500ms 안)에 Tab·화살표로 다음 단추에 가면 그 포커스는 키보드로 온 것이다 (2026-12-01, Gemini 리뷰 묶음 10) —
+    전에는 마우스로 쳐 Enter 가 그 단추 대신 승인했다. notePointer·noteFocus·noteFocusKey 를 가짜 시계로 그대로 돌린다."""
+    script = "\n".join([
+        "let T = 0; const performance = { now: () => T }; const S = { focusByPointer: false };",
+        "let lastPointerAt = -Infinity;",
+        js_function(app, "notePointer"), js_function(app, "noteFocus"), js_function(app, "noteFocusKey"),
+        f"const CASES = {json.dumps(FOCUS_ORIGIN)};",
+        "const out = {};",
+        "for (const [name, steps] of CASES) {",
+        "  lastPointerAt = -Infinity; S.focusByPointer = false;",
+        "  for (const [t, what] of steps) {",
+        "    T = t;",
+        "    if (what === 'down') notePointer(); else if (what === 'focus') noteFocus(); else noteFocusKey({ key: what });",
+        "  }",
+        "  out[name] = S.focusByPointer;",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    got = run_node(node, script, tmp_path)
+    assert got == {name: want for name, _, want in FOCUS_ORIGIN}
 
 
 def test_the_keys_button_and_the_sheet_css(app, html, css):

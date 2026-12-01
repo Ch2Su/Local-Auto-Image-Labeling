@@ -21,7 +21,7 @@ import yaml
 
 from autolabel import classmap
 from autolabel import config as config_mod
-from autolabel.classmap import build_class_map, plan_classes
+from autolabel.classmap import build_class_map, check_class_map, plan_classes, plan_model_change
 from autolabel.config import Config
 from autolabel.predictor import AutoLabeler, LiveDetector
 from autolabel.projects import Project, create_project, load_projects
@@ -265,6 +265,10 @@ def test_live_prediction_uses_the_class_map(root, template, monkeypatch):
     out = live.predict(root / "x.jpg", ["person", "cone", "helmet"])
     assert [p["cls"] for p in out["preds"]] == [1]
     assert out["model_classes"] == [0, 1] and out["unknown_classes"] == ["helmet"]
+    # names 가 목록 꼴인 모델도 (2026-12-01, Gemini 리뷰 묶음 10 — dict(목록) 은 ValueError 로 멈췄다. 자동 라벨링은 이미 names_dict)
+    model.names = [O365[i] for i in sorted(O365)]
+    again = live.predict(root / "x.jpg", ["person", "cone", "helmet"])
+    assert {k: v for k, v in again.items() if k != "ms"} == {k: v for k, v in out.items() if k != "ms"}
 
 
 # ───────────────────────────── 만들기 ─────────────────────────────
@@ -795,6 +799,16 @@ def test_plan_refuses_aliases_that_would_break_the_class_map(names, picks, why):
     설정이 check_class_map 에 걸려 프로젝트가 열리지 않았다."""
     with pytest.raises(ValueError, match=why):
         plan_classes(names, picks)
+
+
+def test_model_change_refuses_a_blank_model_class_name():
+    """시작 모델 바꾸기도 이름이 빈 모델 클래스를 별칭으로 받지 않는다 (2026-12-01, Gemini 리뷰 묶음 10) — 전에는 problems 없이
+    `{"   ": "truck"}` 을 돌려주어 change_model 이 project.yaml 을 쓴 뒤 설정을 읽을 때마다 check_class_map 이 ValueError 를 냈다."""
+    plan = plan_model_change({0: "   ", 1: "car"}, ["car"], {}, [{"model": 0, "name": "truck"}])
+    assert any("이름이 비어" in p for p in plan["problems"])
+    assert "   " not in plan["aliases"] and "truck" not in plan["added"]
+    ok = plan_model_change({0: "Truck", 1: "car"}, ["car"], {}, [{"model": 0, "name": "lorry"}])
+    assert ok["problems"] == [] and check_class_map(ok["aliases"]) == {"Truck": "lorry"}
 
 
 def test_merged_model_classes_are_deduplicated_and_unused_classes_are_filtered_first(cfg, store, tmp_path):

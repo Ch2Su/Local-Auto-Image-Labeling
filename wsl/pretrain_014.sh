@@ -67,9 +67,10 @@ case "$cmd" in
     rsync -a --delete --info=progress2 --exclude 'sheets/' --exclude '*.cache' --exclude "$SYNC_MARK" \
       --exclude 'build_info.json.tmp' "$SRC/" "$DST/"
     # data.yaml 의 path 는 Windows 경로다 — WSL 쪽 자리로 바꾼다. YAML 작은따옴표로 감싸고(안의 ' 는 '') 경로는 환경 변수로
-    # awk 에 넘긴다(sync_dataset.sh 와 같다 — 12-01 전에는 sed 의 바꿀 글자에 그대로 넣어 `&`·`#`·`\` 가 든 경로가 깨졌다)
+    # awk 에 넘긴다(sync_dataset.sh 와 같다 — 12-01 전에는 sed 의 바꿀 글자에 그대로 넣어 `&`·`#`·`\` 가 든 경로가 깨졌다).
+    # 적는 것은 푼 절대경로다 — DST 를 상대경로로 주면 Ultralytics 가 path 를 제 datasets_dir 기준으로 읽는다(같은 날, Gemini 리뷰 묶음 10)
     tmp="$DST/data.yaml.tmp"
-    DST_PATH="$DST" awk '/^path:/ { d = ENVIRON["DST_PATH"]; gsub(/\047/, "\047\047", d); print "path: \047" d "\047"; next } { print }' \
+    DST_PATH="$dst_real" awk '/^path:/ { d = ENVIRON["DST_PATH"]; gsub(/\047/, "\047\047", d); print "path: \047" d "\047"; next } { print }' \
       "$DST/data.yaml" > "$tmp"
     mv -- "$tmp" "$DST/data.yaml"
     echo "복사 끝: $DST ($(find "$DST/images" -name '*.jpg' | wc -l) 장)"

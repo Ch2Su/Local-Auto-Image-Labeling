@@ -141,6 +141,25 @@ def test_tiny_cross_validation_end_to_end(tmp_path):
         tr.run(tr.parser().parse_args(wide))
 
 
+@pytest.mark.parametrize("name", ["../escape", "ABS", "sub/x", ".", ""])
+def test_run_name_must_be_one_folder_under_runs(tmp_path, name):
+    """--name 은 runs/ 바로 아래 이름 하나 (2026-12-01, Gemini 리뷰 묶음 10) — 전에는 `../escape` 에 `--overwrite` 를 주면 runs/ 밖의
+    폴더를 새 결과로 갈아 끼우고 옛 내용을 지웠다."""
+    crops = make_crops(tmp_path / "c")
+    outside = crops / "escape"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("남의 것", encoding="utf-8")
+    if name == "ABS":
+        name = str(outside)
+    argv = ["--crops", str(crops), "--name", name, "--backbone", "tinycnn", "--device", "cpu", "--imgsz", "32",
+            "--epochs", "1", "--batch", "8", "--quiet", "--overwrite"]
+    with pytest.raises(SystemExit, match="폴더 이름 하나"):
+        tr.run(tr.parser().parse_args(argv))
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "남의 것"
+    assert sorted(p.name for p in crops.iterdir() if p.name.startswith(".")) == []    # 옆에 만든 임시 폴더도 없다
+    assert not (crops / "runs" / "sub").exists()
+
+
 def test_geometry_branch_and_freeze_build(tmp_path):
     import torch
 
@@ -471,6 +490,14 @@ def test_a0_only_fold_and_merge(tmp_path, monkeypatch, cfg):
     monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "merge", "--crops", str(crops), "--parts", "p0", "p0", "--tag", "x"])
     with pytest.raises(SystemExit, match="두 조각"):
         ev.main()
+    # --tag 는 runs/ 바로 아래 이름 하나 (2026-12-01, Gemini 리뷰 묶음 10 — 전에는 ensemble 만 막아 a0·merge 가 runs/ 밖에 썼다)
+    for bad in ("../escape", str(tmp_path / "abs"), "sub/x"):
+        monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "merge", "--crops", str(crops), "--parts", "p0", "--tag", bad])
+        with pytest.raises(SystemExit, match="폴더 이름 하나"):
+            ev.main()
+    with pytest.raises(SystemExit, match="폴더 이름 하나"):
+        a0("--only-fold", "0", "--tag", "../escape")
+    assert not (crops / "escape").exists() and not (tmp_path / "abs").exists() and not (crops / "runs" / "sub").exists()
 
 
 def test_two_runs_are_compared_each_in_its_own_class_order():

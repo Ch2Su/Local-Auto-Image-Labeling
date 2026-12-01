@@ -389,7 +389,7 @@ class LiveDetector:
                 verbose=False,
             )[0]
             ms = (time.perf_counter() - t0) * 1000
-            names = dict(model.names)
+            names = classmap.names_dict(model.names)   # 목록 꼴 names 도(2026-12-01, Gemini 리뷰 묶음 10 — dict() 는 목록에서 멈췄다)
             weights = Path(self._key[0]).name
 
         cmap = build_class_map(names, classes, self.cfg.class_map)

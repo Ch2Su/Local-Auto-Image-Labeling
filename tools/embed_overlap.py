@@ -45,6 +45,7 @@ import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -52,9 +53,11 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))   # tools/ -> 저장소 루트
+sys.path.insert(0, str(ROOT / "tools"))
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 from autolabel.yolo_io import plain_image_open  # noqa: E402
+from label_qa_claude import local_only  # noqa: E402
 
 REF_DB = r"C:\datasets\local_auto_labeling_archive\20261110\data\visible\labeling.db.bak_owl_20261109_113205"
 REF_PATHS_DB = r"C:\datasets\lal_review_old\data\labeling.db"
@@ -66,17 +69,25 @@ KEEP_KEYS = ("ah-", "vid-", "virat-", "hw-")   # 이미 git 에 있는 키 꼴 �
 
 
 def ro(path) -> sqlite3.Connection:
-    """읽기 전용(파일을 아예 건드리지 않는다 — -wal·-shm 도 만들지 않는다)."""
-    con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro&immutable=1", uri=True)
+    """읽기 전용(파일을 아예 건드리지 않는다 — -wal·-shm 도 만들지 않는다). 주소는 `as_uri`(경로의 `#`·`?`·`%` 를 이스케이프) —
+    `file:{as_posix()}` 로 이어 붙이던 때는 `dir#1/test.db` 의 `#` 뒤가 잘려 `mode=ro` 가 빠지고 빈 파일 `dir` 을 새로 만들었다
+    (2026-12-01, Gemini 리뷰 묶음 10 — label_qa·domain_review 는 이미 이렇게 연다). 없는 파일이면 sqlite3 가 오류를 낸다."""
+    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
 
+def ro_rows(path, sql: str) -> list[sqlite3.Row]:
+    """읽기 전용으로 열어 한 번 읽고 닫는다(Windows 에서 연결을 쥔 채 두면 그 파일을 옮기거나 지울 수 없다)."""
+    with closing(ro(path)) as con:
+        return con.execute(sql).fetchall()
+
+
 def load_ref(ref_db, paths_db) -> list[dict]:
     """운영 m 이 배운 이미지 — ref_db 의 approved·train 을 같은 id 의 paths_db 행(이름이 같아야 한다)의 파일 자리로."""
-    rows = [dict(r) for r in ro(ref_db).execute(
-        "SELECT id, name, source, domain, camera FROM images WHERE status='approved' AND split='train' ORDER BY id")]
-    have = {r["id"]: r for r in ro(paths_db).execute("SELECT id, name, path FROM images")}
+    rows = [dict(r) for r in ro_rows(
+        ref_db, "SELECT id, name, source, domain, camera FROM images WHERE status='approved' AND split='train' ORDER BY id")]
+    have = {r["id"]: r for r in ro_rows(paths_db, "SELECT id, name, path FROM images")}
     out, lost = [], 0
     for r in rows:
         h = have.get(r["id"])
@@ -89,10 +100,15 @@ def load_ref(ref_db, paths_db) -> list[dict]:
     return out
 
 
+def sheet_part(item: dict) -> str:
+    """새 데이터 한 장이 어느 시트로 가나 — 밖으로 보내지 않는 그림(AI Hub)은 'ah', 나머지는 'cctv'."""
+    return "ah" if local_only(item.get("source"), item.get("camera")) else "cctv"
+
+
 def load_query(db) -> list[dict]:
-    """지금 DB 의 휴지통 아닌 이미지 전부."""
-    return [{**dict(r), "key": f"q:{r['id']}"} for r in ro(db).execute(
-        "SELECT id, name, path, camera, status, split FROM images WHERE status<>'trashed' ORDER BY id")]
+    """지금 DB 의 휴지통 아닌 이미지 전부. source 는 AI Hub 시트를 가르는 데 쓴다(`label_qa_claude.local_only`)."""
+    return [{**dict(r), "key": f"q:{r['id']}"} for r in ro_rows(
+        db, "SELECT id, name, path, source, camera, status, split FROM images WHERE status<>'trashed' ORDER BY id")]
 
 
 def open_rgb(path) -> Image.Image:
@@ -173,9 +189,10 @@ def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, 
 
     have: dict[str, dict[str, np.ndarray]] = {}
     if cache.exists():
-        z = np.load(cache, allow_pickle=False)
-        for k, s, g, gr in zip(z["keys"].tolist(), z["stamps"].tolist(), z["global"], z["grid"]):
-            have[s] = {"global": g, "grid": gr, "key": k}
+        # 다 읽고 닫는다 — 열어 둔 채 같은 파일에 다시 쓰면 Windows 가 막는다(2026-12-01, Gemini 리뷰 묶음 10)
+        with np.load(cache, allow_pickle=False) as z:
+            for k, s, g, gr in zip(z["keys"].tolist(), z["stamps"].tolist(), z["global"], z["grid"]):
+                have[s] = {"global": g, "grid": gr, "key": k}
     out, todo = {}, []
     for it in items:
         s = stamp(it["path"])
@@ -193,8 +210,13 @@ def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, 
                 print(f"\r  임베딩 {n}/{len(todo)}", end="", flush=True)
         print()
         stamps = list(have)
-        np.savez(cache, keys=np.array([have[s]["key"] for s in stamps]), stamps=np.array(stamps),
-                 **{"global": np.stack([have[s]["global"] for s in stamps]), "grid": np.stack([have[s]["grid"] for s in stamps])})
+        # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다. 파일 객체로 넘긴다(경로로 주면 np.savez 가 .npz 를 붙인다)
+        tmp = cache.with_name(cache.name + ".tmp")
+        with open(tmp, "wb") as fh:
+            np.savez(fh, keys=np.array([have[s]["key"] for s in stamps]), stamps=np.array(stamps),
+                     **{"global": np.stack([have[s]["global"] for s in stamps]),
+                        "grid": np.stack([have[s]["grid"] for s in stamps])})
+        os.replace(tmp, cache)
     return out
 
 
@@ -331,6 +353,11 @@ def main(argv=None) -> int:
     (out / "sheets").mkdir(parents=True, exist_ok=True)
     ref = [r for r in load_ref(args.ref_db, args.ref_paths_db) if Path(r["path"]).is_file()]
     query = [q for q in load_query(args.query_db) if Path(q["path"]).is_file()]
+    if not ref or not query:
+        # 견줄 것이 없으면 여기서 멈춘다 — 그대로 가면 빈 배열로 임베딩·견주기를 하다 알아보기 어려운 오류가 났다
+        print(f"[멈춤] {'기준(옛 학습 데이터)' if not ref else '새 데이터'} 가운데 파일이 있는 이미지가 없습니다 — "
+              f"{'--ref-db·--ref-paths-db' if not ref else '--query-db·--config'} 를 볼 것", file=sys.stderr)
+        return 1
     tag = args.features if args.features == "yolo" else f"dinov2_{args.dino.split('.')[0]}"
     print(f"기준(운영 m 이 배운 옛 이미지) {len(ref)}장 · 새 데이터 {len(query)}장 · 특징 {tag} {args.imgsz}")
     emb = embed_all(ref + query, args.features, args, out / f"emb_{tag}_{args.imgsz}.npz")
@@ -368,14 +395,16 @@ def main(argv=None) -> int:
         (out / f"summary_{tag}.anon.json").write_text(json.dumps(anon, ensure_ascii=False, indent=1), encoding="utf-8")
         lab_path.write_text(json.dumps(labels, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    # 시트 — 문턱을 넘은 짝(grid 로 높은 순)·그 아래 가장 높은 짝, AI Hub(ah-*)는 따로(사람만 본다)
+    # 시트 — 문턱을 넘은 짝(grid 로 높은 순)·그 아래 가장 높은 짝, AI Hub 는 따로(사람만 본다 — Claude 는 이름에 ah 가 든 시트를
+    # 열지 않는다). 가르는 규칙은 밖으로 보내지 않는 규칙과 같다(`label_qa_claude.local_only` — 출처 aihub_pm·aihub_mv 이거나 키가
+    # ah- 로 시작, 2026-12-01 Gemini 리뷰 묶음 10: 전에는 키 머리만 봐서 출처만 AI Hub 인 그림이 cctv 시트에 섞일 수 있었다)
     for kind in ("grid", "global"):
         idx, sim = sims[kind]
         other = sims["global" if kind == "grid" else "grid"][1]
         t = result["kinds"][kind]["calibration"].get("threshold")
         order = np.argsort(-sim)
-        for part, keep in (("cctv", lambda c: not (c or "").startswith("ah-")), ("ah", lambda c: (c or "").startswith("ah-"))):
-            ii = [i for i in order.tolist() if keep(query[i]["camera"])]
+        for part in ("cctv", "ah"):
+            ii = [i for i in order.tolist() if sheet_part(query[i]) == part]
             top = [(query[i], ref[idx[i]], float(sim[i]) if kind == "global" else float(other[i]),
                     float(sim[i]) if kind == "grid" else float(other[i])) for i in ii[:args.sheet_pairs]]
             sheet(top, f"{tag} {kind} 가장 가까운 짝 {len(top)}개 ({part}) — 문턱 {t}",

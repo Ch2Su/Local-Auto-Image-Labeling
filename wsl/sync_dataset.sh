@@ -59,9 +59,13 @@ cp "$SRC/data.yaml" "$DST/data.yaml"
 
 # data.yaml 의 path 는 Windows 절대경로(E:\...)로 적혀 있다. WSL 경로로 바꾼다 — YAML 작은따옴표로 감싸고(안의 ' 는 '') 경로는
 # 환경 변수로 awk 에 넘긴다. 전에는 sed 의 바꿀 글자에 그대로 넣어 `&`·`|`·`\` 가 든 경로에서 다른 글자가 들어가거나 sed 가 깨졌고,
-# `:`·`#` 가 든 경로는 YAML 로 다르게 읽혔다(2026-11-29, Gemini 리뷰 #14).
+# `:`·`#` 가 든 경로는 YAML 로 다르게 읽혔다(2026-11-29, Gemini 리뷰 #14). 적는 것은 푼 절대경로다 — DST 를 상대경로로 주면
+# Ultralytics 가 path 를 제 datasets_dir 기준으로 읽는다(2026-12-01, Gemini 리뷰 묶음 10). 상대경로면 지금 폴더를 앞에 붙인다(글자는
+# 그대로 — realpath 는 Git Bash 에서 역슬래시를 폴더 구분으로 읽는다).
+dst_abs="$DST"
+case "$DST" in /*) ;; *) dst_abs="$PWD/$DST" ;; esac
 tmp="$DST/data.yaml.tmp"
-DST_PATH="$DST" awk '/^path:/ { d = ENVIRON["DST_PATH"]; gsub(/\047/, "\047\047", d); print "path: \047" d "\047"; next } { print }' \
+DST_PATH="$dst_abs" awk '/^path:/ { d = ENVIRON["DST_PATH"]; gsub(/\047/, "\047\047", d); print "path: \047" d "\047"; next } { print }' \
   "$DST/data.yaml" > "$tmp"
 mv "$tmp" "$DST/data.yaml"
 

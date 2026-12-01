@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from autolabel.config import Config, resolve  # noqa: E402  (autolabel 을 먼저 — YOLO_AUTOINSTALL=false 기본값)
 from build_vehicle_crops import MARKER, VEHICLES  # noqa: E402
+from train_refiner import run_dir_under  # noqa: E402
 from train_refiner import swap_in as tr_swap_in  # noqa: E402
 
 MATCH_IOU = 0.45        # wsl/eval_test.py 의 혼동 행렬 짝짓기와 같다
@@ -423,7 +424,7 @@ def cmd_a0(args) -> int:
         if k % 50 == 0:
             print(f"  {k}/{len(by_img)} 장", flush=True)
     tag = args.tag or f"a0_{weights.stem}_{args.imgsz}" + (f"_f{args.only_fold}" if args.only_fold is not None else "")
-    out = crops / "runs" / tag
+    out = run_dir_under(crops / "runs", tag, "--tag")          # runs/ 밖에 쓰지 않게(2026-12-01, Gemini 리뷰 묶음 10)
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "a0.csv", "w", encoding="utf-8", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=["crop", "cls", "det_cls", "det_conf", "iou"])
@@ -451,6 +452,7 @@ def cmd_a0(args) -> int:
 def cmd_merge(args) -> int:
     """fold 마다 다른 검출기로 짝지은 a0 결과(A0b)를 하나로 — 같은 크롭이 두 번 나오면 멈춘다. 견줄 클래스는 모든 조각이 아는 것."""
     crops = Path(args.crops).resolve()
+    out = run_dir_under(crops / "runs", args.tag, "--tag")      # 읽기 전에 — runs/ 밖에 쓰지 않게(2026-12-01, Gemini 리뷰 묶음 10)
     rows, configs, seen = [], [], set()
     for part in args.parts:
         pdir = crops / "runs" / part
@@ -461,7 +463,6 @@ def cmd_merge(args) -> int:
             seen.add(r["crop"])
             rows.append(r)
     compared = [c for c in VEHICLES if all(c in cf["compared_classes"] for cf in configs)]
-    out = crops / "runs" / args.tag
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "a0.csv", "w", encoding="utf-8", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=["crop", "cls", "det_cls", "det_conf", "iou"])
@@ -499,10 +500,8 @@ def cmd_ensemble(args) -> int:
     if len(args.runs) < 2:
         raise SystemExit("[중단] 합칠 실행을 둘 이상 줄 것")
     runs_root = (crops / "runs").resolve()
-    out = (runs_root / args.tag).resolve()
-    # --tag 는 runs/ 바로 아래 이름 하나 — `../밖`·절대경로면 runs/ 밖을 지우고 쓴다(2026-11-29, Gemini 리뷰 #18)
-    if out.parent != runs_root or out.name in ("", ".", ".."):
-        raise SystemExit(f"[중단] --tag 는 runs/ 아래 폴더 이름 하나여야 합니다(받은 값 {args.tag!r})")
+    # --tag 는 runs/ 바로 아래 이름 하나 — `../밖`·절대경로면 runs/ 밖을 지우고 쓴다(2026-11-29, Gemini 리뷰 #18 — 규칙은 run_dir_under 한 곳)
+    out = run_dir_under(runs_root, args.tag, "--tag")
     # 합칠 실행과 같은 폴더인지는 푼 경로로 견준다 — 글자로만 보면 Windows 의 대소문자(runA·runa)·`./runA` 가 통과해 --overwrite 가
     # 입력 실행 폴더를 지웠다. 있는 폴더끼리는 `samefile` 로도 본다(2026-11-30, CI 의 macOS 에서 찾음) — macOS 의 기본 디스크도
     # 대소문자를 안 가리는데 `normcase` 는 거기서 글자를 바꾸지 않고 `resolve` 도 적은 대소문자를 그대로 두어, runs/A 가 runs/a 를 지웠다

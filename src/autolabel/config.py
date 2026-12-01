@@ -161,14 +161,23 @@ class Config:
         """원본을 내주거나 지우거나 옮겨도 되는 그림 자리인가 — 그림 폴더(`image_roots`) 안이고, 받는 그림 확장자(`yolo_io.IMG_EXTS`)
         이고, DB 폴더의 메타 자리(`META_DIRS` — 백업·썸네일·캡처·올리기 임시)가 아니다. DB 폴더 전체가 그림 폴더라 확장자를 안 보면
         조작된 DB 의 path·rel 이 `cameras.yaml`(장소 이름)·`labeling.db`·`backups/` 를 가리켜 원본 보기로 나가고 휴지통 비우기로
-        지워졌다(2026-11-29, Gemini 리뷰 #2). 파일인지(폴더가 아닌지)는 부르는 쪽이 본다 — 없는 파일은 '사라짐' 으로 알려야 해서."""
+        지워졌다(2026-11-29, Gemini 리뷰 #2). 파일인지(폴더가 아닌지)는 부르는 쪽이 본다 — 없는 파일은 '사라짐' 으로 알려야 해서.
+
+        확장자는 적힌 이름과 링크를 푼 자리 **둘 다** 본다(2026-12-01, Gemini 리뷰 묶음 10) — 적힌 이름만 보던 때는 미라벨 폴더의
+        `evil.jpg -> ../../cameras.yaml` 링크가 통과했다(푼 자리가 DB 폴더 안이라 그림 폴더 검사도 지났다)."""
         from .yolo_io import IMG_EXTS
 
         p = Path(path)
-        if p.suffix.lower() not in IMG_EXTS or not inside(p, self.image_roots()):
+        try:
+            rp = p.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return False
+        if p.suffix.lower() not in IMG_EXTS or rp.suffix.lower() not in IMG_EXTS:
+            return False
+        if not inside(rp, self.image_roots()):
             return False
         base = self.db.parent
-        return not inside(p, [base / d for d in META_DIRS])
+        return not inside(rp, [base / d for d in META_DIRS])
 
     @property
     def cameras(self) -> Path:

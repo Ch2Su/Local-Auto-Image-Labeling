@@ -38,7 +38,7 @@ from .camera_rename import RenameBlocked, RenameStuck, apply_rename, plan_rename
 from .capture import MAX_EVERY, MAX_FRAMES, MIN_EVERY, CaptureError, CaptureManager
 from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
-from .classmap import alias_conflicts
+from .classmap import alias_conflicts, name_problem
 from .classmap import norm as norm_class
 from .config import ROOT, Config, resolve
 from .paths import APP
@@ -1446,36 +1446,61 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 raise HTTPException(400, f"'{n.strip()}' 는 config 의 class_map 에서 모델의 '{hit[0]}' 를 '{hit[1]}' 클래스로 "
                                          "받는 데 쓰는 이름입니다 — 다른 이름을 쓰세요")
 
+    def write_classes_txt(names: list[str]) -> None:
+        """classes.txt 에 전체 목록 — config.yaml 의 classes 가 우선이라 평소에는 읽히지 않지만, 이름을 잃었을 때 되살릴 데가
+        여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01)."""
+        tmp = cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp")
+        tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
+        os.replace(tmp, cfg.classes_txt)
+
+    def class_name_block(names: list[str], have: list[str] = ()) -> None:
+        """프로젝트 클래스 이름으로 못 쓰는 이름(`classmap.name_problem` — '#' 시작·줄바꿈·길이)과 대소문자·빈칸만 다른 이름
+        (모델 이름은 그렇게 견주어 잇는다 — `classmap.norm`)을 400 으로 (2026-12-01, Gemini 리뷰 묶음 10 — 전에는 '#comment'·
+        줄바꿈이 든 이름을 받아 classes.txt 를 되살릴 때 주석·두 줄로 읽혔다). have — 이미 있는 이름(같은 글자는 그 클래스)."""
+        for n in names:
+            why = name_problem(n)
+            if why:
+                raise HTTPException(400, why)
+        seen = {norm_class(h): h for h in have}
+        for n in names:
+            other = seen.get(norm_class(n))
+            if other is not None and other != n:
+                raise HTTPException(400, f"클래스 이름 '{n}' 은 '{other}' 와 대소문자·빈칸만 다릅니다 — 같은 클래스로 읽힙니다")
+            seen[norm_class(n)] = n
+
     @app.post("/api/classes")
     def add_class(payload: ClassIn) -> dict:
-        alias_key_block([payload.name])
-        try:
-            with class_lock:                    # 시작 모델 바꾸기와 겹치지 않게(Gemini 리뷰 #11)
-                idx = store.add_class(payload.name)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        classes = store.get_classes()
-        # config.yaml 의 classes 가 우선이라 이 파일은 평소에 읽히지 않지만, 이름을 잃었을 때
-        # 되살릴 데가 여기뿐이다 (2026-09-20 에 실제로 잃었다).
-        cfg.classes_txt.write_text("\n".join(classes) + "\n", encoding="utf-8")
+        name = payload.name.strip()
+        # 검사·더하기·classes.txt 까지 한 잠금 — 시작 모델 바꾸기(class_map 을 바꾼다)와 겹치지 않게(Gemini 리뷰 #11·묶음 10)
+        with class_lock:
+            class_name_block([name], store.get_classes())
+            alias_key_block([name])
+            try:
+                idx = store.add_class(name)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            classes = store.get_classes()
+            write_classes_txt(classes)
         return {"index": idx, "classes": classes}
 
     @app.put("/api/classes")
     def set_classes(payload: ClassesIn) -> dict:
         names = [n.strip() for n in payload.names if n.strip()]
-        if len(set(names)) != len(names):
-            raise HTTPException(400, "클래스 이름이 중복됩니다.")
-        alias_key_block(names)
-        used = store.max_class_id()
-        if used >= len(names):
-            raise HTTPException(
-                400,
-                f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
-            )
-        with class_lock:                        # 시작 모델 바꾸기와 겹치지 않게(Gemini 리뷰 #11)
+        with class_lock:                        # 검사·바꾸기·classes.txt 까지 한 잠금(add_class 와 같다)
+            if len({norm_class(n) for n in names}) != len(names):
+                raise HTTPException(400, "클래스 이름이 중복됩니다(대소문자·빈칸만 다른 것도 같은 이름입니다).")
+            class_name_block(names)
+            alias_key_block(names)
+            used = store.max_class_id()
+            if used >= len(names):
+                raise HTTPException(
+                    400,
+                    f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
+                )
             store.set_classes(names, drop_extra=True)
-        cfg.classes_txt.write_text("\n".join(names) + "\n", encoding="utf-8")
-        return {"classes": store.get_classes()}
+            write_classes_txt(names)
+            classes = store.get_classes()
+        return {"classes": classes}
 
     # ------------------------------------------------------------ 시작 모델
     # '모델 → 시작 모델 바꾸기…' (2026-11-29, projects.change_model·classmap.plan_model_change, 화면 web/project.js 의 mc*).

@@ -263,6 +263,11 @@ def plan_model_change(model_names: Any, classes: list[str], aliases: Mapping[str
             problems.append(why)
             continue
         mkey = norm(names[mid])
+        if not mkey:
+            # 이름이 빈 모델 클래스는 별칭 키가 될 수 없다(check_class_map) — 전에는 받아 두었다가 project.yaml 을 쓴 뒤 설정을 읽을
+            # 때마다 ValueError 가 났다 (2026-12-01, Gemini 리뷰 묶음 10 — plan_classes 와 같은 규칙)
+            problems.append(f"모델의 {mid}번 클래스 이름이 비어 있어 '{name}' 로 받을 수 없습니다")
+            continue
         if mkey in have:
             if norm(name) != mkey:
                 problems.append(f"모델의 '{names[mid]}' 은 프로젝트 클래스 '{have[mkey]}' 와 이름이 같아 늘 그 클래스로 이어집니다 — "
@@ -320,6 +325,10 @@ def plan_model_change(model_names: Any, classes: list[str], aliases: Mapping[str
         new_aliases[k] = v
         kept.append(k)
 
+    try:
+        check_class_map(new_aliases)            # 쓸 class_map 이 설정에서 다시 읽히는가 — 읽히지 않는 설정은 쓰지 않는다
+    except ValueError as exc:
+        problems.append(str(exc))
     cmap = build_class_map(names, new_classes, new_aliases)
     if not cmap:
         problems.append("이 모델의 클래스가 프로젝트 클래스에 하나도 이어지지 않습니다 — 자동 라벨링이 아무것도 넣지 못합니다")

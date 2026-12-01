@@ -362,5 +362,17 @@
   새 상태의 단추. 고치기 전 코드로 돌려 둘(휴지통·승인)이 실패하는 것을 봤다. `advanceFrom` 대역이 다음 장이면 `S.cur` 를 바꾸고
   단추를 그린다(`loadImage` 흉내).
 - **GPT-6.2 Astra 리뷰 (2026-12-01)** — 전부 고치기 전 코드(그 파일만 `git stash`)로 돌려 실패하는 것을 봤다(화면 쪽은 옛 app.js 에 `keyForControl` 이 없어 오류로). `test_store.py` 끝의 `ingest_batch(adopt=True)`(폴더 스캔이 넣은 빈 행을 채움 · 승인·박스·영역이 있는 행은 `IngestConflict` 로 같은 묶음의 새 그림까지 안 씀 · adopt 없이는 전과 같음 — 이것만 고치기 전에도 통과하는 지킴 · 도메인을 행과 함께), `test_import_aihub_mv.py` 의 넣기 중 폴더 스캔(`scan_first` — `ingest_batch` 를 감싸 진짜 스캔을 먼저 돌린다. **스캔 자신도 `ingest_batch` 를 부르니 다시 들어오면 그대로 넘길 것** — 안 그러면 끝없이 돈다)·손댄 행이면 멈추고 그 그림·카메라 등록을 남김·`set_domain` 이 실패해도 도메인이 들어감, `test_build_aihub014.py` 끝 셋(표본 뒤 전체로 이어 쓰기 · 끊긴 첫 변환 — `write_yaml` 을 KeyboardInterrupt 로 · data.yaml path 의 `#`·`&`·`'`), `test_js_review_layout.py` 의 `FOCUS_CASES`(onKeydown·`keyForControl` 을 그대로 — 가짜 target 의 `closest` 는 맞는 선택자만 안다. `test_js_pan.py` 의 PARTS 에도 `keyForControl`). `wsl/pretrain_014.sh` 는 테스트가 없다(rsync·GNU realpath 가 CI 세 OS 에 없다) — WSL 의 `/tmp` 버리는 폴더·가짜 HOME·`PY=/bin/echo` 로 16가지를 손으로 돌렸고 옛 스크립트는 11가지에서 틀렸다.
+- **Gemini 리뷰 묶음 10 (2026-12-01)** — 고친 것마다 그 파일만 `git stash` 로 되돌려 실패하는 것을 봤다. `test_image_relpath.py` 의 그림
+  이름 링크(`picture_link_to_non_picture` — `evil.jpg` → `cameras.yaml` 파일 링크, **못 만드는 Windows 에서는 그림 아닌 이름의 폴더
+  `notes.yaml/` 로 가는 정션**으로 같은 길 — 건너뛰지 않게)와 `thumbs/`·`backups/`·`capture/`(대소문자 무시) rel, `test_server.py` 의 같은
+  링크를 원본·썸네일로 안 내주기(위 함수를 가져다 쓴다)·클래스 이름(`#`·줄바꿈·대소문자만 다름 → 400, 거절하면 classes.txt 를 안 씀)·
+  클래스 검사와 쓰기가 한 잠금(목록 바꾸기를 `Store.max_class_id` 대역에서 멈춰 두고 더하기가 기다리는가 — **서버는 제 Store 를 따로
+  여니 대역은 클래스에 건다**, 스레드는 daemon 이고 `finally` 에서 풀어 준다: 안 풀면 실패할 때 TestClient 를 닫다 멈췄다),
+  `test_project_classes.py` 의 빈 모델 이름(`plan_model_change`)·목록 꼴 names 의 예측 비교, `test_js_project.py` 의 `CASES` 셋(빈 이름·
+  대소문자만 다른 모델 이름 둘), `test_embed_overlap.py`(경로의 `#`·시트 가르기 `sheet_part`·새 그림이 늘 때 캐시 다시 쓰기·견줄 것이
+  없을 때 멈춤), `test_refiner.py`(`--name`·`--tag` 가 runs/ 밖 — `train_refiner.run_dir_under`), `test_store.py` 의 손댄 행(그렸다 지움·
+  상태를 바꿨다 되돌림·도메인·태그), `test_js_review_layout.py` 의 `notePointer`·`noteFocus`·`noteFocusKey`(가짜 시계 — 누른 뒤 Tab·화살표),
+  `test_wsl_paths.py` 의 상대 DST(sync_dataset.sh 블록의 시작 줄이 `dst_abs="$DST"` 로 바뀌었다). `wsl/pretrain_014.sh` 는 여전히 테스트가
+  없다 — WSL `/tmp` 의 가짜 세트·가짜 HOME 으로 상대 DST 가 절대경로로 적히는 것을 손으로 봤다.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

@@ -97,10 +97,10 @@ def test_sync_writes_any_folder_name_into_data_yaml_as_a_quoted_path(tmp_path):
     text = (WSL / "sync_dataset.sh").read_text(encoding="utf-8")
     assert 'sed -i "s|^path:' not in text
     lines = text.splitlines()
-    start = next(i for i, ln in enumerate(lines) if ln.startswith('tmp="$DST/data.yaml.tmp"'))
+    start = next(i for i, ln in enumerate(lines) if ln.startswith('dst_abs="$DST"'))
     end = next(i for i in range(start, len(lines)) if lines[i].startswith('mv "$tmp" "$DST/data.yaml"'))
     block = "\n".join(lines[start:end + 1])
-    assert "ENVIRON[" in block
+    assert "ENVIRON[" in block and 'DST_PATH="$dst_abs"' in block
     bash = _git_bash()
     if bash is None:
         return
@@ -116,6 +116,15 @@ def test_sync_writes_any_folder_name_into_data_yaml_as_a_quoted_path(tmp_path):
         assert done.returncode == 0, done.stderr
         got = yaml.safe_load((dst / "data.yaml").read_text(encoding="utf-8"))
         assert got == {"path": want, "train": "train.txt"}, name
+    # 상대경로로 준 DST 는 지금 폴더를 붙여 적는다 (2026-12-01, Gemini 리뷰 묶음 10 — Ultralytics 는 상대 path 를 제 datasets_dir
+    # 기준으로 읽는다). 블록은 data.yaml 을 지금 폴더에서 찾으므로 DST 글자만 상대경로로 준다
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    (rel / "data.yaml").write_text("path: C:/old/dataset\ntrain: train.txt\n", encoding="utf-8")
+    done = subprocess.run([bash, str(script), str(rel), "datasets/x"], capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    got = yaml.safe_load((rel / "data.yaml").read_text(encoding="utf-8"))["path"]
+    assert got.startswith("/") and got.endswith("/rel/datasets/x"), got
 
 
 def test_wsl_paths_must_be_absolute_and_unc_paths_are_refused(monkeypatch, tmp_path):

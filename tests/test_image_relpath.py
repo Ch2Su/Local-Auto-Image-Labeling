@@ -314,6 +314,50 @@ def test_a_link_inside_the_db_folder_that_leads_outside_is_not_followed(tmp_path
     assert paths(db)[0][0] == str(tmp_path / "gone.jpg")
 
 
+def picture_link_to_non_picture(link: Path, target_dir: Path) -> Path:
+    """그림 이름(`evil.jpg`)의 링크가 그림 아닌 자리로 가게 만든다 — 돌려주는 것은 링크를 풀면 닿는 자리. 파일 링크(→ `cameras.yaml`)를
+    먼저 해 보고, 못 만드는 Windows(일반 권한)에서는 그림 아닌 이름의 폴더(`notes.yaml/`)로 가는 정션으로 같은 길을 본다(건너뛰지 않게)."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    meta = target_dir / "cameras.yaml"
+    meta.write_text("cam-1:\n  place: 비밀\n", encoding="utf-8")
+    try:
+        link.symlink_to(meta)
+        return meta
+    except OSError:
+        if os.name != "nt":
+            raise
+    folder = target_dir / "notes.yaml"
+    folder.mkdir()
+    dir_link(link, folder)
+    return folder
+
+
+def test_a_picture_named_link_to_a_meta_file_or_a_meta_folder_is_not_followed(tmp_path):
+    """링크를 푼 자리도 그림 확장자여야 하고 DB 폴더의 메타 자리(백업·썸네일·캡처·올리기 임시)가 아니어야 한다 (2026-12-01, Gemini 리뷰
+    묶음 10). 전에는 적힌 rel 의 마지막 조각만 봐서 `unlabeled/c01/evil.jpg -> ../../cameras.yaml` 링크와 `thumbs/1_256.jpg` 로 path 를
+    고쳤다 — 그 뒤 원본 보기·휴지통 비우기가 그 자리에 닿는다."""
+    data = tmp_path / "data"
+    db = data / "labeling.db"
+    s = Store(db)
+    reached = picture_link_to_non_picture(data / "unlabeled" / "c01" / "evil.jpg", data)
+    assert s._rel_target("unlabeled/c01/evil.jpg") is None
+    for meta in ("thumbs/1_256.jpg", "backups/b.jpg", "Thumbs/2_160.jpg", "capture/20261201_000000_abcd/frames/1.jpg"):
+        f = data.joinpath(*meta.split("/"))
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+        assert s._rel_target(meta) is None, meta
+    ok = data / "unlabeled" / "c01" / "ok.jpg"
+    ok.write_bytes(b"x")
+    assert s._rel_target("unlabeled/c01/ok.jpg") == ok.resolve()          # 평범한 그림은 그대로
+    with sqlite3.connect(db) as con:
+        for i, rel in enumerate(("unlabeled/c01/evil.jpg", "thumbs/1_256.jpg")):
+            con.execute("INSERT INTO images(path, name, width, height, source, status, updated_at, rel)"
+                        " VALUES (?, ?, 64, 36, 'collected', 'trashed', 'x', ?)", (str(tmp_path / f"gone{i}.jpg"), f"g{i}.jpg", rel))
+    again = Store(db)
+    assert again.relocated["bad"] == 2 and again.relocated["moved"] == 0
+    assert all(str(reached) not in p and "thumbs" not in p for p, _ in paths(db))
+
+
 def test_a_db_from_another_os_is_found_again(tmp_path):
     """다른 OS 에서 만든 DB — path 는 그 OS 꼴의 절대경로(여기서는 없는 파일), rel 은 '/' 로 이은 것."""
     data = tmp_path / "data"

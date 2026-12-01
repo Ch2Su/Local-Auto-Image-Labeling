@@ -37,6 +37,61 @@ def test_state(client, add_image):
     assert got["trained"] is False
 
 
+def test_class_names_that_break_classes_txt_or_differ_only_in_case_are_refused(client, cfg, store):
+    """클래스 더하기·목록 바꾸기는 '#' 로 시작하거나 줄바꿈이 든 이름, 대소문자·빈칸만 다른 이름을 400 으로 (2026-12-01, Gemini 리뷰
+    묶음 10) — 전에는 200 으로 받아 classes.txt 를 되살릴 때 주석·두 줄로 읽혔고, 'Car' 와 'car' 가 둘 다 들었다(모델 이름은 대소문자를
+    안 가리고 잇는다)."""
+    for name in ("#comment", "line1\nline2", "tab\there", "Car", " CAR ", "x" * 65):
+        r = client.post("/api/classes", json={"name": name})
+        assert r.status_code == 400, name
+    assert store.get_classes() == CLASSES
+    assert not cfg.classes_txt.exists()                                  # 거절한 요청은 아무것도 안 쓴다
+    r = client.post("/api/classes", json={"name": " car "})               # 글자까지 같은 이름은 그 클래스 그대로
+    assert r.status_code == 200 and r.json()["index"] == 2
+    r = client.post("/api/classes", json={"name": "vest"})
+    assert r.status_code == 200 and r.json()["index"] == len(CLASSES)
+    assert cfg.classes_txt.read_text(encoding="utf-8").splitlines() == [*CLASSES, "vest"]
+    assert not cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp").exists()
+    for names in ([*CLASSES, "Vest", "vest"], [*CLASSES, "#x"], [*CLASSES, "a\nb"]):
+        assert client.put("/api/classes", json={"names": names}).status_code == 400, names
+    assert store.get_classes() == [*CLASSES, "vest"]
+
+
+def test_class_checks_and_writes_run_under_one_lock(client, store, monkeypatch):
+    """목록 바꾸기의 검사(박스가 쓰는 번호)부터 쓰기까지가 클래스 더하기와 한 잠금이다 (2026-12-01, Gemini 리뷰 묶음 10) — 전에는
+    검사·classes.txt 가 잠금 밖이라 둘이 엇갈릴 수 있었다. 목록 바꾸기가 검사에서 멈춰 있는 동안 더하기가 끝나지 않아야 한다."""
+    from autolabel.store import Store
+
+    inside, release = threading.Event(), threading.Event()
+    real = Store.max_class_id
+
+    def slow(self):                                                       # 서버는 제 Store 를 따로 연다 — 클래스에 건다
+        inside.set()
+        release.wait(5)
+        return real(self)
+
+    monkeypatch.setattr(Store, "max_class_id", slow)
+    out = {}
+    put = threading.Thread(daemon=True,
+                           target=lambda: out.setdefault("put", client.put("/api/classes", json={"names": [*CLASSES, "vest"]})))
+    post = threading.Thread(daemon=True,
+                            target=lambda: out.setdefault("post", client.post("/api/classes", json={"name": "helmet"})))
+    put.start()
+    try:
+        assert inside.wait(5)
+        post.start()
+        post.join(0.5)
+        waited = post.is_alive() and "post" not in out                   # 잠금을 기다린다
+    finally:                                                              # 실패해도 요청을 풀어 준다(안 풀면 클라이언트를 닫다 멈춘다)
+        release.set()
+        put.join(10)
+        if post.is_alive() or post.ident:
+            post.join(10)
+    assert waited
+    assert out["put"].status_code == 200 and out["post"].status_code == 200
+    assert store.get_classes() == [*CLASSES, "vest", "helmet"]
+
+
 # ----------------------------------------------------------------- 박스 저장
 
 def test_save_boxes(client, store, add_image):
@@ -557,6 +612,26 @@ def test_db_folder_meta_files_and_folders_are_not_served(client, cfg, store, tmp
     again = Store(cfg.db)
     assert store.get_image(gone)["path"] == str(tmp_path / "moved-away" / "x.jpg")
     assert again.relocated and again.relocated["bad"] == 1
+
+
+def test_a_picture_named_link_to_a_meta_file_is_not_served(client, cfg, store, tmp_path):
+    """그림 이름의 링크가 그림 아닌 자리(DB 폴더의 cameras.yaml)로 가면 원본·썸네일로 내주지 않는다 (2026-12-01, Gemini 리뷰 묶음 10).
+    전에는 확장자를 적힌 이름으로만 봐서 `Config.image_file_ok` 가 참이었다(푼 자리가 DB 폴더 안이라 그림 폴더 검사도 지났다)."""
+    from test_image_relpath import picture_link_to_non_picture
+
+    base = cfg.db.parent
+    link = base / "unlabeled" / "c01" / "evil.jpg"
+    picture_link_to_non_picture(link, base)
+    assert not cfg.image_file_ok(link)
+    store.ingest_batch([{"path": str(link), "source": "collected", "width": 8, "height": 8, "status": "pending",
+                         "boxes": [], "camera": None}])
+    with store.connect() as con:
+        i = int(con.execute("SELECT id FROM images WHERE path=?", (str(link),)).fetchone()[0])
+    for url in (f"/api/images/{i}/file", f"/api/images/{i}/thumb?s=160"):
+        assert client.get(url).status_code == 403, url
+    real = base / "unlabeled" / "c01" / "ok.jpg"
+    real.write_bytes(b"x")
+    assert cfg.image_file_ok(real)                                        # 평범한 그림은 그대로
 
 
 def test_sam_and_live_prediction_do_not_open_files_outside_the_project(client, store, tmp_path):

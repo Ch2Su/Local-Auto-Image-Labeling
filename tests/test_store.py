@@ -610,8 +610,10 @@ def test_without_adopt_an_existing_path_is_left_as_before(store, tmp_path):
     assert (r["status"], r["source"], r["domain"]) == ("unlabeled", "aihub_mv", None) and store.get_boxes(iid) == []
 
 
-@pytest.mark.parametrize("touch", ["approved", "box", "mask"])
+@pytest.mark.parametrize("touch", ["approved", "box", "mask", "drawn_then_erased", "status_round_trip", "domain", "tag"])
 def test_adopt_does_not_overwrite_a_touched_row_and_writes_nothing(store, tmp_path, touch):
+    """손댄 행은 채우지 않는다 — 뒤의 넷(박스를 그렸다 지움·상태를 바꿨다 되돌림·도메인·태그)은 2026-12-01 Gemini 리뷰 묶음 10 에서
+    더했다: 그 전에는 미라벨·박스·영역만 봐서 이런 행을 도구의 박스·상태로 덮었다."""
     from autolabel.store import IngestConflict
     p, fresh = tmp_path / "img" / "ah-0201" / "a.jpg", tmp_path / "img" / "ah-0201" / "b.jpg"
     iid = _scanned(store, p)
@@ -619,8 +621,18 @@ def test_adopt_does_not_overwrite_a_touched_row_and_writes_nothing(store, tmp_pa
         store.set_status(iid, "approved")
     elif touch == "box":
         store.set_boxes(iid, [box(1)])
-    else:
+    elif touch == "mask":
         store.set_masks(iid, [(0.1, 0.1, 0.3, 0.3)])
+    elif touch == "drawn_then_erased":
+        store.set_boxes(iid, [box(1)])
+        store.set_boxes(iid, [])
+    elif touch == "status_round_trip":
+        store.set_status(iid, "pending")
+        store.set_status(iid, "unlabeled")
+    elif touch == "domain":
+        store.set_domain([iid], "drone")
+    else:
+        store.set_image_tag([iid], store.create_tag("night"), True)
     before = dict(_row(store, p))
     with pytest.raises(IngestConflict) as err:
         store.ingest_batch([_tool_item(fresh), _tool_item(p)], adopt=True)

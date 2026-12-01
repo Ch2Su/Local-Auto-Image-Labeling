@@ -85,10 +85,22 @@ function npPlan(names, picks) {
       }
     }
   }
+  // 별칭 키는 대소문자·빈칸을 가리지 않고 하나, 빈 이름은 안 된다 — plan_classes 의 seen_alias 와 같다(2026-12-01, Gemini 리뷰 묶음 10)
+  const order = [...target.keys()].sort((a, b) => a - b);
+  const seenAlias = new Map();
+  for (const mid of order) {
+    const k = npNorm(byId.get(mid)), t = target.get(mid);
+    if (k === npNorm(t)) continue;
+    if (!k) problems.push(`모델의 ${mid}번 클래스 이름이 비어 있어 '${t}' 로 바꿔 가져올 수 없습니다`);
+    else if ((seenAlias.has(k) ? seenAlias.get(k) : npNorm(t)) !== npNorm(t)) {
+      problems.push(`모델에 대소문자·빈칸만 다른 '${byId.get(mid)}' 이 여럿이라 서로 다른 이름으로 바꿔 가져올 수 없습니다`);
+    } else seenAlias.set(k, npNorm(t));
+  }
   const aliases = {};
-  for (const mid of [...target.keys()].sort((a, b) => a - b)) {
+  const aliasKeys = new Set();
+  for (const mid of order) {
     const m = byId.get(mid), t = target.get(mid);
-    if (npNorm(m) !== npNorm(t)) aliases[m] = t;
+    if (npNorm(m) !== npNorm(t) && !aliasKeys.has(npNorm(m))) { aliases[m] = t; aliasKeys.add(npNorm(m)); }
   }
   return { classes, aliases, problems: [...new Set(problems)], target };
 }

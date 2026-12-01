@@ -122,6 +122,15 @@
   - 화면: 목록 받기는 `S.listSeq` 로 마지막 것만, 상태·태그·도메인으로 넘기기는 기다린 뒤 지금 이미지가 그대로일 때만, 영상 캡처
     폴링은 그 보기가 보일 때만(`C.shown`)·비우기는 `C.seq` 를 올려 도는 응답을 버린다(`tests/test_js_ui_races.py`).
 - **GPT-6.2 Astra 리뷰 (2026-12-01).** (1) `store.ingest_batch(adopt=True)` — 그림을 미라벨 폴더에 **먼저 쓰고** 넣는 도구(`tools/import_aihub_mv`·`_pm`·`import_virat`)용. 그 사이 폴더 스캔(다른 프로세스면 서버의 `ingest_lock` 으로 못 막는다)이 파일을 먼저 등록했으면, 그 행이 스캔이 막 넣은 빈 행(미라벨·박스·영역 없음)일 때만 이 항목으로 채운다(작업 배치는 스캔 것 그대로). 손댄 행이 있으면 `IngestConflict` 로 묶음째 안 쓴다. 항목의 `domain` 도 같은 트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것. 미라벨 폴더에 그림을 쓴 뒤 넣는 새 도구도 이렇게. (2) 라벨링 keydown 의 Space·Enter 는 **Tab 으로 온** 단추·링크면 승인하지 않고 그 단추에 맡긴다(`keyForControl` — Enter 는 단추·링크, Space 는 단추 꼴만). 마우스로 눌러 포커스가 남은 단추는 전처럼 승인한다 — 포커스가 마우스로 왔는지는 pointerdown 바로 뒤(500ms)의 focusin 으로 `S.focusByPointer` 에 적는다. 단추를 누른 뒤 `blur()` 하는 관례는 그대로 둘 것(Space 가 그 단추를 다시 누르지 않게).
+- **Gemini 리뷰 묶음 10 (2026-12-01).** (1) 그림 자리 검사(`Config.image_file_ok`·`Store._rel_target`)는 **링크를 푼 자리**의 확장자도
+  보고, 메타 자리(`META_DIRS`)도 푼 자리로 본다 — 적힌 이름만 보던 때는 미라벨 폴더의 `evil.jpg -> ../../cameras.yaml` 이 통과했고
+  `_rel_target` 은 `thumbs/…jpg` 도 받았다. (2) 클래스 이름은 서버가 `classmap.name_problem`(`#` 시작·제어 문자·길이)과 대소문자·빈칸만
+  다른 이름(`norm`)을 400 으로 막고, `POST/PUT /api/classes` 는 검사·DB·classes.txt(임시 이름 → 바꿔 끼우기)까지 `class_lock` 하나다.
+  `plan_model_change` 는 이름이 빈 모델 클래스를 받지 않고, 쓸 `class_map` 이 `check_class_map` 을 지나는지 problems 로 본다. 화면 `npPlan` 은
+  `plan_classes` 의 별칭 검사(빈 이름·대소문자만 다른 키)와 별칭 하나만 남기기까지 같다 — 고치면 둘 다. (3) `ingest_batch` 는
+  `BEGIN IMMEDIATE` 로 시작하고, `adopt` 가 채우는 '빈 행' 은 편집 버전 0·도메인 없음·변경 이력·태그 없음까지 본다(사람이 도메인·태그만
+  정했거나 박스를 그렸다 지운 행도 손댄 것). (4) 포커스가 마우스로 왔는지(`notePointer`·`noteFocus`)는 Tab·화살표 keydown(`noteFocusKey`)이
+  지운다 — 단추를 누른 뒤 500ms 안의 Tab 을 마우스로 쳤다. (5) 예측 비교의 모델 names 는 `classmap.names_dict`(목록 꼴도).
 - **저장은 한 번에 하나만 돈다**(`S.saving`·`S.rev`). 저장이 실패하면 이미지를 넘기거나 승인하지 않는다(`saveBeforeLeaving`).
   응답을 기다리는 곳(SAM·예측·이미지 로드·변경 내역)은 **요청한 이미지 id 를 붙잡아 두고 바뀌었으면 결과를 버린다** — 새
   비동기 호출을 넣을 때도 그렇게 할 것.

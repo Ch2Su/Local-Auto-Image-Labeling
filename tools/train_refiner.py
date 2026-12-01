@@ -342,6 +342,17 @@ def to_batch(samples):
     return x, g
 
 
+def run_dir_under(root: Path, name: str, flag: str) -> Path:
+    """결과 폴더 `root/name` — name 은 root 바로 아래 폴더 이름 하나여야 한다(푼 자리로 본다). `../밖`·절대경로·`a/b`·링크로 밖이면
+    멈춘다 — `--overwrite` 는 그 자리를 갈아 끼우고 지운다(2026-12-01, Gemini 리뷰 묶음 10: 전에는 eval_refiner ensemble 만 막았다.
+    eval_refiner 의 a0·merge·ensemble 도 이것을 쓴다)."""
+    base = Path(root).resolve()
+    out = (base / name).resolve()
+    if not name or out.parent != base or out.name in ("", ".", ".."):
+        raise SystemExit(f"[중단] {flag} 는 {base} 바로 아래 폴더 이름 하나여야 합니다(받은 값 {name!r})")
+    return out
+
+
 def swap_in(new: Path, out: Path) -> None:
     """다 쓴 폴더 new 를 out 자리에 놓는다 — out 을 옆으로 비켜 두었다가 new 가 자리를 잡은 뒤에만 지운다(실패하면 out 을 되돌린다).
     eval_refiner.swap_in 과 같다(그쪽이 이것을 쓴다)."""
@@ -542,7 +553,7 @@ def run(args) -> Path:
     test = [r for r in rows if r["fold"] == "test"]
     folds = sorted({int(r["fold"]) for r in cv})
     pick = folds if args.folds == "all" else [int(x) for x in args.folds.split(",")]
-    out = crops / "runs" / args.name
+    out = run_dir_under(crops / "runs", args.name, "--name")
     if out.exists() and any(out.iterdir()) and not args.overwrite:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --name 을 주거나 --overwrite")
     final_out = None

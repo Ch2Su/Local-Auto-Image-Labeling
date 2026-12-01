@@ -5193,10 +5193,23 @@ function openKeys() {
 }
 $("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };
 
-// 포커스가 마우스로 왔는지 (2026-12-01) — 누른 바로 뒤의 focusin 이면 마우스다. Tab·스크립트로 온 포커스는 아니다
+// 포커스가 마우스로 왔는지 (2026-12-01) — 누른 바로 뒤의 focusin 이면 마우스다. Tab·스크립트로 온 포커스는 아니다.
+// Tab·화살표로 포커스를 옮기기 시작하면 누른 표시를 지운다(같은 날, Gemini 리뷰 묶음 10) — 단추를 누르고 500ms 안에 Tab 으로 다음
+// 단추에 가면 그 focusin 을 마우스로 쳐, Enter 가 그 단추 대신 승인했다. 세 처리기는 tests/test_js_review_layout.py 가 그대로 돌린다
 let lastPointerAt = -Infinity;
-document.addEventListener("pointerdown", () => { lastPointerAt = performance.now(); }, true);
-document.addEventListener("focusin", () => { S.focusByPointer = performance.now() - lastPointerAt < 500; }, true);
+function notePointer() {
+  lastPointerAt = performance.now();
+}
+function noteFocus() {
+  S.focusByPointer = performance.now() - lastPointerAt < 500;
+}
+function noteFocusKey(e) {
+  const k = String(e.key || "");
+  if (k === "Tab" || k.startsWith("Arrow")) lastPointerAt = -Infinity;
+}
+document.addEventListener("pointerdown", notePointer, true);
+document.addEventListener("focusin", noteFocus, true);
+document.addEventListener("keydown", noteFocusKey, true);
 
 /** Enter·Space 를 포커스를 가진 단추·링크에 맡길지 (2026-12-01, GPT-6.2 Astra 리뷰) — Tab 으로 '단축키' 단추나 프로젝트 링크에
  * 가서 Enter 를 누르면 그 단추는 안 눌리고(승인이 preventDefault 한다) 지금 이미지가 승인됐다. 그래서 키보드로 온 단추·링크면

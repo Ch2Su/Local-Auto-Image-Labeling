@@ -48,3 +48,11 @@
 - `domain_review` — k 를 이미지 수로 자르고 표가 0 인 이웃은 건너뛴다. `merge_class` — 보기만은 읽기 전용 사본으로.
   `work_batch` — 다른 배치에 든 이미지는 `--move` 없이 안 옮긴다(`store.set_work_batch(only_unbatched=)` — 그사이 다른 배치가 가져간 장도).
   `wsl/probe_vram.py` — 걸음 수는 2 이상.
+
+**Gemini 리뷰 묶음 10 (2026-12-01):**
+- `embed_overlap` — DB 를 `as_uri` 로 열고(경로의 `#` 뒤가 잘려 읽기 전용이 풀리고 빈 파일을 만들었다) 한 번 읽고 닫는다(`ro_rows`).
+  임베딩 캐시는 다 읽고 닫은 뒤 옆 이름에 써서 바꿔 끼운다. 시트의 AI Hub 가르기는 `label_qa_claude.local_only`(출처까지 — `sheet_part`).
+  기준·새 데이터 가운데 파일이 있는 이미지가 없으면 임베딩 전에 멈춘다(종료 코드 1).
+- `train_refiner --name`·`eval_refiner a0/merge/ensemble --tag` — 결과 폴더는 `runs/` 바로 아래 이름 하나(`train_refiner.run_dir_under` 한 곳 —
+  전에는 ensemble 만 막아 `--name ../밖 --overwrite` 가 runs/ 밖 폴더를 갈아 끼웠다).
+- `wsl/pretrain_014.sh sync`·`wsl/sync_dataset.sh` — data.yaml 의 path 는 절대경로(상대 DST 를 주면 Ultralytics 가 제 datasets_dir 기준으로 읽는다).

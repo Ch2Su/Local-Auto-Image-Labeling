@@ -175,3 +175,54 @@ def test_end_to_end_on_tiny_databases(tmp_path):
     assert {f: f.read_bytes() for f in before} == before                 # 읽기만 했다
     stamp = (out / "emb_yolo_192.npz").stat().st_mtime_ns
     assert eo.main(argv) == 0 and (out / "emb_yolo_192.npz").stat().st_mtime_ns == stamp   # 다시 돌면 캐시만 쓴다
+
+    # 새 그림이 늘면 캐시를 읽고 닫은 뒤 다시 쓴다(옆 이름에 써서 바꿔 끼움 — 2026-12-01, Gemini 리뷰 묶음 10: 전에는 연 채로 같은
+    # 파일에 썼다). 출처만 AI Hub 인 그림(키는 ah- 가 아님)은 AI Hub 시트로 간다(`local_only` — 전에는 키 머리만 봤다)
+    new2 = tmp_path / "new2.db"
+    make_db(new2, [(1, "n1.jpg", q[1], "c1", "approved", None, "collected", None),
+                   (2, "n2.jpg", q[2], "c1", "approved", None, "collected", None),
+                   (3, "n3.jpg", q[3], "c2", "pending", None, "collected", None),
+                   (4, "n4.jpg", q[4], "c2", "approved", None, "collected", None),
+                   (6, "m6.jpg", picture(tmp_path / "new" / "m6.jpg", (5, 200, 5)), "c3", "pending", None, "aihub_mv", "cctv")])
+    argv2 = [*argv[:5], str(new2), *argv[6:]]
+    assert eo.main(argv2) == 0
+    assert (out / "emb_yolo_192.npz").stat().st_mtime_ns != stamp
+    assert not list(out.glob("*.tmp"))
+    assert (out / "sheets" / "yolo_grid_ah_top.jpg").is_file()
+    with np.load(out / "emb_yolo_192.npz", allow_pickle=False) as z:
+        assert len(z["keys"]) == 7                                          # 기준 2 + 새 4 + 1
+
+
+def test_sheet_part_follows_the_local_only_rule():
+    """시트를 가르는 규칙은 밖으로 보내지 않는 규칙과 같다 — 출처 aihub_pm·aihub_mv 이거나 키가 ah- 로 시작."""
+    assert eo.sheet_part({"source": "aihub_mv", "camera": "c3"}) == "ah"
+    assert eo.sheet_part({"source": "aihub_pm", "camera": None}) == "ah"
+    assert eo.sheet_part({"source": "collected", "camera": "ah-101"}) == "ah"
+    assert eo.sheet_part({"source": "collected", "camera": "hw-01"}) == "cctv"
+    assert eo.sheet_part({"camera": None}) == "cctv"
+
+
+def test_a_db_path_with_a_hash_is_opened_read_only(tmp_path):
+    """경로에 `#` 가 든 DB 도 읽기 전용으로 연다 (2026-12-01, Gemini 리뷰 묶음 10) — `file:{as_posix()}` 로 붙이던 때는 `#` 뒤가 URI
+    조각으로 잘려 `mode=ro` 가 빠지고, 잘린 이름(`dir`)의 빈 DB 를 새로 만들어 열었다."""
+    db = tmp_path / "dir#1" / "test.db"
+    db.parent.mkdir()
+    make_db(db, [(1, "a.jpg", "x/a.jpg", "c1", "approved", None, "collected", None)])
+    raw = db.read_bytes()
+    assert [r["name"] for r in eo.ro_rows(db, "SELECT name FROM images")] == ["a.jpg"]
+    assert not (tmp_path / "dir").exists() and db.read_bytes() == raw
+    assert sorted(p.name for p in db.parent.iterdir()) == ["test.db"]     # -wal·-shm 도 없다
+
+
+def test_main_stops_when_there_is_nothing_to_compare(tmp_path, capsys):
+    """기준이나 새 데이터 가운데 파일이 있는 이미지가 없으면 임베딩 전에 알리고 멈춘다(종료 코드 1, 출력 폴더의 시트 없음)."""
+    old, paths, new = tmp_path / "old.db", tmp_path / "paths.db", tmp_path / "new.db"
+    o = picture(tmp_path / "old" / "o1.jpg", (10, 10, 10))
+    make_db(old, [(1, "o1.jpg", "E:/x/o1.jpg", None, "approved", "train", "seed", "cctv")])
+    make_db(paths, [(1, "o1.jpg", o, None, "approved", None, None, None)])
+    make_db(new, [(1, "gone.jpg", str(tmp_path / "gone.jpg"), "c1", "approved", None, "collected", None)])
+    argv = ["--ref-db", str(old), "--ref-paths-db", str(paths), "--query-db", str(new), "--features", "yolo",
+            "--weights", "yolo26n.yaml", "--device", "cpu", "--out", str(tmp_path / "out")]
+    assert eo.main(argv) == 1
+    assert "새 데이터" in capsys.readouterr().err
+    assert not list((tmp_path / "out").glob("*.npz"))

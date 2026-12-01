@@ -834,7 +834,14 @@ class Store:
             resolved = self.base.joinpath(*parts).resolve()
         except (OSError, RuntimeError, ValueError):
             return None
-        return resolved if self.rel_path(resolved) is not None else None
+        # 풀어 본 자리도 그림 확장자이고 DB 폴더의 메타 자리(백업·썸네일·캡처·올리기 임시)가 아니어야 한다 (2026-12-01, Gemini 리뷰
+        # 묶음 10 — 적힌 이름만 보던 때는 `unlabeled/c01/evil.jpg -> ../../cameras.yaml` 링크와 `thumbs/1_256.jpg` 를 받았다)
+        from .config import META_DIRS
+
+        rel = self.rel_path(resolved)
+        if rel is None or resolved.suffix.lower() not in IMG_EXTS:
+            return None
+        return None if rel.split("/")[0].lower() in META_DIRS else resolved    # 대소문자 무시 — macOS 디스크도 안 가린다
 
     def _before_copy(self, tag: str) -> Path:
         """바꾸기 직전 사본의 자리 — `backups/<이름>_before_<tag>_<시각>.db`, 같은 초에 이미 있으면 `_2`·`_3` 을 붙인다(덮지 않게 —
@@ -2317,6 +2324,9 @@ class Store:
         now = _now()
         conflicts: list[str] = []
         with _write_lock, self.connect() as con:
+            # 처음부터 쓰기 잠금 — 다른 프로세스의 폴더 스캔과 줄을 세운다(_adopt_scanned 의 '빈 행인가' 가 그 사이 바뀌지 않게,
+            # 2026-12-01 Gemini 리뷰 묶음 10)
+            con.execute("BEGIN IMMEDIATE")
             for it in items:
                 # 이미 있는 경로면 크기·출처만 맞추고 **박스는 넣지 않는다.** 예전에는
                 # `ON CONFLICT DO UPDATE` 뒤에 lastrowid 를 썼는데, UPDATE 로 끝나면
@@ -2377,11 +2387,16 @@ class Store:
     @staticmethod
     def _adopt_scanned(con: sqlite3.Connection, it: dict, now: str) -> int | None:
         """ingest_batch(adopt=True) 의 한 줄 — 그 경로의 행이 폴더 스캔이 막 넣은 빈 행이면 이 항목으로 채우고 id, 아니면 None.
-        같은 트랜잭션(앞의 INSERT 가 쓰기 잠금을 잡았다) 안이라 그 사이 다른 쓰기가 끼지 않는다."""
+        같은 트랜잭션(BEGIN IMMEDIATE) 안이라 그 사이 다른 쓰기가 끼지 않는다.
+
+        '막 넣은 빈 행' = 미라벨 · 박스·영역 없음 · 편집 버전 0(라벨·상태를 한 번도 안 바꿈) · 도메인 없음(스캔은 안 정한다) ·
+        변경 이력·태그 없음 — 사람이 열어 도메인·태그만 정했거나 박스를 그렸다 지운 행도 손댄 것으로 본다(2026-12-01, Gemini 리뷰 묶음 10)."""
         row = con.execute(
-            "SELECT id, status FROM images WHERE path = ?"
+            "SELECT id, status FROM images WHERE path = ? AND rev = 0 AND domain IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM boxes WHERE image_id = images.id)"
-            " AND NOT EXISTS (SELECT 1 FROM masks WHERE image_id = images.id)",
+            " AND NOT EXISTS (SELECT 1 FROM masks WHERE image_id = images.id)"
+            " AND NOT EXISTS (SELECT 1 FROM box_history WHERE image_id = images.id)"
+            " AND NOT EXISTS (SELECT 1 FROM image_tags WHERE image_id = images.id)",
             (it["path"],),
         ).fetchone()
         if row is None or row["status"] != "unlabeled":
