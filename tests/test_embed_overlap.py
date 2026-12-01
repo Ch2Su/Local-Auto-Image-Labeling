@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from helpers import ROOT
@@ -212,6 +213,102 @@ def test_a_db_path_with_a_hash_is_opened_read_only(tmp_path):
     assert [r["name"] for r in eo.ro_rows(db, "SELECT name FROM images")] == ["a.jpg"]
     assert not (tmp_path / "dir").exists() and db.read_bytes() == raw
     assert sorted(p.name for p in db.parent.iterdir()) == ["test.db"]     # -wal·-shm 도 없다
+
+
+def test_a_live_wal_database_is_read_with_its_recent_commits(tmp_path):
+    """검수 서버가 켜져 있으면 최근 커밋이 아직 `-wal` 에만 있다 — `immutable=1` 은 본 파일만 읽어 그것을 놓쳤다 (2026-12-01, 리뷰).
+    옆에 `-wal` 이 있으면 `mode=ro` 로 WAL 까지 읽는다. 쓰는 연결을 열어 둔 채(자동 체크포인트 끔) 견준다."""
+    db = tmp_path / "live.db"
+    w = sqlite3.connect(db)
+    try:
+        w.execute("PRAGMA journal_mode=WAL")
+        w.execute("PRAGMA wal_autocheckpoint=0")
+        w.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, name TEXT)")
+        w.commit()
+        w.execute("PRAGMA wal_checkpoint(TRUNCATE)")                      # 표까지는 본 파일에
+        w.executemany("INSERT INTO images VALUES (?, ?)", [(1, "a.jpg"), (2, "b.jpg")])
+        w.commit()                                                          # 이 두 줄은 -wal 에만
+        assert (tmp_path / "live.db-wal").stat().st_size > 0
+        assert [r["name"] for r in eo.ro_rows(db, "SELECT name FROM images ORDER BY id")] == ["a.jpg", "b.jpg"]
+        old = sqlite3.connect(db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        try:                                                                # 대조 — 전의 열기는 두 줄을 못 봤다
+            assert old.execute("SELECT count(*) FROM images").fetchone()[0] == 0
+        finally:
+            old.close()
+    finally:
+        w.close()
+
+
+def test_the_cache_is_not_reused_for_another_model(tmp_path, monkeypatch):
+    """캐시 이름은 특징 종류·긴 변뿐이라 `--weights` 를 바꿔도 옛 모델의 임베딩을 그대로 썼다 (2026-12-01, 리뷰). 모델(가중치 파일이면
+    자리·크기·수정 시각)을 캐시에 적고, 다르거나 적혀 있지 않으면 버린다."""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_maps(paths, weights, imgsz, device):
+        calls.append((weights, len(paths)))
+        for _ in paths:
+            yield np.ones((4, 8, 8), dtype=np.float32) * (1 + len(calls))
+
+    monkeypatch.setattr(eo, "yolo_maps", fake_maps)
+    items = [{"key": f"q:{i}", "path": picture(tmp_path / "img" / f"{i}.jpg", (10 * i, 0, 0))} for i in range(3)]
+    wa, wb = tmp_path / "a.pt", tmp_path / "b.pt"
+    wa.write_bytes(b"a")
+    wb.write_bytes(b"bb")
+    cache = tmp_path / "emb_yolo_640.npz"
+    args = lambda w: SimpleNamespace(weights=str(w), dino=eo.DINO, imgsz=640, device="cpu")  # noqa: E731
+    eo.embed_all(items, "yolo", args(wa), cache)
+    eo.embed_all(items, "yolo", args(wa), cache)                            # 같은 모델 — 캐시만
+    got = eo.embed_all(items, "yolo", args(wb), cache)                      # 다른 가중치 — 다시 만든다
+    assert calls == [(str(wa), 3), (str(wb), 3)]
+    assert float(got["q:0"]["global"][0]) == 3.0                            # 둘째 모델의 값
+    with np.load(cache, allow_pickle=False) as z:
+        assert str(z["model"]) == eo.model_id("yolo", args(wb))
+    # 모델이 적혀 있지 않은 옛 캐시도 버린다
+    with open(cache, "wb") as fh:
+        np.savez(fh, keys=np.array(["q:0"]), stamps=np.array(["x"]), **{"global": np.ones((1, 4)), "grid": np.ones((1, 64))})
+    eo.embed_all(items, "yolo", args(wb), cache)
+    assert calls[-1] == (str(wb), 3)
+
+
+def test_a_pair_goes_to_the_ai_hub_sheet_when_either_picture_is_ai_hub():
+    """시트 한 줄에는 새 그림과 옛 학습 그림이 함께 그려진다 — 오른쪽만 AI Hub 여도 ah 시트로 (2026-12-01, 리뷰)."""
+    cctv, ah_src, ah_key = {"source": "collected", "camera": "hw-01"}, {"source": "aihub_mv", "camera": "c3"}, \
+        {"source": "seed", "camera": "ah-0005"}
+    assert eo.pair_part(cctv, cctv) == "cctv"
+    assert eo.pair_part(cctv, ah_src) == "ah" and eo.pair_part(cctv, ah_key) == "ah" and eo.pair_part(ah_src, cctv) == "ah"
+
+
+def test_each_sheet_row_shows_both_similarities_of_its_own_pair(tmp_path, monkeypatch):
+    """한 줄의 global·grid 유사도는 그 줄의 짝(새 그림 i · 그 특징이 고른 옛 그림 j)의 것이다 (2026-12-01, 리뷰) — 전에는 다른 특징의
+    수치를 그 특징이 고른 **다른** 옛 그림과의 유사도로 적었다. 임베딩은 정해 둔 난수, 시트는 받은 줄만 적는 대역으로."""
+    rng = np.random.default_rng(3)
+    old, paths, new = tmp_path / "old.db", tmp_path / "paths.db", tmp_path / "new.db"
+    n_ref, n_q = 12, 8
+    p = {i: picture(tmp_path / "old" / f"o{i}.jpg", (i, 0, 0)) for i in range(1, n_ref + 1)}
+    make_db(old, [(i, f"o{i}.jpg", "x", None, "approved", "train", "seed", "cctv") for i in p])
+    make_db(paths, [(i, f"o{i}.jpg", p[i], None, "approved", None, None, None) for i in p])
+    q = {i: picture(tmp_path / "new" / f"n{i}.jpg", (0, i, 0)) for i in range(1, n_q + 1)}
+    make_db(new, [(i, f"n{i}.jpg", q[i], f"c{i % 2}", "approved", None, "collected", None) for i in q])
+    vecs = {f"ref:{i}": {"global": rng.normal(size=6), "grid": rng.normal(size=6)} for i in p}
+    vecs.update({f"q:{i}": {"global": rng.normal(size=6), "grid": rng.normal(size=6)} for i in q})
+    monkeypatch.setattr(eo, "embed_all", lambda items, *a, **k: {it["key"]: vecs[it["key"]] for it in items})
+    rows = []
+    monkeypatch.setattr(eo, "sheet", lambda pairs, title, path, **k: rows.extend((title, pr) for pr in pairs))
+    argv = ["--ref-db", str(old), "--ref-paths-db", str(paths), "--query-db", str(new), "--features", "yolo",
+            "--weights", "unused", "--device", "cpu", "--out", str(tmp_path / "out")]
+    assert eo.main(argv) == 0
+    ref_keys, q_keys = [f"ref:{i}" for i in p], [f"q:{i}" for i in q]
+    cen = {k: eo.center(np.stack([vecs[x][k] for x in ref_keys]), np.stack([vecs[x][k] for x in q_keys]))
+           for k in ("global", "grid")}
+    nearest = {k: eo.nearest(cen[k][1], cen[k][0])[0] for k in ("global", "grid")}
+    assert any(nearest["global"][i] != nearest["grid"][i] for i in range(n_q))   # 두 특징이 다른 옛 그림을 고르는 줄이 있다
+    assert len(rows) == 2 * n_q
+    for title, (qq, rr, s_glob, s_grid) in rows:
+        i, j = q_keys.index(f"q:{qq['id']}"), ref_keys.index(f"ref:{rr['id']}")
+        assert s_glob == pytest.approx(float(cen["global"][1][i] @ cen["global"][0][j]))
+        assert s_grid == pytest.approx(float(cen["grid"][1][i] @ cen["grid"][0][j]))
 
 
 def test_main_stops_when_there_is_nothing_to_compare(tmp_path, capsys):

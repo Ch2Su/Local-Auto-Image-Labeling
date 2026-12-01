@@ -69,10 +69,22 @@ KEEP_KEYS = ("ah-", "vid-", "virat-", "hw-")   # 이미 git 에 있는 키 꼴 �
 
 
 def ro(path) -> sqlite3.Connection:
-    """읽기 전용(파일을 아예 건드리지 않는다 — -wal·-shm 도 만들지 않는다). 주소는 `as_uri`(경로의 `#`·`?`·`%` 를 이스케이프) —
-    `file:{as_posix()}` 로 이어 붙이던 때는 `dir#1/test.db` 의 `#` 뒤가 잘려 `mode=ro` 가 빠지고 빈 파일 `dir` 을 새로 만들었다
-    (2026-12-01, Gemini 리뷰 묶음 10 — label_qa·domain_review 는 이미 이렇게 연다). 없는 파일이면 sqlite3 가 오류를 낸다."""
-    con = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    """읽기 전용. 주소는 `as_uri`(경로의 `#`·`?`·`%` 를 이스케이프) — `file:{as_posix()}` 로 이어 붙이던 때는 `dir#1/test.db` 의 `#`
+    뒤가 잘려 `mode=ro` 가 빠지고 빈 파일 `dir` 을 새로 만들었다(2026-12-01, Gemini 리뷰 묶음 10). 없는 파일이면 sqlite3 가 오류를 낸다.
+
+    **옆에 `-wal` 이 있으면 `mode=ro` 로 WAL 까지 읽는다**(2026-12-01, 리뷰) — 이 DB 는 WAL 이라 검수 서버가 켜져 있으면 최근 커밋이
+    아직 `-wal` 에만 있다. `immutable=1` 은 본 파일만 읽어 그것을 놓쳤다(쓰는 도중의 본 파일을 읽을 수도 있었다). `-wal` 이 없으면
+    모든 커밋이 본 파일에 있으니 전처럼 `immutable=1`(파일을 아예 건드리지 않는다 — 보관 폴더의 옛 DB)."""
+    p = Path(path).resolve()
+    if p.with_name(p.name + "-wal").exists():
+        try:
+            con = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=30.0)
+            con.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            con.row_factory = sqlite3.Row
+            return con
+        except sqlite3.OperationalError as exc:
+            print(f"  [알림] {p.name} 의 WAL 까지 읽지 못해({exc}) 본 파일만 읽습니다 — 최근 커밋이 빠질 수 있다", file=sys.stderr)
+    con = sqlite3.connect(p.as_uri() + "?mode=ro&immutable=1", uri=True)
     con.row_factory = sqlite3.Row
     return con
 
@@ -101,8 +113,13 @@ def load_ref(ref_db, paths_db) -> list[dict]:
 
 
 def sheet_part(item: dict) -> str:
-    """새 데이터 한 장이 어느 시트로 가나 — 밖으로 보내지 않는 그림(AI Hub)은 'ah', 나머지는 'cctv'."""
+    """그림 한 장이 어느 시트로 가나 — 밖으로 보내지 않는 그림(AI Hub)은 'ah', 나머지는 'cctv'."""
     return "ah" if local_only(item.get("source"), item.get("camera")) else "cctv"
+
+
+def pair_part(query: dict, ref: dict) -> str:
+    """짝 한 줄이 어느 시트로 가나 — 두 그림 가운데 하나라도 AI Hub 면 'ah'(시트 한 줄에 두 그림이 함께 그려진다)."""
+    return "ah" if "ah" in (sheet_part(query), sheet_part(ref)) else "cctv"
 
 
 def load_query(db) -> list[dict]:
@@ -181,18 +198,35 @@ def dino_maps(paths: list[str], name: str, imgsz: int, device: str):
             yield tok.float().cpu().numpy().T.reshape(-1, h, w)
 
 
+def model_id(features: str, args) -> str:
+    """임베딩을 만든 모델 — 가중치 파일이면 자리·크기·수정 시각, 아니면(timm 이름·yaml) 이름 그대로."""
+    name = str(args.weights if features == "yolo" else args.dino)
+    p = Path(name)
+    if p.is_file():
+        st = p.stat()
+        return f"{features}|{p.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+    return f"{features}|{name}"
+
+
 def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, dict[str, np.ndarray]]:
-    """{key: {'global', 'grid'}} — 캐시는 경로·크기·수정 시각이 같을 때만 다시 쓴다."""
+    """{key: {'global', 'grid'}} — 캐시는 **같은 모델**(`model_id`)이고 그림의 경로·크기·수정 시각이 같을 때만 다시 쓴다.
+    캐시 이름은 특징 종류·긴 변뿐이라, 모델을 적어 두지 않던 때는 `--weights` 를 바꿔도 옛 모델의 임베딩을 그대로 썼다
+    (2026-12-01, 리뷰). 모델이 다르거나 적혀 있지 않은 옛 캐시는 버리고 새로 만든다."""
     def stamp(p):
         st = os.stat(p)
         return f"{p}|{st.st_size}|{int(st.st_mtime)}"
 
+    mid = model_id(features, args)
     have: dict[str, dict[str, np.ndarray]] = {}
     if cache.exists():
         # 다 읽고 닫는다 — 열어 둔 채 같은 파일에 다시 쓰면 Windows 가 막는다(2026-12-01, Gemini 리뷰 묶음 10)
         with np.load(cache, allow_pickle=False) as z:
-            for k, s, g, gr in zip(z["keys"].tolist(), z["stamps"].tolist(), z["global"], z["grid"]):
-                have[s] = {"global": g, "grid": gr, "key": k}
+            was = str(z["model"]) if "model" in z.files else None
+            if was == mid:
+                for k, s, g, gr in zip(z["keys"].tolist(), z["stamps"].tolist(), z["global"], z["grid"]):
+                    have[s] = {"global": g, "grid": gr, "key": k}
+            else:
+                print(f"  [알림] 캐시 {cache.name} 는 다른 모델({was or '적혀 있지 않음'})로 만든 것이라 쓰지 않고 새로 만든다")
     out, todo = {}, []
     for it in items:
         s = stamp(it["path"])
@@ -213,7 +247,7 @@ def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, 
         # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다. 파일 객체로 넘긴다(경로로 주면 np.savez 가 .npz 를 붙인다)
         tmp = cache.with_name(cache.name + ".tmp")
         with open(tmp, "wb") as fh:
-            np.savez(fh, keys=np.array([have[s]["key"] for s in stamps]), stamps=np.array(stamps),
+            np.savez(fh, model=np.array(mid), keys=np.array([have[s]["key"] for s in stamps]), stamps=np.array(stamps),
                      **{"global": np.stack([have[s]["global"] for s in stamps]),
                         "grid": np.stack([have[s]["grid"] for s in stamps])})
         os.replace(tmp, cache)
@@ -363,9 +397,10 @@ def main(argv=None) -> int:
     emb = embed_all(ref + query, args.features, args, out / f"emb_{tag}_{args.imgsz}.npz")
 
     result = {"features": tag, "imgsz": args.imgsz, "ref": len(ref), "query": len(query), "grid": GRID, "kinds": {}}
-    sims = {}
+    sims, cen = {}, {}
     for kind in ("global", "grid"):
         r, q = center(np.stack([emb[x["key"]][kind] for x in ref]), np.stack([emb[x["key"]][kind] for x in query]))
+        cen[kind] = (r, q)
         cal = calibrate(q, [x["camera"] for x in query])
         idx, sim = nearest(q, r)
         t = cal.get("threshold")
@@ -397,16 +432,19 @@ def main(argv=None) -> int:
 
     # 시트 — 문턱을 넘은 짝(grid 로 높은 순)·그 아래 가장 높은 짝, AI Hub 는 따로(사람만 본다 — Claude 는 이름에 ah 가 든 시트를
     # 열지 않는다). 가르는 규칙은 밖으로 보내지 않는 규칙과 같다(`label_qa_claude.local_only` — 출처 aihub_pm·aihub_mv 이거나 키가
-    # ah- 로 시작, 2026-12-01 Gemini 리뷰 묶음 10: 전에는 키 머리만 봐서 출처만 AI Hub 인 그림이 cctv 시트에 섞일 수 있었다)
+    # ah- 로 시작, 2026-12-01 Gemini 리뷰 묶음 10: 전에는 키 머리만 봐서 출처만 AI Hub 인 그림이 cctv 시트에 섞일 수 있었다).
+    # 짝의 **두 그림 다** 본다 — 오른쪽(옛 학습 그림)이 AI Hub 여도 ah 시트로(같은 날 리뷰: 새 그림 쪽만 봤다). 한 줄의 두 유사도는
+    # 그 짝의 것이다 — 전에는 다른 특징의 수치를 그 특징이 고른 **다른** 옛 그림과의 유사도로 적었다(같은 날 리뷰)
+    def pair_sims(i: int, j: int) -> tuple[float, float]:
+        return tuple(float(cen[k][1][i] @ cen[k][0][j]) for k in ("global", "grid"))
+
     for kind in ("grid", "global"):
         idx, sim = sims[kind]
-        other = sims["global" if kind == "grid" else "grid"][1]
         t = result["kinds"][kind]["calibration"].get("threshold")
         order = np.argsort(-sim)
         for part in ("cctv", "ah"):
-            ii = [i for i in order.tolist() if sheet_part(query[i]) == part]
-            top = [(query[i], ref[idx[i]], float(sim[i]) if kind == "global" else float(other[i]),
-                    float(sim[i]) if kind == "grid" else float(other[i])) for i in ii[:args.sheet_pairs]]
+            ii = [i for i in order.tolist() if pair_part(query[i], ref[idx[i]]) == part]
+            top = [(query[i], ref[idx[i]], *pair_sims(i, int(idx[i]))) for i in ii[:args.sheet_pairs]]
             sheet(top, f"{tag} {kind} 가장 가까운 짝 {len(top)}개 ({part}) — 문턱 {t}",
                   out / "sheets" / f"{tag}_{kind}_{part}_top.jpg")
     print(f"끝: {out} (summary_{tag}.json · pairs_{tag}.csv · sheets/)")

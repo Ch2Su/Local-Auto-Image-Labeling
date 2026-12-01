@@ -60,6 +60,8 @@ DEFAULT_OUT = Path(r"C:\datasets\aihub014_yolo")
 SUBSETS = {"Training": ("train", "TL_", "TS_"), "Validation": ("val", "VL_", "VS_")}
 LABEL_DIR, IMAGE_DIR = "02.라벨링데이터", "01.원천데이터"
 MARKER = "build_info.json"
+TOOL = "tools/build_aihub014_pretrain.py"      # 표식의 tool — wsl/pretrain_014.sh 의 TOOL_MARK 도 이 글자를 찾는다
+OWN_ENTRIES = {"images", "labels", "data.yaml", MARKER, MARKER + ".tmp", "sheets"}   # 이 도구가 out 바로 아래에 쓰는 것
 CHUNK = 1000
 EST_KB = {640: 90}          # 640·q90 한 장 어림(11-30 표본 3,659장 316MB). 다른 긴 변은 넓이 비로 어림한다
 
@@ -251,6 +253,18 @@ def prepare_out(out: Path, fresh: bool, names: list[str]) -> None:
     if out.exists() and any(out.iterdir()):
         if not (out / MARKER).is_file():
             raise SystemExit(f"{out} 에 이 도구의 표식({MARKER})이 없는 파일이 있습니다 — 다른 폴더를 고르세요")
+        # 이름만 같은 표식이 아니라 **이 도구가 쓴 표식**이고, 폴더에 이 도구가 쓰는 것만 있어야 한다 (2026-12-01, 리뷰 —
+        # `build_info.json` 은 흔한 이름이라 다른 도구·데이터셋 폴더를 --fresh 가 통째로 지울 수 있었다)
+        try:
+            tool = json.loads((out / MARKER).read_text(encoding="utf-8")).get("tool")
+        except (OSError, ValueError, AttributeError):
+            tool = None
+        if tool != TOOL:
+            raise SystemExit(f"{out / MARKER} 는 이 도구({TOOL})의 표식이 아닙니다 — 다른 폴더를 고르세요(비우지도 이어 쓰지도 않습니다)")
+        extra = sorted(p.name for p in out.iterdir() if p.name not in OWN_ENTRIES)
+        if extra:
+            raise SystemExit(f"{out} 에 이 도구가 쓰지 않은 것이 있습니다({', '.join(extra[:5])}) — 다른 폴더를 고르세요"
+                             "(--fresh 가 함께 지우게 되므로 손대지 않습니다)")
         if fresh:
             shutil.rmtree(out)
         else:
@@ -375,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
     # 표식은 쓰기 **전에** 남긴다(complete false) — 도중에 끊겨도 같은 폴더로 다시 돌려 이어 쓸 수 있게(2026-12-01, GPT-6.2
     # Astra 리뷰: 끝에만 쓰던 때는 끊긴 폴더가 '표식 없는 파일' 이라 다시 돌리지 못했다). 다 쓰면 complete true 와 수를 적는다 —
     # wsl/pretrain_014.sh sync 는 complete false 인 세트를 옮기지 않는다
-    info = dict(tool="tools/build_aihub014_pretrain.py", started=datetime.now().isoformat(timespec="seconds"),
+    info = dict(tool=TOOL, started=datetime.now().isoformat(timespec="seconds"),
                 root=str(args.root), args={k: str(v) for k, v in vars(args).items()}, names=names, complete=False,
                 local_only=True, note="AI Hub 그림 — git·Runpod·Roboflow 로 옮기지 말 것")
     write_marker(args.out, info)

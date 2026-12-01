@@ -2328,7 +2328,7 @@ class Store:
             # 2026-12-01 Gemini 리뷰 묶음 10)
             con.execute("BEGIN IMMEDIATE")
             for it in items:
-                # 이미 있는 경로면 크기·출처만 맞추고 **박스는 넣지 않는다.** 예전에는
+                # 이미 있는 경로면 크기만 맞추고(출처는 그대로 — 12-01) **박스는 넣지 않는다.** 예전에는
                 # `ON CONFLICT DO UPDATE` 뒤에 lastrowid 를 썼는데, UPDATE 로 끝나면
                 # lastrowid 는 바뀌지 않아 **직전에 넣은 다른 이미지의 id** 가 나온다
                 # (sqlite 3.50 에서 확인). 그러면 박스가 엉뚱한 이미지에 붙는다.
@@ -2362,9 +2362,12 @@ class Store:
                             conflicts.append(it["path"])
                             continue
                     else:
+                        # 크기만 맞추고 **출처는 그대로 둔다** (2026-12-01, 리뷰) — 스캔은 아는 경로를 넣지 않으니 여기 오는 것은 스캔이
+                        # 목록을 읽은 뒤 가져오기 도구(adopt)가 먼저 넣은 경우뿐이다. 전에는 늦게 끝난 스캔이 그 행의 출처(aihub_mv 등)를
+                        # collected 로 덮어, 출처로 가르는 '밖으로 보내지 않는 그림'·AI Hub 판정에서 빠질 수 있었다
                         con.execute(
-                            "UPDATE images SET width=?, height=?, source=? WHERE path=?",
-                            (it["width"], it["height"], it["source"], it["path"]),
+                            "UPDATE images SET width=?, height=? WHERE path=?",
+                            (it["width"], it["height"], it["path"]),
                         )
                         continue
                 else:

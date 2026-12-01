@@ -374,5 +374,11 @@
   상태를 바꿨다 되돌림·도메인·태그), `test_js_review_layout.py` 의 `notePointer`·`noteFocus`·`noteFocusKey`(가짜 시계 — 누른 뒤 Tab·화살표),
   `test_wsl_paths.py` 의 상대 DST(sync_dataset.sh 블록의 시작 줄이 `dst_abs="$DST"` 로 바뀌었다). `wsl/pretrain_014.sh` 는 여전히 테스트가
   없다 — WSL `/tmp` 의 가짜 세트·가짜 HOME 으로 상대 DST 가 절대경로로 적히는 것을 손으로 봤다.
+  **같은 날 두 번째 리뷰**(역시 고치기 전 파일로 실패를 봤다): `test_build_aihub014.py` 의 `--fresh` 가 남의 폴더를 안 비우기(다른 도구의 표식·
+  깨진 표식·이 도구 폴더에 사람이 둔 파일 — 비우기와 이어 쓰기 둘 다), `test_embed_overlap.py` 의 WAL(쓰는 연결을 열어 두고 자동 체크포인트를
+  끈 채 — 대조로 `immutable=1` 이 그 줄을 못 보는 것도), 모델이 바뀐 캐시(`yolo_maps` 를 부른 횟수를 세는 대역), 짝 시트 가르기, 한 줄의
+  두 유사도(`embed_all`·`sheet` 를 대역으로 갈고 정해 둔 난수 임베딩 — 두 특징이 다른 옛 그림을 고르는 줄이 있는지도 단언), `test_store.py`
+  의 늦게 끝난 스캔(출처·상태·박스·도메인 그대로)과 adopt 아닌 넣기가 출처를 안 바꾸기. `runs/a0b_1128/train_folds.sh` 는 테스트가 없다
+  (WSL `/tmp` 대역 — STOPPED=1 을 내는 가짜 python 으로 손으로 봤다).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

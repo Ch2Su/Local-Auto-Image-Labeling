@@ -221,6 +221,30 @@ def test_a_sample_then_a_full_run_into_the_same_folder_stops_instead_of_renumber
     assert read_lab(out, "train", "IMG_0000012_car(sedan)")[0][0] == 0
 
 
+@pytest.mark.parametrize("case", ["other_tool", "broken_marker", "extra_entry"])
+def test_fresh_never_empties_a_folder_this_tool_did_not_write(tmp_path: Path, case: str):
+    """--fresh 는 이 도구의 표식(tool 이 이 도구)이 있고 이 도구가 쓰는 것만 든 폴더만 비운다 (2026-12-01, 리뷰) — 전에는 이름이
+    `build_info.json` 인 파일만 있으면 다른 도구·데이터셋 폴더도 통째로 지웠다. 이어 쓰기도 같은 검사를 거친다."""
+    r = tmp_path / "014"
+    make(r, "Training", "image(단일)_car_sedan", {
+        "IMG_0000011_car(sedan).jpg": (jpeg(64, 48), label("IMG_0000011_car(sedan).jpg", 64, 48, [ann("3", [5, 5, 20, 20])])),
+    })
+    out = tmp_path / "set"
+    if case == "extra_entry":
+        run(r, out, "--apply")                                              # 이 도구가 쓴 폴더에 사람이 다른 것을 둠
+        (out / "notes.txt").write_text("남의 것", encoding="utf-8")
+    else:
+        out.mkdir()
+        body = '{"tool": "some/other_tool.py", "names": ["car"]}' if case == "other_tool" else "{깨진"
+        (out / b14.MARKER).write_text(body, encoding="utf-8")
+        (out / "keep.txt").write_text("남의 것", encoding="utf-8") if case == "other_tool" else None
+    before = sorted(p.relative_to(out).as_posix() for p in out.rglob("*"))
+    for extra in (("--apply", "--fresh"), ("--apply",)):
+        with pytest.raises(SystemExit, match="다른 폴더를 고르세요"):
+            run(r, out, *extra)
+    assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*")) == before
+
+
 def test_an_interrupted_first_run_can_be_run_again_into_the_same_folder(root: Path, tmp_path: Path, monkeypatch):
     """표식을 쓰기 전에 남긴다(complete false) — 전에는 끝에만 써서, 끊긴 폴더는 '표식 없는 파일' 이라 다시 돌릴 수 없었다."""
     out = tmp_path / "set"

@@ -602,12 +602,24 @@ def test_adopt_fills_the_row_a_folder_scan_just_added(store, tmp_path):
     assert r["rev"] != rev                       # 편집 버전이 바뀐다 — 그 행을 잡아 둔 자동 라벨링은 덮지 않는다
 
 
-def test_without_adopt_an_existing_path_is_left_as_before(store, tmp_path):
+def test_without_adopt_an_existing_path_keeps_its_row(store, tmp_path):
+    """adopt 가 아니면 이미 있는 행은 크기만 맞추고 상태·박스·도메인·**출처**를 그대로 둔다(출처는 2026-12-01 부터 — 아래)."""
     p = tmp_path / "img" / "ah-0201" / "a.jpg"
     iid = _scanned(store, p)
     store.ingest_batch([_tool_item(p)])
     r = _row(store, p)
-    assert (r["status"], r["source"], r["domain"]) == ("unlabeled", "aihub_mv", None) and store.get_boxes(iid) == []
+    assert (r["status"], r["source"], r["domain"]) == ("unlabeled", "collected", None) and store.get_boxes(iid) == []
+
+
+def test_a_late_folder_scan_does_not_overwrite_what_an_import_put_first(store, tmp_path):
+    """가져오기 도구(adopt)가 먼저 넣은 행에 늦게 끝난 폴더 스캔(목록을 그 전에 읽었다)이 같은 경로를 넣어도 출처·상태·박스·도메인이
+    그대로다 (2026-12-01, 리뷰) — 전에는 출처를 collected 로 덮어, 출처로 가르는 AI Hub 판정(`local_only`)에서 빠질 수 있었다."""
+    p = tmp_path / "img" / "ah-0201" / "a.jpg"
+    store.ingest_batch([_tool_item(p)], adopt=True)
+    before = dict(_row(store, p))
+    _scanned(store, p)                                               # 스캔의 item(출처 collected·미라벨·박스 없음)
+    assert dict(_row(store, p)) == before
+    assert keys(store.get_boxes(before["id"])) == keys([box(2), box(0, cx=0.2)])
 
 
 @pytest.mark.parametrize("touch", ["approved", "box", "mask", "drawn_then_erased", "status_round_trip", "domain", "tag"])
