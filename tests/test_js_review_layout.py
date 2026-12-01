@@ -214,6 +214,13 @@ def test_tags_start_folded_unless_the_person_chose(tag_head):
     assert tag_head["proto"] is False                                # 물려받은 이름(toString)을 고른 것으로 읽지 않는다
 
 
+def test_class_rows_are_compact(css):
+    """클래스 줄은 위아래 여백 3px(25px 줄, 2026-12-01 사용자 '줄여 주세요') — 10줄이 323px 를 써 1280×600 에서 박스 목록이 세 줄이었다.
+    2px(22px 줄)은 색 칸과 비율 막대가 붙어 보여 두지 않았다(비교 스크린샷)."""
+    rule = re.search(r"\.class-list li \{([^}]*)\}", css).group(1)
+    assert "padding: 3px 10px;" in rule
+
+
 def test_the_tag_head_is_wired(app, html, css):
     tags = _panel(html)[_panel(html).index('data-sec="tags"'):]
     head = tags[:tags.index('class="sec-body"')]

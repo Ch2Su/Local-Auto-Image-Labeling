@@ -240,7 +240,8 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 #panel-label .sec[data-sec="tags"]:not(.collapsed) .sec-body { display: flex; flex-direction: column; min-height: 0; }
 #panel-label .sec[data-sec="tags"] .tag-list { min-height: 69px; }
 /* 태그 칸 머리 (2026-12-01): 펴 있으면 태그 수, 접혀 있으면 그 대신 이 이미지의 태그('day · Korea' — 넘치면 말줄임, 전체는 title).
-   태그 칸은 고른 적이 없으면 접혀 시작한다(app.js SEC_DEFAULT_CLOSED) — 1280×720 에서 박스 목록이 네 줄 반에서 여덟 줄로 */
+   태그 칸은 고른 적이 없으면 접혀 시작한다(app.js SEC_DEFAULT_CLOSED) — 1280×720 에서 박스 목록의 온전한 줄이 4 → 7(클래스 줄을
+   낮춘 뒤 9) */
 .sec:not(.collapsed) .tag-here, .sec.collapsed #tag-count { display: none; }
 .tag-here { color: var(--fg-dim); }
 
@@ -331,9 +332,11 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .unc { width: 3px; height: 18px; border-radius: 2px; background: var(--line); flex: none; }
 
 /* ── 클래스 목록 ──────────────────────────────────── */
+/* 줄 높이 29 → 25px (2026-12-01, 사용자 '줄여 주세요' — 클래스 10줄이 오른쪽 칸의 323px 를 써서 1280×600 창에서 박스 목록이
+   세 줄에 머물렀다). 위아래 여백 3px — 2px(22px 줄)은 색 칸과 비율 막대가 붙어 보여 두지 않았다(비교 스크린샷) */
 .class-list li {
   display: flex; align-items: center; gap: 8px;
-  padding: 5px 10px; cursor: pointer;
+  padding: 3px 10px; cursor: pointer;
   position: relative;
 }
 /* 클래스별 박스 수 비율 막대. 가장 많은 클래스를 100%로 본 상대값. */

@@ -315,7 +315,7 @@
   aria-current·아랫줄의 도메인·칠한 보기 탭·`createTag` 의 true·'지정 후 다음' 글)을 저장소 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다.
   **12-01** 접힌 태그 칸 머리(`imageTagSummary` — 좁은 것부터·'태그 없음'·모르는 id)와 처음 접힌 칸(`secStartsClosed`·`SEC_DEFAULT_CLOSED` —
   고른 것이 먼저, 물려받은 이름 `toString` 은 고른 것이 아님)을 node 로, 연결(머리의 `#tag-here`·CSS·`renderTagList`·칸 초기화)은 글자로.
-  규칙 여덟을 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다.
+  규칙 여덟을 사본에서 하나씩 깨뜨려 전부 실패하는 것을 봤다. 같은 날 클래스 줄 여백(3px — `test_class_rows_are_compact`, CSS 글자).
 - `tests/test_project_classes.py`(11-29 — 새 프로젝트를 시작 모델에서 만들기, `classmap.py`·`projects.create_project`)는 가짜 모델(정해 둔
   names 와 검출을 Ultralytics `Boxes` 로 — test_predictor 와 같은 방식)로 `AutoLabeler.run`·`LiveDetector.predict` 를 돌려 DB 에 저장된 클래스
   번호를 본다: 모델의 일부만 고른 경우(모델 번호 ≠ 프로젝트 번호, 고르지 않은 것은 버림), `traffic cone` → `cone` 으로 만든 프로젝트를
