@@ -4886,15 +4886,22 @@ document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) clos
 
 /* 오른쪽 칸 접기 (2026-11-04) — 머리를 누르면 접고 편다. 접은 것은 다시 열어도 남는다(변경 내역은 따로 H). */
 const SEC_KEY = "secClosed";
+/* 고른 적이 없으면 접혀 시작하는 칸 (2026-12-01, GPT-6.2 Astra 비평 — 1280×720 에서 박스 12개 중 네 줄만 보이고 태그 찾기·목록이
+ * 높이를 썼다). 접힌 태그 칸은 머리에 이 이미지의 태그를 보이고(#tag-here), T 로 붙일 태그(#tag-cur)도 그대로 보인다 */
+const SEC_DEFAULT_CLOSED = ["tags"];
 function loadSecClosed() {
   try { return JSON.parse(localStorage.getItem(SEC_KEY) || "{}") || {}; } catch { return {}; }
+}
+/** 칸이 접혀 있어야 하는가 — 사람이 고른 것(localStorage)이 먼저, 없으면 SEC_DEFAULT_CLOSED. */
+function secStartsClosed(name, saved) {
+  return Object.hasOwn(saved, name) ? !!saved[name] : SEC_DEFAULT_CLOSED.includes(name);
 }
 function setSecClosed(sec, closed) {
   sec.classList.toggle("collapsed", closed);
   sec.querySelector(".sec-head .caret").textContent = closed ? "▸" : "▾";
 }
 document.querySelectorAll(".sec").forEach((sec) => {
-  setSecClosed(sec, !!loadSecClosed()[sec.dataset.sec]);
+  setSecClosed(sec, secStartsClosed(sec.dataset.sec, loadSecClosed()));
   sec.querySelector(".sec-head").addEventListener("click", (e) => {
     if (e.target.closest("button, input, kbd")) return;   // 머리 안의 '같은 자리' 단추 등
     const closed = !sec.classList.contains("collapsed");
