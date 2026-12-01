@@ -41,6 +41,7 @@ const S = {
   view: { scale: 1, ox: 0, oy: 0 },
   mode: "box",        // "box" = 새 박스 / "pan" = 화면 끌기 / "sam" = SAM 클릭 / "mask" = 가릴 영역
   ctrl: false,        // Ctrl 을 누르고 있는 동안 두 모드가 뒤바뀐다
+  focusByPointer: false,  // 지금 포커스가 마우스로 눌러 온 것인가 — keyForControl 이 본다 (2026-12-01)
   sam: null,          // SAM 사용 가능 여부 {enabled, model, error}
   samBusy: false,     // SAM 요청 중 (중복 클릭 방지)
   undo: [],
@@ -5192,6 +5193,24 @@ function openKeys() {
 }
 $("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };
 
+// 포커스가 마우스로 왔는지 (2026-12-01) — 누른 바로 뒤의 focusin 이면 마우스다. Tab·스크립트로 온 포커스는 아니다
+let lastPointerAt = -Infinity;
+document.addEventListener("pointerdown", () => { lastPointerAt = performance.now(); }, true);
+document.addEventListener("focusin", () => { S.focusByPointer = performance.now() - lastPointerAt < 500; }, true);
+
+/** Enter·Space 를 포커스를 가진 단추·링크에 맡길지 (2026-12-01, GPT-6.2 Astra 리뷰) — Tab 으로 '단축키' 단추나 프로젝트 링크에
+ * 가서 Enter 를 누르면 그 단추는 안 눌리고(승인이 preventDefault 한다) 지금 이미지가 승인됐다. 그래서 키보드로 온 단추·링크면
+ * 승인하지 않고 브라우저가 그 단추를 누르게 둔다. **마우스로 눌러 포커스가 남은 단추는 전처럼 승인한다**(단추 대부분은 누르면
+ * blur 하지만 안 하는 것도 있다 — 그 뒤 Space 승인이 그 단추를 다시 누르면 안 된다). Space 는 링크를 누르지 않으니 단추 꼴만. */
+function keyForControl(e) {
+  if ((e.key !== "Enter" && e.key !== " ") || S.focusByPointer) return false;
+  const t = e.target;
+  if (!t || typeof t.closest !== "function") return false;
+  return !!t.closest(e.key === "Enter"
+    ? "button, a[href], summary, [role=button], [role=link], [role=menuitem], [role=tab]"
+    : "button, summary, [role=button], [role=menuitem], [role=tab]");
+}
+
 /** 라벨링 화면의 keydown (2026-11-20 에 이름을 붙였다 — tests/test_js_pan.py 가 글자로 떼어 그대로 돌린다). */
 function onKeydown(e) {
   // 대화상자가 떠 있는 동안에는 Esc 말고는 아무것도 하지 않는다 — Space 가 뒤에서
@@ -5231,6 +5250,7 @@ function onKeydown(e) {
     // 누르고 있을 때의 반복 입력은 버린다 — 화면에 뜨지도 않은 다음 이미지까지 승인·건너뜀이 찍혔다 (2026-11-05)
     case " ":
     case "Enter":
+      if (keyForControl(e)) break;      // Tab 으로 온 단추·링크 — 그 단추를 누른다 (2026-12-01)
       e.preventDefault(); if (!e.repeat) setStatus("approved"); break;
     case "s": case "S": case "ㄴ":
       e.preventDefault(); if (!e.repeat) skipOrAdvance(); break;

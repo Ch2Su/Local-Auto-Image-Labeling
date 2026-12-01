@@ -553,6 +553,15 @@ class BulkChanged(RuntimeError):
     """같은 자리 일괄 수정 — 찾은(미리 본) 박스가 적용하기 전에 바뀌었다. 아무것도 바꾸지 않았다(store.set_class_bulk 의 expect)."""
 
 
+class IngestConflict(RuntimeError):
+    """ingest_batch(adopt=True) — 넣으려는 경로가 이미 DB 에 있고, 폴더 스캔이 막 넣은 빈 행(미라벨·박스·영역 없음)도 아니다.
+    아무것도 쓰지 않았다(트랜잭션째 되돌림). paths 는 그런 경로들."""
+
+    def __init__(self, paths: list[str]):
+        super().__init__(f"이미 DB 에 있고 손댄 흔적이 있는 경로 {len(paths)}개: {paths[:3]}")
+        self.paths = paths
+
+
 class EditConflict(Exception):
     """저장하려는 쪽이 본 편집 버전(expect_rev)과 지금 DB 의 버전이 다르다 — 그 사이 다른 탭·작업이 이 이미지를 바꿨다.
     아무것도 쓰지 않았다. rev 는 지금 버전."""
@@ -2285,17 +2294,28 @@ class Store:
             rows = con.execute("SELECT path, status FROM images").fetchall()
         return {r["path"]: r["status"] for r in rows}
 
-    def ingest_batch(self, items: list[dict]) -> int:
+    def ingest_batch(self, items: list[dict], *, adopt: bool = False) -> int:
         """새 이미지 + 박스를 한 트랜잭션으로 몰아 넣는다.
 
         이미지 한 장마다 연결을 새로 여는 방식은 수천 장에서 몇 분씩 걸린다.
         items 각 항목: {path, source, width, height, status, boxes, uncertainty, model_version}
-        (+ 있으면 camera, captured_at, work_batch — 새로 넣을 때만 쓰고, 이미 있는 행에는 쓰지 않는다.
-        work_batch 는 작업 배치 번호(work_batches.id) — 없는 번호면 FOREIGN KEY 로 통째로 실패한다)
+        (+ 있으면 camera, captured_at, work_batch, domain — 새로 넣을 때만 쓰고, 이미 있는 행에는 쓰지 않는다.
+        work_batch 는 작업 배치 번호(work_batches.id) — 없는 번호면 FOREIGN KEY 로 통째로 실패한다.
+        domain 은 DOMAINS 가운데 하나 — 행과 함께 넣어, 따로 set_domain 을 부르다 실패해 반만 들어가는 일이 없게)
+
+        **adopt — 그림을 미라벨 폴더에 쓴 뒤 넣는 도구용 (2026-12-01, GPT-6.2 Astra 리뷰).** 그림을 쓴 뒤 이 함수를 부르기
+        전에 폴더 스캔(검수 서버의 스캔·`labeler.py scan` — 다른 프로세스라 서버의 ingest_lock 으로 막을 수 없다)이 그 파일을
+        먼저 등록하면, 전에는 아래 `ON CONFLICT DO NOTHING` 으로 박스·상태 없이 '넣었다' 가 됐다. adopt 면 그 행이
+        **폴더 스캔이 막 넣은 빈 행**(미라벨·박스·영역 없음)일 때 이 항목의 출처·상태·박스·불확실도·모델 판·카메라·촬영
+        시각·도메인으로 채운다(작업 배치는 스캔이 넣은 그대로). 손댄 흔적이 있는 행이면 아무것도 쓰지 않고 IngestConflict.
         """
         if not items:
             return 0
+        for it in items:
+            if it.get("domain") is not None and it["domain"] not in DOMAINS:
+                raise ValueError(f"알 수 없는 도메인: {it['domain']}")
         now = _now()
+        conflicts: list[str] = []
         with _write_lock, self.connect() as con:
             for it in items:
                 # 이미 있는 경로면 크기·출처만 맞추고 **박스는 넣지 않는다.** 예전에는
@@ -2305,8 +2325,8 @@ class Store:
                 cur = con.execute(
                     "INSERT INTO images"
                     "(path, name, width, height, source, status, uncertainty, model_version, updated_at,"
-                    " camera, captured_at, work_batch, rel)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " camera, captured_at, work_batch, rel, domain)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(path) DO NOTHING",
                     (
                         it["path"],
@@ -2322,15 +2342,23 @@ class Store:
                         it.get("captured_at"),
                         it.get("work_batch"),
                         self.rel_path(it["path"]),
+                        it.get("domain"),
                     ),
                 )
                 if cur.rowcount == 0:
-                    con.execute(
-                        "UPDATE images SET width=?, height=?, source=? WHERE path=?",
-                        (it["width"], it["height"], it["source"], it["path"]),
-                    )
-                    continue
-                image_id = cur.lastrowid
+                    if adopt:
+                        image_id = self._adopt_scanned(con, it, now)
+                        if image_id is None:
+                            conflicts.append(it["path"])
+                            continue
+                    else:
+                        con.execute(
+                            "UPDATE images SET width=?, height=?, source=? WHERE path=?",
+                            (it["width"], it["height"], it["source"], it["path"]),
+                        )
+                        continue
+                else:
+                    image_id = cur.lastrowid
                 boxes = it.get("boxes")
                 if boxes:
                     con.executemany(
@@ -2342,7 +2370,30 @@ class Store:
                             if b.is_valid()
                         ],
                     )
+            if conflicts:
+                raise IngestConflict(conflicts)     # with 를 나가며 되돌린다 — 이번 묶음은 한 줄도 안 남는다
         return len(items)
+
+    @staticmethod
+    def _adopt_scanned(con: sqlite3.Connection, it: dict, now: str) -> int | None:
+        """ingest_batch(adopt=True) 의 한 줄 — 그 경로의 행이 폴더 스캔이 막 넣은 빈 행이면 이 항목으로 채우고 id, 아니면 None.
+        같은 트랜잭션(앞의 INSERT 가 쓰기 잠금을 잡았다) 안이라 그 사이 다른 쓰기가 끼지 않는다."""
+        row = con.execute(
+            "SELECT id, status FROM images WHERE path = ?"
+            " AND NOT EXISTS (SELECT 1 FROM boxes WHERE image_id = images.id)"
+            " AND NOT EXISTS (SELECT 1 FROM masks WHERE image_id = images.id)",
+            (it["path"],),
+        ).fetchone()
+        if row is None or row["status"] != "unlabeled":
+            return None
+        con.execute(
+            "UPDATE images SET width=?, height=?, source=?, status=?, uncertainty=?, model_version=?, updated_at=?,"
+            " camera=COALESCE(?, camera), captured_at=COALESCE(?, captured_at), domain=COALESCE(?, domain)"
+            " WHERE id=?",
+            (it["width"], it["height"], it["source"], it.get("status", "unlabeled"), float(it.get("uncertainty", 0.0)),
+             it.get("model_version"), now, it.get("camera"), it.get("captured_at"), it.get("domain"), row["id"]),
+        )
+        return int(row["id"])
 
     def approved_class_counts(self, *, drop_masked: bool = True) -> list[dict]:
         """분할 계산용: 승인 이미지별

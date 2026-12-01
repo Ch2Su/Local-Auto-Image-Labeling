@@ -347,6 +347,67 @@ def test_question_mark_opens_and_closes_the_sheet(keyed, name, calls, prevented)
     assert keyed[name] == {"calls": calls, "prevented": prevented}
 
 
+FOCUS_CASES = {
+    "body_enter": {"key": "Enter", "on": []},
+    "body_space": {"key": " ", "on": []},
+    "tab_button_enter": {"key": "Enter", "on": ["button"]},          # Tab 으로 '단축키' 단추에 가서 Enter
+    "tab_button_space": {"key": " ", "on": ["button"]},
+    "tab_link_enter": {"key": "Enter", "on": ["a[href]"]},           # 프로젝트 링크
+    "tab_link_space": {"key": " ", "on": ["a[href]"]},               # Space 는 링크를 누르지 않는다 — 승인
+    "tab_kbd_in_button": {"key": "Enter", "on": ["button"], "tag": "KBD"},   # 단추 안의 글자에서 올라온 것
+    "mouse_button_enter": {"key": "Enter", "on": ["button"], "pointer": True},  # 마우스로 눌러 포커스가 남은 단추
+    "mouse_button_space": {"key": " ", "on": ["button"], "pointer": True},
+}
+
+
+@pytest.fixture(scope="module")
+def focused(node, app, tmp_path_factory) -> dict:
+    """onKeydown·keyForControl 을 그대로 — 포커스가 어디 있을 때 Enter·Space 가 승인하는가 (2026-12-01, GPT-6.2 Astra 리뷰).
+    target 의 closest 는 그 마디가 맞는 선택자(on)만 아는 가짜다."""
+    script = "\n".join([
+        f"const CASES = {json.dumps(FOCUS_CASES)};",
+        "let calls = [], C;",
+        "const world = { modalOpen: () => false, $: () => null, viewKeydown: () => false, panKeyDown: () => false,",
+        "  rectDrawing: () => false, S: { poly: null, ctrl: false, msel: -1, sel: -1, focusByPointer: false },",
+        "  document: { querySelector: () => null } };",
+        "const env = new Proxy(world, { has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),",
+        "  get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : (...a) => { calls.push(k); }) });",
+        "const load = (name, src) => new Function('env', 'with (env) { return ' + src + '; }')(env);",
+        "world.keyForControl = load('keyForControl', " + json.dumps(js_function(app, "keyForControl")) + ");",
+        "const onKeydown = load('onKeydown', " + json.dumps(js_function(app, "onKeydown")) + ");",
+        "const out = {};",
+        "for (const [name, c] of Object.entries(CASES)) {",
+        "  C = c; calls = []; world.S.focusByPointer = !!c.pointer;",
+        "  const target = { tagName: c.tag || (c.on.length ? 'BUTTON' : 'BODY'),",
+        "    closest(sel) { return sel.split(',').some((s) => c.on.includes(s.trim())) ? this : null; } };",
+        "  const e = { key: c.key, code: '', repeat: false, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,",
+        "    target, prevented: false, preventDefault() { this.prevented = true; } };",
+        "  onKeydown(e);",
+        "  out[name] = { calls, prevented: e.prevented };",
+        "}",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("focus"))
+
+
+@pytest.mark.parametrize("name, approves", [
+    ("body_enter", True), ("body_space", True),
+    ("tab_button_enter", False), ("tab_button_space", False), ("tab_link_enter", False), ("tab_link_space", True),
+    ("tab_kbd_in_button", False), ("mouse_button_enter", True), ("mouse_button_space", True),
+])
+def test_enter_on_a_keyboard_focused_control_presses_it_instead_of_approving(focused, name, approves):
+    """승인하면 preventDefault 로 단추가 안 눌린다 — 승인하지 않을 때는 preventDefault 도 하지 않아 브라우저가 그 단추를 누른다."""
+    assert focused[name] == ({"calls": ["setStatus"], "prevented": True} if approves else {"calls": [], "prevented": False})
+
+
+def test_focus_origin_is_tracked_for_keyForControl(app):
+    """포커스가 마우스로 왔는지는 이름 없는 처리기 둘이 적는다 — 글자로 본다(누른 바로 뒤의 focusin 이면 마우스)."""
+    assert 'document.addEventListener("pointerdown", () => { lastPointerAt = performance.now(); }, true);' in app
+    assert ('document.addEventListener("focusin", () => { S.focusByPointer = performance.now() - lastPointerAt < 500; }, true);'
+            in app)
+    assert "if (keyForControl(e)) break;" in js_function(app, "onKeydown")
+
+
 def test_the_keys_button_and_the_sheet_css(app, html, css):
     assert '<button id="btn-keys"' in html and "<kbd>?</kbd>" in html[html.index('id="btn-keys"'):][:120]
     assert '$("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };' in app

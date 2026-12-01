@@ -195,3 +195,55 @@ def test_a_name_with_two_category_ids_stops(tmp_path: Path):
     })
     with pytest.raises(SystemExit, match="번호 여럿"):
         run(r, tmp_path / "set")
+
+
+def test_a_sample_then_a_full_run_into_the_same_folder_stops_instead_of_renumbering(tmp_path: Path):
+    """2026-12-01 GPT-6.2 Astra 리뷰 — 표본(--limit)에서 본 클래스가 car 하나면 car 가 0번이다. 같은 폴더에 전체로 이어 쓰면 목록이
+    person·car 가 되는데 표본 라벨(0 = car)은 건너뛰어 그대로라, 새 data.yaml 에서 그 박스가 person 이 됐다."""
+    r = tmp_path / "014"
+    make(r, "Training", "image(단일)_car_sedan", {
+        "IMG_0000011_car(sedan).jpg": (jpeg(64, 48), label("IMG_0000011_car(sedan).jpg", 64, 48, [ann("3", [5, 5, 20, 20])])),
+        "IMG_0000012_car(sedan).jpg": (jpeg(64, 48), label("IMG_0000012_car(sedan).jpg", 64, 48, [ann("1", [5, 5, 20, 20])])),
+    })
+    out = tmp_path / "set"
+    run(r, out, "--apply", "--limit", "1")
+    assert json.loads((out / b14.MARKER).read_text(encoding="utf-8"))["names"] == ["car"]
+    yaml_before = (out / "data.yaml").read_bytes()
+    lab_before = (out / "labels" / "train" / "IMG_0000011_car(sedan).txt").read_bytes()
+    with pytest.raises(SystemExit, match="--fresh"):
+        run(r, out, "--apply")
+    assert (out / "data.yaml").read_bytes() == yaml_before                  # 번호의 뜻이 그대로다
+    assert (out / "labels" / "train" / "IMG_0000011_car(sedan).txt").read_bytes() == lab_before
+    assert not (out / "labels" / "train" / "IMG_0000012_car(sedan).txt").exists()
+    run(r, out, "--apply", "--fresh")                                       # 비우고 새로 쓰면 둘 다 새 번호로
+    assert json.loads((out / b14.MARKER).read_text(encoding="utf-8"))["names"] == ["person", "car"]
+    assert read_lab(out, "train", "IMG_0000011_car(sedan)")[0][0] == 1
+    assert read_lab(out, "train", "IMG_0000012_car(sedan)")[0][0] == 0
+
+
+def test_an_interrupted_first_run_can_be_run_again_into_the_same_folder(root: Path, tmp_path: Path, monkeypatch):
+    """표식을 쓰기 전에 남긴다(complete false) — 전에는 끝에만 써서, 끊긴 폴더는 '표식 없는 파일' 이라 다시 돌릴 수 없었다."""
+    out = tmp_path / "set"
+    real = b14.write_yaml
+
+    def cut(*a):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(b14, "write_yaml", cut)
+    with pytest.raises(KeyboardInterrupt):
+        run(root, out, "--apply")
+    info = json.loads((out / b14.MARKER).read_text(encoding="utf-8"))
+    assert info["complete"] is False and info["names"] == ["person", "car"] and "counts" not in info
+    monkeypatch.setattr(b14, "write_yaml", real)
+    assert run(root, out, "--apply") == 0
+    info = json.loads((out / b14.MARKER).read_text(encoding="utf-8"))
+    assert info["complete"] is True and info["counts"]["written"] == 5
+    assert not (out / (b14.MARKER + ".tmp")).exists()
+
+
+def test_data_yaml_keeps_a_path_with_yaml_characters(root: Path, tmp_path: Path):
+    yaml = pytest.importorskip("yaml")
+    out = tmp_path / "set #1 & 'x'"
+    run(root, out, "--apply")
+    d = yaml.safe_load((out / "data.yaml").read_text(encoding="utf-8"))
+    assert d["path"] == out.resolve().as_posix() and d["names"] == {0: "person", 1: "car"}

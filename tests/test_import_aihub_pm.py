@@ -421,7 +421,7 @@ def test_failed_apply_puts_files_and_cameras_back(cfg, store, aihub, tmp_path, m
     before = cfg.cameras.read_bytes()
     picks, _, lab = run(cfg, store, aihub, tmp_path)
 
-    def boom(items):
+    def boom(items, **kw):
         raise RuntimeError("디스크가 찼다")
 
     monkeypatch.setattr(store, "ingest_batch", boom)

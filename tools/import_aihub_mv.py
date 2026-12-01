@@ -530,7 +530,11 @@ def backup(cfg: Config, stamp: str) -> Path:
 
 def apply(cfg: Config, store: Store, picks: list[Pick], new_places: list[str], version: str,
           stamp: str) -> tuple[int, Path]:
-    """새 장소 카메라 등록 → 그림 쓰기 → DB. 도중에 실패하면 이번에 쓴 그림과 등록을 되돌린다. → (넣은 장수, 목록 파일)."""
+    """새 장소 카메라 등록 → 그림 쓰기 → DB. 도중에 실패하면 이번에 쓴 그림과 등록을 되돌린다. → (넣은 장수, 목록 파일).
+
+    DB 는 `import_aihub_pm.apply` 와 같이 `ingest_batch(adopt=True)`·도메인을 같은 트랜잭션으로 — 그림을 쓴 뒤 넣기 전에 폴더
+    스캔이 먼저 등록한 그림도 박스·검수 대기로 채우고, 도메인만 빠진 채 들어가 그 사건이 다시 고르기에서 빠지는 일이 없게
+    (2026-12-01, GPT-6.2 Astra 리뷰). 되돌릴 때 DB 가 가리키는 그림·그 카메라 등록은 남긴다(`pm.undo_written`)."""
     backup_dir = cfg.db.parent / "backups"
     keys = {p.place: p.camera for p in picks}
     sizes = {p.place: f"{p.w}x{p.h}" for p in picks}
@@ -555,30 +559,19 @@ def apply(cfg: Config, store: Store, picks: list[Pick], new_places: list[str], v
             written.append(dst)
             items.append({"path": str(dst.resolve()), "source": SOURCE, "width": p.w, "height": p.h,
                           "status": "pending", "boxes": p.boxes, "uncertainty": p.score, "model_version": version,
-                          "camera": p.camera, "captured_at": p.captured_at})
-        store.ingest_batch(items)
+                          "camera": p.camera, "captured_at": p.captured_at, "domain": "cctv"})
+        store.ingest_batch(items, adopt=True)
     except BaseException:
-        for f in written:
-            f.unlink(missing_ok=True)
-        for d in {f.parent for f in written}:
+        kept = pm.undo_written(store, written)
+        undo = [k for k in registered if not any(f.parent.name == k for f in kept)]   # 남긴 그림의 카메라는 등록도 남긴다
+        if undo:
             try:
-                d.rmdir()
-            except OSError:
-                pass
-        if registered:
-            try:
-                remove_cameras(cfg.cameras, registered)
+                remove_cameras(cfg.cameras, undo)
             except Exception as exc:                 # 되돌리지 못한 등록은 알린다 — 빈 카메라라 scan 은 막지 않는다
-                print(f"[경고] 등록을 되돌리지 못했습니다({exc}) — {cfg.cameras} 에서 {', '.join(registered)} 를 볼 것")
+                print(f"[경고] 등록을 되돌리지 못했습니다({exc}) — {cfg.cameras} 에서 {', '.join(undo)} 를 볼 것")
         raise
-    paths = [it["path"] for it in items]
-    with store.connect() as con:
-        ids = [r[0] for k in range(0, len(paths), 500)
-               for r in con.execute(f"SELECT id FROM images WHERE path IN ({','.join('?' * len(paths[k:k + 500]))})",
-                                    paths[k:k + 500])]
-    store.set_domain(ids, "cctv")
     manifest = write_list(picks, resolve("runs") / "aihub_mv" / f"import_{stamp}.tsv")
-    return len(ids), manifest
+    return len(items), manifest
 
 
 def write_list(picks: list[Pick], path: Path, pairs: list[tuple[Pick, Pick]] = ()) -> Path:

@@ -6,7 +6,7 @@
   images/{train,val}/<원래 이름>.jpg    긴 변을 `--max-side`(기본 640) 이하로 줄여 다시 저장한 그림(EXIF 없음)
   labels/{train,val}/<원래 이름>.txt    YOLO 박스(클래스 번호 cx cy w h, 0–1)
   data.yaml                            Ultralytics 세트 설정(names = 아래 클래스 목록)
-  build_info.json                      이 도구가 쓴 폴더라는 표식·인자·수 — 표식이 있는 폴더만 이어 쓰거나 비운다
+  build_info.json                      이 도구가 쓴 폴더라는 표식·인자·클래스·수·complete — 표식이 있는 폴더만 이어 쓰거나 비운다
   sheets/sheet_<n>.jpg                 `--sheet N` 일 때 박스를 그린 대조 시트(사람이 보는 것 — Claude 는 열지 않는다)
 
 **클래스.** 사물(`supercategory` 가 `stuff` 가 아닌 것) 전부를 카테고리 번호 순서로 쓴다(2026-11-30 표본으로 123종 — person·car·
@@ -26,7 +26,9 @@ motorcycle·bicycle·bus·truck·scooter 와 실내 물건들). **이 데이터�
 박스는 그림 안으로 자르고 넓이가 0 인 것은 버린다.
 
 **이어 쓰기.** 라벨 파일이 이미 있는 그림은 건너뛴다 — 그림을 먼저 쓰고 라벨을 나중에 써서, 도중에 끊겨도 라벨 없는 그림만
-남고 다시 돌리면 그것부터 다시 쓴다. `--fresh` 는 표식이 있는 폴더를 비우고 새로 쓴다.
+남고 다시 돌리면 그것부터 다시 쓴다. `--fresh` 는 표식이 있는 폴더를 비우고 새로 쓴다. 표식은 쓰기 전에 `complete: false` 로
+남기고 다 쓰면 `true` 로 바꾼다(2026-12-01 — 끊긴 폴더도 이어 쓸 수 있게). **이어 쓸 때 클래스 목록이 표식과 다르면 멈춘다** —
+옛 라벨의 번호가 다른 클래스를 가리키게 되므로(`--limit` 표본 뒤 전체로 이어 쓰기 등, 그때는 `--fresh`).
 
 **AI Hub 규칙.** 이 세트도 AI Hub 그림이다 — git·Runpod·Roboflow 로 옮기지 말 것(루트 CLAUDE.md '먼저 물을 것'). 그래서 저장소
 안에는 쓰지 않는다(멈춘다). 이 도구는 아무것도 밖으로 보내지 않는다.
@@ -225,7 +227,24 @@ def write_chunk(image_zip: str, split: str, items: list[dict], out: str, index: 
 
 # ---------------------------------------------------------------- 폴더
 
-def prepare_out(out: Path, fresh: bool) -> None:
+def read_marker(out: Path) -> dict:
+    try:
+        return json.loads((out / MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"{out / MARKER} 를 읽지 못했습니다({e}) — 새로 쓰려면 --fresh")
+
+
+def write_marker(out: Path, info: dict) -> None:
+    """표식을 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 쓰다 끊겨도 반쯤 쓴 표식이 남지 않게."""
+    tmp = out / (MARKER + ".tmp")
+    tmp.write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, out / MARKER)
+
+
+def prepare_out(out: Path, fresh: bool, names: list[str]) -> None:
+    """쓸 폴더를 맞춘다. 표식이 있는 폴더에 이어 쓸 때는 **클래스 목록이 지난번과 같아야 한다** (2026-12-01, GPT-6.2 Astra
+    리뷰) — 라벨 파일이 있는 그림은 건너뛰니, 목록이 다르면 옛 라벨의 번호가 새 data.yaml 에서 다른 이름을 가리킨다
+    (`--limit` 표본에서 본 클래스 몇 종으로 쓴 뒤 같은 폴더에 전체로 이어 쓰면 표본 라벨의 car 가 다른 클래스가 됐다)."""
     out = out.resolve()
     if out == ROOT or ROOT in out.parents:
         raise SystemExit(f"{out} 는 저장소 안입니다 — AI Hub 그림이 git 에 들어갈 수 있어 저장소 밖에 쓰세요")
@@ -234,13 +253,22 @@ def prepare_out(out: Path, fresh: bool) -> None:
             raise SystemExit(f"{out} 에 이 도구의 표식({MARKER})이 없는 파일이 있습니다 — 다른 폴더를 고르세요")
         if fresh:
             shutil.rmtree(out)
+        else:
+            old = read_marker(out).get("names")
+            if old != names:
+                n_old = len(old) if isinstance(old, list) else "?"
+                raise SystemExit(f"{out} 에 이미 쓴 라벨은 클래스 {n_old}종 목록으로 번호를 매겼는데 이번 목록은 {len(names)}종이라 "
+                                 "다릅니다 — 이어 쓰면 옛 라벨의 번호가 다른 클래스를 가리킵니다. 같은 --classes·--limit·"
+                                 "--video-stride 로 이어 쓰거나, --fresh 로 비우고 새로 쓰세요")
     for split in ("train", "val"):
         (out / "images" / split).mkdir(parents=True, exist_ok=True)
         (out / "labels" / split).mkdir(parents=True, exist_ok=True)
 
 
 def write_yaml(out: Path, names: list[str]) -> None:
-    body = [f"path: {out.resolve().as_posix()}", "train: images/train", "val: images/val", "names:"]
+    # 경로는 JSON 글자(= YAML 큰따옴표)로 — `#`·`: ` 가 든 폴더도 YAML 이 그대로 읽는다(2026-12-01)
+    body = [f"path: {json.dumps(out.resolve().as_posix(), ensure_ascii=False)}", "train: images/train", "val: images/val",
+            "names:"]
     body += [f"  {i}: {json.dumps(n, ensure_ascii=False)}" for i, n in enumerate(names)]
     (out / "data.yaml").write_text("\n".join(body) + "\n", encoding="utf-8")
 
@@ -343,7 +371,14 @@ def main(argv: list[str] | None = None) -> int:
         print("\n보기만 했습니다 — 쓰려면 --apply")
         return 0
 
-    prepare_out(args.out, args.fresh)
+    prepare_out(args.out, args.fresh, names)
+    # 표식은 쓰기 **전에** 남긴다(complete false) — 도중에 끊겨도 같은 폴더로 다시 돌려 이어 쓸 수 있게(2026-12-01, GPT-6.2
+    # Astra 리뷰: 끝에만 쓰던 때는 끊긴 폴더가 '표식 없는 파일' 이라 다시 돌리지 못했다). 다 쓰면 complete true 와 수를 적는다 —
+    # wsl/pretrain_014.sh sync 는 complete false 인 세트를 옮기지 않는다
+    info = dict(tool="tools/build_aihub014_pretrain.py", started=datetime.now().isoformat(timespec="seconds"),
+                root=str(args.root), args={k: str(v) for k, v in vars(args).items()}, names=names, complete=False,
+                local_only=True, note="AI Hub 그림 — git·Runpod·Roboflow 로 옮기지 말 것")
+    write_marker(args.out, info)
     write_yaml(args.out, names)
     total = Counter()
     with ProcessPoolExecutor(args.workers) as ex:
@@ -354,11 +389,9 @@ def main(argv: list[str] | None = None) -> int:
             if i % 20 == 0 or i == len(futs):
                 print(f"  {i}/{len(futs)} 묶음 — 씀 {total['written']:,} · 건너뜀(이미 씀) {total['skipped_done']:,} "
                       f"· {time.time() - t0:.0f}초", flush=True)
-    info = dict(tool="tools/build_aihub014_pretrain.py", made=datetime.now().isoformat(timespec="seconds"),
-                root=str(args.root), args={k: str(v) for k, v in vars(args).items()}, names=names,
-                counts=dict(total), labels=dict(per_split), orphans=orphans, local_only=True,
-                note="AI Hub 그림 — git·Runpod·Roboflow 로 옮기지 말 것")
-    (args.out / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=1), encoding="utf-8")
+    info.update(made=datetime.now().isoformat(timespec="seconds"), counts=dict(total), labels=dict(per_split),
+                orphans=orphans, complete=True)
+    write_marker(args.out, info)
     print(f"\n{args.out}: " + ", ".join(f"{k} {v:,}" for k, v in sorted(total.items())))
     if args.sheet:
         for s in write_sheets(args.out, names, args.sheet):

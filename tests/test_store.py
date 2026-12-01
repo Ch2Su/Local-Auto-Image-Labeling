@@ -564,3 +564,75 @@ def test_failed_backup_leaves_no_file_and_the_same_day_tries_again(store, monkey
     finally:
         con.close()
     assert sorted(p.name for p in d.iterdir()) == [made.name]
+
+
+# ------------------------------------------------ ingest_batch(adopt=True) — 폴더 스캔이 먼저 넣은 행 (2026-12-01)
+
+def _scanned(store, path) -> int:
+    """폴더 스캔이 넣는 꼴의 행(미라벨·박스 없음·출처 collected) — ingest._ingest_unlabeled 의 item 과 같다."""
+    store.ingest_batch([{"path": str(path), "source": "collected", "width": 100, "height": 50, "status": "unlabeled",
+                         "boxes": [], "camera": "ah-0201", "captured_at": None}])
+    with store.connect() as con:
+        return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+
+
+def _tool_item(path, **kw) -> dict:
+    it = {"path": str(path), "source": "aihub_mv", "width": 100, "height": 50, "status": "pending",
+          "boxes": [box(2), box(0, cx=0.2)], "uncertainty": 0.25, "model_version": "fake", "camera": "ah-0201",
+          "captured_at": "2026-11-30T09:00:00+09:00", "domain": "cctv"}
+    it.update(kw)
+    return it
+
+
+def _row(store, path):
+    with store.connect() as con:
+        return con.execute("SELECT * FROM images WHERE path=?", (str(path),)).fetchone()
+
+
+def test_adopt_fills_the_row_a_folder_scan_just_added(store, tmp_path):
+    p = tmp_path / "img" / "ah-0201" / "a.jpg"
+    iid = _scanned(store, p)
+    rev = _row(store, p)["rev"]
+    assert store.ingest_batch([_tool_item(p)], adopt=True) == 1
+    r = _row(store, p)
+    assert r["id"] == iid
+    assert (r["source"], r["status"], r["uncertainty"], r["model_version"], r["camera"], r["captured_at"], r["domain"]) == \
+        ("aihub_mv", "pending", 0.25, "fake", "ah-0201", "2026-11-30T09:00:00+09:00", "cctv")
+    assert keys(store.get_boxes(iid)) == keys([box(2), box(0, cx=0.2)])
+    assert r["rev"] != rev                       # 편집 버전이 바뀐다 — 그 행을 잡아 둔 자동 라벨링은 덮지 않는다
+
+
+def test_without_adopt_an_existing_path_is_left_as_before(store, tmp_path):
+    p = tmp_path / "img" / "ah-0201" / "a.jpg"
+    iid = _scanned(store, p)
+    store.ingest_batch([_tool_item(p)])
+    r = _row(store, p)
+    assert (r["status"], r["source"], r["domain"]) == ("unlabeled", "aihub_mv", None) and store.get_boxes(iid) == []
+
+
+@pytest.mark.parametrize("touch", ["approved", "box", "mask"])
+def test_adopt_does_not_overwrite_a_touched_row_and_writes_nothing(store, tmp_path, touch):
+    from autolabel.store import IngestConflict
+    p, fresh = tmp_path / "img" / "ah-0201" / "a.jpg", tmp_path / "img" / "ah-0201" / "b.jpg"
+    iid = _scanned(store, p)
+    if touch == "approved":
+        store.set_status(iid, "approved")
+    elif touch == "box":
+        store.set_boxes(iid, [box(1)])
+    else:
+        store.set_masks(iid, [(0.1, 0.1, 0.3, 0.3)])
+    before = dict(_row(store, p))
+    with pytest.raises(IngestConflict) as err:
+        store.ingest_batch([_tool_item(fresh), _tool_item(p)], adopt=True)
+    assert err.value.paths == [str(p)]
+    assert dict(_row(store, p)) == before        # 그대로
+    assert _row(store, fresh) is None            # 같은 묶음의 새 그림도 안 들어갔다(트랜잭션째 되돌림)
+
+
+def test_ingest_batch_puts_the_domain_with_the_row_and_refuses_an_unknown_one(store, tmp_path):
+    p = tmp_path / "img" / "x.jpg"
+    store.ingest_batch([_tool_item(p, domain="drone")])
+    assert _row(store, p)["domain"] == "drone"
+    with pytest.raises(ValueError, match="도메인"):
+        store.ingest_batch([_tool_item(tmp_path / "img" / "y.jpg", domain="cctv-ish")])
+    assert _row(store, tmp_path / "img" / "y.jpg") is None

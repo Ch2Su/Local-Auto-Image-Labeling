@@ -344,7 +344,7 @@ def test_failed_apply_puts_files_and_cameras_back(cfg, store, aihub, monkeypatch
     before = cfg.cameras.read_bytes()
     picks, _, _, new = run(cfg, store, aihub, per_place=1)
 
-    def boom(items):
+    def boom(items, **kw):
         raise RuntimeError("디스크가 찼다")
 
     monkeypatch.setattr(store, "ingest_batch", boom)
@@ -354,6 +354,82 @@ def test_failed_apply_puts_files_and_cameras_back(cfg, store, aihub, monkeypatch
     assert not list(cfg.unlabeled.rglob("*.jpg")) and not list(cfg.unlabeled.glob("ah-*"))
     with store.connect() as con:
         assert con.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+
+
+def scan_first(cfg, store, monkeypatch, then=None):
+    """그림을 쓴 뒤 DB 에 넣기 직전에 폴더 스캔이 끼어든다(다른 프로세스의 스캔 — 서버의 ingest_lock 으로는 못 막는다)."""
+    real = store.ingest_batch
+    scanning = []
+
+    def raced(items, **kw):
+        if scanning:                                                    # 스캔 자신의 넣기
+            return real(items, **kw)
+        scanning.append(1)
+        assert ingest(cfg, store).unlabeled_images == len(items)        # 스캔이 이번 그림을 미라벨로 먼저 등록한다
+        scanning.clear()
+        if then:
+            then()
+        return real(items, **kw)
+
+    monkeypatch.setattr(store, "ingest_batch", raced)
+
+
+def test_a_folder_scan_between_writing_and_ingesting_does_not_lose_the_boxes(cfg, store, aihub, tmp_path, monkeypatch):
+    """2026-12-01 GPT-6.2 Astra 리뷰 — 전에는 스캔이 먼저 넣은 행에 `ON CONFLICT DO NOTHING` 이라 박스 없는 미라벨로 남고 '넣었다'."""
+    cfg.cameras.write_text("cameras:\n  hw-01:\n    kind: cctv\n    place: 어딘가\n    split:\n", "utf-8")
+    picks, _, _, new = run(cfg, store, aihub, per_place=1)
+    monkeypatch.setattr(mv, "resolve", lambda p: tmp_path / p)
+    scan_first(cfg, store, monkeypatch)
+    n, _ = mv.apply(cfg, store, picks, new, "fake+aihub", "20261201_000000")
+    assert n == len(picks) == 3
+    with store.connect() as con:
+        rows = {r["name"]: r for r in con.execute("SELECT * FROM images")}
+    assert len(rows) == 3
+    for p in picks:
+        r = rows[f"{p.stem}.jpg"]
+        assert (r["source"], r["status"], r["camera"], r["domain"], r["model_version"]) == \
+            ("aihub_mv", "pending", p.camera, "cctv", "fake+aihub")
+        assert sorted((b.cls, b.origin) for b in store.get_boxes(r["id"])) == sorted((b.cls, b.origin) for b in p.boxes)
+        assert store.get_boxes(r["id"])                                     # 박스가 있는 그림들이다
+
+
+def test_a_scanned_row_someone_already_edited_stops_the_import_and_keeps_its_file(cfg, store, aihub, tmp_path, monkeypatch):
+    """스캔이 넣은 행을 그새 사람이 손댔으면 덮지 않는다(IngestConflict — 이번 묶음은 한 줄도 안 씀). DB 가 가리키는 그림과
+    그 카메라 등록은 지우지 않는다 — 지우면 파일 없는 행이 되고 정리 뒤의 prune 이 그 행을 지운다."""
+    from autolabel.store import IngestConflict
+    cfg.cameras.write_text("cameras:\n  hw-01:\n    kind: cctv\n    place: 어딘가\n    split:\n", "utf-8")
+    picks, _, _, new = run(cfg, store, aihub, per_place=1)
+    monkeypatch.setattr(mv, "resolve", lambda p: tmp_path / p)
+
+    def approve_one():
+        with store.connect() as con:
+            con.execute("UPDATE images SET status='approved' WHERE name=?", (f"{picks[0].stem}.jpg",))
+
+    scan_first(cfg, store, monkeypatch, approve_one)
+    with pytest.raises(IngestConflict):
+        mv.apply(cfg, store, picks, new, "fake+aihub", "20261201_000001")
+    with store.connect() as con:
+        rows = con.execute("SELECT name, path, status, source, camera FROM images").fetchall()
+    assert sorted(r["status"] for r in rows) == ["approved", "unlabeled", "unlabeled"]   # 스캔이 넣은 그대로 — 덮지 않았다
+    assert all(r["source"] == "collected" for r in rows)
+    assert all(Path(r["path"]).is_file() for r in rows)                                 # 파일 없는 행이 없다
+    assert set(load_cameras(cfg.cameras)) == {"hw-01"} | {r["camera"] for r in rows}    # 그 카메라 등록도 남았다
+
+
+def test_the_domain_goes_in_with_the_rows(cfg, store, aihub, tmp_path, monkeypatch):
+    """도메인은 행과 같은 트랜잭션 — 전에는 따로 부른 set_domain 만 실패하면 행은 들어가고 도메인은 비어, 그 사건이 다시
+    고르기에서 빠진 채 남았다(2026-12-01, GPT-6.2 Astra 리뷰)."""
+    cfg.cameras.write_text("cameras:\n  hw-01:\n    kind: cctv\n    place: 어딘가\n    split:\n", "utf-8")
+    picks, _, _, new = run(cfg, store, aihub, per_place=1)
+    monkeypatch.setattr(mv, "resolve", lambda p: tmp_path / p)
+
+    def locked(*a, **kw):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(store, "set_domain", locked)
+    n, _ = mv.apply(cfg, store, picks, new, "fake+aihub", "20261201_000002")
+    with store.connect() as con:
+        assert [r[0] for r in con.execute("SELECT domain FROM images")] == ["cctv"] * n == ["cctv"] * 3
 
 
 def test_looking_only_writes_nothing_but_the_preview(cfg, store, aihub, monkeypatch, capsys):

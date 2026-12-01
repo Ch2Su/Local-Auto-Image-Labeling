@@ -713,7 +713,7 @@ def main() -> int:
             dst.write_bytes(buf.tobytes())          # 앞서 넣다 끊긴 파일이 있으면 덮는다(DB 에 없는 것만 골랐다)
             items.append({"path": str(dst.resolve()), "source": "virat", "width": w, "height": h,
                           "status": "pending", "boxes": boxes, "uncertainty": score, "model_version": lab.version,
-                          "camera": camera_of(p.scene), "captured_at": None})
+                          "camera": camera_of(p.scene), "captured_at": None, "domain": "cctv"})
         per_scene_new[p.scene] += 1
         rows.append(f"{p.scene}\t{p.clip}\t{p.frame}\t{dst}\t"
                     f"{sum(1 for b in boxes if b.origin == 'auto')}\t{sum(1 for b in boxes if b.origin == 'virat')}")
@@ -736,19 +736,15 @@ def main() -> int:
     if not items:
         print("넣을 것이 없다.")
         return 0
-    store.ingest_batch(items)
-    paths = [it["path"] for it in items]
-    with store.connect() as con:
-        ids = [r[0] for k in range(0, len(paths), 500)
-               for r in con.execute(f"SELECT id FROM images WHERE path IN ({','.join('?' * len(paths[k:k + 500]))})",
-                                    paths[k:k + 500])]
-    store.set_domain(ids, "cctv")
+    # 프레임을 쓰는 동안(장마다 추론) 폴더 스캔이 먼저 등록한 프레임도 이 박스·검수 대기로 채운다 · 도메인도 같은 트랜잭션으로
+    # (2026-12-01, GPT-6.2 Astra 리뷰가 import_aihub_mv 에서 찾은 것과 같은 틈 — store.ingest_batch 의 adopt)
+    store.ingest_batch(items, adopt=True)
     log_dir = resolve("runs") / "virat_import"
     log_dir.mkdir(parents=True, exist_ok=True)
     manifest = log_dir / f"{stamp}.tsv"
     manifest.write_text("scene\tclip\tframe\tpath\tauto_boxes\tvirat_boxes\n" + "\n".join(rows) + "\n",
                         encoding="utf-8")
-    print(f"\n검수 대기로 {len(items)}장을 넣었다(도메인 CCTV {len(ids)}장). 목록: {manifest}")
+    print(f"\n검수 대기로 {len(items)}장을 넣었다(도메인 CCTV). 목록: {manifest}")
     return 0
 
 

@@ -894,8 +894,39 @@ def backup(cfg: Config, stamp: str) -> Path:
     return copy_db(cfg.db, cfg.db.with_name(f"{cfg.db.name}.bak_aihubpm_{stamp}"))
 
 
+def undo_written(store: Store, written: list[Path]) -> list[Path]:
+    """넣기가 실패했을 때 이번에 쓴 그림을 지우고 빈 폴더를 치운다 → 남긴 그림들.
+
+    **DB 의 행이 가리키는 그림은 남긴다** (2026-12-01, GPT-6.2 Astra 리뷰) — 그림을 쓴 뒤 넣기 전에 폴더 스캔이 그 파일을
+    등록했을 수 있다. 지우면 파일 없는 행이 되고, 정리 뒤의 prune 이 그 행을 지운다. DB 를 못 읽으면 전처럼 전부 지운다."""
+    try:
+        with store.connect() as con:
+            held = {r[0] for k in range(0, len(written), 500)
+                    for r in con.execute(f"SELECT path FROM images WHERE path IN ({','.join('?' * len(written[k:k + 500]))})",
+                                         [str(f.resolve()) for f in written[k:k + 500]])}
+    except Exception:
+        held = set()
+    kept = [f for f in written if str(f.resolve()) in held]
+    for f in written:
+        if str(f.resolve()) not in held:
+            f.unlink(missing_ok=True)
+    for d in {f.parent for f in written}:
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    if kept:
+        print(f"[경고] 그새 DB 에 등록된 그림 {len(kept)}장은 지우지 않았습니다(폴더 스캔이 먼저 넣은 것 — 박스 없이 미라벨일 수 있다): "
+              + ", ".join(f.name for f in kept[:5]))
+    return kept
+
+
 def apply(cfg: Config, store: Store, picks: list[Pick], version: str, stamp: str) -> tuple[int, Path]:
-    """카메라 등록 → 그림 쓰기 → DB. 도중에 실패하면 이번에 쓴 그림과 등록을 되돌린다. → (넣은 장수, 목록 파일)."""
+    """카메라 등록 → 그림 쓰기 → DB. 도중에 실패하면 이번에 쓴 그림과 등록을 되돌린다. → (넣은 장수, 목록 파일).
+
+    DB 에는 `ingest_batch(adopt=True)` 로 넣는다 — 그림을 쓴 뒤 넣기 전에 폴더 스캔이 그 파일을 박스 없이 먼저 등록했으면 그
+    행을 이 그림의 상태·박스로 채운다(2026-12-01, GPT-6.2 Astra 리뷰 — 전에는 박스 없이 '넣었다' 고 했다). 도메인도 같은
+    트랜잭션으로 넣는다(전에는 따로 set_domain 을 불러, 그것만 실패하면 행은 들어가고 도메인은 비었다)."""
     backup_dir = cfg.db.parent / "backups"
     registered: list[str] = []
     written: list[Path] = []
@@ -917,30 +948,19 @@ def apply(cfg: Config, store: Store, picks: list[Pick], version: str, stamp: str
             written.append(dst)
             items.append({"path": str(dst.resolve()), "source": SOURCE, "width": p.w, "height": p.h,
                           "status": "pending", "boxes": p.boxes, "uncertainty": p.score, "model_version": version,
-                          "camera": p.camera, "captured_at": None})
-        store.ingest_batch(items)
+                          "camera": p.camera, "captured_at": None, "domain": "cctv"})
+        store.ingest_batch(items, adopt=True)
     except BaseException:
-        for f in written:
-            f.unlink(missing_ok=True)
-        for d in {f.parent for f in written}:
+        kept = undo_written(store, written)
+        undo = [k for k in registered if not any(f.parent.name == k for f in kept)]   # 남긴 그림의 카메라는 등록도 남긴다
+        if undo:
             try:
-                d.rmdir()
-            except OSError:
-                pass
-        if registered:
-            try:
-                remove_cameras(cfg.cameras, registered)
+                remove_cameras(cfg.cameras, undo)
             except Exception as exc:                 # 되돌리지 못한 등록은 알린다 — 빈 카메라라 scan 은 막지 않는다
-                print(f"[경고] 등록을 되돌리지 못했습니다({exc}) — {cfg.cameras} 에서 {registered[0]}…{registered[-1]} 를 볼 것")
+                print(f"[경고] 등록을 되돌리지 못했습니다({exc}) — {cfg.cameras} 에서 {undo[0]}…{undo[-1]} 를 볼 것")
         raise
-    paths = [it["path"] for it in items]
-    with store.connect() as con:
-        ids = [r[0] for k in range(0, len(paths), 500)
-               for r in con.execute(f"SELECT id FROM images WHERE path IN ({','.join('?' * len(paths[k:k + 500]))})",
-                                    paths[k:k + 500])]
-    store.set_domain(ids, "cctv")
     manifest = write_list(picks, resolve("runs") / "aihub_pm" / f"import_{stamp}.tsv")
-    return len(ids), manifest
+    return len(items), manifest
 
 
 def write_list(picks: list[Pick], path: Path) -> Path:

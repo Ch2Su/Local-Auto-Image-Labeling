@@ -27,7 +27,7 @@ from test_js_parity import find_node, js_const, js_function
 HARNESS = Path(__file__).with_name("pan_harness.js")
 CONSTS = ("PAN_DIR", "PAN_KEY", "PAN_SPEED", "PAN_FAST", "PAN")
 PARTS = ("panCode", "rectDrawing", "panDrawing", "panKeyDown", "panKeyUp", "panStop", "panFrame", "panBy", "panClamp",
-         "polyKey", "rectKey", "drawKeyBlocked", "clampImg", "toImage", "onKeydown")
+         "polyKey", "rectKey", "drawKeyBlocked", "clampImg", "toImage", "keyForControl", "onKeydown")
 PAN_LINE = "  if (panKeyDown(e)) { e.preventDefault(); return; }"    # 고치기 전 꼴 = onKeydown 에서 이 줄을 뺀 것
 # 사각형 전 꼴(2026-11-29 전) = 가릴 영역 사각형을 끄는 중을 '그리는 중' 으로 치지 않는 것
 RECT_BODY = "function rectDrawing() {\n  return !!(drag && drag.mode === \"new\" && drag.mask && S.cur && drag.id === S.cur.id);\n}"
