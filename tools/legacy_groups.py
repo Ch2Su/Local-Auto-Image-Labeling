@@ -87,7 +87,7 @@ def family(path: str) -> str:
 
 
 def load_rows(cfg: Config, where: str) -> list[dict]:
-    con = sqlite3.connect(f"file:{cfg.db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute(
         "SELECT id, path, split, grp, dhash, width, height FROM images"

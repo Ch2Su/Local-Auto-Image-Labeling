@@ -63,6 +63,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
 
 HISTORY = "runs/test_baseline/history.jsonl"
+# build_split 이 쓰는 폴더 (2026-12-01) — 이미 있는 폴더는 이 둘의 **아래**(기본 자리)이거나 이 표식이 있을 때만 비운다(`clear_out`)
+OWN_ROOTS = ("runs/test_baseline", "runs/test_tiles")
+SPLIT_MARK = ".test_split_out.json"
+SPLIT_TOOL = "tools/test_baseline.py build_split"
 
 # 이름: (보여 줄 이름, 이미지 한 장을 받을지 가르는 함수). 판정은 DB 행(path, source)과 dom(아래
 # fill_domains — images.domain, 없으면 카메라 등록 파일로 짐작한 것)으로 한다.
@@ -146,6 +150,28 @@ def parse_args():
     return p.parse_args()
 
 
+def clear_out(out: Path) -> None:
+    """build_split 이 쓸 폴더를 비운다 — 없거나 빈 폴더, 기본 자리(`OWN_ROOTS` 의 **아래**) 폴더, 이 도구의 표식(`SPLIT_MARK` 의 tool)이
+    있는 폴더만. 그 밖이면 아무것도 안 지우고 멈춘다 (2026-12-01 — 전에는 있으면 통째로 지워, `--out` 에 다른 폴더를 잘못 주면 그
+    폴더가 사라졌다. `runs/test_baseline` 자체도 안 된다 — 기록 `history.jsonl` 이 거기 있다)."""
+    out = Path(out)
+    if not out.exists():
+        return
+    if not out.is_dir():
+        raise SystemExit(f"[중단] {out} 는 폴더가 아닙니다 — 다른 --out 을 줄 것")
+    if any(out.iterdir()):
+        real = out.resolve()
+        own = any(resolve(r).resolve() in real.parents for r in OWN_ROOTS)
+        try:
+            marked = json.loads((out / SPLIT_MARK).read_text(encoding="utf-8")).get("tool") == SPLIT_TOOL
+        except (OSError, ValueError, AttributeError):
+            marked = False
+        if not (own or marked):
+            raise SystemExit(f"[중단] {out} 는 이 도구가 만든 폴더가 아니라 비우지 않습니다 — 없는 폴더·빈 폴더를 주거나 "
+                             "--out 을 빼고 기본 자리(runs/test_baseline/…·runs/test_tiles/…)를 쓸 것")
+    shutil.rmtree(out)
+
+
 def build_split(cfg: Config, split: str, out: Path,
                 like: str | None = None, not_like: str | None = None) -> list[dict]:
     """DB(읽기 전용)에서 그 분할만 복사해 Ultralytics 가 읽을 수 있는 폴더로 만든다.
@@ -155,7 +181,7 @@ def build_split(cfg: Config, split: str, out: Path,
     (머리말 — 그림은 칠하지 않는다).
     도메인별 목록은 이걸 걸러 txt 로 만든다 — 이미지를 도메인마다 다시 복사하지 않는다.
     """
-    con = sqlite3.connect(f"file:{cfg.db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     cam_sql = "camera" if "camera" in cols else "NULL AS camera"   # 출처 열이 생기기 전 DB 도 읽는다
@@ -187,10 +213,10 @@ def build_split(cfg: Config, split: str, out: Path,
     con.close()
 
     img_dir, lab_dir = out / "images" / split, out / "labels" / split
-    if out.exists():
-        shutil.rmtree(out)
+    clear_out(out)
     img_dir.mkdir(parents=True)
     lab_dir.mkdir(parents=True)
+    (out / SPLIT_MARK).write_text(json.dumps({"tool": SPLIT_TOOL}) + "\n", encoding="utf-8")
 
     items = []
     for r in rows:
@@ -214,7 +240,7 @@ def build_split(cfg: Config, split: str, out: Path,
 
 
 def class_names(cfg: Config) -> list[str]:
-    con = sqlite3.connect(f"file:{cfg.db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
     try:
         return [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")]
     finally:

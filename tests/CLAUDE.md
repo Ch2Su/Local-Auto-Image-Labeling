@@ -380,5 +380,9 @@
   두 유사도(`embed_all`·`sheet` 를 대역으로 갈고 정해 둔 난수 임베딩 — 두 특징이 다른 옛 그림을 고르는 줄이 있는지도 단언), `test_store.py`
   의 늦게 끝난 스캔(출처·상태·박스·도메인 그대로)과 adopt 아닌 넣기가 출처를 안 바꾸기. `runs/a0b_1128/train_folds.sh` 는 테스트가 없다
   (WSL `/tmp` 대역 — STOPPED=1 을 내는 가짜 python 으로 손으로 봤다).
+  그 뒤 같은 꼴을 더 찾아 `test_tools_edges.py` 에: `build_split`(test_baseline·test_tiles)이 남의 폴더·다른 도구의 표식·기본 자리 그 자체(기록이
+  있다)는 안 비우고, 없는·빈·표식 있는·기본 자리 아래 폴더만 비우는가(기본 자리는 `OWN_ROOTS` 를 임시 폴더로 갈아 — 저장소 runs/ 를 안 건드리게),
+  `#` 경로의 DB 를 test_baseline·legacy_groups 가 읽기 전용으로 읽는가, 그리고 sqlite 주소를 `f"file:{…}` 로 이어 붙이는 줄이 tools·패키지·wsl
+  어디에도 없는가(글자로 — 주석에 그 꼴을 예로 쓰면 걸린다).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

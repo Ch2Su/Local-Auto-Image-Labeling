@@ -206,7 +206,7 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     돌려주는 것: (items, images, gt, held). held 는 밖으로 보내면 안 되는 승인 이미지의 id 들이다(`local_only`) — 그 그림은
     images·gt 에 **넣지 않는다**(그릴 수도, 대조군으로 뽑힐 수도 없게). 그 그림의 후보는 items 에서도 뺀다.
     """
-    con = sqlite3.connect(f"file:{cfg.db.as_posix()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
     names = dict(con.execute("SELECT idx, name FROM classes"))
     set_classes([names[i] for i in sorted(names)])
     images = {}

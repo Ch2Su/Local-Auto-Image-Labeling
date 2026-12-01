@@ -81,6 +81,81 @@ def test_label_qa_reads_a_db_whose_path_has_a_hash(tmp_path):
     assert classes == ["car"] and images == []
 
 
+def test_other_tools_read_a_db_whose_path_has_a_hash(tmp_path):
+    """test_baseline·legacy_groups 도 경로의 '#' 에서 읽기 전용이 풀리지 않는다 (2026-12-01) — `file:{as_posix()}` 로 이어 붙이던 때는 '#'
+    뒤가 URI 조각으로 잘려 `mode=ro` 가 빠지고, 잘린 이름(`a`)의 빈 DB 를 새로 만들어 열었다(embed_overlap 에서 찾은 것과 같은 버그)."""
+    import legacy_groups
+    import test_baseline
+
+    from autolabel.config import Config
+
+    db = tmp_path / "a#b" / "labeling.db"
+    s = Store(db)
+    s.set_classes(["car", "bus"])
+    raw = db.read_bytes()
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    assert test_baseline.class_names(cfg) == ["car", "bus"]
+    assert legacy_groups.load_rows(cfg, "1=1") == []
+    assert not (tmp_path / "a").exists() and db.read_bytes() == raw
+
+
+def test_no_tool_builds_a_sqlite_uri_by_pasting_a_path():
+    """sqlite 주소를 경로 글자로 이어 붙이지 않는다(`as_uri()` 나 `quote` 로) — 위 테스트가 못 부르는 곳(label_qa_claude 의 build_items 등)까지
+    글자로 본다. 주석·문서 글은 빼지 않으니 그 꼴을 예로 적지도 말 것."""
+    import re
+
+    bad = re.compile(r"""sqlite3\.connect\(\s*f["']file:\{""")
+    hits = [f"{p.relative_to(ROOT)}:{i}" for d in ("tools", "src/autolabel", "wsl") for p in sorted((ROOT / d).rglob("*.py"))
+            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if bad.search(line)]
+    assert hits == []
+
+
+def _split_cfg(tmp_path):
+    from autolabel.config import Config
+
+    db = tmp_path / "data" / "labeling.db"
+    Store(db).set_classes(["car"])
+    return Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+
+
+def test_build_split_clears_only_folders_it_made(tmp_path, monkeypatch):
+    """test_baseline·test_tiles 의 결과 폴더는 없거나 빈 폴더, 기본 자리(runs/test_baseline·runs/test_tiles 의 **아래**), 이 도구의 표식이 있는
+    폴더만 비운다 (2026-12-01) — 전에는 있으면 통째로 지워, `--out` 에 다른 폴더를 잘못 주면 그 폴더가 사라졌다. 기본 자리는 임시
+    폴더로 갈아 둔다(저장소의 runs/ 를 건드리지 않게)."""
+    import test_baseline as tb
+
+    own = tmp_path / "runs_tb"
+    monkeypatch.setattr(tb, "OWN_ROOTS", (str(own),))
+    cfg = _split_cfg(tmp_path)
+    foreign = tmp_path / "mine"
+    foreign.mkdir()
+    (foreign / "keep.txt").write_text("남의 것", encoding="utf-8")
+    other_mark = tmp_path / "other"
+    other_mark.mkdir()
+    (other_mark / tb.SPLIT_MARK).write_text('{"tool": "something else"}', encoding="utf-8")
+    own.mkdir()
+    (own / "history.jsonl").write_text("{}\n", encoding="utf-8")         # 기본 자리 그 자체(기록이 있다)
+    for out in (foreign, other_mark, own):
+        before = sorted(p.name for p in out.iterdir())
+        with pytest.raises(SystemExit, match="비우지 않습니다"):
+            tb.build_split(cfg, "test", out)
+        assert sorted(p.name for p in out.iterdir()) == before, out
+    # 비우는 것: 없는 폴더 · 빈 폴더 · 기본 자리 아래 · 표식이 있는 폴더(앞에서 이 도구가 만든 것)
+    made = tmp_path / "made"
+    assert tb.build_split(cfg, "test", made) == [] and (made / tb.SPLIT_MARK).is_file()
+    (made / "stale.txt").write_text("x", encoding="utf-8")
+    tb.build_split(cfg, "test", made)
+    assert not (made / "stale.txt").exists()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    tb.build_split(cfg, "test", empty)
+    below = own / "20261201_best_test"
+    below.mkdir()
+    (below / "old.txt").write_text("x", encoding="utf-8")                # 이 기능 전에 만든 기본 자리 폴더(표식 없음)
+    tb.build_split(cfg, "test", below)
+    assert not (below / "old.txt").exists() and (own / "history.jsonl").is_file()
+
+
 def test_probe_vram_needs_two_steps(monkeypatch):
     import probe_vram
 
