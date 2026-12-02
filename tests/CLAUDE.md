@@ -149,6 +149,8 @@
   11-28 에 IoU 문턱별 AP(`ap_iou`, Ultralytics `box.all_ap` — 행은 `ap_class_index` 순서)를 더했다: 클래스마다·전체 평균이 맞는가,
   `all_ap` 가 비면 칸만 빼는가. 같은 날 더한 `--heads`(one2many+NMS·one2one)는 모델이 필요해 테스트가 없다 — 헤드마다 모델을
   새로 읽는 이유(`Detect.fuse` 가 안 쓰는 헤드를 지운다)는 yolo26n 으로 손으로 봤다(docs/experiments.md 11-28 절).
+  12-02 에 `at_conf` 에 혼동 행렬 그대로(`matrix` — [예측][정답], 끝 = 배경 · `matrix_names`)를 더했다 — 같은 테스트가 줄·칸을 본다
+  (고치기 전 코드로 KeyError 실패를 봤다).
 - **Gemini 리뷰 묶음 6 (2026-11-25)** — 전부 고치기 전 코드로 돌려 실패하는 것을 봤다. `tests/test_workbatch.py` 의 꺼진 넣기
   다시 하기(`cut_short_session` — 프레임의 일부·전부를 unlabeled 로 옮겨 두고 상태가 `committing` 인 세션을 손으로 만든다:
   전부 옮긴 때도 스캔하는가, `registered`·`other_new`·배치 장수, 이미 등록된 이름뿐이면 스캔하지 않는가), `tests/test_js_capture.py`
