@@ -60,6 +60,18 @@
   2000×1000 한 장으로 저장된 박스·`+tiles2s32`·기본 32·`small_px: 0`(옛 합치기 — 지킴), test_tiling 은 `detect` 의 문턱 배율(통째
   입력이지 조각 입력이 아님)·잘린 작은 박스·성분별 크기·설정 검사를 본다. HEAD 를 임시 worktree 로 떠 새 테스트를 돌려 일곱이
   실패하는 것을 봤다. 진짜 모델로 같은 길인지는 `runs/tile_size_1202/tile_size_eval.py --check`(T 와 G1280_32 대조)가 본다.
+  **같은 날 조각 박스의 확대 확인(사용자 '조각 박스만 확인')** — test_tiling 은 `zoom_crop`(가운데·구석에서 밀기·32px 바닥·짧은 변
+  한도), `zoom_conf`(`ZoomModel` — 크롭마다 정해 둔 검출을 torch 텐서 `boxes.data` 로: 같은 자리면 클래스 무관 최고값, 다른 자리·
+  빈 결과·IoU 0.25 는 0, 16개씩 순서대로), `detect` 의 확인(`verify_detect` — `run_component`·`zoom_conf` 를 대역으로 갈아, 묻는
+  것이 문턱을 지나고 잘리지 않은 conf 이상의 조각 박스뿐이고 통째 박스는 묻지 않는가 · 남은 박스의 conf 가 조각 것 그대로인가 ·
+  `verify_px 0` 이면 안 묻는가 · `stats`), 설정 검사를 본다. test_predictor 의 타일 테스트는 `tiling.zoom_conf` 를 대역으로 간다
+  (`small_tile_run(again=, asked=)` — **가짜 모델은 어떤 입력에도 정해 둔 검출을 돌려줘서, 안 갈면 확대 확인이 그 검출을 크롭
+  좌표로 읽어 조각 박스를 버린다**): 기본 설정이 `+tiles2s32v64`·물어 온 박스·(본 수, 뺀 수)·요약 줄, 다시 안 나온 조각 박스는
+  저장 안 함, `verify_px: 0` 이면 `+tiles2s32`. HEAD(37cf137)를 임시 worktree 로 떠 새 테스트를 돌리면 열이 실패하는데 함수가 없어서라
+  (약한 확인), 고친 코드의 사본에서 규칙 열여덟(통째에도 확인·conf 미만도 묻기·잘린 박스 묻기·문턱과 같은 값·같은 자리 IoU·다른
+  자리의 검출·정사각형 밀기·묶음 크기·크롭 좌표·32px 바닥·conf 바꾸기·뺀 수·0 을 없는 값으로·검사 둘·버전 표시·보고·요약 줄)을
+  하나씩 깨뜨려 전부 실패하는 것을 봤다.
+  진짜 모델로는 `runs/tile_size_1202/photos_variants.py --check`(제품 `detect` ↔ 측정의 `T2+V64@0.25`).
 - `tests/test_server.py` 의 하루 사본(11-21)은 `server.datetime`·`store.datetime` 을 naive `now()` 만 바꾸는 가짜 시계(`_Clock` —
   UTC 기록은 진짜 시각)로 갈아 날짜를 넘긴다: 켤 때·같은 날·읽기 요청·날이 바뀐 뒤 첫 변경(사본이 그 변경 **앞**의 상태인지 박스 수로)·
   keep 0·사본을 못 떠도 저장되고 그날은 다시 안 함·동시 요청에 하나만(`_DailyBackup` 을 스레드 여덟로)·프로젝트 탭(`create_multi_app`)으로

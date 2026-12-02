@@ -30,6 +30,8 @@ class PredictReport:
     tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings + 입력 크기 imgsz)
     imgsz: int = 0               # 이번에 쓴 통째 입력 크기 (predict.imgsz — 타일 모드의 조각 크기는 tiles["tile_imgsz"])
     tiled: int = 0               # 그중 실제로 타일을 더한 이미지(긴 변이 min_side 를 넘는 것)
+    tile_checked: int = 0        # 타일 모드의 확대 확인: 원본에서 확대해 다시 본 조각 박스 (tiling.zoom_conf)
+    tile_rejected: int = 0       # 그중 같은 자리 신뢰도가 verify_conf 미만이라 버린 것
     class_iou: float = 0.0       # 통째 모드의 차량 겹침 정리 기준 (tiling.plain_class_iou — 0 이면 끔)
     merged: int = 0              # 그 정리로 뺀 박스 (통째 모드만 센다 — 타일 모드는 tiling.detect 안에서 정리한다)
     errors: list[str] = field(default_factory=list)
@@ -45,6 +47,9 @@ class PredictReport:
             small = f"의 긴 변 {t['small_px']:g}px 미만 박스" if t.get("small_px") else ""
             lines.append(f"타일 추론     : 통째 + {t['grid']}×{t['grid']} 조각{small}(조각 입력 {t.get('tile_imgsz') or t.get('imgsz')},"
                          f" 겹침 {t['overlap']}) — 긴 변이 {t['min_side']}px 넘는 {self.tiled}장에 더했고 나머지는 통째만")
+            if t.get("verify_px"):
+                lines.append(f"  확대 확인   : 조각이 낸 박스 {self.tile_checked}개를 원본에서 확대({t['verify_px']:g}px)해 다시 보고"
+                             f" {self.tile_rejected}개를 뺐습니다(같은 자리 신뢰도 {t['verify_conf']:g} 미만 — predict.tiles.verify_px)")
         if self.merged:
             lines.append(
                 f"  겹친 차량 박스 {self.merged}개를 뺐습니다: 같은 자리(IoU {self.class_iou} 이상)에 클래스만 다른 차량 박스 — "
@@ -141,7 +146,8 @@ class AutoLabeler:
 
         tiles=True 면 타일 추론(`tiling.detect` — 통째 + 긴 변이 큰 이미지에 K×K 조각, 2026-11-10 선택지)으로 돈다. 12-02 부터
         조각에서는 작은 박스(긴 변 predict.tiles.small_px 32 미만)만 받는다 — 놓침이 줄고 큰 물체는 통째 그대로지만 헛 박스가 조금
-        늘고 GPU 시간이 약 2.7배라 기본은 통째다(tiling 머리말·docs/experiments.md '통째 1280 + 작은 박스만 타일').
+        늘고 GPU 시간이 약 2.7배라 기본은 통째다(tiling 머리말·docs/experiments.md '통째 1280 + 작은 박스만 타일'). 같은 날부터
+        조각이 낸 박스는 원본에서 확대해 다시 보고 거기서 안 보이면 버린다(predict.tiles.verify_px — 뺀 수는 report.tile_rejected).
 
         통째에서도 차량 클래스끼리는 클래스가 달라도 `predict.class_iou`(0.6) 이상 겹치면 신뢰도 높은 박스만 남긴다
         (2026-11-20 사용자 결정 — `tiling.cross_class_keep`, 뺀 수는 report.merged). 타일 모드는 detect 안에서
@@ -198,6 +204,7 @@ class AutoLabeler:
         version = Path(self.weights).name
 
         imread = None
+        tile_stats: dict = {}      # tiling.detect 가 더해 주는 확대 확인의 수(checked·rejected)
         if tile_cfg:
             import numpy as np
             from ultralytics.utils.patches import imread   # Ultralytics 가 경로로 읽을 때와 같은 함수(같은 방향)
@@ -206,13 +213,16 @@ class AutoLabeler:
             print(f"타일 추론: 통째(입력 {imgsz}) + {t['grid']}×{t['grid']} 조각(입력 {tile_sz}, 겹침 {t['overlap']}, 조각↔통째 NMS"
                   f" {t['cross_iou']})" + (f" — 조각에서는 긴 변 {t['small_px']:g}px(통째 입력 기준) 미만 박스만" if t["small_px"] > 0
                                            else " — 조각 박스 전부")
+                  + (f" · 조각이 낸 박스는 원본에서 확대({t['verify_px']:g}px)해 다시 보고 신뢰도 {t['verify_conf']:g} 미만이면 버린다"
+                     if t["verify_px"] > 0 else "")
                   + f" · 긴 변이 {t['min_side']}px 넘는 이미지에만 조각을 더한다"
                   + (f" · 차량끼리는 클래스가 달라도 IoU {t['class_iou']} 이상이면 하나만" if t["class_iou"] > 0 else ""),
                   flush=True)
             # 빈 이미지로 예열한다 — 성분마다 낮은 기준(RAW_*)으로 원검출을 받아 첫 추론이 CUDA 초기화로 길어지면
             # NMS 시간 제한에 걸려 검출이 잘릴 수 있다(LiveDetector·test_tiles 와 같은 이유)
             model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=self.cfg.device, verbose=False)
-            version += f"+tiles{t['grid']}" + (f"s{t['small_px']:g}" if t["small_px"] > 0 else "")
+            version += (f"+tiles{t['grid']}" + (f"s{t['small_px']:g}" if t["small_px"] > 0 else "")
+                        + (f"v{t['verify_px']:g}" if t["verify_px"] > 0 else ""))
         # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
         # tiling.VEHICLES 에 드는 것. 옮겨지지 않는 번호는 넣지 않는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를
         # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다(2026-11-29)
@@ -254,11 +264,14 @@ class AutoLabeler:
                         report.errors.append(f"{path.name}: 그림을 읽지 못함")
                         continue
                     det, used = tiling.detect(model, img, imgsz=imgsz, device=self.cfg.device, conf=conf, iou=iou,
-                                              max_det=max_det, names=mapped_names, tile_imgsz=tile_sz, **tile_cfg)
+                                              max_det=max_det, names=mapped_names, tile_imgsz=tile_sz, stats=tile_stats,
+                                              **tile_cfg)
                     ih, iw = img.shape[:2]
                     found = [((x1 + x2) / 2 / iw, (y1 + y2) / 2 / ih, (x2 - x1) / iw, (y2 - y1) / ih, c, cf)
                              for x1, y1, x2, y2, cf, c, *_ in det.tolist()]
                     report.tiled += int(used)
+                    report.tile_checked = tile_stats.get("checked", 0)
+                    report.tile_rejected = tile_stats.get("rejected", 0)
                 else:
                     # 프로젝트로 옮겨지지 않는 모델 클래스는 NMS·max_det 전에 거른다 — COCO·O365 처럼 클래스가 많은 모델에서 버릴
                     # 클래스가 max_det 를 먼저 채워 정작 고른 클래스의 검출이 잘렸다(2026-11-29, Gemini 리뷰)

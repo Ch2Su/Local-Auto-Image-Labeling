@@ -68,28 +68,20 @@ def gated(d, w, h):
 
 
 def zoom_conf(model, img, boxes, zoom):
-    """박스마다 — 둘레를 원본에서 잘라 긴 변이 640 입력의 zoom px 가 되게 넣었을 때 같은 자리의 최고 신뢰도(아무 클래스·같은 클래스)."""
-    h, w = img.shape[:2]
-    crops, shifted = [], []
-    for x1, y1, x2, y2, cf, c in boxes:
-        side = int(min(max(640 * max(x2 - x1, y2 - y1) / zoom, 32), min(w, h)))
-        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-        x0 = int(min(max(cx - side / 2, 0), w - side))
-        y0 = int(min(max(cy - side / 2, 0), h - side))
-        crops.append(np.ascontiguousarray(img[y0:y0 + side, x0:x0 + side]))
-        shifted.append((x1 - x0, y1 - y0, x2 - x0, y2 - y0))
-    out = []
-    for i in range(0, len(crops), 16):
-        res = model.predict(source=crops[i:i + 16], imgsz=640, conf=0.001, iou=0.7, max_det=300, device=DEV, verbose=False,
-                            batch=len(crops[i:i + 16]))
-        for r, b, (_, _, _, _, _, c) in zip(res, shifted[i:i + 16], boxes[i:i + 16]):
-            d = r.boxes.data.cpu().numpy()
-            if not len(d):
-                out.append((0.0, 0.0))
-                continue
-            near = iou_one(b, d[:, :4]) >= 0.3
-            out.append((float(d[near, 4].max(initial=0.0)), float(d[near & (d[:, 5] == c), 4].max(initial=0.0))))
-    return out
+    """박스마다 — 둘레를 원본에서 잘라 긴 변이 640 입력의 zoom px 가 되게 넣었을 때 같은 자리의 최고 신뢰도(클래스 무관).
+    2026-12-02 에 타일 모드에 넣으면서(`tiling.zoom_conf` — 사용자 '조각 박스만 확인') 제품의 그 함수를 그대로 부른다. 처음 잴 때는
+    이 파일에 같은 식이 따로 있었다(git 37cf137)."""
+    return tiling.zoom_conf(model, img, [b[:4] for b in boxes], zoom=zoom, device=DEV)
+
+
+def same_boxes(a, b):
+    """두 검출(x1 y1 x2 y2 conf cls …)이 같은가 — 줄 수가 같고, 좌표 0.5px·conf 0.01 안에서 1:1."""
+    if len(a) != len(b):
+        return False
+    a = a[np.lexsort((a[:, 1], a[:, 0]))][:, :6]
+    b = b[np.lexsort((b[:, 1], b[:, 0]))][:, :6]
+    return bool(len(a) == 0 or (np.abs(a[:, :4] - b[:, :4]).max() <= 0.5 and np.abs(a[:, 4] - b[:, 4]).max() <= 0.01
+                                and (a[:, 5] == b[:, 5]).all()))
 
 
 FOLD_NAMES = ["bicycle", "bus", "car", "motorcycle", "person", "scooter", "truck", "pickup", "responder", "cone"]
@@ -132,6 +124,8 @@ def main():
     ap.add_argument("--folds", default="", help="적으면 DB 대신 5-fold val 을 잰다(예: 0,1,2,3,4)")
     ap.add_argument("--data", default="/mnt/c/datasets/a0b_1128")
     ap.add_argument("--arm", default="operating", choices=["operating", "coco_s1"])
+    ap.add_argument("--check", action="store_true",
+                    help="제품의 tiling.detect(설정 기본값)가 여기서 잰 T2+V64@0.25 와 같은 박스를 내는지 함께 본다(장마다 한 번 더 돈다)")
     args = ap.parse_args()
     global DEV
     DEV = int(args.device) if args.device.isdigit() else args.device
@@ -153,6 +147,7 @@ def main():
     secs = defaultdict(float)
     cand = []                      # 조각 박스(문턱·conf 0.25 통과)의 (갈래, 정답 여부, 조각 conf, {zoom: (any, same)})
     ks = Counter()
+    chk = Counter()
     for weights, path, raw_gts, rects in items:
         weights = weights or args.weights
         if weights != loaded:
@@ -203,12 +198,12 @@ def main():
         fb = [tuple(r[:6]) for r in full[small_f].tolist()]
         ok = np.ones(len(full), bool)
         if fb:
-            ok[np.flatnonzero(small_f)] = [z[0] >= 0.25 for z in zoom_conf(model, img, fb, 64)]
+            ok[np.flatnonzero(small_f)] = [z >= 0.25 for z in zoom_conf(model, img, fb, 64)]
         full_v = full[ok]
         out["W+Vs64@0.25"] = tiling.merge_cross(full_v, IOU, S["cross_iou"], MAXDET, CONF, group=vids, iou_class=S["class_iou"])
         for name in parts:
             live, per_zoom = zc[name]
-            keep = live[[zz[0] >= 0.25 for zz in per_zoom[64]]] if len(live) else live
+            keep = live[[zz >= 0.25 for zz in per_zoom[64]]] if len(live) else live
             out[f"{name}+Vall64@0.25"] = tiling.merge_cross(np.concatenate([keep, full_v]), IOU, S["cross_iou"], MAXDET, CONF,
                                                             group=vids, iou_class=S["class_iou"])
         for name, d in parts.items():
@@ -216,9 +211,21 @@ def main():
                                            iou_class=S["class_iou"])
             live, per_zoom = zc[name]
             for z, v in verify:
-                keep = live[[zz[0] >= v for zz in per_zoom[z]]] if len(live) else live
+                keep = live[[zz >= v for zz in per_zoom[z]]] if len(live) else live
                 out[f"{name}+V{z}@{v}"] = tiling.merge_cross(np.concatenate([keep, full]), IOU, S["cross_iou"], MAXDET, CONF,
                                                              group=vids, iou_class=S["class_iou"])
+        if args.check:
+            # 제품의 길(설정 기본값 그대로의 tiling.detect)이 여기서 잰 T2+V64@0.25 와 같은 박스를 내는가
+            st = {}
+            prod, _ = tiling.detect(model, img, imgsz=WHOLE, tile_imgsz=TILE, device=DEV, conf=CONF, iou=IOU, max_det=MAXDET,
+                                    names=names, stats=st, **S)
+            mine = out[f"T2+V{S['verify_px']:g}@{S['verify_conf']:g}"]
+            chk["images"] += 1
+            chk["same"] += int(same_boxes(prod, mine))
+            chk["boxes_prod"] += len(prod)
+            chk["boxes_mine"] += len(mine)
+            chk["checked"] += st.get("checked", 0)
+            chk["rejected"] += st.get("rejected", 0)
         scale = WHOLE / max(w, h)
         bins = [size_bin(min(g[3] - g[1], g[4] - g[2]) * scale) for g in gts]
         for m in modes:
@@ -246,6 +253,9 @@ def main():
     groups = sorted({g for g, _ in tot})
     n = sum(tot[(g, "W1280")]["images"] for g in groups) or 1
     print(f"잘게 나눈 K: {dict(ks)} · 장당 ms: " + " · ".join(f"{k} {v / n * 1000:.0f}" for k, v in secs.items()))
+    if args.check:
+        print(f"제품 대조(tiling.detect 기본값 ↔ T2+V{S['verify_px']:g}@{S['verify_conf']:g}): {chk['same']}/{chk['images']}장 같음 · "
+              f"박스 {chk['boxes_prod']} ↔ {chk['boxes_mine']} · 확대 확인 {chk['checked']}개 중 {chk['rejected']}개 뺌")
     for g in groups:
         base = tot[(g, "W1280")]
         print()
@@ -265,7 +275,7 @@ def main():
                     continue
                 line = f"  {name} {kind} {len(cs)}개 · 조각 conf 중앙 {np.median([c[2] for c in cs]):.2f}"
                 for z in ZOOMS:
-                    a = np.array([c[3][z][0] for c in cs])
+                    a = np.array([c[3][z] for c in cs])
                     line += f" · 확대 {z}px: 중앙 {np.median(a):.2f}, ≥0.1 {int((a >= 0.1).sum())}, ≥0.25 {int((a >= 0.25).sum())}"
                 print(line)
     return 0

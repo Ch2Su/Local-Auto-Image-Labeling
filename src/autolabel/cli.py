@@ -309,8 +309,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--tiles", action="store_true",
         # 도움말은 cp949 콘솔에서도 찍혀야 한다 — em dash·곱셈 기호를 넣으면 --help 가 UnicodeEncodeError 로 죽는다
-        help="타일 추론: 통째 + 긴 변이 큰 이미지에 KxK 조각, 조각에서는 작은 박스만 받는다(config 의 predict.tiles). "
-             "작은 객체를 더 잡지만 오검출도 조금 늘고 GPU 시간이 약 2.7배다",
+        help="타일 추론: 통째 + 긴 변이 큰 이미지에 KxK 조각, 조각에서는 작은 박스만 받고 그 박스는 원본에서 확대해 "
+             "다시 본다(config 의 predict.tiles). 작은 객체를 더 잡지만 오검출도 조금 늘고 GPU 시간이 약 3.6배다",
     )
     sp.set_defaults(func=cmd_label)
 

@@ -42,6 +42,23 @@
   person·car). 시간은 통째의 약 2.7배(GPU 장당 40 → 약 110ms). 문턱 64 는 찾음이 20개쯤 더 많고 헛 박스도 그만큼 더 붙었다.
 - `small_px: 0` 이면 문턱 없이 조각 박스를 전부 받는다(옛 타일 모드의 합치기 — 옛 측정을 그대로 다시 하려면 통째 성분도
   640 이어야 하니 predict.imgsz·tiles.imgsz 를 둘 다 640 으로).
+
+**조각이 낸 박스는 저장 전에 원본 해상도로 확대해 다시 본다 (2026-12-02 사용자 결정 '조각 박스만 확인' — `zoom_conf`,
+`predict.tiles.verify_px` 64 · `verify_conf` 0.25).** 사용자 카메라 사진(5760px)에서 새 타일 모드가 벽·땅의 얼룩과 야간 노이즈를
+person 으로 냈다(승인 사진 35장: 통째 1280 보다 찾음 +4 에 헛 박스 +12). 까닭은 조각의 배율이다 — 5760px 사진의 2×2 조각은 한 변이
+3200px 라 1280 입력으로 2.5배 **줄어들어**(CCTV 1920px 은 1067px → 1.2배 확대), 원본 20–35px 얼룩이 10px 남짓이 되고 먼 사람과
+구별되지 않는다. 사진에는 가를 픽셀이 있는데 조각이 버린 것이라, 그 픽셀로 한 번 더 묻는다:
+- 조각이 낸 박스(잘리지 않고 · 문턱을 지나고 · conf 가 운영 기준 이상)마다 둘레를 **원본에서** 정사각형으로 잘라, 박스 긴 변이
+  `VERIFY_IMGSZ`(640) 입력의 `verify_px`(64)가 되게 넣는다. 같은 자리(IoU ≥ `VERIFY_IOU` 0.3, 클래스 무관)의 최고 신뢰도가
+  `verify_conf`(0.25) 미만이면 그 조각 박스를 버린다. 좌표·신뢰도·클래스는 조각이 낸 그대로 둔다(확인은 버릴지만 정한다).
+- **통째가 낸 박스에는 걸지 않는다** — 1280 으로 학습한 모델은 통째의 작은 진짜를 35개 버렸다(1,547 → 1,512). 그래서 통째도 같은
+  얼룩을 낸 자리(그 야간 사진의 person 0.47 · motorcycle 0.31)는 남는다 — 보통 자동 라벨링과 같은 박스다.
+- 측정(`runs/tile_size_1202/photos_variants.py`, 찾음 · 헛 박스 — 통째 1280 → 확인 없는 타일 → 확인): 5-fold val 의 2560px 이하
+  287장 운영 m 1,580·121 → 1,621·154 → 1,616·132 / 1280 학습 fold 모델 1,547·118 → 1,577·159 → 1,568·122 / 승인 카메라 사진 35장
+  65·9 → 69·21 → 69·13. 확대했을 때 진짜의 신뢰도 중앙값은 0.85–0.88, 가짜는 0.01–0.09. 장당 40–60ms 가 더 든다.
+- 확대 크기 128px 은 1280 학습 모델에서 진짜를 많이 버리고(265 중 172 만 남음) 32px 은 가짜를 덜 거른다. 조각 conf 문턱·통째
+  원검출의 같은 자리 신뢰도로는 못 갈랐고, 조각을 더 잘게(5×5) 나누면 찾음 +3 에 헛 박스가 더 붙고 6배 느렸다.
+- `verify_px: 0` 이면 끈다.
 """
 
 from __future__ import annotations
@@ -54,7 +71,12 @@ RAW_CONF, RAW_IOU, RAW_MAXDET = 0.001, 0.7, 300   # 성분마다 받는 원검�
 MIN_SIDE = 800       # 긴 변이 이 값 이하인 이미지에는 타일을 쓰지 않는다 (측정의 `big` 옵션)
 
 # config.yaml 의 predict.tiles 가 없을 때의 값 — 측정에서 고른 조합. small_px 는 2026-12-02(조각 박스는 긴 변이 이 px 미만인 것만 — 0 이면 전부)
-DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cross_iou": 0.3, "class_iou": 0.6, "small_px": 32}
+# verify_px·verify_conf 는 조각 박스의 확대 확인(같은 날 — zoom_conf. verify_px 0 이면 끔)
+DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cross_iou": 0.3, "class_iou": 0.6, "small_px": 32,
+            "verify_px": 64, "verify_conf": 0.25}
+VERIFY_IMGSZ = 640   # 확대 확인의 입력 크기 — 잰 그대로(640 학습·1280 학습 모델 둘 다 이 크기로 쟀다)
+VERIFY_IOU = 0.3     # 확대해서 본 검출이 조각 박스와 이만큼 겹치면 같은 자리
+VERIFY_BATCH = 16    # 한 번에 넣는 크롭 수
 # config.yaml 의 predict.class_iou 가 없을 때 — 통째 자동 라벨링의 차량 겹침 정리(2026-11-20, cross_class_keep)
 PLAIN_CLASS_IOU = 0.6
 
@@ -217,6 +239,12 @@ def settings(cfg) -> dict:
     if isinstance(small, bool) or not isinstance(small, (int, float)) or not 0 <= small < 100_000:
         raise ValueError(f"predict.tiles.small_px 는 0(문턱 없음) 이상의 수(px)여야 합니다: {small!r}")
     out["small_px"] = float(small)
+    vpx, vconf = out["verify_px"], out["verify_conf"]
+    if isinstance(vpx, bool) or not isinstance(vpx, (int, float)) or not (vpx == 0 or 8 <= vpx <= VERIFY_IMGSZ):
+        raise ValueError(f"predict.tiles.verify_px 는 0(끔) 또는 8~{VERIFY_IMGSZ}(px)여야 합니다: {vpx!r}")
+    if isinstance(vconf, bool) or not isinstance(vconf, (int, float)) or not 0 < vconf <= 1:
+        raise ValueError(f"predict.tiles.verify_conf 는 0 보다 크고 1 이하여야 합니다: {vconf!r}")
+    out["verify_px"], out["verify_conf"] = float(vpx), float(vconf)
     if not 0 <= out["class_iou"] <= 1:
         raise ValueError(f"predict.tiles.class_iou 는 0(끔)~1 이어야 합니다: {out['class_iou']}")
     if out["grid"] < 2:
@@ -245,10 +273,53 @@ def tile_imgsz(cfg, fallback: int) -> int:
     return raw
 
 
+def zoom_crop(w: int, h: int, box, zoom: float) -> tuple[int, int, int]:
+    """확대 확인에서 자를 정사각형 (x0, y0, 한 변) — 박스(x1 y1 x2 y2, 픽셀) 긴 변이 VERIFY_IMGSZ 입력의 `zoom` px 가 되는 크기.
+    박스를 가운데 두되 이미지 밖으로 나가면 안으로 밀고, 이미지의 짧은 변보다 클 수는 없다(그때는 덜 확대된다)."""
+    x1, y1, x2, y2 = (float(v) for v in box[:4])
+    side = int(min(max(VERIFY_IMGSZ * max(x2 - x1, y2 - y1) / zoom, 32), min(w, h)))
+    x0 = int(min(max((x1 + x2) / 2 - side / 2, 0), w - side))
+    y0 = int(min(max((y1 + y2) / 2 - side / 2, 0), h - side))
+    return x0, y0, side
+
+
+def zoom_conf(model, img: np.ndarray, boxes, *, zoom: float, device) -> list[float]:
+    """박스마다 — 둘레를 원본에서 잘라(zoom_crop) 다시 추론했을 때 같은 자리(IoU ≥ VERIFY_IOU, 클래스 무관)의 최고 신뢰도.
+    그 자리에 아무것도 안 나오면 0.0. `boxes` 의 앞 네 열이 x1 y1 x2 y2(이미지 픽셀)다. 모듈 머리말의 '확대해 다시 본다'."""
+    h, w = img.shape[:2]
+    boxes = np.asarray(boxes, np.float32)
+    if boxes.size == 0:
+        return []
+    boxes = np.atleast_2d(boxes)[:, :4]
+    crops, local = [], []
+    for b in boxes:
+        x0, y0, side = zoom_crop(w, h, b, zoom)
+        crops.append(np.ascontiguousarray(img[y0:y0 + side, x0:x0 + side]))
+        local.append((b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0))
+    out: list[float] = []
+    for i in range(0, len(crops), VERIFY_BATCH):
+        batch = crops[i:i + VERIFY_BATCH]
+        res = model.predict(source=batch, imgsz=VERIFY_IMGSZ, conf=RAW_CONF, iou=RAW_IOU, max_det=RAW_MAXDET,
+                            device=device, verbose=False, batch=len(batch))
+        for r, (bx1, by1, bx2, by2) in zip(res, local[i:i + VERIFY_BATCH]):
+            d = r.boxes.data.cpu().numpy()
+            if not len(d):
+                out.append(0.0)
+                continue
+            ix = np.clip(np.minimum(bx2, d[:, 2]) - np.maximum(bx1, d[:, 0]), 0, None)
+            iy = np.clip(np.minimum(by2, d[:, 3]) - np.maximum(by1, d[:, 1]), 0, None)
+            inter = ix * iy
+            union = (bx2 - bx1) * (by2 - by1) + (d[:, 2] - d[:, 0]) * (d[:, 3] - d[:, 1]) - inter
+            near = inter / (union + 1e-9) >= VERIFY_IOU
+            out.append(float(d[near, 4].max(initial=0.0)))
+    return out
+
+
 def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: float, max_det: int,
            grid: int, overlap: float, edge_px: int, min_side: int, cross_iou: float,
            class_iou: float = 0.0, names=None, tile_imgsz: int | None = None,
-           small_px: float = 0.0) -> tuple[np.ndarray, bool]:
+           small_px: float = 0.0, verify_px: float = 0.0, verify_conf: float = 0.25,
+           stats: dict | None = None) -> tuple[np.ndarray, bool]:
     """운영용 타일 추론 한 장 — (검출, 타일을 썼나). 검출의 열: x1 y1 x2 y2 conf cls touch comp (이미지 픽셀 좌표).
 
     측정 변형 'gK+full:big' + cross_iou 와 같은 순서·기준이다(test_tiles.compose → merge_cross): 타일 성분을 앞에,
@@ -256,6 +327,9 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
     `class_iou` 가 0 보다 크면 차량 클래스끼리의 겹침도 지운다(`names` 는 모델의 클래스 이름 — 기본은 model.names).
     통째 성분은 `imgsz`, 조각은 `tile_imgsz`(없으면 imgsz)로 돈다. `small_px` 가 0 보다 크면 조각 박스는 긴 변(이미지 긴 변을 imgsz 로
     줄였을 때의 px)이 그 미만인 것만 받는다(2026-12-02 — 모듈 머리말, runs/tile_size_1202 의 G 와 같은 길).
+    `verify_px` 가 0 보다 크면 그렇게 남은 조각 박스 가운데 conf 이상인 것을 확대해 다시 보고(`zoom_conf`) 같은 자리 신뢰도가
+    `verify_conf` 미만인 것을 버린다 — 통째 박스는 건드리지 않는다. `stats` 사전을 주면 'checked'(다시 본 조각 박스)·'rejected'
+    (그중 버린 것)를 더해 준다.
     """
     h, w = img.shape[:2]
     comps = [f"g{grid}", "full"] if max(w, h) > min_side else ["full"]
@@ -263,9 +337,20 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
     for c in comps:
         size = imgsz if c == "full" else (tile_imgsz or imgsz)
         d, _ = run_component(model, img, c, overlap=overlap, edge_px=edge_px, imgsz=size, device=device)
-        if c != "full" and small_px > 0 and len(d):
-            longs = np.maximum(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1]) * (imgsz / max(w, h))
-            d = d[longs < small_px]         # 큰 물체는 통째에 맡긴다
+        if c != "full":
+            d = d[d[:, 6] == 0]             # 타일 안쪽 경계에 닿아 잘린 박스는 버린다(아래에서 한 번 더 걸러도 같다)
+            if small_px > 0 and len(d):
+                longs = np.maximum(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1]) * (imgsz / max(w, h))
+                d = d[longs < small_px]     # 큰 물체는 통째에 맡긴다
+            live = d[:, 4] >= conf          # 운영 기준 미만은 어차피 merge_cross 가 버린다 — 다시 보지 않는다
+            if verify_px > 0 and live.any():
+                again = np.asarray(zoom_conf(model, img, d[live, :4], zoom=verify_px, device=device))
+                ok = np.ones(len(d), bool)
+                ok[np.flatnonzero(live)] = again >= verify_conf
+                if stats is not None:
+                    stats["checked"] = stats.get("checked", 0) + int(live.sum())
+                    stats["rejected"] = stats.get("rejected", 0) + int((~ok).sum())
+                d = d[ok]
         parts.append(np.concatenate([d, np.full((len(d), 1), c != "full", np.float32)], 1))
     d = np.concatenate(parts)
     d = d[d[:, 6] == 0]                     # 타일 안쪽 경계에 닿아 잘린 박스는 버린다

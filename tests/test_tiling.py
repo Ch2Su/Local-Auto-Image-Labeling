@@ -152,6 +152,129 @@ def test_whole_and_tile_components_run_at_their_own_sizes(monkeypatch):
     assert seen == [("full", 1280)] and not used and kept == [("car", 600)]
 
 
+# ── 조각 박스를 원본에서 확대해 다시 본다 (2026-12-02 사용자 결정 '조각 박스만 확인', `zoom_conf`·`detect(verify_px=)`) ──
+
+def test_zoom_crop_makes_the_box_the_asked_size_and_stays_inside():
+    w, h = 5760, 3840
+    # 긴 변 40px 을 640 입력의 64px 로 — 한 변 400px, 박스가 가운데
+    assert tiling.zoom_crop(w, h, (2990, 1980, 3010, 2020), 64) == (2800, 1800, 400)
+    # 구석의 박스는 정사각형을 이미지 안으로 민다
+    assert tiling.zoom_crop(w, h, (0, 0, 20, 40), 64) == (0, 0, 400)
+    assert tiling.zoom_crop(w, h, (5740, 3800, 5760, 3840), 64) == (5360, 3440, 400)
+    # 더 크게 보려면(128px) 더 좁게 자른다
+    assert tiling.zoom_crop(w, h, (2990, 1980, 3010, 2020), 128)[2] == 200
+    # 아주 작은 박스도 32px 은 자르고, 큰 박스는 이미지의 짧은 변까지만
+    assert tiling.zoom_crop(w, h, (100, 100, 102, 102), 64)[2] == 32
+    assert tiling.zoom_crop(w, h, (0, 0, 3000, 3000), 64) == (0, 0, 3840)
+
+
+class ZoomModel:
+    """확대 확인의 모델 대역 — 받은 크롭마다 `answers` 를 차례로 돌려준다(크롭 좌표의 x1 y1 x2 y2 conf cls 행들)."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.batches = []                    # 호출마다 (크롭 모양들, imgsz, batch)
+
+    def predict(self, source=None, **kw):
+        import torch
+        from types import SimpleNamespace
+
+        self.batches.append(([c.shape for c in source], kw["imgsz"], kw["batch"]))
+        out = []
+        for _ in source:
+            rows = self.answers.pop(0)
+            out.append(SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor(rows, dtype=torch.float32).reshape(-1, 6))))
+        return out
+
+
+def test_zoom_conf_reads_the_best_confidence_at_the_same_place():
+    """크롭 좌표로 옮긴 박스와 IoU 0.3 이상 겹치는 검출의 최고 신뢰도 — 클래스는 안 본다. 다른 자리의 검출·빈 결과는 0."""
+    img = np.zeros((3840, 5760, 3), np.uint8)
+    box = (2990, 1980, 3010, 2020)                       # 크롭 (2800, 1800, 400) 안에서는 (190, 180, 210, 220)
+    here = [190, 180, 210, 220]
+    answers = [
+        [[*here, 0.8, PERSON]],                                   # 같은 자리 · 같은 클래스
+        [[*here, 0.6, CAR], [192, 182, 212, 222, 0.7, MOTO]],      # 같은 자리 · 다른 클래스 둘 → 높은 쪽
+        [[300, 300, 320, 340, 0.9, PERSON]],                       # 다른 자리
+        [],                                                        # 아무것도 안 나옴
+        [[190, 180, 200, 200, 0.9, PERSON]],                       # 겹치지만 IoU 0.25 — 같은 자리가 아니다
+    ]
+    model = ZoomModel(answers)
+    got = tiling.zoom_conf(model, img, [box] * 5, zoom=64, device="cpu")
+    assert [round(v, 2) for v in got] == [0.8, 0.7, 0.0, 0.0, 0.0]
+    assert model.batches == [([(400, 400, 3)] * 5, tiling.VERIFY_IMGSZ, 5)]
+    assert tiling.zoom_conf(model, img, [], zoom=64, device="cpu") == [] and len(model.batches) == 1
+
+
+def test_zoom_conf_batches_the_crops_in_order():
+    img = np.zeros((1000, 2000, 3), np.uint8)
+    boxes = [(100 + 10 * i, 100, 120 + 10 * i, 140) for i in range(20)]
+    # i 번째 크롭에만 같은 자리 검출을 준다 — 순서가 섞이면 값이 어긋난다
+    answers = []
+    for i, b in enumerate(boxes):
+        x0, y0, _ = tiling.zoom_crop(2000, 1000, b, 64)
+        answers.append([[b[0] - x0, b[1] - y0, b[2] - x0, b[3] - y0, (i + 1) / 100, PERSON]])
+    model = ZoomModel(answers)
+    got = tiling.zoom_conf(model, img, np.array(boxes, np.float32), zoom=64, device="cpu")
+    assert [round(v, 2) for v in got] == [(i + 1) / 100 for i in range(20)]
+    assert [(len(shapes), batch) for shapes, _, batch in model.batches] == [(16, 16), (4, 4)]
+
+
+def verify_detect(monkeypatch, *, again, conf=0.25, **kw):
+    """2560×1440 한 장 — 통째는 큰 차와 작은 사람(10px), 조각은 작은 사람 넷(conf 0.9·0.5·0.3·0.2)과 큰 사람·잘린 작은 박스를 낸다.
+    확대 확인 대역은 물어 온 박스의 x1 로 `again`(x1 → 같은 자리 신뢰도, 없으면 0.9)을 답한다. (물어 온 x1 들, 남은 박스, stats)."""
+    whole = np.array([[10, 10, 610, 410, 0.9, CAR, 0], [2000, 1000, 2010, 1020, 0.3, PERSON, 0]], np.float32)
+    tile = np.array([[700, 50, 710, 70, 0.9, PERSON, 0], [750, 50, 760, 70, 0.5, PERSON, 0],
+                     [800, 50, 810, 70, 0.3, PERSON, 0], [850, 50, 860, 70, 0.2, PERSON, 0],
+                     [900, 50, 1100, 450, 0.9, PERSON, 0], [1200, 50, 1205, 60, 0.9, PERSON, 1]], np.float32)
+    monkeypatch.setattr(tiling, "run_component", lambda model, img, comp, **k: ((whole if comp == "full" else tile).copy(), 0.0))
+    asked = []
+
+    def zoom(model, img, boxes, *, zoom, device):
+        xs = [int(round(float(b[0]))) for b in boxes]
+        asked.append((zoom, xs))
+        return [again.get(x, 0.9) for x in xs]
+
+    monkeypatch.setattr(tiling, "zoom_conf", zoom)
+    stats = {}
+    d, _ = tiling.detect(None, np.zeros((1440, 2560, 3), np.uint8), imgsz=1280, device="cpu", conf=conf, iou=0.6, max_det=100,
+                         grid=2, overlap=0.2, edge_px=3, min_side=800, cross_iou=0.3, small_px=32, stats=stats, **kw)
+    return asked, sorted((int(r[0]), round(float(r[4]), 2)) for r in d), stats
+
+
+def test_only_live_tile_boxes_are_checked_and_the_unconfirmed_ones_dropped(monkeypatch):
+    """확인에 묻는 것은 조각이 낸 박스 가운데 문턱을 지나고·잘리지 않고·conf 가 운영 기준 이상인 것뿐이다(700·750·800).
+    통째의 작은 사람(2000)·conf 0.2(850)·큰 사람(900)·잘린 박스(1200)는 묻지 않는다. 같은 자리 신뢰도가 0.25 미만인 750 만 빠지고,
+    남은 박스의 좌표·신뢰도는 조각이 낸 그대로다(확인 값으로 바뀌지 않는다)."""
+    asked, kept, stats = verify_detect(monkeypatch, again={700: 0.6, 750: 0.24, 800: 0.25}, verify_px=64, verify_conf=0.25)
+    assert asked == [(64, [700, 750, 800])]
+    assert kept == [(10, 0.9), (700, 0.9), (800, 0.3), (2000, 0.3)]
+    assert stats == {"checked": 3, "rejected": 1}
+
+
+def test_zoom_check_is_off_at_zero_and_follows_the_thresholds(monkeypatch):
+    asked, kept, stats = verify_detect(monkeypatch, again={700: 0.0, 750: 0.0, 800: 0.0}, verify_px=0)
+    assert asked == [] and stats == {} and kept == [(10, 0.9), (700, 0.9), (750, 0.5), (800, 0.3), (2000, 0.3)]
+    # verify_conf 를 올리면 0.6 도 빠진다 · 운영 conf 를 0.4 로 올리면 0.3 짜리는 묻지도 않는다
+    _, kept, stats = verify_detect(monkeypatch, again={700: 0.6}, verify_px=64, verify_conf=0.7)
+    assert kept == [(10, 0.9), (750, 0.5), (800, 0.3), (2000, 0.3)] and stats == {"checked": 3, "rejected": 1}
+    asked, kept, _ = verify_detect(monkeypatch, again={}, conf=0.4, verify_px=128)
+    assert asked == [(128, [700, 750])] and kept == [(10, 0.9), (700, 0.9), (750, 0.5)]
+
+
+def test_settings_zoom_check_defaults_off_and_bad_values(cfg):
+    s = tiling.settings(cfg)
+    assert (s["verify_px"], s["verify_conf"]) == (64, 0.25) == (tiling.DEFAULTS["verify_px"], tiling.DEFAULTS["verify_conf"])
+    cfg.raw.setdefault("predict", {})["tiles"] = {"verify_px": 0, "verify_conf": 0.5}
+    s = tiling.settings(cfg)
+    assert (s["verify_px"], s["verify_conf"]) == (0.0, 0.5)                # 0 은 '끔' — 없는 값으로 치지 않는다
+    for key, bad in [("verify_px", -1), ("verify_px", 4), ("verify_px", 700), ("verify_px", "64"), ("verify_px", True),
+                     ("verify_conf", 0), ("verify_conf", 1.5), ("verify_conf", "0.25"), ("verify_conf", True)]:
+        cfg.raw["predict"]["tiles"] = {key: bad}
+        with pytest.raises(ValueError, match=key):
+            tiling.settings(cfg)
+
+
 def test_settings_small_px_default_off_and_bad_values(cfg):
     assert tiling.settings(cfg)["small_px"] == tiling.DEFAULTS["small_px"] == 32
     cfg.raw.setdefault("predict", {})["tiles"] = {"small_px": 0}

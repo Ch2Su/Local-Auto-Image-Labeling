@@ -305,6 +305,16 @@
   **12-02 부터 조각 박스는 작은 것만 받는다(사용자 결정 '문턱 32' — `predict.tiles.small_px`, `detect(small_px=)`)**: 긴 변을
   통째 입력 크기로 줄였을 때 32px 미만인 조각 박스만 merge_cross 에 넣는다 — 옛 타일 모드는 통째 1280 보다 찾음이 같고 헛 박스만
   2.3배였다(docs/experiments.md '통째 1280 + 작은 박스만 타일'). `small_px: 0` 이면 옛 합치기, `model_version` 은 `+tiles2s32`.
+  **같은 날 조각이 낸 박스를 저장 전에 원본 해상도로 확대해 다시 본다(사용자 결정 '조각 박스만 확인' — `tiling.zoom_conf`·
+  `detect(verify_px=, verify_conf=, stats=)`, 설정 `predict.tiles.verify_px` 64 · `verify_conf` 0.25)**: 큰 사진(5760px)의 2×2 조각은
+  1280 입력으로 2.5배 줄어 노이즈·얼룩이 먼 사람으로 나왔다. 문턱을 지나고 잘리지 않은 conf 이상의 조각 박스마다 둘레를 원본에서
+  잘라(`zoom_crop` — 박스 긴 변이 640 입력의 64px) 같은 자리(IoU 0.3, 클래스 무관)의 최고 신뢰도가 0.25 미만이면 버린다. **통째가 낸
+  박스에는 걸지 않는다**(1280 으로 학습한 모델에서 통째의 진짜 작은 박스를 35개 버렸다 — 넓히자고 권하지 말 것). 남은 박스의 좌표·
+  신뢰도·클래스는 조각이 낸 그대로다(확인 값으로 바꾸지 않는다). 본 수·뺀 수는 `PredictReport.tile_checked`·`tile_rejected`(요약
+  '확대 확인' 줄), `model_version` 은 `+tiles2s32v64`. 크기 64·문턱 0.25 는 두 모델(640·1280 학습)·두 세트에서 고른 값이다 —
+  128px 은 1280 학습 모델에서 진짜를 많이 버린다. **`detect` 에 설정을 `**` 로 넘기는 측정 스크립트는 새 키를 받으면 뜻이 바뀐다** —
+  옛 측정(`runs/tile_size_1202/tile_size_eval.py`·`photos_eval.py`·`runs/compare_1118_pretrain/tile_eval.py`)은 `verify_px: 0` 으로
+  묶어 두었다. 제품과 측정이 같은 박스를 내는지는 `runs/tile_size_1202/photos_variants.py --check`.
   **차량 클래스끼리는 클래스가 달라도 `class_iou`(0.6) 이상 겹치면 신뢰도 높은 쪽만 남긴다 (11-17 사용자 요청,
   `merge_cross(group=, iou_class=)`·`tiling.VEHICLES`)** — 클래스별 NMS 라 통째 car·타일 truck 인 같은 차가 둘 다 남았다(실측은
   docs/experiments.md '타일 추론'). 사람·자전거·오토바이·킥보드·라바콘은 묶지 않는다(탄 사람과 탈것은 실제로 겹친다) — 차량

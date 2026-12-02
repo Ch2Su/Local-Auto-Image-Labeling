@@ -168,9 +168,10 @@ def test_tiles_follow_predict_imgsz_when_unset(cfg, store, add_image, monkeypatc
     assert seen == [("g2", 960), ("full", 960)] and sizes == [960]
 
 
-def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict):
+def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict, again=0.9, asked=None):
     """타일 모드로 2000×1000 한 장 — 통째와 조각이 정해 둔 박스를 낸다. 저장된 박스(클래스 이름·픽셀 긴 변)와 그 이미지의
-    model_version, 리포트를 돌려준다. 픽셀 긴 변은 통째 입력 1280 으로 줄이면 0.64 배다(긴 변 2000)."""
+    model_version, 리포트를 돌려준다. 픽셀 긴 변은 통째 입력 1280 으로 줄이면 0.64 배다(긴 변 2000).
+    확대 확인(`tiling.zoom_conf`)은 대역이다 — 물어 온 박스마다 `again`(같은 자리 신뢰도)을 답하고, 받은 박스를 `asked` 에 적는다."""
     import numpy as np
     from PIL import Image
 
@@ -190,6 +191,13 @@ def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict):
                      [1600, 700, 1620, 740, 0.4, person, 1]], np.float32)          # 작지만 잘린 조각 박스 — 버린다
     monkeypatch.setattr(tiling, "run_component",
                         lambda model, img, comp, **kw: ((whole if comp == "full" else tile).copy(), 0.0))
+
+    def zoom(model, img, boxes, *, zoom, device):
+        if asked is not None:
+            asked.append((zoom, np.asarray(boxes)[:, :4].round().astype(int).tolist()))
+        return [again] * len(boxes)
+
+    monkeypatch.setattr(tiling, "zoom_conf", zoom)
     report = labeler_for(cfg, store).run([image_id], tiles=True)
     boxes = sorted((cls[b.cls], round(max(b.w * 2000, b.h * 1000))) for b in store.get_boxes(image_id))
     return boxes, store.get_image(image_id)["model_version"], report
@@ -198,23 +206,43 @@ def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict):
 def test_tile_mode_keeps_only_the_small_tile_boxes(cfg, store, add_image, monkeypatch):
     """2026-12-02 사용자 결정 '문턱 32' — 조각에서 나온 박스는 긴 변(통째 입력 1280 기준)이 small_px 미만인 것만 저장한다.
     통째 박스는 크기와 상관없이 그대로. 문턱은 픽셀이 아니라 1280 으로 줄인 크기로 잰다(60px 박스가 38.4 라 빠진다)."""
-    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "s.jpg", {"imgsz": 1280, "small_px": 32})
+    asked = []
+    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "s.jpg",
+                                            {"imgsz": 1280, "small_px": 32, "verify_px": 0}, asked=asked)
     assert boxes == [("car", 300), ("person", 40)]
     assert version.endswith("+tiles2s32")
     assert report.tiled == 1 and "긴 변 32px 미만 박스" in report.summary()
+    assert asked == [] and "확대 확인" not in report.summary()       # verify_px 0 — 확대 확인을 하지 않는다
 
 
 def test_tile_mode_small_px_zero_takes_every_tile_box(cfg, store, add_image, monkeypatch):
     """small_px 0 은 문턱 없음 — 바꾸기 전 타일 모드처럼 잘리지 않은 조각 박스를 다 받는다(model_version 도 그때 꼴)."""
-    boxes, version, _ = small_tile_run(cfg, store, add_image, monkeypatch, "z.jpg", {"imgsz": 1280, "small_px": 0})
+    boxes, version, _ = small_tile_run(cfg, store, add_image, monkeypatch, "z.jpg",
+                                       {"imgsz": 1280, "small_px": 0, "verify_px": 0})
     assert boxes == [("car", 300), ("person", 40), ("person", 60)]
     assert version.endswith("+tiles2")
 
 
-def test_tile_mode_default_threshold_is_32(cfg, store, add_image, monkeypatch):
-    """small_px 를 안 적은 설정도 문턱 32 다(tiling.DEFAULTS — 다른 프로젝트의 설정에는 이 줄이 없다)."""
-    boxes, version, _ = small_tile_run(cfg, store, add_image, monkeypatch, "d.jpg", {})
-    assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32")
+def test_tile_mode_defaults_are_threshold_32_and_zoom_check_64(cfg, store, add_image, monkeypatch):
+    """small_px·verify_px 를 안 적은 설정도 문턱 32 · 확대 확인 64 다(tiling.DEFAULTS — 다른 프로젝트의 설정에는 이 줄이 없다).
+    확인에 묻는 것은 문턱을 지난·잘리지 않은 조각 박스 하나뿐이다 — 통째의 차·문턱에 걸린 60px·잘린 박스는 묻지 않는다."""
+    asked = []
+    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "d.jpg", {}, asked=asked)
+    assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32v64")
+    assert asked == [(64.0, [[1500, 600, 1520, 640]])]
+    assert (report.tile_checked, report.tile_rejected) == (1, 0)
+    assert "조각이 낸 박스 1개를 원본에서 확대(64px)해 다시 보고 0개를 뺐습니다" in report.summary()
+
+
+def test_tile_box_the_zoomed_look_does_not_confirm_is_not_saved(cfg, store, add_image, monkeypatch):
+    """2026-12-02 사용자 화면(야간 사진의 벽 얼룩이 person 으로) — 확대해 다시 봤을 때 같은 자리 신뢰도가 verify_conf(0.25) 미만인
+    조각 박스는 저장하지 않는다. 통째가 낸 박스는 그대로다. 문턱은 설정을 따른다(0.05 로 낮추면 0.1 도 통과)."""
+    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "r.jpg", {}, again=0.1)
+    assert boxes == [("car", 300)] and version.endswith("+tiles2s32v64")
+    assert (report.tile_checked, report.tile_rejected) == (1, 1)
+    assert "1개를 뺐습니다" in report.summary()
+    boxes, _, report = small_tile_run(cfg, store, add_image, monkeypatch, "r2.jpg", {"verify_conf": 0.05}, again=0.1)
+    assert boxes == [("car", 300), ("person", 40)] and report.tile_rejected == 0
 
 
 @pytest.mark.parametrize("bad", [0, 16, "640", 640.0, True])

@@ -219,7 +219,10 @@ def main() -> int:
                     dT = tiling.merge_cross(d, iou, s["cross_iou"], MAXDET, conf, group=vids, iou_class=s["class_iou"])
                     secs["T"] += time.perf_counter() - t0
                     if not checked and n < args.check:     # 옮긴 순서가 운영 함수와 같은지
-                        ref_d, _ = tiling.detect(model, img, imgsz=imgsz, device=0, conf=conf, iou=iou, max_det=MAXDET, **s)
+                        # 2026-12-02 에 타일 모드가 '작은 조각 박스만 + 확대 확인' 으로 바뀌었다 — 이 도구가 잰 것은 그 전의 합치기라
+                        # 둘을 끄고 견준다(small_px 0 · verify_px 0)
+                        ref_d, _ = tiling.detect(model, img, imgsz=imgsz, device=0, conf=conf, iou=iou, max_det=MAXDET,
+                                                 **{**s, "small_px": 0, "verify_px": 0})
                         same = ref_d.shape == dT.shape and np.allclose(ref_d, dT, atol=1e-3)
                         print(f"  tiling.detect 대조 {n + 1}: 박스 {len(ref_d)} / {len(dT)} · {'같음' if same else '다름'}", flush=True)
                         if not same:

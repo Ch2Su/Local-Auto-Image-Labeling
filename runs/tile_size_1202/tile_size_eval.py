@@ -178,8 +178,9 @@ def main() -> int:
                 out["W"] = dW[tiling.cross_class_keep(dW[:, :4], dW[:, 4], dW[:, 5], vids, plain_ciou)]
                 secs["W"] += time.perf_counter() - t0
                 t0 = time.perf_counter()
+                # T 는 문턱까지의 타일 모드다 — 같은 날 더한 확대 확인(verify_px)은 끄고 잰다(그것은 photos_variants.py 가 잰다)
                 dT, _ = tiling.detect(model, img, imgsz=WHOLE, tile_imgsz=tile_sz, device=DEV, conf=conf, iou=iou,
-                                      max_det=max_det, names=names, **s)
+                                      max_det=max_det, names=names, **{**s, "verify_px": 0})
                 out["T"] = dT
                 secs["T"] += time.perf_counter() - t0
                 t0 = time.perf_counter()

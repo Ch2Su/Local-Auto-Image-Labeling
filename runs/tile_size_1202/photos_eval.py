@@ -59,10 +59,11 @@ def main():
             r = model.predict(source=path, imgsz=sz, conf=0.25, iou=0.6, max_det=300, device=0, verbose=False)[0]
             d = r.boxes.data.cpu().numpy()[:, :6]
             out[f"W{sz}"] = d[tiling.cross_class_keep(d[:, :4], d[:, 4], d[:, 5], vids, 0.6)]
+        # T_new 는 확대 확인을 더하기 전의 새 타일 모드다(문턱 32 까지) — 확인은 photos_variants.py 가 잰다
         out["T_new"], _ = tiling.detect(model, img, imgsz=1280, tile_imgsz=1280, device=0, conf=0.25, iou=0.6, max_det=300,
-                                        names=names, **tiling.DEFAULTS)
+                                        names=names, **{**tiling.DEFAULTS, "verify_px": 0})
         out["T_old"], _ = tiling.detect(model, img, imgsz=640, tile_imgsz=640, device=0, conf=0.25, iou=0.6, max_det=300,
-                                        names=names, **{**tiling.DEFAULTS, "small_px": 0})
+                                        names=names, **{**tiling.DEFAULTS, "small_px": 0, "verify_px": 0})
         scale = 1280 / max(w, h)
         gt_xy = np.array([g[1:] for g in gts], float).reshape(-1, 4)
         bins = [size_bin(min(g[3] - g[1], g[4] - g[2]) * scale) for g in gts]
