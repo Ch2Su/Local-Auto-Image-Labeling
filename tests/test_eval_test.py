@@ -123,6 +123,9 @@ def test_at_conf_records_the_thresholds(ev):
     a = ev.summarize(res, NAMES, 0.25, 0.45)["at_conf"]
     assert (a["conf"], a["match_iou"]) == (0.25, 0.45)
     assert (a["hit"], a["missed"], a["false"], a["wrong_class"]) == (7, 5, 3, 1)
+    # 혼동 행렬 그대로(2026-12-02) — 어느 클래스가 어느 클래스로 갔는지(예: car 정답을 responder 로) 보려고
+    assert a["matrix"] == [[3, 1, 2], [0, 4, 1], [5, 0, 0]]
+    assert a["matrix_names"] == [NAMES[0], NAMES[1], "background"]
 
 
 def test_ap_by_iou_threshold_is_recorded(ev):

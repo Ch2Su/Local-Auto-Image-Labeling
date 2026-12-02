@@ -221,7 +221,11 @@ def summarize(res, names: dict, conf: float, match_iou: float = MATCH_IOU) -> di
                           "false": int(m[:nc, nc].sum()),
                           "wrong_class": int(m[:nc, :nc].sum() - hit),
                           "per_class": {names[c]: {"hit": int(m[c, c]), "missed": int(m[nc, c]), "false": int(m[c, nc])}
-                                        for c in range(nc)}}
+                                        for c in range(nc)},
+                          # 혼동 행렬 그대로(2026-12-02) — '일반 차를 responder 로' 처럼 어느 클래스가 어느 클래스로 갔는지 보려고.
+                          # matrix[예측][정답], 마지막 줄·칸 = 배경(줄: 놓침, 칸: 헛 박스). 줄·칸 이름은 matrix_names.
+                          "matrix": [[int(v) for v in row] for row in m],
+                          "matrix_names": [names[c] for c in range(nc)] + ["background"]}
     return out
 
 
