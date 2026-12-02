@@ -1,9 +1,10 @@
 """fold 다섯의 val 에서 정답 박스를 크기(원본 픽셀 긴 변)로 나눠 팔마다 맞힌 수를 센다 (2026-12-03 — VisDrone 출발이 작은 사람·
 이륜차를 더 잡는지 보려고. eval_conf.sh 의 혼동 행렬은 크기를 가르지 않는다).
 
-맞음 = 같은 클래스 예측과 IoU 0.45 이상으로 1:1 짝(신뢰도 순 탐욕) — eval_conf.sh(Ultralytics 혼동 행렬)와 같은 문턱이지만 짝짓는
-방법이 달라 합계가 한두 개 다를 수 있다. 예측은 1280 · conf 0.25 · NMS IoU 0.6(eval_conf.sh 와 같다). 헛 박스 = 어느 정답과도
-짝이 안 된 예측(크기는 예측 박스의 긴 변).
+맞음 = 같은 클래스 예측과 IoU 0.45 이상으로 1:1 짝(신뢰도 순 탐욕). eval_conf.sh(Ultralytics 혼동 행렬)와 문턱은 같지만 그쪽은
+클래스를 보지 않고 짝지은 뒤 클래스가 다르면 '클래스 틀림' 으로 센다 — 여기서는 같은 클래스끼리만 짝지어, 맞음이 20개쯤 많고
+(12-03 fold 다섯 합: COCO seed 1 1,478 대 1,456) 헛 박스에 다른 클래스로 부른 예측이 들어간다. 예측은 1280 · conf 0.25 · NMS IoU
+0.6(eval_conf.sh 와 같다). 헛 박스 = 어느 정답과도 짝이 안 된 예측(크기는 예측 박스의 긴 변).
 
   WSL: CUDA_VISIBLE_DEVICES=1 YOLO_AUTOINSTALL=false ~/miniconda3/envs/yolo_final/bin/python size_recall.py \
          coco_s1=$HOME/new_env/yolo/runs_cmp_g0/a0b_s1_f pvis=$HOME/new_env/yolo/runs_cmp/pvis_f
