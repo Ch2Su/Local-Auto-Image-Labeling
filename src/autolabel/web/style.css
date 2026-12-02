@@ -165,6 +165,7 @@ kbd {
 }
 .job-head { display: flex; gap: 10px; align-items: center; font-weight: 600; }
 .job-progress { color: var(--fg-dim); font-family: ui-monospace, Consolas, monospace; }
+.job-eta { font-weight: 400; color: var(--fg-dim); }
 .job-log {
   margin: 6px 0 0; overflow: auto; flex: 1;
   font: 11px/1.4 ui-monospace, Consolas, monospace;

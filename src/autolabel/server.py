@@ -1631,6 +1631,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 return run_train(
                     cfg, store, epochs=payload.epochs,
                     should_stop=lambda: job.cancel_requested or stop(),
+                    on_eta=lambda est: setattr(job, "eta", est),     # 작업 칸의 남은 시간 (eta.py)
                 )
             finally:
                 stop.clear()
@@ -1649,6 +1650,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 return run_resume(
                     cfg, store, batch=batch,
                     should_stop=lambda: job.cancel_requested or stop(),
+                    on_eta=lambda est: setattr(job, "eta", est),
                 )
             finally:
                 stop.clear()

@@ -44,8 +44,10 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from .config import Config
+from .eta import EpochClock, parse_mark
 from .paths import APP
 from .store import Store
 from .trainer import (
@@ -396,6 +398,29 @@ def _read_metrics(run_dir: Path) -> dict:
     }
 
 
+def epoch_marks(job, clock: EpochClock | None = None) -> Callable[[str], bool]:
+    """train_wsl.py 가 epoch 마다 찍는 `EPOCH_DONE=k/N` 줄을 받는 `job.on_line` (2026-12-02 — 남은 시간, eta.py).
+
+    표식 줄이면 그 줄이 온 시각으로 `job.eta` 를 갱신하고 참을 돌려준다(작업 로그에서 걷어 낸다 — epoch 마다 한 줄씩 쌓이면 로그가
+    표식으로 찬다). 어림이 처음 나온 때와 10 epoch 마다는 로그에 사람이 읽는 한 줄을 남긴다(Windows 학습과 같은 줄).
+    """
+    clock = clock or EpochClock()
+
+    def on_line(line: str) -> bool:
+        mark = parse_mark(line)
+        if mark is None:
+            return False
+        est = clock.tick(*mark)
+        if est is not None:
+            job.eta = est
+            note = clock.announce(est)
+            if note:
+                job.say(note)
+        return True
+
+    return on_line
+
+
 def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
     """WSL 에서 학습한다. job 은 jobs.Job — 중단 요청을 보려고 받는다."""
     ok, why = check(cfg)
@@ -452,7 +477,13 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
     if job is not None and job.cancel_requested:    # 복사가 끝난 직후에 눌렀으면 띄우지 않는다
         return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
     print(f"\n3/3 WSL 에서 학습 ({s.distro}) ...", flush=True)
-    rc, tail, cancelled = _stream(s.cmd(*args), job, on_cancel=request_stop, keep_cancel=keep_stop)
+    if job is not None:
+        job.on_line = epoch_marks(job)
+    try:
+        rc, tail, cancelled = _stream(s.cmd(*args), job, on_cancel=request_stop, keep_cancel=keep_stop)
+    finally:
+        if job is not None:
+            job.on_line = None
     if cancelled:
         # 끝날 무렵 다시 만든 STOP 이 남지 않게 — train_wsl.py 도 끝날 때 지운다('멈추는 데 쓴 STOP 은 지운다').
         try:

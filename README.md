@@ -1336,7 +1336,8 @@ CCTV = 그 밖의 seed). 뜻이 바뀌었으므로 `cctv`·`drone`·`noncctv`·`
 |---|---|
 | `model.device` | `0`(첫 번째 NVIDIA GPU — 지금) · `cpu` · `auto`(CUDA 가 있으면 그것, 없으면 CPU — 키를 빼도 `auto`) · `mps`(Apple GPU — 확인되지 않아 적은 사람만, 2026-11-28). NVIDIA GPU 가 없는 PC 에서는 `auto` 로 |
 | `model.base` | `weights/yolo26m.pt`(지금, 2026-11-08 부터) / `yolo26s.pt`·`yolo26n.pt` 등. 바꿔도 `dfl` 은 1.5 유지 ([아래 주의](#주의-dfl-을-0-으로-두지-마세요)) |
-| `train.batch` | 10 (yolo26m·640 — 8GB 에서 들어가는 최대치). s 는 20 이었고, 넘치면 에러 없이 몇 배 느려집니다. 16GB 에서 들어가는 값은 [CLAUDE.md](CLAUDE.md) 'WSL 학습' |
+| `model.imgsz` | 학습 입력 크기. 2026-12-02 부터 1280(그 전 640) — 풀 해상도 캡처에서 작은 물체를 살리려고. `tools/test_baseline.py` 등의 `--imgsz` 기본값도 이 값 |
+| `train.batch` | 5 (yolo26m·1280 — 16GB 에서 들어가는 최대치, 2026-12-02 부터). 8GB 노트북에서는 `model.imgsz` 640·batch 10 으로 되돌릴 것. s 는 20 이었고, 넘치면 에러 없이 몇 배 느려집니다. 16GB 에서 들어가는 값은 [CLAUDE.md](CLAUDE.md) 'WSL 학습' |
 | `train.epochs` | 100, 마지막 10 epoch 은 mosaic 끔(`close_mosaic`) — 운영 m 과 같은 설정(2026-11-08, 그 전 s 는 300·30). `patience` 120 이라 조기 종료는 걸리지 않습니다 |
 | `train.val_ratio` / `test_ratio` | 0.15 / 0.15. 바꿔도 이미 배정된 이미지는 움직이지 않습니다 |
 | `wsl.*` | WSL 학습 버튼의 WSL 쪽 경로·워커·캐시. 학습 인자는 위 `train` 값을 그대로 씁니다 |

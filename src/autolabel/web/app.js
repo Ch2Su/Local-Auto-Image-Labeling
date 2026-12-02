@@ -4564,6 +4564,12 @@ function predictMenuText(counts) {
   return { plain: `자동 라벨링 — ${scope}`, tiles: `자동 라벨링 (타일) — ${scope}` };
 }
 
+/** 작업 칸 제목 옆의 학습 남은 시간 (2026-12-02, 사용자 요청) — 서버가 epoch 마다 어림한 글(eta.py 의 `text`)을 그대로 보인다.
+ *  도는 학습에만 — 끝난 작업·남은 시간이 없는 작업(옛 서버 포함)은 비운다. */
+function jobEtaText(job) {
+  return job && job.status === "running" && job.eta && job.eta.text ? `· ${job.eta.text}` : "";
+}
+
 /** 작업 칸 감시를 멈춘다 — 핸들을 비워야 loadState 가 다른 탭·CLI 가 시작한 다음 작업을 따라간다(Gemini 리뷰 #12: 전에는
  *  clearInterval 만 해 첫 작업 뒤로 `!S.jobPoll` 이 늘 거짓이었고, 자동 라벨링 중 승인 전 재확인(S.jobKind)도 꺼졌다). */
 function stopJobPoll() {
@@ -4608,6 +4614,7 @@ function watchJob(id) {
     };
 
     $("#job-progress").textContent = job.progress || "";
+    $("#job-eta").textContent = jobEtaText(job);
     const log = $("#job-log");
     log.textContent = job.log.join("\n") + (job.error ? `\n\n${job.error}` : "");
     log.scrollTop = log.scrollHeight;

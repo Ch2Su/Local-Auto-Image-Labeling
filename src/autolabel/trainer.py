@@ -24,6 +24,7 @@ from typing import Callable
 import yaml
 
 from .config import Config, resolve
+from .eta import EpochClock
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SplitReport, ensure_splits
 from .store import Store
@@ -601,6 +602,31 @@ def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
     return state
 
 
+def attach_eta(model, on_eta: Callable[[dict], None] | None = None) -> EpochClock:
+    """epoch 이 끝날 때마다 남은 시간을 어림한다 (2026-12-02, 사용자 요청 — 규칙은 eta.py 머리말).
+
+    로그(콘솔·웹 작업 로그)에는 어림이 처음 나온 때와 10 epoch 마다 한 줄, `on_eta` 에는 epoch 마다 어림 dict 를 준다(웹 작업 칸의
+    `job.eta`). WSL 학습은 train_wsl.py 가 찍는 표식으로 같은 시계를 돌린다(wsl_train.train). 어림이 실패해도 학습은 계속한다.
+    """
+    clock = EpochClock()
+
+    def _tick(trainer) -> None:
+        try:
+            est = clock.tick(trainer.epoch + 1, trainer.epochs)
+            if est is None:
+                return
+            line = clock.announce(est)
+            if line:
+                print(line, flush=True)
+            if on_eta is not None:
+                on_eta(est)
+        except Exception as exc:          # noqa: BLE001 — 보조 표시 때문에 학습이 죽으면 안 된다
+            print(f"[알림] 남은 시간을 어림하지 못했습니다: {type(exc).__name__}: {exc}", flush=True)
+
+    model.add_callback("on_fit_epoch_end", _tick)
+    return clock
+
+
 def promote_weights(best: Path, cfg: Config) -> Path | None:
     """학습 결과 best.pt 를 운영 가중치(models/best.pt)로 올린다. 백업 경로를 돌려준다.
 
@@ -763,12 +789,13 @@ def train(
     *,
     epochs: int | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_eta: Callable[[dict], None] | None = None,
 ) -> dict:
     """데이터셋을 빌드하고 학습한 뒤, 최고 가중치를 models/best.pt 로 복사한다.
 
     should_stop 을 주면 배치마다 호출해 True 일 때 학습을 끊는다. 스레드를 죽이는
     것이 아니라 Ultralytics 의 trainer.stop 을 세우는 방식이라, 최종 검증과 가중치
-    저장까지 정상적으로 끝난 뒤 결과가 돌아온다.
+    저장까지 정상적으로 끝난 뒤 결과가 돌아온다. on_eta 는 epoch 마다 남은 시간 어림을 받는다(`attach_eta`).
     """
     from ultralytics import YOLO
 
@@ -789,6 +816,7 @@ def train(
         print(f"\n[경고] {cache_warning}\n", flush=True)
 
     state = attach_callbacks(model, should_stop)
+    attach_eta(model, on_eta)
     results = model.train(**args)
     return _finish(
         cfg, results, state,
@@ -857,8 +885,9 @@ def resume_train(
     *,
     batch: int | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_eta: Callable[[dict], None] | None = None,
 ) -> dict:
-    """중단된 학습을 이어서 돌린다.
+    """중단된 학습을 이어서 돌린다. on_eta 는 `train` 과 같다(남은 시간은 이어 붙인 뒤의 epoch 으로 다시 잰다).
 
     data/dataset 이 남아 있으면 그대로 쓴다. 이어 학습은 중단 당시의 데이터셋을 써야
     배치 수·스케줄러·분할이 맞아떨어지기 때문이다. 그래서 그 사이에 검수한 라벨은
@@ -899,6 +928,7 @@ def resume_train(
 
     model = YOLO(str(point.ckpt))
     state = attach_callbacks(model, should_stop)
+    attach_eta(model, on_eta)
     # resume 에는 파일 경로를 넘겨야 한다. resume=True 로 두면 Ultralytics 가
     # get_latest_run() 으로 가장 최근 last.pt 를 집는데, 그 파일은 strip 된 것일 수 있다.
     args = dict(

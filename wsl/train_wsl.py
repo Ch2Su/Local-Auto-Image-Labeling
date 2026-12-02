@@ -221,6 +221,21 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
     model.add_callback("on_fit_epoch_end", _snapshot)
 
 
+def mark_epochs(model) -> None:
+    """epoch 이 끝날 때마다 `EPOCH_DONE=k/N` 한 줄을 찍는다 (2026-12-02, 사용자 요청 — 학습 중 남은 시간 보이기).
+
+    웹 UI 의 WSL 학습(Windows 쪽 src/autolabel/wsl_train.py)이 이 줄이 온 시각으로 남은 시간을 어림하고, 줄은 작업 로그에서
+    걷어 낸다(src/autolabel/eta.py — 이 스크립트는 프로젝트 코드를 import 하지 않아 어림은 그쪽 한 곳에서 한다). 직접 돌리거나
+    DetectView 가 부르면 그냥 한 줄씩 보인다. Ultralytics 의 최종 검증은 epoch 을 하나 올려 같은 콜백을 한 번 더 부르니
+    (k > N) 그때는 찍지 않는다. 줄의 꼴을 바꾸면 eta.parse_mark 도 고칠 것.
+    """
+    def _mark(trainer) -> None:
+        if trainer.epoch + 1 <= trainer.epochs:
+            print(f"EPOCH_DONE={trainer.epoch + 1}/{trainer.epochs}", flush=True)
+
+    model.add_callback("on_fit_epoch_end", _mark)
+
+
 # ------------------------------------------------------------------ 이어하기
 
 def ckpt_meta(path: Path) -> tuple[int, int] | None:
@@ -338,6 +353,7 @@ def main() -> int:
                   "(원본은 results.csv.bak). 이어 학습이 같은 번호를 다시 쓰기 때문입니다.", flush=True)
         model = YOLO(str(ckpt))
         attach(model, stop_file, state, args.stop_at)
+        mark_epochs(model)
         # 이어 학습에서 바꿀 수 있는 것은 check_resume() 허용 목록뿐이다
         # (8.4.50: imgsz batch device close_mosaic save_period workers cache patience ...).
         kw = dict(resume=str(ckpt), device=0, workers=args.workers)
@@ -378,6 +394,7 @@ epoch       : {g['epochs']}  (patience {g['patience']}, close_mosaic {g['close_m
                   "검출은 되지만 좌표 정밀도(mAP50-95)가 떨어집니다. 1.5 로 두세요.")
         model = YOLO(args.model)
         attach(model, stop_file, state, args.stop_at)
+        mark_epochs(model)
         results = model.train(**kw)
 
     # 멈추는 데 쓴 STOP 은 지운다. 남겨 두면 '아직 멈추는 중인가' 헷갈린다.

@@ -138,6 +138,10 @@ class Job:
     # 로그 줄을 넣고 덮는 일(작업 스레드의 sink ↔ 요청 스레드의 cancel)을 한 번에 하나씩 — 아래 `say`
     log_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     keep_last: bool = False     # 마지막 줄을 진행 표시줄이 덮지 못하게 한다(사람에게 알리는 줄)
+    # 학습의 남은 시간 어림(eta.EpochClock 이 낸 dict — 화면은 `text` 를 보인다). 학습이 아니거나 아직 epoch 이 안 끝났으면 None
+    eta: dict | None = None
+    # 출력 한 줄을 먼저 받아 보고 참을 돌려주면 그 줄을 로그에 넣지 않는다 — WSL 학습이 `EPOCH_DONE=k/N` 표식을 걷어 내는 데 쓴다
+    on_line: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
 
     def say(self, line: str) -> None:
         """작업 밖에서 로그에 알림 한 줄을 넣는다 — 진행 표시줄(같은 줄을 덮어쓰며 갱신되는 줄)이 이 줄을 덮어쓰지 않는다.
@@ -161,6 +165,7 @@ class Job:
             "result": self.result,
             "error": self.error,
             "cancel_requested": self.cancel_requested,
+            "eta": self.eta,
         }
 
 
@@ -258,6 +263,14 @@ class JobManager:
                 line = _ANSI.sub("", m.group(1)).rstrip()
                 if not line:
                     continue
+                if job.on_line is not None:
+                    try:
+                        eaten = job.on_line(line)
+                    except Exception:           # noqa: BLE001 — 보조 기능이 작업 로그를 막지 않게
+                        eaten = False
+                    if eaten:
+                        transient = "\n" not in m.group(2)
+                        continue
                 with job.log_lock:
                     if transient and job.log and not job.keep_last:
                         job.log[-1] = line
