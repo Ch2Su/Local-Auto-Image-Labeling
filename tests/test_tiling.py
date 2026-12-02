@@ -98,6 +98,74 @@ def test_detect_passes_the_model_names(monkeypatch):
     assert used and [int(r[5]) for r in on] == [CAR] and [int(r[5]) for r in off] == [CAR, TRUCK]
 
 
+# ── 통째 + 조각의 작은 박스만 (2026-12-02 사용자 결정 '문턱 32', `detect(tile_imgsz=, small_px=)`) ──────────────
+
+def gate_detect(monkeypatch, w, h, *, small_px, imgsz=1280, tile_imgsz=None, min_side=800):
+    """w×h 그림 한 장 — 통째는 큰 차 하나, 조각은 긴 변이 다른 사람 넷(픽셀 20·40·50·400)과 잘린 작은 박스 하나를 낸다.
+    성분마다 받은 imgsz 와 남은 박스(클래스, 픽셀 긴 변)를 돌려준다."""
+    whole = np.array([[10, 10, 610, 410, 0.9, CAR, 0]], np.float32)
+    tile = np.array([[700, 50, 710, 70, 0.5, PERSON, 0], [750, 50, 770, 90, 0.5, PERSON, 0],
+                     [800, 50, 830, 100, 0.5, PERSON, 0], [900, 50, 1100, 450, 0.5, PERSON, 0],
+                     [1200, 50, 1205, 60, 0.5, PERSON, 1]], np.float32)
+    seen = []
+
+    def component(model, img, comp, **kw):
+        seen.append((comp, kw["imgsz"]))
+        return (whole if comp == "full" else tile).copy(), 0.0
+
+    monkeypatch.setattr(tiling, "run_component", component)
+    img = np.zeros((h, w, 3), np.uint8)
+    d, used = tiling.detect(None, img, imgsz=imgsz, tile_imgsz=tile_imgsz, small_px=small_px, device="cpu", conf=0.25,
+                            iou=0.6, max_det=100, grid=2, overlap=0.2, edge_px=3, min_side=min_side, cross_iou=0.3)
+    return seen, used, sorted((CLASSES[int(r[5])], round(float(max(r[2] - r[0], r[3] - r[1])))) for r in d)
+
+
+def test_tile_boxes_are_gated_by_their_long_side_at_the_whole_input_scale(monkeypatch):
+    """2560 폭 → 1280 으로 줄이면 0.5 배: 픽셀 20·40·50 은 10·20·25 로 문턱 32 미만, 400 은 200 이라 빠진다. 통째의 큰 차(600px)는
+    크기와 상관없이 남고, 조각 경계에 잘린 박스는 작아도 버린다."""
+    seen, used, kept = gate_detect(monkeypatch, 2560, 1440, small_px=32)
+    assert used and kept == [("car", 600), ("person", 20), ("person", 40), ("person", 50)]
+    # 1280 폭이면 배율 1 — 50px 는 50 이라 빠지고 40 은 아직 넘고(40 ≥ 32) 20 만 남는다
+    _, _, kept = gate_detect(monkeypatch, 1280, 720, small_px=32)
+    assert kept == [("car", 600), ("person", 20)]
+    # 문턱 0 은 문턱 없음 — 잘리지 않은 조각 박스를 다 받는다(옛 합치기)
+    _, _, kept = gate_detect(monkeypatch, 2560, 1440, small_px=0)
+    assert kept == [("car", 600), ("person", 20), ("person", 40), ("person", 50), ("person", 400)]
+
+
+def test_the_gate_uses_the_whole_input_size_not_the_tile_size(monkeypatch):
+    """문턱의 배율은 통째 입력(imgsz)이다 — 조각 입력 크기(tile_imgsz)를 바꿔도 같은 박스가 남는다."""
+    _, _, a = gate_detect(monkeypatch, 2560, 1440, small_px=32, tile_imgsz=1280)
+    _, _, b = gate_detect(monkeypatch, 2560, 1440, small_px=32, tile_imgsz=640)
+    assert a == b == [("car", 600), ("person", 20), ("person", 40), ("person", 50)]
+    # 통째 입력을 640 으로 내리면 배율 0.25 — 400px 도 100 이라 여전히 빠지고, 50px 는 12.5 로 남는다
+    _, _, c = gate_detect(monkeypatch, 2560, 1440, small_px=32, imgsz=640)
+    assert c == a
+
+
+def test_whole_and_tile_components_run_at_their_own_sizes(monkeypatch):
+    seen, _, _ = gate_detect(monkeypatch, 2560, 1440, small_px=32, imgsz=1280, tile_imgsz=640)
+    assert seen == [("g2", 640), ("full", 1280)]
+    seen, _, _ = gate_detect(monkeypatch, 2560, 1440, small_px=32, imgsz=960)        # tile_imgsz 없음 → 통째와 같은 크기
+    assert seen == [("g2", 960), ("full", 960)]
+    seen, used, kept = gate_detect(monkeypatch, 700, 500, small_px=32)               # 긴 변 700 ≤ min_side — 조각을 안 돈다
+    assert seen == [("full", 1280)] and not used and kept == [("car", 600)]
+
+
+def test_settings_small_px_default_off_and_bad_values(cfg):
+    assert tiling.settings(cfg)["small_px"] == tiling.DEFAULTS["small_px"] == 32
+    cfg.raw.setdefault("predict", {})["tiles"] = {"small_px": 0}
+    assert tiling.settings(cfg)["small_px"] == 0.0                         # 0 은 '문턱 없음' — 없는 값으로 치지 않는다
+    cfg.raw["predict"]["tiles"] = {"small_px": 48.5}
+    assert tiling.settings(cfg)["small_px"] == 48.5
+    cfg.raw["predict"]["tiles"] = {"small_px": None}                       # 값 없이 적은 키는 다른 키처럼 기본값
+    assert tiling.settings(cfg)["small_px"] == 32
+    for bad in (-1, "32", True, float("nan")):
+        cfg.raw["predict"]["tiles"] = {"small_px": bad}
+        with pytest.raises(ValueError, match="small_px"):
+            tiling.settings(cfg)
+
+
 # ── 통째 자동 라벨링의 차량 겹침 정리 (2026-11-20 사용자 결정, `tiling.cross_class_keep`) ──────────────────────
 # 저장까지 가는 길(AutoLabeler.run)은 tests/test_predictor.py 가 본다.
 

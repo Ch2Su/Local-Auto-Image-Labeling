@@ -28,7 +28,7 @@ class PredictReport:
     targets: int = 0             # 고른 대상 수 (store.predict_snapshot)
     weights: str = ""
     tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings + 입력 크기 imgsz)
-    imgsz: int = 0               # 이번에 쓴 입력 크기 (통째 predict.imgsz · 타일 predict.tiles.imgsz)
+    imgsz: int = 0               # 이번에 쓴 통째 입력 크기 (predict.imgsz — 타일 모드의 조각 크기는 tiles["tile_imgsz"])
     tiled: int = 0               # 그중 실제로 타일을 더한 이미지(긴 변이 min_side 를 넘는 것)
     class_iou: float = 0.0       # 통째 모드의 차량 겹침 정리 기준 (tiling.plain_class_iou — 0 이면 끔)
     merged: int = 0              # 그 정리로 뺀 박스 (통째 모드만 센다 — 타일 모드는 tiling.detect 안에서 정리한다)
@@ -42,8 +42,9 @@ class PredictReport:
         ]
         if self.tiles:
             t = self.tiles
-            lines.append(f"타일 추론     : 통째 + {t['grid']}×{t['grid']} 타일(겹침 {t['overlap']}) — 긴 변이 {t['min_side']}px"
-                         f" 넘는 {self.tiled}장에 더했고 나머지는 통째만")
+            small = f"의 긴 변 {t['small_px']:g}px 미만 박스" if t.get("small_px") else ""
+            lines.append(f"타일 추론     : 통째 + {t['grid']}×{t['grid']} 조각{small}(조각 입력 {t.get('tile_imgsz') or t.get('imgsz')},"
+                         f" 겹침 {t['overlap']}) — 긴 변이 {t['min_side']}px 넘는 {self.tiled}장에 더했고 나머지는 통째만")
         if self.merged:
             lines.append(
                 f"  겹친 차량 박스 {self.merged}개를 뺐습니다: 같은 자리(IoU {self.class_iou} 이상)에 클래스만 다른 차량 박스 — "
@@ -138,8 +139,9 @@ class AutoLabeler:
         쓸 때 `store.apply_prediction` 이 같은 트랜잭션에서 다시 견준다 — 예전에는 도는 동안 승인·휴지통·직접 수정한
         이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 건너뛴 수는 진행 로그와 report.skipped_changed 에 남는다.
 
-        tiles=True 면 타일 추론(`tiling.detect` — 통째 + 긴 변이 큰 이미지에 K×K 타일, 2026-11-10 선택지)으로 돈다.
-        작은 객체를 더 잡지만 오검출도 늘고 GPU 시간이 약 2배라 기본은 통째다(tiling 머리말·docs/experiments.md '타일 추론').
+        tiles=True 면 타일 추론(`tiling.detect` — 통째 + 긴 변이 큰 이미지에 K×K 조각, 2026-11-10 선택지)으로 돈다. 12-02 부터
+        조각에서는 작은 박스(긴 변 predict.tiles.small_px 32 미만)만 받는다 — 놓침이 줄고 큰 물체는 통째 그대로지만 헛 박스가 조금
+        늘고 GPU 시간이 약 2.7배라 기본은 통째다(tiling 머리말·docs/experiments.md '통째 1280 + 작은 박스만 타일').
 
         통째에서도 차량 클래스끼리는 클래스가 달라도 `predict.class_iou`(0.6) 이상 겹치면 신뢰도 높은 박스만 남긴다
         (2026-11-20 사용자 결정 — `tiling.cross_class_keep`, 뺀 수는 report.merged). 타일 모드는 detect 안에서
@@ -148,11 +150,11 @@ class AutoLabeler:
         report = PredictReport(weights=self.weights)
         tile_cfg = tiling.settings(self.cfg) if tiles else None
         # 추론 해상도는 학습 해상도와 달라도 된다 — 지정하지 않으면 학습과 같은 값. 통째는 2026-12-02 부터 1280(사용자 결정 —
-        # config.yaml 의 predict.imgsz 주석), 타일 모드는 잰 조합 그대로 predict.tiles.imgsz(640)로 따로 돈다(tiling.tile_imgsz)
+        # config.yaml 의 predict.imgsz 주석). 타일 모드도 통째 성분은 이 값이고, 조각만 predict.tiles.imgsz 로 돈다(tiling.tile_imgsz —
+        # 같은 날 '통째 + 작은 박스만' 으로 바꾸며, 그 전에는 타일 모드 전체가 tiles.imgsz 640 이었다)
         imgsz = int(self.cfg.get("predict.imgsz") or self.cfg.imgsz)
-        if tile_cfg:
-            imgsz = tiling.tile_imgsz(self.cfg, imgsz)
-        report.tiles = {**tile_cfg, "imgsz": imgsz} if tile_cfg else None
+        tile_sz = tiling.tile_imgsz(self.cfg, imgsz) if tile_cfg else None
+        report.tiles = {**tile_cfg, "imgsz": imgsz, "tile_imgsz": tile_sz} if tile_cfg else None
         report.imgsz = imgsz
         # 설정이 틀렸으면 대상을 고르거나 모델을 올리기 전에 멈춘다(tiling.settings 와 같이)
         class_iou = 0.0 if tile_cfg else tiling.plain_class_iou(self.cfg)
@@ -201,14 +203,16 @@ class AutoLabeler:
             from ultralytics.utils.patches import imread   # Ultralytics 가 경로로 읽을 때와 같은 함수(같은 방향)
 
             t = tile_cfg
-            print(f"타일 추론(입력 {imgsz}): 통째 + {t['grid']}×{t['grid']} 타일(겹침 {t['overlap']}, 타일↔통째 NMS {t['cross_iou']})"
-                  f" — 긴 변이 {t['min_side']}px 넘는 이미지에만 타일을 더한다"
+            print(f"타일 추론: 통째(입력 {imgsz}) + {t['grid']}×{t['grid']} 조각(입력 {tile_sz}, 겹침 {t['overlap']}, 조각↔통째 NMS"
+                  f" {t['cross_iou']})" + (f" — 조각에서는 긴 변 {t['small_px']:g}px(통째 입력 기준) 미만 박스만" if t["small_px"] > 0
+                                           else " — 조각 박스 전부")
+                  + f" · 긴 변이 {t['min_side']}px 넘는 이미지에만 조각을 더한다"
                   + (f" · 차량끼리는 클래스가 달라도 IoU {t['class_iou']} 이상이면 하나만" if t["class_iou"] > 0 else ""),
                   flush=True)
             # 빈 이미지로 예열한다 — 성분마다 낮은 기준(RAW_*)으로 원검출을 받아 첫 추론이 CUDA 초기화로 길어지면
             # NMS 시간 제한에 걸려 검출이 잘릴 수 있다(LiveDetector·test_tiles 와 같은 이유)
             model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=self.cfg.device, verbose=False)
-            version += f"+tiles{t['grid']}"
+            version += f"+tiles{t['grid']}" + (f"s{t['small_px']:g}" if t["small_px"] > 0 else "")
         # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
         # tiling.VEHICLES 에 드는 것. 옮겨지지 않는 번호는 넣지 않는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를
         # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다(2026-11-29)
@@ -250,7 +254,7 @@ class AutoLabeler:
                         report.errors.append(f"{path.name}: 그림을 읽지 못함")
                         continue
                     det, used = tiling.detect(model, img, imgsz=imgsz, device=self.cfg.device, conf=conf, iou=iou,
-                                              max_det=max_det, names=mapped_names, **tile_cfg)
+                                              max_det=max_det, names=mapped_names, tile_imgsz=tile_sz, **tile_cfg)
                     ih, iw = img.shape[:2]
                     found = [((x1 + x2) / 2 / iw, (y1 + y2) / 2 / ih, (x2 - x1) / iw, (y2 - y1) / ih, c, cf)
                              for x1, y1, x2, y2, cf, c, *_ in det.tolist()]

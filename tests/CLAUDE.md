@@ -55,7 +55,11 @@
   run 이 파일이 있는지만 보므로 빈 파일을 둔다. 2026-11-20 에 정리를 뺀 꼴로 돌려 실패하는 것을 봤다. 2026-12-02 에 입력 크기
   (통째 `predict.imgsz` 1280 · 타일 모드 `predict.tiles.imgsz` 640 · 안 적으면 predict.imgsz · 틀린 값은 모델 전에 멈춤)를 더했다 —
   가짜 모델이 받은 imgsz(`sizes`)와 `tiling.run_component` 대역이 받은 값을 본다. 고치기 전 코드로 여섯이 실패하는 것을 봤다
-  ('안 적으면' 은 고치기 전에도 통과하는 지킴 테스트).
+  ('안 적으면' 은 고치기 전에도 통과하는 지킴 테스트). **같은 날 타일 모드를 '통째 1280 + 조각의 작은 박스만'(사용자 '문턱 32')으로
+  바꿨다** — 통째 성분은 predict.imgsz, 조각만 tiles.imgsz, 조각 박스는 긴 변(통째 입력 기준)이 `small_px` 미만만. test_predictor 는
+  2000×1000 한 장으로 저장된 박스·`+tiles2s32`·기본 32·`small_px: 0`(옛 합치기 — 지킴), test_tiling 은 `detect` 의 문턱 배율(통째
+  입력이지 조각 입력이 아님)·잘린 작은 박스·성분별 크기·설정 검사를 본다. HEAD 를 임시 worktree 로 떠 새 테스트를 돌려 일곱이
+  실패하는 것을 봤다. 진짜 모델로 같은 길인지는 `runs/tile_size_1202/tile_size_eval.py --check`(T 와 G1280_32 대조)가 본다.
 - `tests/test_server.py` 의 하루 사본(11-21)은 `server.datetime`·`store.datetime` 을 naive `now()` 만 바꾸는 가짜 시계(`_Clock` —
   UTC 기록은 진짜 시각)로 갈아 날짜를 넘긴다: 켤 때·같은 날·읽기 요청·날이 바뀐 뒤 첫 변경(사본이 그 변경 **앞**의 상태인지 박스 수로)·
   keep 0·사본을 못 떠도 저장되고 그날은 다시 안 함·동시 요청에 하나만(`_DailyBackup` 을 스레드 여덟로)·프로젝트 탭(`create_multi_app`)으로

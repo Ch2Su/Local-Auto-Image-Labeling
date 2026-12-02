@@ -4,7 +4,8 @@
 정답이 없는 그림에서 어느 쪽이 '더 나은지' 는 알 수 없으니, 장마다 고르지 않고 박스 크기로 맡긴다: 큰 물체는 통째 1280 만,
 타일 조각이 낸 박스는 긴 변(1280 으로 줄였을 때)이 문턱보다 작은 것만 받는다. 문턱·조각 입력 크기를 바꿔 가며 지금 두 방식과 견준다.
   W        통째 1280 — 지금 자동 라벨링 그대로(model.predict conf·iou·max_det = config, 차량 정리 tiling.cross_class_keep)
-  T        타일 모드 그대로(tiling.detect, predict.tiles — 통째 성분·조각 모두 640)
+  T        타일 모드 그대로(tiling.detect, predict.tiles). 이 표를 잰 때는 통째 성분·조각 모두 640 · 조각 박스 전부였고,
+           같은 날 타일 모드를 G1280_32 로 바꿨다(사용자 '문턱 32') — 지금 다시 돌리면 T 는 통째 1280 · 조각 1280 · 문턱 32 다
   G0       통째 1280 성분만(타일 박스 0개) — 아래 G 와 같은 합치기 길. W 와의 차이가 합치기 길의 몫이다
   G{s}_{t} 통째 1280 성분 + 2×2 조각(입력 s) 가운데 잘리지 않고 긴 변 < t px(1280 환산)인 박스만 → tiling.merge_cross(운영 타일과
            같은 순서·기준: 조각 먼저, 같은 성분끼리 iou, 조각↔통째 cross_iou, 차량끼리 class_iou, 합친 뒤 conf·max_det)
@@ -13,7 +14,9 @@
 헛 박스는 가장 많이 겹친 정답과의 IoU 로 중복(≥0.5 — 그 정답은 이미 다른 예측과 짝)·일부(0.1–0.5)·정답 없음으로 가른다.
 크기는 정답·예측 모두 1280 으로 줄였을 때의 짧은 변이다.
 
-세트: C:\\datasets\\a0b_1128\\f<N>\\dataset 의 val(fold 다섯 — 겹치지 않는 카메라, 합치면 승인 383장. 가릴 영역은 칠해져 있다).
+세트: C:\\datasets\\a0b_1128\\f<N>\\dataset 의 val(fold 다섯 — 겹치지 않는 카메라, 합치면 291장. 승인 383장 가운데 test 44장과
+늘 train 인 48장은 어느 val 에도 없다 — 12-02 에 고침, 전에는 '승인 383장' 이라고 적었다. 가릴 영역은 칠해져 있다).
+--check N: 장마다 T(운영 함수 그대로)가 같은 조각 크기·문턱의 G 와 같은지 앞 N 장씩 견준다(다르면 멈춘다).
 갈래:
   operating  운영 가중치 models/best_y26m_8cls.pt(옛 데이터로만 배웠다 — 새 데이터를 본 적 없다, 640 학습, 8클래스)로 다섯 fold 전부
   coco_s1    fold 마다 그 fold 를 빼고 1280 으로 학습한 last.pt(COCO 출발 seed 1, 10클래스)로 그 fold 의 val
@@ -144,7 +147,9 @@ def main() -> int:
     conf, iou, max_det = float(raw["conf"]), float(raw["iou"]), int(raw["max_det"])
     plain_ciou = tiling.plain_class_iou(Cfg())
     assert int(raw["imgsz"]) == WHOLE, raw["imgsz"]
-    print(f"설정: 통째 {WHOLE} · 타일 모드 {tile_sz} · conf {conf} · iou {iou} · max_det {max_det} · 타일 {s}", flush=True)
+    gate = s["small_px"] if s["small_px"] > 0 else math.inf
+    same_g = f"G{tile_sz}_{'inf' if gate == math.inf else int(gate)}"     # T 와 같은 길의 G (--check)
+    print(f"설정: 통째 {WHOLE} · 타일 모드 조각 {tile_sz} · conf {conf} · iou {iou} · max_det {max_det} · 타일 {s}", flush=True)
     modes = ["W", "T", "G0"] + [f"G{ts}_{'inf' if g == math.inf else g}" for ts in TILE_SIZES for g in GATES]
     tallies = defaultdict(Counter)
     secs = defaultdict(float)
@@ -173,7 +178,8 @@ def main() -> int:
                 out["W"] = dW[tiling.cross_class_keep(dW[:, :4], dW[:, 4], dW[:, 5], vids, plain_ciou)]
                 secs["W"] += time.perf_counter() - t0
                 t0 = time.perf_counter()
-                dT, _ = tiling.detect(model, img, imgsz=tile_sz, device=DEV, conf=conf, iou=iou, max_det=max_det, names=names, **s)
+                dT, _ = tiling.detect(model, img, imgsz=WHOLE, tile_imgsz=tile_sz, device=DEV, conf=conf, iou=iou,
+                                      max_det=max_det, names=names, **s)
                 out["T"] = dT
                 secs["T"] += time.perf_counter() - t0
                 t0 = time.perf_counter()
@@ -202,16 +208,15 @@ def main() -> int:
                         both = np.concatenate([keep, full])                                  # 조각 먼저(tiling.detect 와 같은 순서)
                         out[f"G{ts}_{'inf' if g == math.inf else g}"] = tiling.merge_cross(
                             both, iou, s["cross_iou"], max_det, conf, group=vids, iou_class=s["class_iou"])
-                if args.check and nimg[arm] < args.check and big and tile_sz in TILE_SIZES:
-                    # G{tile_sz}_inf 는 통째 성분만 1280 이고 나머지는 T 와 같은 길이다 — 통째도 tile_sz 로 돌리면 T 와 같아야 한다
-                    f2, _ = tiling.run_component(model, img, "full", overlap=s["overlap"], edge_px=s["edge_px"], imgsz=tile_sz, device=DEV)
-                    f2 = np.concatenate([f2, np.zeros((len(f2), 1), np.float32)], 1)
-                    same_path = tiling.merge_cross(np.concatenate([tiles[tile_sz], f2]), iou, s["cross_iou"], max_det, conf,
-                                                   group=vids, iou_class=s["class_iou"])
+                if args.check and nimg[arm] < args.check and same_g in out:
+                    # 12-02 부터 운영 타일 모드(T)는 통째 1280 + 조각 tile_sz · 문턱 small_px 다 — 같은 조각 크기·문턱의 G 와 같아야
+                    # 한다(그 전에는 통째도 tile_sz 로 돌려 G{tile_sz}_inf 와 견줬다). 조각을 쓰지 않는 작은 이미지도 견준다
+                    same_path = out[same_g]
                     ok = same_path.shape == dT.shape and np.allclose(same_path[:, :6], dT[:, :6], atol=1e-3)
-                    print(f"  대조 {arm} f{f} {n}: 운영 타일 {len(dT)} · 같은 길 {len(same_path)} · {'같음' if ok else '다름'}", flush=True)
+                    print(f"  대조 {arm} f{f} {n}: 운영 타일 {len(dT)} · {same_g} {len(same_path)} · {'같음' if ok else '다름'}",
+                          flush=True)
                     if not ok:
-                        raise SystemExit("G 의 합치기 길이 tiling.detect 와 다르다")
+                        raise SystemExit(f"{same_g} 의 합치기 길이 tiling.detect 와 다르다")
                 for m in modes:
                     tally(tallies[(arm, m)], gts, out[m], names, scale)
                 nimg[arm] += 1

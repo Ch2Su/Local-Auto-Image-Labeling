@@ -149,15 +149,16 @@ def tile_run(cfg, store, add_image, monkeypatch, name: str):
 
 
 def test_whole_image_uses_predict_imgsz_and_tiles_their_own(cfg, store, add_image, monkeypatch):
-    """통째는 predict.imgsz(1280), 타일 모드는 통째 성분·조각 모두 predict.tiles.imgsz(640) (2026-12-02 사용자 결정 — 통째를
-    1280 으로 올리며 타일 모드는 잰 조합에 묶었다). 고치기 전에는 타일 모드도 predict.imgsz 하나를 썼다."""
+    """통째는 predict.imgsz(1280), 타일 모드의 통째 성분도 predict.imgsz 이고 조각만 predict.tiles.imgsz (2026-12-02 — 처음에는 타일
+    모드 전체를 tiles.imgsz 640 에 묶었다가, 같은 날 '통째 1280 + 작은 박스만 타일' 로 바꾸며 통째 성분을 predict.imgsz 로 돌렸다)."""
     cfg.raw["predict"] = {"imgsz": 1280, "tiles": {"imgsz": 640}}
     report, saved, _ = run_on_new_image(cfg, store, add_image, "w.jpg")
     assert report.imgsz == 1280 and "(입력 1280)" in report.summary()
     report, seen, sizes = tile_run(cfg, store, add_image, monkeypatch, "t.jpg")
-    assert seen == [("g2", 640), ("full", 640)]
-    assert sizes == [640]                                          # 타일 모드의 예열
-    assert report.imgsz == 640 and report.tiles["imgsz"] == 640
+    assert seen == [("g2", 640), ("full", 1280)]
+    assert sizes == [1280]                                         # 타일 모드의 예열 — 통째 크기
+    assert report.imgsz == 1280 and report.tiles["imgsz"] == 1280 and report.tiles["tile_imgsz"] == 640
+    assert "(조각 입력 640," in report.summary()
 
 
 def test_tiles_follow_predict_imgsz_when_unset(cfg, store, add_image, monkeypatch):
@@ -165,6 +166,55 @@ def test_tiles_follow_predict_imgsz_when_unset(cfg, store, add_image, monkeypatc
     cfg.raw["predict"] = {"imgsz": 960}
     _, seen, sizes = tile_run(cfg, store, add_image, monkeypatch, "u.jpg")
     assert seen == [("g2", 960), ("full", 960)] and sizes == [960]
+
+
+def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict):
+    """타일 모드로 2000×1000 한 장 — 통째와 조각이 정해 둔 박스를 낸다. 저장된 박스(클래스 이름·픽셀 긴 변)와 그 이미지의
+    model_version, 리포트를 돌려준다. 픽셀 긴 변은 통째 입력 1280 으로 줄이면 0.64 배다(긴 변 2000)."""
+    import numpy as np
+    from PIL import Image
+
+    from autolabel import tiling
+
+    cfg.raw["predict"] = {"imgsz": 1280, "tiles": tiles}
+    image_id = add_image(name, status="unlabeled", size=(2000, 1000))
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (2000, 1000), (90, 90, 90)).save(path)
+    cls = store.get_classes()
+    car, person = cls.index("car"), cls.index("person")
+    # 열: x1 y1 x2 y2 conf cls touch(조각 경계에 잘렸나)
+    whole = np.array([[100, 100, 400, 300, 0.9, car, 0]], np.float32)             # 큰 차 — 통째만 낸다
+    tile = np.array([[1000, 500, 1040, 560, 0.5, person, 0],                       # 긴 변 60px → 38.4 (문턱 32 넘음)
+                     [1500, 600, 1520, 640, 0.4, person, 0],                       # 긴 변 40px → 25.6 (문턱 32 미만)
+                     [1600, 700, 1620, 740, 0.4, person, 1]], np.float32)          # 작지만 잘린 조각 박스 — 버린다
+    monkeypatch.setattr(tiling, "run_component",
+                        lambda model, img, comp, **kw: ((whole if comp == "full" else tile).copy(), 0.0))
+    report = labeler_for(cfg, store).run([image_id], tiles=True)
+    boxes = sorted((cls[b.cls], round(max(b.w * 2000, b.h * 1000))) for b in store.get_boxes(image_id))
+    return boxes, store.get_image(image_id)["model_version"], report
+
+
+def test_tile_mode_keeps_only_the_small_tile_boxes(cfg, store, add_image, monkeypatch):
+    """2026-12-02 사용자 결정 '문턱 32' — 조각에서 나온 박스는 긴 변(통째 입력 1280 기준)이 small_px 미만인 것만 저장한다.
+    통째 박스는 크기와 상관없이 그대로. 문턱은 픽셀이 아니라 1280 으로 줄인 크기로 잰다(60px 박스가 38.4 라 빠진다)."""
+    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "s.jpg", {"imgsz": 1280, "small_px": 32})
+    assert boxes == [("car", 300), ("person", 40)]
+    assert version.endswith("+tiles2s32")
+    assert report.tiled == 1 and "긴 변 32px 미만 박스" in report.summary()
+
+
+def test_tile_mode_small_px_zero_takes_every_tile_box(cfg, store, add_image, monkeypatch):
+    """small_px 0 은 문턱 없음 — 바꾸기 전 타일 모드처럼 잘리지 않은 조각 박스를 다 받는다(model_version 도 그때 꼴)."""
+    boxes, version, _ = small_tile_run(cfg, store, add_image, monkeypatch, "z.jpg", {"imgsz": 1280, "small_px": 0})
+    assert boxes == [("car", 300), ("person", 40), ("person", 60)]
+    assert version.endswith("+tiles2")
+
+
+def test_tile_mode_default_threshold_is_32(cfg, store, add_image, monkeypatch):
+    """small_px 를 안 적은 설정도 문턱 32 다(tiling.DEFAULTS — 다른 프로젝트의 설정에는 이 줄이 없다)."""
+    boxes, version, _ = small_tile_run(cfg, store, add_image, monkeypatch, "d.jpg", {})
+    assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32")
 
 
 @pytest.mark.parametrize("bad", [0, 16, "640", 640.0, True])

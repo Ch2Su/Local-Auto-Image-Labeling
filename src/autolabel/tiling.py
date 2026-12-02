@@ -28,6 +28,20 @@
   11-10 운영 m 으로 작은 이미지 6장을 견주니 박스·클래스는 같고 좌표·신뢰도만 1e-7 아래(부동소수 반올림)로 달랐다.
 - 11-10 운영 m(8클래스) CPU 확인: 보관 DB 사본의 CCTV test 큰 이미지 40장(사람 박스 316)에서 통째 → 타일이 재현율 0.921 →
   0.943, 오검출 24 → 29, 640 환산 16px 미만 30/39 → 34/39, 시간 0.48 → 1.62초/장(CPU — GPU 로는 측정에서 약 2배).
+
+**2026-12-02 부터 타일 모드는 '통째 1280 + 조각의 작은 박스만' 이다 (사용자 결정 '문턱 32').** 통째를 1280 으로 올리자 옛 타일 모드
+(통째 성분·조각 모두 640, 조각 박스 전부)는 풀 프레임 291장(5-fold val 합)에서 찾음이 통째 1280 과 같고(+8 · −1) 헛 박스만 2.3–2.5배였다
+— 통째 1280 이 이미 찾는 것을 조각이 다시 내고, 큰 물체에는 조각이 잘린·어긋난 박스를 더한다(사용자 '큰 객체에선 오히려 악효과').
+이미지마다 어느 쪽이 나은지는 정답 없이 못 고르니 **박스 크기로 맡긴다**:
+- 통째 성분은 `predict.imgsz`(1280), 조각은 `predict.tiles.imgsz`(1280 — 조각을 키워야 작은 것이 보인다. 640 이면 같은 문턱에서
+  늘어나는 찾음이 1/3–1/2).
+- 조각이 낸 박스는 **긴 변이 `small_px`(32) 미만인 것만** 받는다 — 길이는 통째 입력 크기 기준(이미지 긴 변을 predict.imgsz 로 줄였을
+  때의 px). 통째 박스는 크기와 무관하게 다 받는다. 그다음 합치기는 위와 같다(조각 먼저, merge_cross).
+- 측정(`runs/tile_size_1202/tile_size_eval.py`, docs/experiments.md '통째 1280 + 작은 박스만 타일'): 운영 m 찾음 1,601 → 1,648, 헛 박스
+  122 → 156 / COCO 출발 fold 모델 1,568 → 1,600, 124 → 162. 64px 이상의 찾음·헛 박스는 통째와 같다. 늘어난 찾음은 32px 미만(대부분
+  person·car). 시간은 통째의 약 2.7배(GPU 장당 40 → 약 110ms). 문턱 64 는 찾음이 20개쯤 더 많고 헛 박스도 그만큼 더 붙었다.
+- `small_px: 0` 이면 문턱 없이 조각 박스를 전부 받는다(옛 타일 모드의 합치기 — 옛 측정을 그대로 다시 하려면 통째 성분도
+  640 이어야 하니 predict.imgsz·tiles.imgsz 를 둘 다 640 으로).
 """
 
 from __future__ import annotations
@@ -39,8 +53,8 @@ import numpy as np
 RAW_CONF, RAW_IOU, RAW_MAXDET = 0.001, 0.7, 300   # 성분마다 받는 원검출 (측정의 mAP 조건과 같다)
 MIN_SIDE = 800       # 긴 변이 이 값 이하인 이미지에는 타일을 쓰지 않는다 (측정의 `big` 옵션)
 
-# config.yaml 의 predict.tiles 가 없을 때의 값 — 측정에서 고른 조합
-DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cross_iou": 0.3, "class_iou": 0.6}
+# config.yaml 의 predict.tiles 가 없을 때의 값 — 측정에서 고른 조합. small_px 는 2026-12-02(조각 박스는 긴 변이 이 px 미만인 것만 — 0 이면 전부)
+DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cross_iou": 0.3, "class_iou": 0.6, "small_px": 32}
 # config.yaml 의 predict.class_iou 가 없을 때 — 통째 자동 라벨링의 차량 겹침 정리(2026-11-20, cross_class_keep)
 PLAIN_CLASS_IOU = 0.6
 
@@ -199,6 +213,10 @@ def settings(cfg) -> dict:
     out["grid"], out["edge_px"], out["min_side"] = int(out["grid"]), int(out["edge_px"]), int(out["min_side"])
     out["overlap"], out["cross_iou"] = float(out["overlap"]), float(out["cross_iou"])
     out["class_iou"] = float(out["class_iou"])
+    small = out["small_px"]
+    if isinstance(small, bool) or not isinstance(small, (int, float)) or not 0 <= small < 100_000:
+        raise ValueError(f"predict.tiles.small_px 는 0(문턱 없음) 이상의 수(px)여야 합니다: {small!r}")
+    out["small_px"] = float(small)
     if not 0 <= out["class_iou"] <= 1:
         raise ValueError(f"predict.tiles.class_iou 는 0(끔)~1 이어야 합니다: {out['class_iou']}")
     if out["grid"] < 2:
@@ -214,11 +232,10 @@ def settings(cfg) -> dict:
 
 
 def tile_imgsz(cfg, fallback: int) -> int:
-    """타일 모드의 입력 크기 — `predict.tiles.imgsz`, 없으면 `fallback`(통째의 predict.imgsz) (2026-12-02).
+    """타일 모드에서 **조각 하나**의 입력 크기 — `predict.tiles.imgsz`, 없으면 `fallback`(통째의 predict.imgsz) (2026-12-02).
 
-    통째 자동 라벨링을 1280 으로 올리면서(사용자 결정 — docs/experiments.md '새 풀 프레임 데이터') 타일 모드는 잰 조합(통째
-    성분·조각 모두 640 — 11-03·11-20 측정)에 두려고 따로 뒀다. 통째 성분과 조각은 같은 크기로 돈다(측정 그대로). 적지 않으면
-    전처럼 predict.imgsz 하나를 함께 쓴다.
+    같은 날 두 번 바뀌었다: 처음에는 통째를 1280 으로 올리며 타일 모드를 옛 측정 조합(통째 성분·조각 모두 640)에 묶으려고 뒀고,
+    '작은 박스만' 으로 바꾼 뒤로는 조각에만 쓴다 — 타일 모드의 통째 성분은 보통 자동 라벨링과 같은 predict.imgsz 다(모듈 머리말).
     """
     raw = (cfg.get("predict.tiles") or {}).get("imgsz")
     if raw is None:
@@ -230,18 +247,25 @@ def tile_imgsz(cfg, fallback: int) -> int:
 
 def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: float, max_det: int,
            grid: int, overlap: float, edge_px: int, min_side: int, cross_iou: float,
-           class_iou: float = 0.0, names=None) -> tuple[np.ndarray, bool]:
+           class_iou: float = 0.0, names=None, tile_imgsz: int | None = None,
+           small_px: float = 0.0) -> tuple[np.ndarray, bool]:
     """운영용 타일 추론 한 장 — (검출, 타일을 썼나). 검출의 열: x1 y1 x2 y2 conf cls touch comp (이미지 픽셀 좌표).
 
     측정 변형 'gK+full:big' + cross_iou 와 같은 순서·기준이다(test_tiles.compose → merge_cross): 타일 성분을 앞에,
     통째를 뒤에 이어 붙이고(같은 신뢰도에서는 앞의 것이 남는다), 잘린 타일 박스를 버린 뒤 합친다.
     `class_iou` 가 0 보다 크면 차량 클래스끼리의 겹침도 지운다(`names` 는 모델의 클래스 이름 — 기본은 model.names).
+    통째 성분은 `imgsz`, 조각은 `tile_imgsz`(없으면 imgsz)로 돈다. `small_px` 가 0 보다 크면 조각 박스는 긴 변(이미지 긴 변을 imgsz 로
+    줄였을 때의 px)이 그 미만인 것만 받는다(2026-12-02 — 모듈 머리말, runs/tile_size_1202 의 G 와 같은 길).
     """
     h, w = img.shape[:2]
     comps = [f"g{grid}", "full"] if max(w, h) > min_side else ["full"]
     parts = []
     for c in comps:
-        d, _ = run_component(model, img, c, overlap=overlap, edge_px=edge_px, imgsz=imgsz, device=device)
+        size = imgsz if c == "full" else (tile_imgsz or imgsz)
+        d, _ = run_component(model, img, c, overlap=overlap, edge_px=edge_px, imgsz=size, device=device)
+        if c != "full" and small_px > 0 and len(d):
+            longs = np.maximum(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1]) * (imgsz / max(w, h))
+            d = d[longs < small_px]         # 큰 물체는 통째에 맡긴다
         parts.append(np.concatenate([d, np.full((len(d), 1), c != "full", np.float32)], 1))
     d = np.concatenate(parts)
     d = d[d[:, 6] == 0]                     # 타일 안쪽 경계에 닿아 잘린 박스는 버린다
