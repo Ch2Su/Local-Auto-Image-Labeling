@@ -206,3 +206,7 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
    - 카메라를 들이면 `tools/record.py` — ffmpeg 조각 녹화(IP캠 RTSP 는 `-c copy`, 웹캠은 dshow + NVENC), 이름은
      `<카메라 키>_%Y%m%d_%H%M%S.mkv`(이름에서 카메라·시각을 읽는다. mp4 는 끝에 moov 를 쓰니 녹화가 끊기면 못 연다)로 폴더에 쌓고,
      `auto_capture.py --watch --apply` 가 받는다.
+8. **추적(tracking) — 계획만 (12-02 사용자 요청 '계획만 세워 주시고 패키지도 받아 주세요').** 계획은 [docs/tracking.md](tracking.md).
+   1단계는 운영 검출기 + Ultralytics 트래커가 ITS 돌발 클립 20개·ROAD PLUS 영상 23개에서 트랙을 얼마나 잇는지, 정답 없이 재는
+   것이다(트랙 수·길이·끊김·클래스 깜박임·fps 별). 2·3단계(유고 감지 쪽에 넘길 수치, 추적으로 프레임 고르기)는 그 결과를 보고 정한다.
+   `lap` 0.5.14 는 `.venv` 에 깔았고, pyproject·잠금에는 아직 넣지 않았다(코드가 아직 import 하지 않는다). 할지는 사용자가 정한다.
