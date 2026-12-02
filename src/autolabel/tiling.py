@@ -213,6 +213,21 @@ def settings(cfg) -> dict:
     return out
 
 
+def tile_imgsz(cfg, fallback: int) -> int:
+    """타일 모드의 입력 크기 — `predict.tiles.imgsz`, 없으면 `fallback`(통째의 predict.imgsz) (2026-12-02).
+
+    통째 자동 라벨링을 1280 으로 올리면서(사용자 결정 — docs/experiments.md '새 풀 프레임 데이터') 타일 모드는 잰 조합(통째
+    성분·조각 모두 640 — 11-03·11-20 측정)에 두려고 따로 뒀다. 통째 성분과 조각은 같은 크기로 돈다(측정 그대로). 적지 않으면
+    전처럼 predict.imgsz 하나를 함께 쓴다.
+    """
+    raw = (cfg.get("predict.tiles") or {}).get("imgsz")
+    if raw is None:
+        return int(fallback)
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 32:
+        raise ValueError(f"predict.tiles.imgsz 는 32 이상의 정수(픽셀)여야 합니다: {raw!r}")
+    return raw
+
+
 def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: float, max_det: int,
            grid: int, overlap: float, edge_px: int, min_side: int, cross_iou: float,
            class_iou: float = 0.0, names=None) -> tuple[np.ndarray, bool]:

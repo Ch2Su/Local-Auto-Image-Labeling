@@ -27,7 +27,8 @@ class PredictReport:
     skipped_changed: int = 0     # 도는 동안 사람이 바꿔서 그대로 둔 이미지 (store.apply_prediction)
     targets: int = 0             # 고른 대상 수 (store.predict_snapshot)
     weights: str = ""
-    tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings)
+    tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings + 입력 크기 imgsz)
+    imgsz: int = 0               # 이번에 쓴 입력 크기 (통째 predict.imgsz · 타일 predict.tiles.imgsz)
     tiled: int = 0               # 그중 실제로 타일을 더한 이미지(긴 변이 min_side 를 넘는 것)
     class_iou: float = 0.0       # 통째 모드의 차량 겹침 정리 기준 (tiling.plain_class_iou — 0 이면 끔)
     merged: int = 0              # 그 정리로 뺀 박스 (통째 모드만 센다 — 타일 모드는 tiling.detect 안에서 정리한다)
@@ -35,7 +36,7 @@ class PredictReport:
 
     def summary(self) -> str:
         lines = [
-            f"가중치       : {self.weights}",
+            f"가중치       : {self.weights}" + (f" (입력 {self.imgsz})" if self.imgsz else ""),
             f"처리한 이미지 : {self.processed}장",
             f"생성된 박스   : {self.boxes}개 (검출 0인 이미지 {self.empty_images}장)",
         ]
@@ -146,7 +147,13 @@ class AutoLabeler:
         """
         report = PredictReport(weights=self.weights)
         tile_cfg = tiling.settings(self.cfg) if tiles else None
-        report.tiles = tile_cfg
+        # 추론 해상도는 학습 해상도와 달라도 된다 — 지정하지 않으면 학습과 같은 값. 통째는 2026-12-02 부터 1280(사용자 결정 —
+        # config.yaml 의 predict.imgsz 주석), 타일 모드는 잰 조합 그대로 predict.tiles.imgsz(640)로 따로 돈다(tiling.tile_imgsz)
+        imgsz = int(self.cfg.get("predict.imgsz") or self.cfg.imgsz)
+        if tile_cfg:
+            imgsz = tiling.tile_imgsz(self.cfg, imgsz)
+        report.tiles = {**tile_cfg, "imgsz": imgsz} if tile_cfg else None
+        report.imgsz = imgsz
         # 설정이 틀렸으면 대상을 고르거나 모델을 올리기 전에 멈춘다(tiling.settings 와 같이)
         class_iou = 0.0 if tile_cfg else tiling.plain_class_iou(self.cfg)
         report.class_iou = class_iou
@@ -186,10 +193,6 @@ class AutoLabeler:
         conf = float(self.cfg.get("predict.conf", 0.25))
         iou = float(self.cfg.get("predict.iou", 0.6))
         max_det = int(self.cfg.get("predict.max_det", 100))
-        # 추론 해상도는 학습 해상도와 달라도 된다. 최적값은 모델마다 달라서
-        # yolo26n 은 960 이(0.705 -> 0.719), yolo26s 는 640 이 가장 나았다
-        # (config.yaml 의 predict.imgsz 주석). 지정하지 않으면 학습과 같은 값.
-        imgsz = int(self.cfg.get("predict.imgsz") or self.cfg.imgsz)
         version = Path(self.weights).name
 
         imread = None
@@ -198,7 +201,7 @@ class AutoLabeler:
             from ultralytics.utils.patches import imread   # Ultralytics 가 경로로 읽을 때와 같은 함수(같은 방향)
 
             t = tile_cfg
-            print(f"타일 추론: 통째 + {t['grid']}×{t['grid']} 타일(겹침 {t['overlap']}, 타일↔통째 NMS {t['cross_iou']})"
+            print(f"타일 추론(입력 {imgsz}): 통째 + {t['grid']}×{t['grid']} 타일(겹침 {t['overlap']}, 타일↔통째 NMS {t['cross_iou']})"
                   f" — 긴 변이 {t['min_side']}px 넘는 이미지에만 타일을 더한다"
                   + (f" · 차량끼리는 클래스가 달라도 IoU {t['class_iou']} 이상이면 하나만" if t["class_iou"] > 0 else ""),
                   flush=True)

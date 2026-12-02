@@ -35,9 +35,11 @@ class FakeModel:
 
     def __init__(self):
         self.calls = 0
+        self.sizes = []                     # 받은 imgsz (예열 포함)
 
     def predict(self, source=None, **kw):
         self.calls += 1
+        self.sizes.append(kw.get("imgsz"))
         return [SimpleNamespace(boxes=results.Boxes(torch.tensor(DETS, dtype=torch.float32), orig_shape=(H, W)))]
 
 
@@ -121,3 +123,60 @@ def test_bad_class_iou_stops_before_the_model_runs(cfg, store, add_image):
     with pytest.raises(ValueError):
         labeler.run([image_id])
     assert labeler._model.calls == 0 and store.get_boxes(image_id) == []
+
+
+def tile_run(cfg, store, add_image, monkeypatch, name: str):
+    """타일 모드로 한 장 — 성분 추론(`tiling.run_component`)이 받은 imgsz 를 적어 돌려준다(검출은 없음)."""
+    import numpy as np
+    from PIL import Image
+
+    from autolabel import tiling
+
+    image_id = add_image(name, status="unlabeled", size=(1000, 800))
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1000, 800), (90, 90, 90)).save(path)     # 긴 변 1000 > min_side 800 — 조각도 돈다
+    seen = []
+
+    def component(model, img, comp, **kw):
+        seen.append((comp, kw["imgsz"]))
+        return np.zeros((0, 7), np.float32), 0.0
+
+    monkeypatch.setattr(tiling, "run_component", component)
+    labeler = labeler_for(cfg, store)
+    report = labeler.run([image_id], tiles=True)
+    return report, seen, labeler._model.sizes
+
+
+def test_whole_image_uses_predict_imgsz_and_tiles_their_own(cfg, store, add_image, monkeypatch):
+    """통째는 predict.imgsz(1280), 타일 모드는 통째 성분·조각 모두 predict.tiles.imgsz(640) (2026-12-02 사용자 결정 — 통째를
+    1280 으로 올리며 타일 모드는 잰 조합에 묶었다). 고치기 전에는 타일 모드도 predict.imgsz 하나를 썼다."""
+    cfg.raw["predict"] = {"imgsz": 1280, "tiles": {"imgsz": 640}}
+    report, saved, _ = run_on_new_image(cfg, store, add_image, "w.jpg")
+    assert report.imgsz == 1280 and "(입력 1280)" in report.summary()
+    report, seen, sizes = tile_run(cfg, store, add_image, monkeypatch, "t.jpg")
+    assert seen == [("g2", 640), ("full", 640)]
+    assert sizes == [640]                                          # 타일 모드의 예열
+    assert report.imgsz == 640 and report.tiles["imgsz"] == 640
+
+
+def test_tiles_follow_predict_imgsz_when_unset(cfg, store, add_image, monkeypatch):
+    """tiles.imgsz 를 안 적은 설정(다른 프로젝트·옛 설정)은 전처럼 predict.imgsz 하나다."""
+    cfg.raw["predict"] = {"imgsz": 960}
+    _, seen, sizes = tile_run(cfg, store, add_image, monkeypatch, "u.jpg")
+    assert seen == [("g2", 960), ("full", 960)] and sizes == [960]
+
+
+@pytest.mark.parametrize("bad", [0, 16, "640", 640.0, True])
+def test_bad_tile_imgsz_stops_before_the_model_runs(cfg, store, add_image, bad):
+    cfg.raw["predict"] = {"imgsz": 1280, "tiles": {"imgsz": bad}}
+    image_id = add_image(f"b{id(bad)}.jpg", status="unlabeled")
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    labeler = labeler_for(cfg, store)
+    with pytest.raises(ValueError, match="tiles.imgsz"):
+        labeler.run([image_id], tiles=True)
+    assert labeler._model.calls == 0 and store.get_boxes(image_id) == []
+    labeler.run([image_id])                                        # 통째 모드는 타일 설정을 보지 않는다
+    assert labeler._model.sizes == [1280]

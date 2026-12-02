@@ -52,7 +52,10 @@
   없는 문턱(1.1)을 준 것과 무작위 400벌에서 남는 것이 같아야 한다(지워지는 박스가 수백 개인 표본이다 — 표본을 바꾸면 그 수를 볼 것).
 - `tests/test_predictor.py`(11-20)는 `AutoLabeler.run`(통째)을 가짜 모델로 돌려 DB 에 저장된 박스를 본다 — 모델은 정해 둔 검출을
   Ultralytics 의 `Boxes` 로 돌려준다(`.xyxy`·`.xywhn`·`.cls`·`.conf` 를 진짜와 같게). `labeler._model` 에 넣어 YOLO 를 올리지 않고,
-  run 이 파일이 있는지만 보므로 빈 파일을 둔다. 2026-11-20 에 정리를 뺀 꼴로 돌려 실패하는 것을 봤다.
+  run 이 파일이 있는지만 보므로 빈 파일을 둔다. 2026-11-20 에 정리를 뺀 꼴로 돌려 실패하는 것을 봤다. 2026-12-02 에 입력 크기
+  (통째 `predict.imgsz` 1280 · 타일 모드 `predict.tiles.imgsz` 640 · 안 적으면 predict.imgsz · 틀린 값은 모델 전에 멈춤)를 더했다 —
+  가짜 모델이 받은 imgsz(`sizes`)와 `tiling.run_component` 대역이 받은 값을 본다. 고치기 전 코드로 여섯이 실패하는 것을 봤다
+  ('안 적으면' 은 고치기 전에도 통과하는 지킴 테스트).
 - `tests/test_server.py` 의 하루 사본(11-21)은 `server.datetime`·`store.datetime` 을 naive `now()` 만 바꾸는 가짜 시계(`_Clock` —
   UTC 기록은 진짜 시각)로 갈아 날짜를 넘긴다: 켤 때·같은 날·읽기 요청·날이 바뀐 뒤 첫 변경(사본이 그 변경 **앞**의 상태인지 박스 수로)·
   keep 0·사본을 못 떠도 저장되고 그날은 다시 안 함·동시 요청에 하나만(`_DailyBackup` 을 스레드 여덟로)·프로젝트 탭(`create_multi_app`)으로
