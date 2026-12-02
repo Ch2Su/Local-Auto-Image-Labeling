@@ -1,0 +1,171 @@
+"""tools/track_eval.py — 트랙 끊김을 정답 없이 재는 수치(2026-12-02, docs/tracking.md 1단계).
+
+모델·영상 없이 검출 목록(`Det`)을 손으로 만들어 `summarize` 의 각 수치를 본다. 트래커 설정 쓰기(`tracker_yaml`)는 Ultralytics 에 든
+yaml 을 읽기만 한다(lap 이 없어도 된다).
+"""
+
+from __future__ import annotations
+
+import sys
+
+import yaml
+
+from helpers import ROOT
+
+sys.path.insert(0, str(ROOT / "tools"))
+
+import track_eval as te  # noqa: E402
+from track_eval import Det  # noqa: E402
+
+W, H = 1280, 720
+DT = 1 / 30
+
+
+def path(tid, f0, f1, x0=300.0, y0=300.0, vx=0.0, vy=0.0, w=60.0, h=40.0, cls="car", conf=0.9):
+    """f0..f1(포함) 프레임 동안 (x0, y0) 에서 프레임마다 (vx, vy) 씩 가는 박스."""
+    out = []
+    for f in range(f0, f1 + 1):
+        cx, cy = x0 + vx * (f - f0), y0 + vy * (f - f0)
+        out.append(Det(f, tid, cls, conf, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
+    return out
+
+
+def test_stride_and_buffer_follow_the_processing_rate():
+    assert te.plan_stride(30, 30) == 1
+    assert te.plan_stride(30, 10) == 3
+    assert te.plan_stride(29.97, 5) == 6
+    assert te.plan_stride(60, 30) == 2
+    assert te.plan_stride(15, 30) == 1          # 원본보다 촘촘히는 못 간다
+    assert te.plan_stride(0, 30) == 1
+    assert te.buffer_frames(1.0, 30) == 30
+    assert te.buffer_frames(1.0, 5) == 5        # 같은 1초 — stride 를 키워도 기다리는 시간이 같게
+    assert te.buffer_frames(0.01, 5) == 1
+
+
+def test_size_bins_scale_to_the_input_size():
+    d = Det(0, 1, "car", 0.9, 0, 0, 100, 40)    # 짧은 변 40px, 1280 → 640 이면 20px
+    assert te.short_side(d, W, H, 640) == 20
+    assert te.size_bin(20) == "16-32"
+    assert te.size_bin(5) == "<16"
+    assert te.size_bin(64) == "64+"
+    assert te.size_bins() == ["<16", "16-32", "32-64", "64+"]
+
+
+def test_a_gap_on_the_same_path_is_one_break():
+    a = path(1, 0, 20, x0=300, vx=5)
+    b = path(2, 30, 60, x0=300 + 5 * 30, vx=5)    # 10 프레임 쉬고 같은 길로
+    tracks = te.group_tracks(a + b)
+    br = te.find_breaks(tracks, 90, DT, W, H)
+    assert [(x["end"], x["start"]) for x in br] == [(1, 2)]
+    assert abs(br[0]["gap_s"] - 10 * DT) < 1e-3
+
+
+def test_far_or_differently_sized_or_late_starts_are_not_breaks():
+    a = path(1, 0, 20, x0=300)
+    far = path(2, 25, 60, x0=600)                 # 박스 긴 변(60)의 다섯 배 떨어짐
+    big = path(3, 25, 60, x0=300, w=150, h=100)   # 넓이 제곱근 비 2.5
+    late = path(4, 90, 120, x0=300)               # 70 프레임(2.3초) 뒤
+    tracks = te.group_tracks(a + far + big + late)
+    assert te.find_breaks(tracks, 150, DT, W, H) == []
+
+
+def test_tracks_at_the_frame_edge_or_the_clip_ends_are_left_out():
+    edge_end = path(1, 0, 20, x0=1280 - 31)       # 오른쪽 끝에 닿은 채 끝남 — 화면 밖으로 나감
+    edge_new = path(2, 25, 60, x0=1280 - 31)
+    at_end = path(3, 0, 89, x0=300)               # 영상 끝까지
+    from_start = path(4, 0, 50, x0=700)           # 영상 처음부터 — 이 시작은 끊김의 뒤쪽이 될 수 없다
+    early_end = path(5, 0, 0, x0=700)
+    tracks = te.group_tracks(edge_end + edge_new + at_end + from_start + early_end)
+    assert te.find_breaks(tracks, 90, DT, W, H) == []
+
+
+def test_one_start_pairs_with_one_end_only():
+    a = path(1, 0, 20, x0=300)
+    b = path(2, 0, 22, x0=305)                    # 거의 같은 자리에서 끝난 둘
+    c = path(3, 30, 60, x0=301)
+    br = te.find_breaks(te.group_tracks(a + b + c), 90, DT, W, H)
+    assert len(br) == 1 and br[0]["start"] == 3 and br[0]["end"] == 1   # 더 가까운 쪽(예측 자리 거리)
+
+
+def test_class_flicker_counts_changes_on_tracks_longer_than_a_second():
+    t = path(1, 0, 39)
+    t = [d if d.f < 10 or d.f >= 20 else Det(d.f, d.tid, "truck", d.conf, d.x1, d.y1, d.x2, d.y2) for d in t]
+    short = [Det(d.f, 2, "bus" if d.f % 2 else "car", d.conf, d.x1, d.y1 + 200, d.x2, d.y2 + 200) for d in path(2, 0, 10)]
+    s = te.summarize(t + short, 60, DT, W, H, 640)
+    assert s["flicker"]["eligible"] == 1                       # 11 프레임(0.37초) 트랙은 빼고
+    assert s["flicker"]["changed"] == 1 and s["flicker"]["changes"] == 2
+    assert abs(s["flicker"]["majority_sum"] - 30 / 40) < 1e-9
+    assert s["transitions"] == {"car>truck": 1, "truck>car": 1}
+    assert s["by_class"]["car"]["flicker"] == 1
+
+
+def test_dual_tracks_are_overlapping_vehicles_of_different_classes():
+    car = path(1, 0, 9)
+    truck = path(2, 0, 9, cls="truck", x0=302)
+    person = path(3, 0, 9, cls="person", x0=300)               # 사람과 차는 실제로 겹친다 — 세지 않는다
+    same = path(4, 0, 9, x0=301)                               # 같은 클래스끼리는 트래커·NMS 몫
+    pairs, frames = te.dual_pairs(car + truck + person + same)
+    assert pairs == {(1, 2), (2, 4)} and frames == 10
+
+
+def test_still_tracks_stay_near_their_anchor_for_long_enough():
+    still = path(1, 0, 330, vx=0.02)                            # 11초 동안 6.6px — 박스 높이 40 의 1/4 안
+    moving = path(2, 0, 330, x0=100, y0=500, vx=1.0)
+    s = te.summarize(still + moving, 331, DT, W, H, 640, still_s=10.0)
+    assert s["still"] == 1 and s["by_class"]["car"]["still"] == 1
+    assert te.still_span(moving, DT) < 1.0
+
+
+def test_summary_and_aggregate_add_up():
+    a = path(1, 0, 20, x0=300, vx=5)
+    b = path(2, 30, 60, x0=450, vx=5)
+    c = path(3, 0, 89, x0=700, y0=500, w=20, h=12)              # 짧은 변 12 → 640 기준 6px
+    s1 = te.summarize(a + b + c, 90, DT, W, H, 640)
+    assert s1["tracks"] == 3 and s1["breaks"] == 1
+    assert s1["by_size"]["<16"] == {"tracks": 1, "breaks": 0}
+    assert s1["by_size"]["16-32"] == {"tracks": 2, "breaks": 1}  # 40px → 20px
+    assert s1["concurrent_median"] == 2
+    s1["ms_per_frame"] = 10.0
+    s2 = te.summarize(path(9, 0, 5), 30, DT, W, H, 640)
+    s2["ms_per_frame"] = 20.0
+    agg = te.aggregate([s1, s2])
+    assert agg["tracks"] == 4 and agg["breaks"] == 1 and agg["break_rate"] == 0.25
+    assert agg["by_size"]["16-32"]["rate"] == round(1 / 3, 3)
+    assert agg["short_share"] == 0.5                             # 0.7초·0.2초 / 1초 넘는 둘
+    assert agg["ms_per_frame"] == 15.0
+    c1 = te.compact(s1)
+    assert "lengths_s" not in c1 and c1["len_median_s"] == 1.03
+
+
+def test_groups_come_from_the_review_sheet_and_the_camera_folder(tmp_path):
+    sheet = tmp_path / "review.tsv"
+    sheet.write_text("its_id\tvisible\tnote\n31\tO\t공사\n16\tX\t\n", encoding="utf-8")
+    review = te.read_review(sheet)
+    assert review == {"31": "O", "16": "X"}
+    assert te.group_of(tmp_path / "its-31_20261124_145635.mp4", review) == "its_seen"
+    assert te.group_of(tmp_path / "its-16_20261124_145638.mp4", review) == "its_unseen"
+    assert te.group_of(tmp_path / "its-99_20261124_145638.mp4", review) == "its"
+    assert te.group_of(tmp_path / "videos" / "hw-04" / "a.mp4", review) == "rp_hw04"
+    assert te.group_of(tmp_path / "videos" / "hw-01" / "a.mp4", review) == "rp_other"
+    assert te.read_review(tmp_path / "none.tsv") == {}
+
+
+def test_tracker_yaml_changes_only_the_buffer(tmp_path):
+    import ultralytics
+    from pathlib import Path
+
+    src = Path(ultralytics.__file__).parent / "cfg" / "trackers" / "bytetrack.yaml"
+    out = te.tracker_yaml("bytetrack", 7, tmp_path)
+    a = yaml.safe_load(src.read_text(encoding="utf-8"))
+    b = yaml.safe_load(out.read_text(encoding="utf-8"))
+    assert b.pop("track_buffer") == 7
+    a.pop("track_buffer")
+    assert a == b
+
+
+def test_find_videos_takes_folders_and_files(tmp_path):
+    (tmp_path / "x").mkdir()
+    for n in ("x/a.mp4", "x/b.MKV", "x/c.txt", "d.avi"):
+        (tmp_path / n).write_bytes(b"")
+    got = te.find_videos([str(tmp_path / "x"), str(tmp_path / "d.avi")])
+    assert [p.name for p in got] == ["a.mp4", "b.MKV", "d.avi"]

@@ -151,7 +151,8 @@ def test_the_tools_that_load_a_model_open_images_the_same_way():
     from helpers import ROOT
 
     loaders = [ROOT / "tools" / n for n in ("import_aihub_pm.py", "label_qa.py", "import_virat.py", "legacy_groups.py",
-                                             "train_refiner.py", "eval_refiner.py", "embed_overlap.py")]
+                                             "train_refiner.py", "eval_refiner.py", "embed_overlap.py",
+                                             "track_eval.py")]
     loaders.append(ROOT / "wsl" / "eval_test.py")
     for p in loaders:
         text = p.read_text(encoding="utf-8")

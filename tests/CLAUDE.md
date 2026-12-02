@@ -353,6 +353,11 @@
   `anonymize` 는 새 카메라 키(지명의 줄임말 — git 에 넣지 않는다)만 `cNN` 으로 바꾸고 `ah-`·`vid-`·`virat-`·`hw-` 와 '(출처 없음)' 은
   그대로 두는지, 대응을 이어 쓰는지. DINOv2 쪽은 timm 이 `.venv` 에 없어 돌리지 않는다(건너뛰는 테스트를 두지 않으려고 — CI 는
   건너뜀을 실패로 친다).
+- `tests/test_track_eval.py`(12-02)는 `tools/track_eval.py`(추적기를 돌려 정답 없이 트랙 끊김을 재기 — docs/tracking.md 1단계)의 수치
+  함수만 본다 — 검출 목록(`Det`)을 손으로 만들어: `vid_stride`·`track_buffer` 를 처리 fps 로(같은 초), 입력 크기로 줄인 짧은 변 구간,
+  같은 길 위의 틈은 끊김 하나·멀거나 크기가 다르거나 2초 넘게 뒤면 아님·화면 가장자리와 영상 처음·끝은 뺌·시작 하나에 끝 하나(가까운
+  쪽), 클래스 흔들림(1초 넘는 트랙만), 겹친 차량의 두 클래스 트랙(사람·같은 클래스는 아님), 서 있는 트랙, 영상 요약·합계, 검수 표·카메라
+  폴더로 묶기, 추적기 yaml 사본이 `track_buffer` 만 바꾸는지. 모델·영상·lap 없이 돈다(추적을 실제로 돌리는 쪽은 테스트가 없다).
 - **Gemini 4 Neon 리뷰 (2026-11-29·30)** — 고친 것마다 테스트를 남겼고 전부 고치기 전 코드(`git stash` 로 그 파일만 되돌려)로 돌려
   실패하는 것을 봤다(몇은 고치기 전에도 통과하는 지킴 테스트다 — 사각형 끄기 대조처럼). 새 파일: `test_export_guards.py`·
   `test_coco_seed.py`·`test_trainer_edges.py`·`test_tools_edges.py`·`test_js_domain.py`·`test_js_jobs.py`·`test_js_ui_races.py`·

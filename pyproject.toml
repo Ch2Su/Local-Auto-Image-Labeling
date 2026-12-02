@@ -48,6 +48,8 @@ test = ["pytest>=9.2", "httpx>=0.28"]
 claude = ["anthropic>=1.6"]
 # tools/import_roadplus.py 가 ffmpeg 를 PATH 에서 못 찾을 때만
 roadplus = ["imageio-ffmpeg"]
+# tools/track_eval.py (Ultralytics 추적기 — 선형 배정에 lap 을 쓴다. 없으면 YOLO_AUTOINSTALL=false 라 깔지 않고 멈춘다)
+track = ["lap>=0.5.12"]
 # tools/ovd_propose.py(OWLv2 — transformers)는 일부러 다른 가상 환경에서 돈다(그 파일 머리말) — 여기에 넣지 않는다.
 
 [project.scripts]
