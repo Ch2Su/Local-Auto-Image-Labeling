@@ -16,8 +16,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ARMS = ["coco_s1", "p014", "oc", "op"]
-ARM_NAME = {"coco_s1": "COCO 출발(seed 1)", "p014": "014 출발", "oc": "COCO→옛→새", "op": "014→옛→새"}
+ARMS = ["coco_s1", "p014", "oc", "op", "pvis"]
+ARM_NAME = {"coco_s1": "COCO 출발(seed 1)", "p014": "014 출발", "oc": "COCO→옛→새", "op": "014→옛→새",
+            "pvis": "VisDrone 출발"}   # pvis: 2026-12-03 — eval_conf.sh 머리말의 ARMS 예
 
 
 def main() -> int:

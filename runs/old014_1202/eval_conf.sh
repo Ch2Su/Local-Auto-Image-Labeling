@@ -5,6 +5,9 @@
 # 팔: coco_s1 = COCO 출발 seed 1 · p014 = AI Hub 014 사전학습 출발 · oc = COCO → 옛 CCTV → 새 · op = 014 → 옛 CCTV → 새.
 # COCO seed 0 과 운영 m 출발(A0b′)의 fold 가중치는 남아 있지 않다.
 # 결과: <저장소>/runs/old014_1202/eval_conf.jsonl (한 줄 = 가중치 × 입력 크기, note 에 팔·fold)
+# 2026-12-03: ARMS='이름:가중치 폴더 앞머리 …' 로 팔을 바꿀 수 있다(앞머리 뒤에 fold 번호가 붙는다). VisDrone 출발(사용자가 받아 준
+#   Hugging Face 가중치를 다시 저장한 models/pre_visdrone_y26m1280.pt — train_folds.sh MODEL=… PREFIX=pvis):
+#   ARMS="pvis:$HOME/new_env/yolo/runs_cmp/pvis_f" bash eval_conf.sh 1
 set -euo pipefail
 GPU="$1"; shift
 FOLDS="${*:-0 1 2 3 4}"
@@ -12,11 +15,12 @@ REPO="${REPO:-$(cd "$(dirname "$0")/../.." && pwd)}"
 PY="${PY:-$HOME/miniconda3/envs/yolo_final/bin/python}"
 Y="$HOME/new_env/yolo"
 OUT="$REPO/runs/old014_1202/eval_conf.jsonl"
+ARMS="${ARMS:-coco_s1:$Y/runs_cmp_g0/a0b_s1_f p014:$Y/runs_cmp_g1/p014_f oc:$Y/runs_old014/oc/oc_f op:$Y/runs_old014/op/op_f}"
 export CUDA_VISIBLE_DEVICES="$GPU" YOLO_AUTOINSTALL=false
 for f in $FOLDS; do
   D="$HOME/datasets/a0b_f$f/data.yaml"
-  for arm in coco_s1:$Y/runs_cmp_g0/a0b_s1_f$f p014:$Y/runs_cmp_g1/p014_f$f oc:$Y/runs_old014/oc/oc_f$f op:$Y/runs_old014/op/op_f$f; do
-    name="${arm%%:*}"; W="${arm#*:}/weights/last.pt"
+  for arm in $ARMS; do
+    name="${arm%%:*}"; W="${arm#*:}$f/weights/last.pt"
     [ -f "$W" ] || { echo "없음: $W"; exit 1; }
     echo "fold $f $name $(date +%H:%M:%S)"
     "$PY" "$REPO/wsl/eval_test.py" --weights "$W" --data "f$f=$D" --imgsz 640 1280 --split val --conf 0.25 --iou 0.6 \
