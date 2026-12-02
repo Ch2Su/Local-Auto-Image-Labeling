@@ -525,6 +525,13 @@ def write_tracks(path: Path, dets: list[Det]) -> None:
             w.writerow([d.f, d.tid, d.cls, d.conf, d.x1, d.y1, d.x2, d.y2])
 
 
+def read_tracks(path: Path) -> list[Det]:
+    """`write_tracks` 가 쓴 CSV 를 다시 읽는다(`tools/track_compare.py`)."""
+    with path.open(encoding="utf-8", newline="") as f:
+        return [Det(int(r["f"]), int(r["tid"]), r["cls"], float(r["conf"]),
+                    float(r["x1"]), float(r["y1"]), float(r["x2"]), float(r["y2"])) for r in csv.DictReader(f)]
+
+
 def make_sheet(items: list[tuple[Path, dict, dict[int, list[Det]], int]], out: Path, n: int, seed: int = 0) -> int:
     """끊김 후보 `n` 개를 골라(씨앗 고정) 끝난 트랙의 마지막 프레임 | 새 트랙의 첫 프레임을 한 줄씩 붙인 대조 시트.
 

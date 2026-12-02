@@ -361,6 +361,11 @@
   `before_tracker` 가 진짜 Ultralytics `Results` 에서 클래스가 다른 차량 겹침만 지우고(사람은 남김) 확실한 검출을 프레임마다 세는지.
   모델·영상·lap 없이 돈다(추적을 실제로 돌리는 쪽은 테스트가 없다 — 콜백이 추적기보다 먼저 도는 것은 12-02 에 한 영상으로 `dual` 이 9 → 0
   인 것을 봤다).
+- `tests/test_track_compare.py`(12-02)는 `tools/track_compare.py`(두 추적 실행을 맞대어 ID 바뀜 후보 찾기)를 본다 — 같은 프레임의 박스를
+  IoU 큰 것부터 1:1(먼 것은 짝 없음), 기준의 끊김을 이은 것은 repair(사이의 기준이 못 잡은 검출은 건너뜀), 기준이 내내 따로 잡던 두 차를
+  건너뛰면 cross(두 방향 다), 기준이 잃었다 다시 찾은 트랙 사이는 'A 가 b 뒤에도 보인다' 여도 repair, 한 프레임만 이웃에 붙었다 돌아오면
+  `lasting` 아님, 같은 기준 트랙이거나 짝 없는 검출만이면 이은 곳 없음, 합계·크기 칸(작은 쪽), 시트 줄 고르기(종류별 수·씨앗·섞기),
+  자를 영역, 트랙 CSV 다시 읽기(`track_eval.read_tracks`). 영상·모델 없이 돈다.
 - **Gemini 4 Neon 리뷰 (2026-11-29·30)** — 고친 것마다 테스트를 남겼고 전부 고치기 전 코드(`git stash` 로 그 파일만 되돌려)로 돌려
   실패하는 것을 봤다(몇은 고치기 전에도 통과하는 지킴 테스트다 — 사각형 끄기 대조처럼). 새 파일: `test_export_guards.py`·
   `test_coco_seed.py`·`test_trainer_edges.py`·`test_tools_edges.py`·`test_js_domain.py`·`test_js_jobs.py`·`test_js_ui_races.py`·

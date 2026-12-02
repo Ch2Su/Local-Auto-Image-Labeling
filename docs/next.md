@@ -210,4 +210,6 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
    docs/experiments.md '추적 1단계'. 도구 `tools/track_eval.py`(lap 은 pyproject 묶음 `track`). 운영 검출기 + bytetrack 이 ITS 클립
    20개·ROAD PLUS 23개에서: 같은 차의 두 클래스 박스를 추적기 앞에서 지워야 하고(트랙의 25% 가 그림자), 10fps 아래로는 물체를
    놓치며(추적 몫 5fps 77% · 1fps 41%), 끊김의 주원인은 bytetrack 의 짝짓기 값(`fuse_score=false` 로 28.9% → 16.6%)이고, 작은 물체가
-   두세 배 더 끊기고, 1초 넘는 트랙의 38% 가 클래스를 바꾼다. 남은 결정(ID 바뀜 확인·유고 감지 세션에 넘기기·3단계)은 tracking.md '정할 것'.
+   두세 배 더 끊기고, 1초 넘는 트랙의 38% 가 클래스를 바꾼다. ID 바뀜은 `tools/track_compare.py` 대조 시트 두 장을 사용자가 판정할
+   차례다(`data/visible/its/track/compare_*/swaps_sheet.jpg` — 수로는 `fuse_score=false` 가 기본보다 바뀜 후보가 적다). 남은 결정(유고 감지
+   세션에 넘기기·3단계)은 tracking.md '정할 것'.
