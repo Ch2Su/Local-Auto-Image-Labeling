@@ -396,5 +396,9 @@
   서버**(사용자 데이터를 `LAL_USER_DATA` 로 임시 폴더에 — 프로젝트 둘·그림 12장씩·`backup.keep: 0`, `.claude/launch.json` 은 잠깐 그 서버로
   바꿨다 되돌림)에서 1024×768·1100·1280×720·1280×480·1400×900 으로 잘린 수치 칸·위 줄 넘침·'맞춤' 위치·클래스 칸 높이·Tab 포커스 링·시작 모델
   바꾸기 미리 보기·예측 비교 꼬리표를 브라우저로 봤다.
+- **학습 남은 시간 (2026-12-02, `test_eta.py`)** — 시계는 가짜(`EpochClock(clock=…, now=…)`, epoch 끝마다 몇 초 지났는지 준다).
+  Windows 콜백은 `trainer.EpochClock` 을 monkeypatch 로 갈고 `add_callback` 만 받는 대역 모델로 `on_fit_epoch_end` 를 일으킨다(최종
+  검증의 `epoch+1` 호출까지). WSL 표식은 두 쪽을 맞물려 본다 — `train_wsl.py` 의 `mark_epochs` 가 찍은 줄을 `eta.parse_mark` 로 읽고,
+  진짜 `JobManager` 에서 `wsl_train.epoch_marks` 를 `job.on_line` 에 걸어 표식 줄이 로그에 안 남는지. 화면 `jobEtaText` 는 `test_js_jobs.py`.
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

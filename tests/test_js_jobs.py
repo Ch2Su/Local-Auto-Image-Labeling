@@ -36,8 +36,16 @@ def got(tmp_path_factory) -> dict:
         "const flush = () => new Promise((r) => setTimeout(r, 0));",
         js_function(app, "stopJobPoll"),
         js_function(app, "watchJob"),
+        js_function(app, "jobEtaText"),
         "(async () => {",
         "  const out = {};",
+        "  const est = { text: '남은 시간 약 6분 · 15:06 쯤 끝 (epoch 4/10, epoch 당 1분)', remaining_s: 360 };",
+        "  out.eta = [jobEtaText({ status: 'running', eta: est }), jobEtaText({ status: 'done', eta: est }),",
+        "             jobEtaText({ status: 'running', eta: null }), jobEtaText({ status: 'running' }), jobEtaText(null)];",
+        "  replies[9] = Object.assign(job(9, 'running'), { kind: 'train', eta: est }); watchJob(9); await flush();",
+        "  out.eta_shown = els['#job-eta'].textContent;",
+        "  replies[9] = Object.assign(job(9, 'done'), { kind: 'train', eta: est }); watchJob(9); await flush();",
+        "  out.eta_after = els['#job-eta'].textContent;",
         "  replies[1] = job(1, 'running'); watchJob(1); await flush();",
         "  out.running = { poll: S.jobPoll, kind: S.jobKind };",
         "  replies[1] = job(1, 'done'); await (async () => {})(); ",
@@ -63,6 +71,13 @@ def test_a_running_job_is_watched(got):
 
 def test_a_finished_job_clears_the_poll_handle_so_the_next_job_is_followed(got):
     assert got["done"]["poll"] is None and got["done"]["kind"] is None and got["would_follow_next"] is True
+
+
+def test_the_remaining_time_shows_only_while_a_training_runs(got):
+    """학습 남은 시간 (2026-12-02) — 서버가 어림한 글을 그대로, 도는 작업에만. 끝나면 칸을 비운다."""
+    text = "· 남은 시간 약 6분 · 15:06 쯤 끝 (epoch 4/10, epoch 당 1분)"
+    assert got["eta"] == [text, "", "", "", ""]
+    assert got["eta_shown"] == text and got["eta_after"] == ""
 
 
 def test_a_late_reply_from_an_older_watch_does_not_stop_the_new_one(got):

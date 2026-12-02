@@ -351,7 +351,9 @@ width/height 는 회전 전 원시 크기다**(`labeler.py check` 도 원시 크
 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은 `best_visible3.pt`·`best.prev.pt` 에 있다.
 `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 — 셋의 test 비교는
 docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운영 m 과 같게 바꿨다**(`model.base` `weights/yolo26m.pt`·
-`train.batch` 10·epochs 100·close_mosaic 10 — 경로를 빼면 Ultralytics 전체 설정이 그 학습과 같다).
+`train.batch` 10·epochs 100·close_mosaic 10 — 경로를 빼면 Ultralytics 전체 설정이 그 학습과 같다). **12-02 부터 학습 입력은
+1280·batch 5 다**(사용자 결정 — 16GB 에서 m 1280 이 들어가는 최대, 노트북 8GB 에서는 640·10 으로 되돌릴 것. config.yaml 주석).
+학습 중 남은 시간은 작업 칸에 보인다(12-02 — `eta.py`, WSL 은 `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
 **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다**(11-16 부터 중단한 학습은 건드리지 않는다 — 함정 8) —
 `best.prev.pt` 는 한 벌뿐이니 운영할 가중치는 늘 `best_<이름>.pt` 로 따로 둔다.
 
