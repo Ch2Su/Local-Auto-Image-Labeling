@@ -409,8 +409,23 @@ def project_classes(cfg: Config) -> list[str]:
     return list(cfg.get("classes") or [])
 
 
-def tracker_yaml(name: str, buf: int, out_dir: Path) -> Path:
-    """Ultralytics 의 트래커 설정을 `track_buffer` 만 바꿔 `out_dir` 에 쓴다(나머지 줄은 그대로)."""
+def parse_sets(items: list[str]) -> dict[str, str]:
+    """`--set KEY=VALUE` 들 — 트래커 설정의 다른 값(fuse_score·match_thresh 등). track_buffer 는 `--buffer-sec` 로만."""
+    out: dict[str, str] = {}
+    for it in items:
+        key, sep, value = it.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not re.fullmatch(r"[a-z_]+", key) or not re.fullmatch(r"[A-Za-z0-9_.+-]+", value):
+            raise SystemExit(f"[중단] --set 은 KEY=VALUE(영소문자·_ 키, 영숫자·._+- 값)여야 합니다: {it}")
+        if key == "track_buffer":
+            raise SystemExit("[중단] track_buffer 는 --buffer-sec(초)로 정합니다")
+        out[key] = value
+    return out
+
+
+def tracker_yaml(name: str, buf: int, out_dir: Path, sets: dict[str, str] | None = None) -> Path:
+    """Ultralytics 의 트래커 설정을 `track_buffer`(와 `sets` 의 키)만 바꿔 `out_dir` 에 쓴다(나머지 줄은 그대로).
+    `sets` 의 키가 그 설정에 없으면 멈춘다 — 틀린 이름이 조용히 무시되지 않게."""
     import ultralytics
 
     src = Path(name)
@@ -418,13 +433,19 @@ def tracker_yaml(name: str, buf: int, out_dir: Path) -> Path:
         src = Path(ultralytics.__file__).parent / "cfg" / "trackers" / f"{name}.yaml"
     if not src.is_file():
         raise SystemExit(f"[중단] 트래커 설정이 없습니다: {name}")
+    sets = dict(sets or {})
     lines, done = [], False
     for line in src.read_text(encoding="utf-8").splitlines():
-        if re.match(r"^track_buffer\s*:", line):
+        m = re.match(r"^([a-z_]+)\s*:", line)
+        if m and m.group(1) == "track_buffer":
             line, done = f"track_buffer: {buf} # track_eval.py --buffer-sec 를 처리 fps 로 바꾼 값", True
+        elif m and m.group(1) in sets:
+            line = f"{m.group(1)}: {sets.pop(m.group(1))} # track_eval.py --set"
         lines.append(line)
     if not done:
         raise SystemExit(f"[중단] {src} 에 track_buffer 가 없습니다")
+    if sets:
+        raise SystemExit(f"[중단] {src} 에 없는 설정입니다: {', '.join(sorted(sets))}")
     out = out_dir / f"{src.stem}_buf{buf}.yaml"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -462,7 +483,7 @@ def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path, 
     stride = plan_stride(src_fps, args.fps)
     fps_proc = src_fps / stride
     buf = buffer_frames(args.buffer_sec, fps_proc)
-    kw = dict(source=str(video), stream=True, persist=False, tracker=str(tracker_yaml(args.tracker, buf, out_dir)),
+    kw = dict(source=str(video), stream=True, persist=False, tracker=str(tracker_yaml(args.tracker, buf, out_dir, args.sets)),
               imgsz=args.imgsz, vid_stride=stride, device=args.device, verbose=False, classes=sorted(name_of))
     if args.conf is not None:
         kw["conf"] = args.conf
@@ -598,7 +619,10 @@ def main() -> None:
     ap.add_argument("--sheet", type=int, default=0, help="끊김 후보 대조 시트에 넣을 수(0 이면 안 만든다)")
     ap.add_argument("--dedup", action="store_true",
                     help="클래스가 다른 차량 박스의 겹침을 자동 라벨링처럼(predict.class_iou) 트래커에 넣기 전에 지운다")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                    help="트래커 설정의 다른 값(예: fuse_score=false, match_thresh=0.9) — 여러 번 줄 수 있다")
     args = ap.parse_args()
+    args.sets = parse_sets(args.set)
 
     cfg = Config.load(args.config)
     args.device = args.device if args.device is not None else cfg.device
@@ -621,7 +645,8 @@ def main() -> None:
     name_of = {int(m): classes[p] for m, p in cmap.items()}
     tracker_name = Path(args.tracker).stem
     tag = args.tag or f"{weights.stem}_{tracker_name}_f{args.fps:g}_s{args.imgsz}_b{args.buffer_sec:g}" + (
-        f"_c{args.conf:g}" if args.conf is not None else "") + ("_dd" if args.dedup else "")
+        f"_c{args.conf:g}" if args.conf is not None else "") + ("_dd" if args.dedup else "") + "".join(
+        f"_{k}={v}" for k, v in args.sets.items())
     # 추적 콜백(register_tracker 가 track() 안에서 붙인다)보다 먼저 돌게 지금 붙인다 — 같은 목록의 뒤에 붙고, 다시 불러도 제자리다
     hook = {"fn": None, "group": vehicle_ids(name_of), "class_iou": plain_class_iou(cfg)}
     model.add_callback("on_predict_postprocess_end", lambda p: hook["fn"] and hook["fn"](p))
@@ -631,7 +656,7 @@ def main() -> None:
     config = {"weights": str(weights), "tracker": tracker_name, "fps": args.fps, "imgsz": args.imgsz,
               "conf": args.conf, "buffer_sec": args.buffer_sec, "gap_s": args.gap, "still_s": args.still,
               "max_frames": args.max_frames, "dedup": args.dedup,
-              "class_iou": hook["class_iou"] if args.dedup else None}
+              "class_iou": hook["class_iou"] if args.dedup else None, "tracker_set": args.sets}
     print(f"[track_eval] {tag} — 영상 {len(videos)}개, 결과 {out_dir}")
 
     summaries: dict[str, list[dict]] = defaultdict(list)

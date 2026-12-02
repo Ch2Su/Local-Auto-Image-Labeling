@@ -200,6 +200,21 @@ def test_tracker_yaml_changes_only_the_buffer(tmp_path):
     assert a == b
 
 
+def test_tracker_settings_can_be_changed_by_name_and_typos_stop(tmp_path):
+    import pytest
+
+    sets = te.parse_sets(["fuse_score=false", " match_thresh = 0.9 "])
+    assert sets == {"fuse_score": "false", "match_thresh": "0.9"}
+    b = yaml.safe_load(te.tracker_yaml("bytetrack", 30, tmp_path, sets).read_text(encoding="utf-8"))
+    assert b["fuse_score"] is False and b["match_thresh"] == 0.9 and b["track_buffer"] == 30
+    assert sets == {"fuse_score": "false", "match_thresh": "0.9"}             # 넘긴 사전은 그대로
+    with pytest.raises(SystemExit):
+        te.tracker_yaml("bytetrack", 30, tmp_path, {"fuse_scor": "false"})    # 없는 키는 조용히 지나가지 않는다
+    for bad in (["track_buffer=60"], ["fuse_score"], ["fuse_score=a;b"], ["Fuse=1"]):
+        with pytest.raises(SystemExit):
+            te.parse_sets(bad)
+
+
 def test_find_videos_takes_folders_and_files(tmp_path):
     (tmp_path / "x").mkdir()
     for n in ("x/a.mp4", "x/b.MKV", "x/c.txt", "d.avi"):
