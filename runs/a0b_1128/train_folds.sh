@@ -27,7 +27,7 @@ HYP="epochs=100 batch=5 imgsz=1280 patience=120 seed=$SEED pretrained=true amp=t
 mkdir -p "$RUNS"
 for f in "$@"; do
   SRC="$DATA_ROOT/f$f/dataset"
-  D="$HOME/datasets/a0b_f$f"
+  D="${DST_ROOT:-$HOME/datasets}/a0b_f$f"   # 두 GPU 가 같은 fold 를 함께 돌 수 있으면 DST_ROOT 를 갈라 둘 것(복사·라벨 캐시가 겹친다)
   bash "$REPO/wsl/sync_dataset.sh" "$SRC" "$D" > /dev/null
   echo "fold $f 시작 (GPU $GPU, $PREFIX, $(basename "$MODEL")) $(date +%H:%M:%S)"
   if "$PY" "$REPO/wsl/train_wsl.py" --project "$RUNS" --name "${PREFIX}_f$f" --data "$D/data.yaml" \
