@@ -899,6 +899,41 @@ cone 이 없다). 그날 승인 데이터의 라벨(가려진 것 뺌, 데이터
 **사용자 결정(같은 날):** 553 과 DAIR-V2X-I 만 고민해 보고, 받게 되면 사용자가 알려 준다 — 165 는 고르지 않았다. 받자고 먼저
 권하지 말 것.
 
+**DAIR-V2X-I 는 같은 날 사용자가 Google Drive 에서 받기 시작했다.** 저자 GitHub(`AIR-THU/DAIR-V2X`) README 가 전체 데이터를
+Google Drive 폴더 'Public-V2X-Datasets' 로 내준다 — 그 안 `DAIR-V2X (CVPR2022)/DAIR-V2X-I/Full Dataset (train&val)/` 에
+`single-infrastructure-side-image.zip` 1.74GB · `single-infrastructure-side-velodyne.zip` 4.39GB(점구름 — 필요 없다) ·
+`single-infrastructure-side.zip` 68.6MB(라벨·보정값). test 는 공개하지 않았다(폴더의 ReadMe). **약관은 여전히 모른다** — AIR 소개
+페이지의 'Term of Use'·'User License' 는 링크가 아닌 글자뿐이고, Drive 의 ReadMe 에는 약관이 없고, `thudair.baai.ac.cn` 은 여기서
+열리지 않았다. GitHub 의 Apache-2.0 은 코드의 것이다. 그래서 약관을 볼 때까지 AI Hub 처럼 다룬다(Runpod·Roboflow·git 에 안 올림).
+- **우리 라바콘은 대부분 DAIR 의 Ignore 기준보다 크다** — 승인 cone 박스 80개(가려진 것 포함): 짧은 변·긴 변 중앙값 22·36px, 두 변 모두
+  15px 미만 5개, 넓이 15×15 미만 16개(그날 DB 를 읽기 전용으로 셈). 80개 중 56개가 1920×1080 사진이라 해상도도 DAIR 와 같다.
+- 받으면 먼저 볼 것: 라벨 json 으로 TrafficCone 수·크기·`…Ignore` 수, Cyclist·Motorcyclist 박스가 탄 사람을 포함하는지(우리는 사람과
+  탈것을 따로 그린다).
+
+## 공개 가중치 후보 — 대회·공개 모델 셋 (2026-12-03 조사 — 받지 않았다)
+
+사용자가 다른 모델과 나눈 대화에서 나온 '가중치가 공개되고 비상업 연구에 쓸 수 있는 모델' 셋을 모델 카드·대회 페이지·저장소로
+확인했다. **셋 다 responder·cone 을 검출하지 않는다.**
+
+- **VisDrone YOLO26m**(Hugging Face `dronefreak/visdrone-yolo26m`, 2026-07 올림) — `yolo26m.pt` 에서 VisDrone-DET 로 학습, 1280 ·
+  batch 4 · 100 epoch 중 75 에서 조기 종료 · SGD lr0 0.01. 클래스 11: pedestrian·people·bicycle·car·van·truck·tricycle·
+  awning-tricycle·bus·motor·others. VisDrone test mAP50-95 0.292(올린 사람이 잰 값). `best.pt` 44.1MB 와 가중치만 담은
+  `model.safetensors` 43.8MB, Hugging Face 보안 검사는 문제 없음. 카드는 AGPL-3.0 이고 'VisDrone 은 CC BY-NC-SA 3.0 — 그것으로 학습한
+  모델에도 걸린다' 고 적었다(VisDrone GitHub 에는 라이선스 글이 없어 원문은 확인 못 함). **운영 가중치의 출발점이 되면 비상업·같은
+  조건 공유가 따라온다** — 남이 받아 쓰는 포터블 앱·DetectView 에 걸린다. 재 보기만 하는 데는 문제 없다.
+- **AI City Challenge 2026 Track 6 우승(SKKU-AL-T1, mAP 0.4753 — 대회 우승자 페이지)** — RF-DETR 2XLarge, 학습 1080 · 추론 2400,
+  가중치는 Google Drive 의 450MB zip 여섯. 정지된 교통 카메라의 처음 보는 도시 검출이고 클래스 10: Car(경찰차 포함)·Pickup Truck·
+  Single Truck·Combo Truck·Heavy Duty Vehicle·Trailer·Motorcycle·Bicycle·Van·Person — **bus 가 없다.** 대회 조건 '연구 목적만,
+  상업 이용 불가'. 저장소 Apache-2.0(pyproject 는 MIT 라 서로 다름). Python 3.13–3.14 를 요구한다(이 PC 의 `.venv` 는 3.15).
+- **Nota Co-DINO ViT-L (AI City Challenge 2024 Track 4)** — 어안 카메라(FishEye8K) 검출, 클래스 5(Bus·Bike·Car·Pedestrian·Truck),
+  Co-DETR(MMDetection). 팀 조건은 '새로 학습한 파라미터의 상업 이용 금지'. 순위는 페이지에 없다. 우리 카메라는 어안이 아니다.
+
+**Claude 의 읽기(그날 사용자에게 한 말 — 정해진 것은 없다):** 재 본다면 VisDrone 하나 — `runs/a0b_1128/train_folds.sh` 에
+`MODEL=` 만 바꾼 한 갈래(fold 다섯 약 2.7시간)를 COCO seed 0·1 과 견준다. 다만 앞의 두 번(014·옛 CCTV)이 평균을 흔들림 밖으로
+못 움직였고, 두 클래스가 없는 단계는 responder·cone 을 깎았다 — VisDrone 에도 둘이 없다. 받는 것은 사용자가 하고(남이 올린 pickle),
+`model.safetensors` 로 모델을 다시 짜면 pickle 을 열지 않는다. Track 6 모델은 클래스 정의가 달라(1톤 트럭이 Pickup 인지 Single Truck
+인지 모름 · bus 없음) car·pickup·truck 비교가 섞이고 환경도 따로 필요해 권하지 않았다. Nota 는 어안이라 뺐다.
+
 ## 정하지 않은 것
 
 - 검수 UI 에서 카메라를 등록·수정할지 — 지금은 YAML 을 손으로 고친다.
