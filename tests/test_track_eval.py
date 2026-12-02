@@ -137,6 +137,43 @@ def test_summary_and_aggregate_add_up():
     assert "lengths_s" not in c1 and c1["len_median_s"] == 1.03
 
 
+def test_coverage_is_confident_detections_that_came_out_as_tracks():
+    t = path(1, 0, 9, conf=0.9) + path(2, 0, 9, x0=700, conf=0.2)    # 둘째 트랙은 0.25 아래 — 몫에 안 든다
+    s1 = te.summarize(t, 10, DT, W, H, 640, raw25=40)
+    assert s1["tracked25"] == 10 and s1["raw25"] == 40
+    s2 = te.summarize(path(3, 0, 9), 10, DT, W, H, 640, raw25=10)
+    agg = te.aggregate([s1, s2])
+    assert (agg["raw25"], agg["tracked25"], agg["coverage"]) == (50, 20, 0.4)
+    old = te.summarize(path(4, 0, 9), 10, DT, W, H, 640)                # 세지 않은 실행은 몫을 비운다
+    assert te.aggregate([old])["coverage"] is None
+
+
+def test_before_tracker_drops_cross_class_vehicle_duplicates_and_counts():
+    import numpy as np
+    import torch
+    from types import SimpleNamespace
+    from ultralytics.engine.results import Results
+
+    names = {0: "car", 1: "truck", 2: "person"}
+    boxes = torch.tensor([
+        [100, 100, 200, 160, 0.9, 0],     # car
+        [102, 101, 201, 161, 0.5, 1],     # 같은 차를 truck 으로 — 지운다
+        [100, 100, 200, 160, 0.8, 2],     # 사람은 차와 겹쳐도 남긴다
+        [400, 100, 500, 160, 0.2, 1],     # 다른 자리 truck — 남지만 0.25 아래라 세지 않는다
+    ])
+    res = Results(np.zeros((480, 720, 3), np.uint8), path="v.mp4", names=names, boxes=boxes)
+    empty = Results(np.zeros((480, 720, 3), np.uint8), path="v.mp4", names=names, boxes=torch.zeros((0, 6)))
+    pred = SimpleNamespace(results=[res, empty])
+    raw: list[int] = []
+    te.before_tracker(pred, raw, frozenset({0, 1}), 0.6, dedup=True)
+    assert pred.results[0].boxes.cls.int().tolist() == [0, 2, 1] and raw == [2, 0]
+
+    pred = SimpleNamespace(results=[res])
+    raw = []
+    te.before_tracker(pred, raw, frozenset({0, 1}), 0.6, dedup=False)  # 끄면 그대로 넘기고 세기만
+    assert len(pred.results[0].boxes) == 4 and raw == [3]
+
+
 def test_groups_come_from_the_review_sheet_and_the_camera_folder(tmp_path):
     sheet = tmp_path / "review.tsv"
     sheet.write_text("its_id\tvisible\tnote\n31\tO\t공사\n16\tX\t\n", encoding="utf-8")

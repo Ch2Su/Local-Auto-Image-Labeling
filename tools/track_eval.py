@@ -11,8 +11,12 @@
   그래서 `--buffer-sec` 초를 처리 fps 로 바꿔 트래커 설정(yaml)을 새로 써서 넘긴다 — stride 를 바꿔도 잃은 트랙을 기다리는
   시간이 같게. 나머지 값은 Ultralytics 의 그 트래커 yaml 그대로다.
 - conf 를 안 주면 `track()` 기본 0.1 이다(트래커의 둘째 단계가 낮은 점수 검출을 쓴다) — 자동 라벨링의 predict.conf 0.25 와 다르다.
-- 차량 클래스 겹침 정리(`tiling.cross_class_keep`)는 하지 않는다 — 트래커는 모델 출력을 그대로 받는다. 그래서 같은 차가 두
-  트랙으로 잡힌 수를 `dual` 로 센다.
+- 차량 클래스 겹침 정리(`tiling.cross_class_keep`)는 기본으로 하지 않는다 — 트래커는 모델 출력을 그대로 받는다. 그래서 같은 차가
+  두 트랙으로 잡힌 수를 `dual` 로 센다. `--dedup` 이면 자동 라벨링과 같은 규칙(`predict.class_iou`)으로 트래커에 넣기 전에 지운다
+  (`before_tracker` — Ultralytics 의 추적 콜백보다 먼저 등록한 `on_predict_postprocess_end` 콜백).
+- **추적 몫(`coverage`):** 같은 콜백이 프레임마다 트래커에 들어가는 검출 가운데 `RAW_CONF`(0.25) 이상의 수를 세고, 그 가운데 트랙으로
+  나온 수와 견준다. 처리 fps 를 낮추면 끊김이 줄어 보이는데, 확인되지 못한 새 트랙(다음 처리 프레임에서 못 이은 것)은 아예 나오지
+  않으니 '끊김이 줄었다' 와 '물체를 놓쳤다' 를 이것으로 가른다(12-02 첫 실행에서 f1 의 끊김률 5% 를 보고 더했다).
 - lap 패키지가 있어야 한다(트래커의 매칭 — pyproject 의 `track` 묶음). 이 저장소는 `YOLO_AUTOINSTALL=false` 라 없으면 깔지 않고 멈춘다.
 
 잴 것의 뜻은 `summarize` 머리말. 수치는 정답 없는 어림이다 — 끊김(`breaks`)은 '이어 붙일 수 있어 보이는 끊김' 이고, 맞는지는
@@ -43,7 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve  # noqa: E402
-from autolabel.tiling import VEHICLES  # noqa: E402
+from autolabel.tiling import VEHICLES, cross_class_keep, plain_class_iou, vehicle_ids  # noqa: E402
 
 VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov")
 SIZE_EDGES = (16, 32, 64)            # 입력 크기로 줄였을 때의 짧은 변(px) 칸 — 데이터 점검의 '32px 미만' 과 같은 잣대
@@ -52,6 +56,7 @@ HW_RE = re.compile(r"^hw-\d+$")
 DEFAULT_REVIEW = "data/visible/its/clips/20261124/review_20261130.tsv"
 DEFAULT_OUT = "data/visible/its/track"
 WARMUP = 5                           # 처리 시간에서 빼는 앞 프레임 수(CUDA 초기화)
+RAW_CONF = 0.25                      # 추적 몫을 셀 '확실한 검출' — ByteTrack 기본 track_high_thresh·new_track_thresh, 자동 라벨링 conf 와 같다
 
 
 @dataclass(frozen=True)
@@ -238,7 +243,7 @@ def dual_pairs(dets: list[Det], iou_thr: float = 0.6) -> tuple[set[tuple[int, in
 
 def summarize(dets: list[Det], n_frames: int, dt: float, width: int, height: int, imgsz: int,
               gap_s: float = 2.0, edge: float = 0.02, still_s: float = 10.0, still_frac: float = 0.25,
-              dual_iou: float = 0.6, flicker_min_s: float = 1.0) -> dict:
+              dual_iou: float = 0.6, flicker_min_s: float = 1.0, raw25: int | None = None) -> dict:
     """한 영상의 트랙 수치. 정답이 없으니 전부 '이 검출·추적이 물체를 얼마나 이어 가나' 의 어림이다.
 
     - `tracks`·`concurrent_median`: 트랙 수, 프레임마다 보인 트랙 수의 중앙값(빈 프레임 포함).
@@ -249,6 +254,8 @@ def summarize(dets: list[Det], n_frames: int, dt: float, width: int, height: int
       `transitions` 는 바뀐 방향별 수(`car>truck`).
     - `dual`: `dual_pairs` — 클래스가 다른 차량 박스가 겹친 트랙 쌍 수와 그런 프레임 수.
     - `still`: `still_span` 이 `still_s` 초 넘는 트랙 수와 그 다수 클래스 — 정지 판정을 할 만한지 보는 대략적 수.
+    - `raw25`·`tracked25`: 트래커에 들어간 `RAW_CONF` 이상 검출 수(`before_tracker` 가 센 것 — 없으면 None)와 트랙으로 나온 박스
+      가운데 그 문턱 이상인 수. 둘의 비가 추적 몫(`aggregate` 의 `coverage`)이다.
     """
     tracks = group_tracks(dets)
     per_f = Counter(d.f for d in dets)
@@ -295,6 +302,7 @@ def summarize(dets: list[Det], n_frames: int, dt: float, width: int, height: int
         "by_size": by_size, "by_class": dict(by_class),
         "flicker": flicker, "transitions": dict(trans),
         "dual": {"pairs": len(pairs), "frames": dual_frames}, "still": still,
+        "raw25": raw25, "tracked25": sum(d.conf >= RAW_CONF for d in dets),
     }
 
 
@@ -319,6 +327,9 @@ def aggregate(summaries: list[dict]) -> dict:
         trans.update(s["transitions"])
     breaks = sum(s["breaks"] for s in summaries)
     ms = [s["ms_per_frame"] for s in summaries if s.get("ms_per_frame") is not None]
+    counted = [s for s in summaries if s.get("raw25") is not None]
+    raw25 = sum(s["raw25"] for s in counted)
+    tracked25 = sum(s["tracked25"] for s in counted)
     return {
         "videos": len(summaries), "minutes": round(seconds / 60, 2), "tracks": tracks,
         "tracks_per_min": round(tracks / (seconds / 60), 1) if seconds else None,
@@ -337,6 +348,8 @@ def aggregate(summaries: list[dict]) -> dict:
         "dual_pairs": sum(s["dual"]["pairs"] for s in summaries),
         "still": sum(s["still"] for s in summaries),
         "ms_per_frame": round(statistics.mean(ms), 1) if ms else None,
+        "raw25": raw25 if counted else None, "tracked25": tracked25 if counted else None,
+        "coverage": round(tracked25 / raw25, 3) if counted and raw25 else None,
     }
 
 
@@ -419,7 +432,27 @@ def tracker_yaml(name: str, buf: int, out_dir: Path) -> Path:
 
 # --- 돌리기 -----------------------------------------------------------------------------------------------------
 
-def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path) -> tuple[list[Det], dict]:
+def before_tracker(predictor, raw: list[int], group: frozenset[int], class_iou: float, dedup: bool) -> None:
+    """Ultralytics 의 추적 콜백보다 먼저 도는 `on_predict_postprocess_end` — 트래커가 받을 검출을 고치고 센다.
+
+    `dedup` 이면 클래스가 다른 차량 박스의 겹침을 자동 라벨링과 같은 규칙(`cross_class_keep`)으로 지운다. 그 뒤 남은 검출 가운데
+    `RAW_CONF` 이상의 수를 프레임 순서대로 `raw` 에 붙인다(batch 1 이라 결과 하나가 처리 프레임 하나다)."""
+    import numpy as np
+
+    for i, r in enumerate(predictor.results):
+        b = r.boxes
+        if b is None or not len(b):
+            raw.append(0)
+            continue
+        if dedup:
+            keep = cross_class_keep(b.xyxy.cpu().numpy(), b.conf.cpu().numpy(), b.cls.cpu().numpy(), group, class_iou)
+            if not keep.all():
+                r = r[np.flatnonzero(keep)]
+                predictor.results[i] = r
+        raw.append(int((r.boxes.conf >= RAW_CONF).sum()))
+
+
+def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path, hook: dict) -> tuple[list[Det], dict]:
     import cv2
 
     cap = cv2.VideoCapture(str(video))
@@ -435,7 +468,9 @@ def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path) 
         kw["conf"] = args.conf
     dets: list[Det] = []
     times: list[float] = []
+    raw: list[int] = []
     n = 0
+    hook["fn"] = lambda p: before_tracker(p, raw, hook["group"], hook["class_iou"], args.dedup)
     gen = model.track(**kw)
     t_prev = time.perf_counter()
     try:
@@ -453,9 +488,11 @@ def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path) 
                 break
     finally:
         gen.close()
-    ms = statistics.mean(times[WARMUP:]) * 1000 if len(times) > WARMUP else None
+        hook["fn"] = None
+    ms =statistics.mean(times[WARMUP:]) * 1000 if len(times) > WARMUP else None
     meta = {"frames": n, "src_fps": round(src_fps, 3), "stride": stride, "fps_proc": round(fps_proc, 3),
-            "track_buffer": buf, "width": width, "height": height, "ms_per_frame": round(ms, 1) if ms else None}
+            "track_buffer": buf, "width": width, "height": height, "ms_per_frame": round(ms, 1) if ms else None,
+            "raw25": sum(raw[:n])}
     return dets, meta
 
 
@@ -524,11 +561,12 @@ def fmt(v, pct: bool = False) -> str:
 
 def print_table(groups: dict[str, dict]) -> None:
     print(f"\n{'묶음':<11} {'영상':>4} {'분':>5} {'트랙':>5} {'트랙/분':>7} {'길이중앙':>7} {'<1초':>6} {'끊김':>5} {'끊김률':>6} "
-          f"{'깜박':>6} {'같은차2':>6} {'정지':>4} {'ms/장':>6}")
+          f"{'깜박':>6} {'같은차2':>6} {'정지':>4} {'추적몫':>6} {'ms/장':>6}")
     for g, a in groups.items():
         print(f"{g:<11} {a['videos']:>4} {a['minutes']:>5} {a['tracks']:>5} {fmt(a['tracks_per_min']):>7} "
               f"{fmt(a['len_median_s']):>7} {fmt(a['short_share'], True):>6} {a['breaks']:>5} {fmt(a['break_rate'], True):>6} "
-              f"{fmt(a['flicker_rate'], True):>6} {a['dual_pairs']:>6} {a['still']:>4} {fmt(a['ms_per_frame']):>6}")
+              f"{fmt(a['flicker_rate'], True):>6} {a['dual_pairs']:>6} {a['still']:>4} {fmt(a['coverage'], True):>6} "
+              f"{fmt(a['ms_per_frame']):>6}")
     a = groups.get("all")
     if a:
         print("\n크기별(짧은 변, 입력 크기 기준) 끊김률: " +
@@ -558,6 +596,8 @@ def main() -> None:
     ap.add_argument("--still", type=float, default=10.0, help="정지로 셀 최소 시간(초)")
     ap.add_argument("--max-frames", type=int, help="영상마다 이만큼만(시험용)")
     ap.add_argument("--sheet", type=int, default=0, help="끊김 후보 대조 시트에 넣을 수(0 이면 안 만든다)")
+    ap.add_argument("--dedup", action="store_true",
+                    help="클래스가 다른 차량 박스의 겹침을 자동 라벨링처럼(predict.class_iou) 트래커에 넣기 전에 지운다")
     args = ap.parse_args()
 
     cfg = Config.load(args.config)
@@ -581,13 +621,17 @@ def main() -> None:
     name_of = {int(m): classes[p] for m, p in cmap.items()}
     tracker_name = Path(args.tracker).stem
     tag = args.tag or f"{weights.stem}_{tracker_name}_f{args.fps:g}_s{args.imgsz}_b{args.buffer_sec:g}" + (
-        f"_c{args.conf:g}" if args.conf is not None else "")
+        f"_c{args.conf:g}" if args.conf is not None else "") + ("_dd" if args.dedup else "")
+    # 추적 콜백(register_tracker 가 track() 안에서 붙인다)보다 먼저 돌게 지금 붙인다 — 같은 목록의 뒤에 붙고, 다시 불러도 제자리다
+    hook = {"fn": None, "group": vehicle_ids(name_of), "class_iou": plain_class_iou(cfg)}
+    model.add_callback("on_predict_postprocess_end", lambda p: hook["fn"] and hook["fn"](p))
     out_dir = resolve(args.out) / tag
     out_dir.mkdir(parents=True, exist_ok=True)
     review = read_review(resolve(args.review))
     config = {"weights": str(weights), "tracker": tracker_name, "fps": args.fps, "imgsz": args.imgsz,
               "conf": args.conf, "buffer_sec": args.buffer_sec, "gap_s": args.gap, "still_s": args.still,
-              "max_frames": args.max_frames}
+              "max_frames": args.max_frames, "dedup": args.dedup,
+              "class_iou": hook["class_iou"] if args.dedup else None}
     print(f"[track_eval] {tag} — 영상 {len(videos)}개, 결과 {out_dir}")
 
     summaries: dict[str, list[dict]] = defaultdict(list)
@@ -595,10 +639,10 @@ def main() -> None:
     t0 = time.perf_counter()
     with (out_dir / "summary.jsonl").open("w", encoding="utf-8") as fj:
         for k, video in enumerate(videos, 1):
-            dets, meta = run_video(model, name_of, video, args, out_dir)
+            dets, meta = run_video(model, name_of, video, args, out_dir, hook)
             n_frames = meta["frames"]
             s = summarize(dets, n_frames, 1 / meta["fps_proc"], meta["width"], meta["height"], args.imgsz,
-                          gap_s=args.gap, still_s=args.still)
+                          gap_s=args.gap, still_s=args.still, raw25=meta["raw25"])
             s["ms_per_frame"] = meta["ms_per_frame"]
             group = group_of(video, review)
             write_tracks(out_dir / f"{video.stem}.csv", dets)
