@@ -921,6 +921,8 @@ Google Drive 폴더 'Public-V2X-Datasets' 로 내준다 — 그 안 `DAIR-V2X (C
   `model.safetensors` 43.8MB, Hugging Face 보안 검사는 문제 없음. 카드는 AGPL-3.0 이고 'VisDrone 은 CC BY-NC-SA 3.0 — 그것으로 학습한
   모델에도 걸린다' 고 적었다(VisDrone GitHub 에는 라이선스 글이 없어 원문은 확인 못 함). **운영 가중치의 출발점이 되면 비상업·같은
   조건 공유가 따라온다** — 남이 받아 쓰는 포터블 앱·DetectView 에 걸린다. 재 보기만 하는 데는 문제 없다.
+  **같은 날 사용자가 `best.pt` 를 받아 5-fold 로 쟀다 — COCO 출발과 가를 수 없었다**(docs/experiments.md 'VisDrone YOLO26m 에서 출발').
+  다시 저장한 사본 `models/pre_visdrone_y26m1280.pt`(git 밖 — 이 PC 밖으로 내보내지 않는다).
 - **AI City Challenge 2026 Track 6 우승(SKKU-AL-T1, mAP 0.4753 — 대회 우승자 페이지)** — RF-DETR 2XLarge, 학습 1080 · 추론 2400,
   가중치는 Google Drive 의 450MB zip 여섯. 정지된 교통 카메라의 처음 보는 도시 검출이고 클래스 10: Car(경찰차 포함)·Pickup Truck·
   Single Truck·Combo Truck·Heavy Duty Vehicle·Trailer·Motorcycle·Bicycle·Van·Person — **bus 가 없다.** 대회 조건 '연구 목적만,

@@ -2086,6 +2086,50 @@ last.pt 를 `wsl/eval_test.py --conf 0.25 --iou 0.6`(NMS) 로 640·1280 두 입�
 - **한계:** seed 하나씩이고(COCO 출발만 seed 1), val 을 다 합쳐도 291장이라 클래스별 정답이 적다(responder 33·cone 44). 라벨 편향(운영 m 의 자동
   라벨을 고침)은 이 표에도 있다.
 
+### 이어서 — VisDrone YOLO26m 에서 출발 (2026-12-03, 집 데스크탑, 사용자가 받아 준 공개 가중치 — docs/provenance.md '공개 가중치 후보')
+
+Hugging Face `dronefreak/visdrone-yolo26m` 의 `best.pt`(sha256 `eceacffc…` — 공개 값과 같다. Ultralytics 8.4.155, `yolo26m.pt` → VisDrone-DET
+1280 · batch 4 · 75 epoch, 클래스 11)를 출발점으로 위 표와 같은 5-fold·레시피를 돌렸다(`train_folds.sh` 에 `MODEL=…/models/pre_visdrone_y26m1280.pt
+PREFIX=pvis`, seed 0). 남이 올린 pickle 이라 열기 전에 부르는 전역을 읽기만 해(운영 가중치와 같은 28개) 그것만 허용한
+`torch.load(weights_only=True)` 로 읽고, `yolo26m.yaml` 로 새로 짠 모델에 엄격 로드(같은 입력의 출력 차 0)해 다시 저장했다
+(`runs/visdrone_1203/`). 분류 행은 이름이 같은 4개(bicycle·car·truck·bus)만 옮겨졌다(COCO 출발은 6개). GPU 1 하나로 fold 하나 약 32분,
+12-03 02:00 → 04:39. **VisDrone 의 비상업 조건이 걸린 가중치라 이 PC 밖으로 내보내지 않는다.**
+
+| fold | COCO seed 0 | COCO seed 1 | 014 출발 | **VisDrone 출발** | VisDrone − COCO 둘 평균 |
+|---|---|---|---|---|---|
+| 0 | 0.460 | 0.462 | 0.460 | 0.435 | −0.025 |
+| 1 | 0.529 | 0.552 | 0.514 | 0.576 | +0.036 |
+| 2 | 0.556 | 0.532 | 0.490 | 0.527 | −0.017 |
+| 3 | 0.596 | 0.634 | 0.588 | 0.623 | +0.008 |
+| 4 | 0.546 | 0.610 | 0.569 | 0.563 | −0.015 |
+| **평균** | 0.537 | 0.558 | 0.524 | **0.545** | **−0.003** |
+
+(마지막 epoch 의 val mAP50-95. mAP50 평균은 0.715 · 0.734 · 0.696 · **0.720**. 원자료 `runs/a0b_1128/pvis_f<N>_results.csv`.)
+
+- **평균은 COCO 두 번 사이다** — COCO 두 번 평균보다 −0.003, 같은 seed 0 끼리 짝지으면 +0.008(표준편차 0.033 — seed 만 바꾼 흔들림
+  0.034 와 같다). 출발점으로 이득도 손해도 가를 수 없다.
+
+**conf 0.25 · 1280 입력(fold 다섯의 val 합 = 291장, 정답 1,874 — `eval_conf.sh` 에 `ARMS=pvis:…`, `summarize_conf.py`):**
+
+| 팔 | 맞음 | 놓침 | 클래스 틀림 | 헛 박스 |
+|---|---|---|---|---|
+| COCO 출발(seed 1) | 1,456 | 294 | 124 | 169 |
+| **VisDrone 출발** | 1,464 | 309 | 101 | 164 |
+| (참고) oc (COCO→옛→새) | 1,503 | 276 | 95 | 161 |
+
+클래스별 맞음(COCO seed 1 → VisDrone, 괄호는 정답 수): car 639 → 654 (726) · person 464 → 471 (581) · truck 80 → 82 (117) · motorcycle
+47 → 48 (77) · bicycle 49 → 47 (71) · bus 38 → 35 (50) · pickup 48 → 45 (77) · scooter 60 → 55 (98) · **responder 11 → 9 (33)** ·
+**cone 20 → 18 (44)**. 헛 박스는 scooter 14 → 22 · pickup 11 → 19 로 늘고 car 44 → 33 으로 줄었다.
+
+- car 정답을 pickup 으로 부른 것은 21 → 6 으로 줄었지만 pickup 정답을 car 로 부른 것은 21 → 23 — car 쪽으로 기울었다(VisDrone 의 car
+  분류 행을 옮겨 온 탓일 수 있다 — 짐작).
+- **responder·cone 은 옛 CCTV 단계만큼 깎이지 않았다** — cone 18(oc 10) · responder 9(oc 7). 그래도 COCO 출발보다 낫지는 않다.
+SIZE_PLACEHOLDER
+- **결론: VisDrone 출발은 COCO 출발과 가를 수 없다** — 평균·클래스별 모두 seed 흔들림 안이고, 약한 두 클래스(responder·cone)를 돕지
+  않는다. 출발점을 바꿀 이유가 없고, 바꾸면 비상업·같은 조건 공유가 운영 가중치에 따라온다(docs/provenance.md).
+- **한계:** VisDrone 출발과 클래스별 비교의 COCO 출발이 seed 하나씩이다(COCO seed 0 의 fold 가중치는 남아 있지 않다). 라벨 편향(운영 m 의
+  자동 라벨을 고침)은 위 표들과 같다.
+
 ## 추적 1단계 — 정답 없이 잰 트랙 끊김 (2026-12-02, 집 데스크탑, 사용자 '진행해주세요' — docs/tracking.md 1단계)
 
 `tools/track_eval.py` 로 운영 `models/best.pt`(8클래스, yolo26m) + Ultralytics 8.4.212 추적기를 영상 43개(18.5분)에 돌렸다 — ITS 돌발 지점
