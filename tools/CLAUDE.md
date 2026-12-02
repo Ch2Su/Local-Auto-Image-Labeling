@@ -59,7 +59,11 @@
   전에는 ensemble 만 막아 `--name ../밖 --overwrite` 가 runs/ 밖 폴더를 갈아 끼웠다).
 - `wsl/pretrain_014.sh sync`·`wsl/sync_dataset.sh` — data.yaml 의 path 는 절대경로(상대 DST 를 주면 Ultralytics 가 제 datasets_dir 기준으로 읽는다).
 
-**같은 날 두 번째 리뷰(90ab1e3 를 다시 본 것):**
+**AI Hub 원본 폴더는 2026-12-03 에 사용자가 지웠다** — `import_aihub_pm`·`import_aihub_mv`·`build_aihub014_pretrain` 의 기본 `--root`
+(`E:\datasets\…`)가 없어, 그대로 돌리면 셋 다 '폴더가 없습니다 (--root)' 로 멈춘다. 다시 쓰려면 AI Hub 에서 다시 받아 `--root` 로 준다
+(DB 에 넣은 그림·014 변환 세트·가중치는 C: 에 그대로 — docs/provenance.md 'E: 의 AI Hub 원본을 지웠다').
+
+**12-01 의 두 번째 리뷰(90ab1e3 를 다시 본 것):**
 - `build_aihub014_pretrain --fresh` — 이름만 같은 `build_info.json` 이 있는 남의 폴더를 비우지 않는다(위 표의 그 줄).
 - `embed_overlap` — 옆에 `-wal` 이 있는 DB(켜진 검수 서버의 DB)는 `mode=ro` 로 최근 커밋까지 읽는다. 임베딩 캐시에 만든 모델(`model_id` —
   가중치 파일이면 자리·크기·수정 시각)을 적고 다르면 버린다(전에는 `--weights` 를 바꿔도 옛 임베딩을 썼다). 시트 한 줄의 global·grid
