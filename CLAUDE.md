@@ -8,7 +8,9 @@
 개발 모드가 매 단계 그대로 돌게** 하고(설정을 안 바꾸면 동작이 같게), DetectView 가 부르는 `wsl/train_wsl.py`·`weights/` 는 함께
 정하기 전에는 옮기지 않는다.
 
-사용자 문서는 [README.md](README.md). 이 파일은 작업자가 **매번** 알아야 할 규칙만 담는다(11-02 에 105KB 에서 줄였다).
+사용자 문서는 [README.md](README.md) — 12-03 에 처음 보는 사람이 읽을 사용법만 남겼다(날짜·'전에는'·리뷰어 이름·이 PC 의 경로·내부 실측은
+뺐다 — 그런 것은 docs/ 와 이 파일에 적을 것. 줄이기 전 판은 `git show 47db921:README.md`, 테스트 표는 `tests/README.md` 로 옮겼다).
+이 파일은 작업자가 **매번** 알아야 할 규칙만 담는다(11-02 에 105KB 에서 줄였다).
 경위·실측·사건 기록은 줄이기 전 판 `git show f7ea49a:CLAUDE.md`(함정 번호와 큰 절 이름은 같다 — SAM·변경 이력·check 는
 'UI 조작' 에 합쳤다), 학습·평가 기록은 [docs/experiments.md](docs/experiments.md), 라벨 판정 기준 전문과 차종별 실물 예시는
 [docs/label-rules.md](docs/label-rules.md).
@@ -187,7 +189,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 
 ## 회귀 테스트
 
-`tests/`(2026-11-12 — 표·사용법은 README '회귀 테스트'). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
+`tests/`(2026-11-12 — 사용법은 README '회귀 테스트', 파일마다 지키는 것의 표는 `tests/README.md`). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
 (11-30 까지 1,144개·150초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만

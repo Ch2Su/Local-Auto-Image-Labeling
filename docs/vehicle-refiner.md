@@ -241,7 +241,7 @@ pickup 13 · bus 6 · responder 8 이라** pickup 한 개가 8%p 다 — 맞는 
 | `runs/refiner_<날짜>/` | 돌린 명령·지표 jsonl(그림·크롭은 두지 않는다) | 1–2 |
 | `src/autolabel/refiner.py` | 붙일 때만 — 모델 정의·불러오기·크롭 | 3 |
 
-도구를 더하면 tools/CLAUDE.md 의 표, 테스트를 더하면 tests/CLAUDE.md·README '회귀 테스트' 에 적는다. 크롭 만들기는 테스트로 남긴다
+도구를 더하면 tools/CLAUDE.md 의 표, 테스트를 더하면 tests/CLAUDE.md·tests/README.md 의 표에 적는다. 크롭 만들기는 테스트로 남긴다
 (가릴 영역이 덮은 박스 빼기, EXIF 회전 사진의 좌표, test 카메라 빼기, AI Hub 표시).
 
 ## 8. 정할 것 (사용자)

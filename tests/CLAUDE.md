@@ -2,7 +2,7 @@
 
 2026-11-17 에 저장소 루트 CLAUDE.md '회귀 테스트' 의 뒤쪽 항목을 낱말 그대로 옮겨 왔다(그 파일이 매 세션 읽혀 크기를
 줄이느라). 이 파일은 `tests/` 아래 파일을 다룰 때만 읽힌다. 돌리는 법·node 찾기·'버그를 고치면 테스트로 남긴다'·`cfg`
-규칙은 루트에 남겼다. 테스트를 더하면 여기와 README '회귀 테스트' 표에 적을 것.
+규칙은 루트에 남겼다. 테스트를 더하면 여기와 `tests/README.md` 의 표에 적을 것(2026-12-03 에 README 에서 옮겼다).
 
 - `tests/test_js_parity.py` 가 '고치면 둘 다' 인 식(`maskCover`·`maskSlabs`·`sameRect`·`applyMaskTemplate`·`capNoTimeName`·`capName`·
   `MASK_MAX`·`MASK_DROP`·`MASK_SAME`·`MASK_MAX_PTS`)을 node 로 돌려 Python 과 견주고, 화면 스크립트(app·gallery·capture·health·work)의 문법도 본다. JS 선언을 글자로
