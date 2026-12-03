@@ -977,6 +977,11 @@ Google Drive 폴더 'Public-V2X-Datasets' 로 내준다 — 그 안 `DAIR-V2X (C
   놓치는 것은 크기보다 car 와 구별하는 문제다). 한다면 SAM 마스크로 차 모양만 따서 우리 CCTV train 프레임에 붙이는 쪽이고,
   Ultralytics 의 `copy_paste` 는 마스크가 없으면 아무것도 안 한다(8.4.212 `data/augment.py` 의 `CopyPaste.__call__`). 눈높이 대 부감의
   시점 차이는 어떤 합성으로도 못 고친다. 먼저 권하지 말 것.
+- **크롭을 VehicleRefiner 학습에만 더해 봤으나 미리 정한 기준 미달이라 멈췄다(같은 날 — docs/experiments.md 'AI Hub 553 크롭을 학습에
+  더하기').** 그 뒤 **사용자 '553 데이터셋은 지워주세요' 로 원본과 크롭을 모두 지웠다(같은 날)** — `E:\datasets\090.…` 폴더째(zip 10개 —
+  TS 다섯 · TL 다섯, 142.0GB. `.irx223` 조각은 그 전에 이미 없었다)와 크롭 `C:\datasets\aihub553_crops_20261203`·`_resp`(1,105장, 52MB).
+  이 PC 에 553 그림은 남지 않았다 — 다시 쓰려면 AI Hub 에서 다시 받는다(받을 것은 위 목록). 남긴 것: 차종별 수(`count553.tsv`)·도구
+  (`runs/aihub553_1203/`)·실험 결과(`C:\datasets\vehicle_crops_20261128\runs\*553*` — 우리 크롭에 대한 예측뿐, 553 그림 없음).
 
 ## 공개 가중치 후보 — 대회·공개 모델 셋 (2026-12-03 조사 — 받지 않았다)
 
