@@ -797,3 +797,43 @@ def test_overwrite_keeps_the_old_run_when_training_stops_midway(tmp_path, monkey
     monkeypatch.undo()
     tr.run(tr.parser().parse_args(argv))
     assert sorted(p.name for p in out.iterdir()) == ["config.json", "log.jsonl", "oof.csv"]
+
+
+def test_extra_crops_train_every_fold_but_are_never_scored(tmp_path, monkeypatch):
+    """`--extra`(2026-12-03 — AI Hub 553 실험): 다른 폴더의 크롭이 모든 fold 의 학습과 final 에 들고, OOF·test 예측에는 안 든다.
+    그 폴더의 fold 칸(여기서는 0·1·test 가 섞임)은 보지 않는다. 크롭 세트 자신·좁게 만든 폴더·빈 폴더는 멈춘다."""
+    crops = make_crops(tmp_path / "c")
+    extra = make_crops(tmp_path / "x", n_per=2)                 # 클래스마다 3개 = 15개, 이름(crops/<클래스>/<k>_0.jpg)이 세트와 겹친다
+    seen = []
+    real = tr.train_one
+
+    def spy(rows, images, args, seed, device, log):
+        seen.append(([r["fold"] for r in rows], [r["crop"] for r in rows]))
+        assert all(r["crop"] in images for r in rows)            # 더한 크롭의 그림도 읽혔다
+        return real(rows, images, args, seed, device, log)
+
+    monkeypatch.setattr(tr, "train_one", spy)
+    base = ["--crops", str(crops), "--backbone", "tinycnn", "--device", "cpu", "--imgsz", "32", "--epochs", "1",
+            "--batch", "8", "--quiet", "--no-geom"]
+    out = tr.run(tr.parser().parse_args(base + ["--name", "x", "--extra", str(extra), "--save-final"]))
+    assert len(seen) == 3                                         # fold 0 · fold 1 · final
+    for folds, names in seen:
+        assert folds.count("extra") == 15 and "test" not in folds
+        assert sum(Path(n).is_absolute() for n in names) == 15
+    assert seen[0][0].count("1") == 15 and "0" not in seen[0][0]   # fold 0 을 뺄 때 — fold 1 과 더한 것
+    assert seen[2][0].count("0") + seen[2][0].count("1") == 30    # final — fold 전부와 더한 것
+    with open(out / "oof.csv", encoding="utf-8", newline="") as f:
+        oof = list(csv.DictReader(f))
+    assert len(oof) == 30 and {r["fold"] for r in oof} == {"0", "1"} and not any(Path(r["crop"]).is_absolute() for r in oof)
+    with open(out / "test_preds.csv", encoding="utf-8", newline="") as f:
+        assert len(list(csv.DictReader(f))) == 5
+    cfg = json.loads((out / "config.json").read_text(encoding="utf-8"))
+    assert cfg["n_extra"] == 15 and cfg["n_cv"] == 30 and cfg["extra"] == str(extra.resolve())
+    with pytest.raises(SystemExit, match="같은 폴더"):
+        tr.run(tr.parser().parse_args(base + ["--name", "y", "--extra", str(crops)]))
+    narrow = make_crops(tmp_path / "n", n_per=1, pad=0.05)
+    with pytest.raises(SystemExit, match="--extra 크롭을 만들 때"):
+        tr.run(tr.parser().parse_args(base + ["--name", "y", "--extra", str(narrow)]))
+    with pytest.raises(SystemExit, match="크롭이 없습니다"):
+        tr.run(tr.parser().parse_args(base + ["--name", "y", "--extra", str(extra), "--classes", "car", "--min-long", "999"]))
+    assert not (crops / "runs" / "y").exists()                   # 멈춘 실행은 결과 폴더를 만들지 않는다

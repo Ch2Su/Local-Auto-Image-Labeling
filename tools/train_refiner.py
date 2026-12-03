@@ -29,6 +29,12 @@ bf16 autocast, 교차 엔트로피 + label smoothing `--smooth`. 불균형 `--ba
 채도 ±0.3 · 색조 ±0.02 · 흑백 0.1 · 흐림 0.2 · JPEG 품질 30–90 0.3 · 박스 중심 ±8%·크기 0.9–1.15배. `--min-long`(기본 48 —
 설계의 문턱) 미만 크롭은 학습·예측 둘 다에서 뺀다. 크롭은 처음에 전부 메모리로 읽는다(1,169개 약 60MB).
 
+**학습에만 더할 크롭(`--extra <폴더>`, 2026-12-03 — AI Hub 553 특수 차량 실험, 사용자 '진행해 주세요').** 같은 꼴(`manifest.csv`·
+`crops/`·`crops_info.json`)의 다른 폴더를 주면 그 폴더의 행을 **모든 fold 의 학습(과 `--save-final` 의 학습)에 더하고, OOF·test 에는 넣지
+않는다** — 그 폴더의 `fold` 칸은 보지 않는다. 평가는 늘 `--crops` 의 OOF 뿐이라 더한 것과 안 더한 것을 같은 크롭으로 견준다. 크롭 세트
+폴더 자신·`--pad` 보다 좁게 만든 폴더는 멈춘다. **다른 데이터의 그림 크기·박스 위치는 우리 카메라와 다르니 `--no-geom` 으로 견줄 것**
+(기하 가지가 '그 데이터에서 왔다' 를 배운다 — 켜면 알린다). 한 epoch 의 걸음 수가 학습 크롭 수에 따르니 더하면 걸음도 는다.
+
 **지킬 것.** AI Hub 크롭(`local_only=1`)이 든 세트다 — 결과 폴더·가중치를 PC 밖으로 옮기지 말 것(루트 CLAUDE.md). Claude 는 크롭을
 열지 않는다. GPU 는 검수 서버의 작업 잠금 밖에서 쓰니, 학습·자동 라벨링이 도는 중이면 다른 GPU(`--device 1`)를 쓸 것.
 
@@ -84,6 +90,30 @@ def read_manifest(crops: Path, classes=VEHICLES, min_long: float = 0.0) -> list[
             r["y"] = list(classes).index(r["cls"])
             rows.append(r)
     return rows
+
+
+def read_extra(extra, crops: Path, args) -> tuple[list[dict], dict]:
+    """`--extra` 폴더의 행 — 모든 fold 의 학습에만 든다(fold 칸은 'extra' 로 바꾼다), crop 칸은 절대경로로. 없으면 ([], {})."""
+    if extra is None:
+        return [], {}
+    extra = Path(extra).resolve()
+    if not (extra / MARKER).is_file() or not (extra / "manifest.csv").is_file():
+        raise SystemExit(f"[중단] --extra {extra} 에 {MARKER}·manifest.csv 가 없습니다")
+    if os.path.samefile(extra, crops):
+        raise SystemExit("[중단] --extra 가 --crops 와 같은 폴더입니다 — 평가할 크롭을 학습에 더하게 된다")
+    info = json.loads((extra / MARKER).read_text(encoding="utf-8"))
+    if args.pad > float(info.get("pad", 0)) + 1e-9:
+        raise SystemExit(f"[중단] --pad {args.pad} 가 --extra 크롭을 만들 때의 넓히기({info.get('pad')})보다 크다")
+    rows = read_manifest(extra, args.classes, args.min_long)
+    if not rows:
+        raise SystemExit(f"[중단] --extra {extra} 에 고른 클래스·크기의 크롭이 없습니다")
+    for r in rows:
+        r["crop"] = str((extra / r["crop"]).resolve())
+        r["fold"] = "extra"
+    if args.geom:
+        print(f"[알림] --extra 크롭 {len(rows)}개를 기하 가지와 함께 배웁니다 — 다른 데이터의 그림 크기·박스 위치가 지름길이 될 수 있으니 "
+              "견줄 때는 --no-geom", flush=True)
+    return rows, info
 
 
 def box_in_crop(r: dict) -> tuple[float, float, float, float]:
@@ -549,6 +579,7 @@ def run(args) -> Path:
         raise SystemExit(f"[중단] --pad {args.pad} 가 크롭을 만들 때의 넓히기({info.get('pad')})보다 크다 — 크롭에 그만큼의 주변이 "
                          "없다. build_vehicle_crops.py --pad 를 키워 다시 만들 것")
     rows = read_manifest(crops, args.classes, args.min_long)
+    extra_rows, extra_info = read_extra(args.extra, crops, args)
     cv = [r for r in rows if r["fold"] != "test"]
     test = [r for r in rows if r["fold"] == "test"]
     folds = sorted({int(r["fold"]) for r in cv})
@@ -569,8 +600,11 @@ def run(args) -> Path:
         cfg = {k: (v if not isinstance(v, Path) else str(v)) for k, v in vars(args).items()}
         cfg.update({"crops_made_at": info.get("made_at"), "started": datetime.now().isoformat(timespec="seconds"),
                     "device": str(device), "n_cv": len(cv), "n_test": len(test), "folds_run": pick})
+        if extra_rows:
+            cfg.update({"extra": str(Path(args.extra).resolve()), "extra_made_at": extra_info.get("made_at"),
+                        "n_extra": len(extra_rows)})
         (out / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
-        images = load_images(crops, rows)
+        images = load_images(crops, rows + extra_rows)       # 더한 크롭의 crop 칸은 절대경로라 crops / 가 그대로 둔다
         with open(out / "log.jsonl", "w", encoding="utf-8") as logf:     # 예외로 끝나도 닫힌다
             def logger(tag):
                 def log(rec):
@@ -584,7 +618,7 @@ def run(args) -> Path:
             oof_rows, oof_z = [], []
             t0 = time.time()
             for f in pick:
-                tr = [r for r in cv if int(r["fold"]) != f]
+                tr = [r for r in cv if int(r["fold"]) != f] + extra_rows
                 te = [r for r in cv if int(r["fold"]) == f]
                 model = train_one(tr, images, args, args.seed * 100 + f, device, logger(f"fold{f}"))
                 oof_rows += te
@@ -594,7 +628,7 @@ def run(args) -> Path:
                     torch.cuda.empty_cache()
             write_preds(out / "oof.csv", oof_rows, oof_z, args.classes)
             if args.save_final:
-                model = train_one(cv, images, args, args.seed * 100 + 99, device, logger("final"))
+                model = train_one(cv + extra_rows, images, args, args.seed * 100 + 99, device, logger("final"))
                 torch.save({"state_dict": model.state_dict(), "config": cfg, "classes": list(args.classes)}, out / "final.pt")
                 if test:
                     write_preds(out / "test_preds.csv", test, predict(model, test, images, args, device), args.classes)
@@ -615,6 +649,8 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--crops", required=True, type=Path, help="build_vehicle_crops.py 가 쓴 폴더")
     ap.add_argument("--name", required=True, help="결과 폴더 이름(<crops>/runs/<이름>)")
+    ap.add_argument("--extra", type=Path, default=None,
+                    help="학습에만 더할 크롭 폴더(같은 꼴) — 모든 fold 의 학습에 들고 OOF·test 에는 안 든다")
     ap.add_argument("--backbone", default="yolo:weights/yolo26m.pt")
     ap.add_argument("--classes", nargs="+", default=list(VEHICLES))
     ap.add_argument("--imgsz", type=int, default=224)
