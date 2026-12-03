@@ -915,7 +915,8 @@ Google Drive 폴더 'Public-V2X-Datasets' 로 내준다 — 그 안 `DAIR-V2X (C
   탈것을 따로 그린다).
 - **받아서 셌다(같은 날 — 그림은 크기만 읽고 열지 않았다).** 사용자가 Drive 폴더를 통째로 받아(`E:\datasets` 에 약 148GB — DAIR-V2X-C·-V,
   V2X-Seq, 점구름이 다 섞였다) 필요한 두 압축을 `E:\datasets\DAIR-V2X-I\` 에 따로 풀었다(`archives/` 에 압축 원본, 묶음 `…-1-026.zip`·
-  `…-1-008.zip` 에서 꺼냄). 그림 7,058장(train 5,042 · val 2,016 — test 3,026 은 비공개), 전부 1920×1080.
+  `…-1-008.zip` 에서 꺼냄). 나머지 40개(151.7GB)는 같은 날 사용자 '지워 주세요' 로 지웠다 — DAIR-V2X-C·-V·V2X-Seq 가 필요하면 Drive 에서
+  다시 받는다. 그림 7,058장(train 5,042 · val 2,016 — test 3,026 은 비공개), 전부 1920×1080.
   - **카메라 자리(라벨의 `intersection_loc`)가 5곳뿐이다** — 7,058장이 교차로 다섯의 연속 프레임이다. 장면 다양성은 우리 카메라 수보다 적다.
   - 카메라 라벨의 클래스는 9종: Trafficcone 159,930 · Car 91,443 · Pedestrian 25,194 · Motorcyclist 18,256 · Cyclist 17,244 · Van 6,767 ·
     Truck 3,501 · Bus 3,379 · Barrowlist 128. `…Ignore` 와 Tricyclist 는 카메라 라벨에 없다.
