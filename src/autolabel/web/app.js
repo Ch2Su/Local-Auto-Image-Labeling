@@ -418,6 +418,11 @@ function resizeCanvas() {
 }
 
 const HANDLE = 8;
+/** 박스·영역을 누른 자리에서 이만큼(화면 px, 곧은 거리) 움직이기 전에는 옮기기·크기 조절로 치지 않는다 — 고르려고 누른 손의
+ *  떨림. 2026-12-03 사용자 보고('클릭만 했는데 박스가 이동')로 3px(가로+세로)에서 올렸다: 가로 2px·세로 1px 떨림도 옮기기였고,
+ *  실제 변경 이력(그때까지 1만 9천 줄)에서 6px 이하로 박스 하나만 옮긴 저장은 2분 안에 되돌린 것이 17%(38/229)로 크기를 조금
+ *  바꾼 저장(0.3%, 29/10,629)보다 훨씬 많았다. 넘은 뒤에는 누른 자리부터 움직인 만큼 그대로 따라가므로 잃는 정밀도는 없다. */
+const CLICK_SLOP = 6;
 
 function handlePositions(b) {
   const [x, y, w, h] = boxRect(b);
@@ -705,6 +710,11 @@ function editDragBox(nb) {
   draw();
 }
 
+/** 누른 자리(d.sx, d.sy)에서 CLICK_SLOP 넘게 움직였나 — 아직이면 그 누르기는 고르기(클릭)다. */
+function pastClickSlop(d, sx, sy) {
+  return Math.hypot(sx - d.sx, sy - d.sy) >= CLICK_SLOP;
+}
+
 function mousePos(e) {
   const r = canvas.getBoundingClientRect();
   return [e.clientX - r.left, e.clientY - r.top];
@@ -908,7 +918,8 @@ function hitPoint(sx, sy, handles) {
   return -1;
 }
 
-canvas.addEventListener("mousedown", (e) => {
+// 마우스 처리기는 이름을 붙여 둔다 — tests/test_js_drag.py 가 글자로 떼어 node 로 돌린다 (2026-12-03)
+function onCanvasMouseDown(e) {
   // 지금 이미지의 사진이 뜨기 전(받는 중·받지 못함)에는 받지 않는다 — 보이지 않는 이미지에 박스가 생겼다 (2026-11-05)
   if (!S.cur || S.imgId !== S.cur.id) return;
   const [sx, sy] = mousePos(e);
@@ -997,9 +1008,10 @@ canvas.addEventListener("mousedown", (e) => {
   selectBox(-1);
   const [ix, iy] = toImage(sx, sy);
   drag = { mode: "new", ix, iy, id: S.cur.id };
-});
+}
+canvas.addEventListener("mousedown", onCanvasMouseDown);
 
-window.addEventListener("mousemove", (e) => {
+function onMouseMove(e) {
   // 다각형을 그리는 중이면 마지막 점에서 커서까지 점선이 따라온다 (2026-11-19). 커서의 화면 자리(sp)도 둔다 — W·A·S·D 로
   // 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다 (2026-11-20)
   if (S.poly && S.cur && S.poly.id === S.cur.id) {
@@ -1008,6 +1020,10 @@ window.addEventListener("mousemove", (e) => {
     if (!drag || drag.mode === "poly") draw();
   }
   if (!drag || !S.cur) return;
+  // 버튼을 다 뗐는데 끌기가 남았다 — mouseup 을 받지 못했다(2026-12-03: 화면 글자가 캔버스까지 선택된 채 박스를 누르고 끌면
+  // 브라우저가 그 선택을 끌어 옮기기 시작해 mouseup 이 오지 않았고, 놓은 뒤에도 박스가 커서를 따라다녔다). 놓은 것으로 끝낸다.
+  // 이 움직임은 받지 않는다(놓은 뒤에 움직인 것이다). buttons 를 모르는 브라우저(undefined)는 전처럼
+  if (e.buttons === 0) { onMouseUp(e); return; }
   if (dragLost()) { drag = null; renderMode(); draw(); return; }
   const [sx, sy] = mousePos(e);
   const [ix, iy] = toImage(sx, sy);
@@ -1029,9 +1045,9 @@ window.addEventListener("mousemove", (e) => {
     return;
   }
 
-  // 박스를 고르려고 누른 손이 1~2px 떨린 것은 이동·크기 조절로 치지 않는다.
+  // 박스를 고르려고 누른 손이 떨린 것은 이동·크기 조절로 치지 않는다(CLICK_SLOP — 2026-12-03 에 3px 가로+세로에서 올렸다)
   if ((drag.mode === "move" || drag.mode === "resize" || drag.mode === "vertex") && !drag.changed) {
-    if (Math.abs(sx - drag.sx) + Math.abs(sy - drag.sy) < 3) return;
+    if (!pastClickSlop(drag, sx, sy)) return;
     drag.changed = true;
   }
 
@@ -1075,9 +1091,10 @@ window.addEventListener("mousemove", (e) => {
     if (tooSmall(nb)) return;
     editDragBox(nb);
   }
-});
+}
+window.addEventListener("mousemove", onMouseMove);
 
-window.addEventListener("mouseup", (e) => {
+function onMouseUp(e) {
   if (!drag) return;
   if (dragLost()) { drag = null; renderMode(); draw(); return; }
 
@@ -1178,7 +1195,16 @@ window.addEventListener("mouseup", (e) => {
   }
   drag = null;
   draw();
-});
+}
+window.addEventListener("mouseup", onMouseUp);
+
+/** 캔버스를 누르고 끄는 동안 브라우저가 시작하려는 끌어 옮기기(드래그 앤 드롭)를 막는다 — 화면 글자가 캔버스까지 선택된 채
+ *  (Ctrl+A, 바깥에서 캔버스 위로 글자를 끌어 고름) 박스를 누르고 끌면 브라우저가 그 선택을 옮기기 시작해 mousemove·mouseup 이
+ *  끊기고, 놓은 뒤에도 박스가 커서를 따라다녔다(2026-12-03 — 놓친 mouseup 은 onMouseMove 의 buttons 확인이 한 번 더 받는다). */
+function stopNativeDrag(e) {
+  if (drag) e.preventDefault();
+}
+document.addEventListener("dragstart", stopNativeDrag, true);
 
 canvas.addEventListener("wheel", (e) => {
   if (!S.cur) return;

@@ -786,6 +786,18 @@
 - 끄는 박스는 `drag.box` 로 붙잡고 되돌리기는 처음 바꿀 때 쌓는다(`editDragBox`), 그 박스가 없어지면 끌기를 끝낸다(`dragLost`).
   크기 조절·새 박스는 1px 아래로 만들지 않는다(`tooSmall` — 서버는 w·h 0 을 422, 1e-4 이하를 조용히 버린다). 예측(P) 요청은
   200ms 미뤄 마지막 장만 보내고(`S.predSeq`) 이미지 보기에서는 보내지 않는다.
+- **박스·영역을 고르려고 누른 손의 떨림은 옮기기가 아니다 (2026-12-03 사용자 보고 '클릭만 했는데 박스가 이동').** 옮기기·크기 조절·
+  꼭짓점 끌기(`drag.mode` move·resize·vertex)는 누른 자리에서 `CLICK_SLOP`(6 화면 px, 곧은 거리 — `pastClickSlop`)을 넘어야 시작한다.
+  전에는 가로+세로 3px 라 가로 2·세로 1px 떨림도 옮기기였다 — 실제 변경 이력(DB 사본)에서 6px 이하로 박스 하나만 옮긴 저장은 2분 안에
+  되돌린 것이 17%(38/229)로, 크기를 조금 바꾼 저장(0.3%, 29/10,629)보다 훨씬 많았다. 넘은 뒤에는 누른 자리부터 움직인 만큼 그대로
+  따라가므로 잃는 정밀도는 없다. 화면 끌기·다각형 첫 점의 4px 판정과, 크기 조절 모서리가 커서 자리로 붙는 것(손잡이 가운데를 안 누르면
+  문턱을 넘는 순간 그만큼 뛴다)은 그대로 두었다.
+  **mouseup 을 놓쳐도 끌기는 끝난다** — 화면 글자가 캔버스까지 선택된 채(Ctrl+A·바깥에서 캔버스 위로 글자를 끌어 고름) 박스를 누르고
+  끌면 브라우저가 그 선택을 끌어 옮기기(드래그 앤 드롭) 시작해 mousemove·mouseup 이 끊겼고, 놓은 뒤에도 박스가 커서를 따라다니다
+  자동 저장됐다(사본 서버에서 재현 — 실제 이력에 흔적은 못 찾았다). 이제 `stopNativeDrag`(document 캡처 dragstart — 끌기가 있을 때만
+  막는다)가 그 끌어 옮기기를 막고, 그래도 놓친 mouseup 은 `onMouseMove` 가 `e.buttons === 0` 이면 `onMouseUp` 으로 끝낸다(그 움직임은
+  받지 않는다). 마우스 처리기는 이름(`onCanvasMouseDown`·`onMouseMove`·`onMouseUp`)이 있다 — `tests/test_js_drag.py` 가 글자로 떼어
+  돌리니 이름·모양을 바꾸면 그 `PARTS`·`OLD` 도 맞출 것. 끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것(origin human·자동 저장이 거기 있다).
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(11-05, `server._RequestGuard` — 바깥 앱에 한 번). GET·HEAD·OPTIONS 가 아닌
   요청은 `Sec-Fetch-Site` 가 same-origin·none 이 아니거나 `Origin` 이 Host 와 다르면 403, Host 가 루프백·bind 주소가 아니면 400
   (`--host 0.0.0.0` 이면 Host 는 안 본다). 헤더 없는 요청(urllib·curl)은 통과한다. **TestClient 는 `base_url="http://127.0.0.1:7860"`**

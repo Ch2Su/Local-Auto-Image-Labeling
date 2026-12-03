@@ -429,5 +429,18 @@
   Windows 콜백은 `trainer.EpochClock` 을 monkeypatch 로 갈고 `add_callback` 만 받는 대역 모델로 `on_fit_epoch_end` 를 일으킨다(최종
   검증의 `epoch+1` 호출까지). WSL 표식은 두 쪽을 맞물려 본다 — `train_wsl.py` 의 `mark_epochs` 가 찍은 줄을 `eta.parse_mark` 로 읽고,
   진짜 `JobManager` 에서 `wsl_train.epoch_marks` 를 `job.on_line` 에 걸어 표식 줄이 로그에 안 남는지. 화면 `jobEtaText` 는 `test_js_jobs.py`.
+- `tests/test_js_drag.py`(2026-12-03 — 사용자 보고 '클릭만 했는데 박스가 이동')는 같은 규칙으로 app.js 의 캔버스 마우스 처리기
+  (`onCanvasMouseDown`·`onMouseMove`·`onMouseUp`·`stopNativeDrag`)와 그것들이 부르는 함수(`pastClickSlop`·`editDragBox`·`hitBox`·
+  `hitHandle`·`hitMask` 등 — 테스트의 `PARTS`, 상수는 `CONSTS`)를 node 로 **그대로** 돌린다. 캔버스는 (0,0) 에 놓인 가짜, 그림
+  1920×1080·배율 0.5, 박스 둘과 영역 하나. 다각형·SAM 함수는 부르면 던지는 대역이다(누르기만으로 그쪽으로 새면 실패). 본다: 클릭과
+  떨림 여섯((2,1)·(3,0)·(0,−4)·(4,4)·(−5,3)·(5,−3) — 곧은 거리 6px 미만)은 고르기만 하고 박스·`markDirty`·되돌리기가 그대로, 6px 이상
+  끌면 누른 자리부터 전부 옮김(문턱 안으로 되돌아와도), 손잡이 떨림·크기 조절, 영역도 같은 규칙, mouseup 을 놓친 뒤 `buttons: 0` 인
+  mousemove 가 끌기를 끝내고 그 움직임은 받지 않음(`buttons` 가 없는 이벤트는 전처럼 끌기), 가운데 버튼 화면 끌기도, `dragstart` 는
+  끌기가 있을 때만 막음. 마지막 테스트는 대조 — `OLD` 세 가지(곧은 거리 → 가로+세로 3px, `buttons` 확인 줄 빼기, dragstart 막기 빼기)로
+  바꾼 꼴에서 보고된 경우가 실제로 틀린다. 그날 HEAD(`a7cff15`)의 app.js 에 **이름만** 붙인 사본(동작은 그대로)으로 돌려 12개 실패·4개
+  통과(진짜 끌기는 전에도 됐다)를 봤고, 고친 것 여섯(문턱을 가로+세로 3px · 가로+세로 6px · 버튼 확인 없음 · 확인하되 그 움직임도 받음 ·
+  dragstart 막기 없음 · 늘 막기)을 하나씩 되돌려 전부 실패하는 것을 봤다. 처리기의 이름·모양(맨 왼쪽 `function onMouseMove(e) {` … 맨
+  왼쪽 `}`, 그 뒤 줄의 `addEventListener`)을 바꾸면 `PARTS`·`OLD` 도 맞출 것. 연결(`addEventListener`)은 테스트가 보지 않는다 — 합성
+  그림 사본 서버에서 브라우저로 봤다(떨린 클릭·진짜 끌기·글자가 선택된 채 끌기, dragstart 막기를 떼고 놓친 mouseup).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.
