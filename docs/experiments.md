@@ -2020,7 +2020,7 @@ IoU 0.45 · 영역 안 예측은 버림, `pair_summary.json` — 박스마다의
   (운영 m 학습 직후의 사본 — 같은 id·이름으로 검수 사본 `C:\datasets\lal_review_old` 의 파일을 찾았다, 3,725장 전부). **질의** = 지금
   DB 의 413장(전부 승인, 카메라 230대 — 그중 AI Hub 185대).
 - 특징 둘 — 운영 m(`models/best.pt`, sha256 f09f02f4…) 백본 끝(10층 C2PSA, 긴 변 640) 지도와 DINOv2 ViT-S/14(timm
-  `vit_small_patch14_dinov2.lvd142m`, 긴 변 448, 별도 venv `C:\venvs\lal-dino` — tools/CLAUDE.md). 지도마다 global(전체 평균)·grid(4×4
+  `vit_small_patch14_dinov2.lvd142m`, 긴 변 448, 별도 venv `C:\venvs\lal-dino` — 기본 Python 3.15 로 만든 venv 에 `.venv` 의 site-packages 를 읽기만 하는 `.pth` 를 두고 `pip install --no-deps timm huggingface_hub safetensors tqdm httpx2 httpcore2 hf-xet truststore`, `.venv` 에는 아무것도 안 깔았다. 가중치는 Hugging Face 캐시). 지도마다 global(전체 평균)·grid(4×4
   평균), 두 세트를 합친 평균을 빼고 정규화. **새로 모은 카메라의 키는 화면에 찍힌 지명의 줄임말이라 여기와 `runs/` 에는 번호(`c01`…)로 적는다**(사용자 결정 — 실제 키는 git 밖 `C:\datasets\embed_overlap\camera_labels.json`). 문턱 = 새 데이터 안 같은 카메라 짝(양성 — `ah-*`·`vid-*` 빼고 27대 179장)의 5번째 백분위.
 
 | | 운영 m | DINOv2 ViT-S/14 |

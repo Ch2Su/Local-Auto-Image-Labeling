@@ -140,6 +140,7 @@ FLOPs 는 `torch.utils.flop_counter.FlopCounterMode`(곱셈·덧셈을 따로 �
   FLOPs 는 같은 셈법(224, 패치 256개 + CLS).
 
 - 160·288 입력이면 B1 은 2.45·7.95 GFLOPs 다(R5).
+- 학습 속도 — 11-28 실측: yolo26m 백본 224 · batch 64 · GPU 하나에서 epoch 3.6초(5-fold × 40 epoch 약 12분).
 - **B1·B2 는 내려받을 것이 없고, 검출기와 같은 층이라 공부 거리가 된다**: '일반 사진(ImageNet) 대 검출(COCO) 대 우리 CCTV 로
   미세조정한 특징' 을 같은 분류 머리로 견준다. B2 는 옛 데이터의 라벨 기준으로 배운 특징이다. 또 직접 모은 test 의 라벨이
   운영 m 의 예측을 사람이 고친 것이라 B2 에 유리할 수 있다(docs/experiments.md 11-27 절의 '한계').
@@ -241,7 +242,7 @@ pickup 13 · bus 6 · responder 8 이라** pickup 한 개가 8%p 다 — 맞는 
 | `runs/refiner_<날짜>/` | 돌린 명령·지표 jsonl(그림·크롭은 두지 않는다) | 1–2 |
 | `src/autolabel/refiner.py` | 붙일 때만 — 모델 정의·불러오기·크롭 | 3 |
 
-도구를 더하면 tools/CLAUDE.md 의 표, 테스트를 더하면 tests/CLAUDE.md·tests/README.md 의 표에 적는다. 크롭 만들기는 테스트로 남긴다
+도구를 더하면 tools/CLAUDE.md 의 표, 테스트를 더하면 tests/README.md 의 표에 적는다. 크롭 만들기는 테스트로 남긴다
 (가릴 영역이 덮은 박스 빼기, EXIF 회전 사진의 좌표, test 카메라 빼기, AI Hub 표시).
 
 ## 8. 정할 것 (사용자)

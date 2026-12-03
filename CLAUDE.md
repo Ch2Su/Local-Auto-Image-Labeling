@@ -160,29 +160,22 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   SAM 도 프로세스에 하나만 올린다(`segmenter._active`).
 - **웹 UI 의 API 주소는 전부 현재 경로 기준이다**(`app.js` 의 `BASE`·`url()`) — 절대경로 `/api/...` 를 새로 쓰면 `/p/<이름>/` 에서
   깨진다(프로젝트 목록과 새 프로젝트 만들기만 루트의 `/api/projects…` 를 부른다 — `web/project.js` 의 `rootApi`).
-- **새 프로젝트는 검수 UI '데이터 → 새 프로젝트…' 로도 만든다 (2026-11-29 — `projects.create_project`·`classmap.py`·`web/project.js`,
-  사용법 README '3. 새 프로젝트').** 시작 가중치의 `model.names` 에서 클래스를 골라(이름 바꾸기·합치기·손 클래스 더하기) 만들고 서버를
-  다시 켜지 않고 붙인다. 목록은 `projects.yaml` 이 아니라 **`data/projects_added.yaml`**(git 밖 — 사람이 적은 제목이 공개 저장소에
-  들어가지 않게), 설정은 `data/<이름>/project.yaml`. **모델 출력 번호와 프로젝트 클래스 번호는 다르다** — 이름으로 잇고(같은 이름 →
-  그 클래스, 아니면 설정의 `class_map`(모델 클래스 이름 → 프로젝트 클래스 이름), 둘 다 아니면 버림), 출력 번호는 어디에도 저장하지
-  않는다(규칙·이유는 `classmap.py` 머리말). 클래스 번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로 부를 것. 만들 때
-  '프로젝트 클래스 이름이 모델에도 있으면 그 모델 클래스를 그 이름 그대로' 를 지키고(`plan_classes` ↔ 화면 `npPlan` — 고치면 둘 다),
-  만든 뒤 `class_map` 키와 같은 이름의 클래스 추가는 서버가 400 으로 막는다. `class_map` 이 없는 기존 설정(가시광)은 전과 같다.
-  **이미 있는 프로젝트는 '모델 → 시작 모델 바꾸기…' 로 `model.base`·`class_map` 을 바꾼다(같은 날 — `projects.change_model`, README
-  '시작 모델 바꾸기').** 클래스 번호는 그대로이고 새 클래스만 뒤에 붙는다. 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이다 — 사람이
-  쓰는 config.yaml(git 이 담는다)은 주석이 지워지니 적을 내용만 보여 준다. 규칙·지킬 것은 src/autolabel/CLAUDE.md.
+- **새 프로젝트는 검수 UI '데이터 → 새 프로젝트…', 시작 모델은 '모델 → 시작 모델 바꾸기…' 로 만든다·바꾼다**(README '3. 새 프로젝트'·
+  '시작 모델 바꾸기'). 목록은 git 밖 `data/projects_added.yaml`(사람이 적은 제목이 공개 저장소에 안 들어가게), 설정은
+  `data/<이름>/project.yaml` — 설정을 다시 쓰는 것은 `project.yaml` 뿐(사람이 쓰는 config.yaml 은 주석이 지워지니 고치지 않는다).
+  **모델 출력 번호와 프로젝트 클래스 번호는 다르다** — 이름(또는 설정의 `class_map`)으로 잇고 출력 번호는 저장하지 않는다. 클래스
+  번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로. 규칙·지킬 것은 src/autolabel/CLAUDE.md 와 `classmap.py` 머리말.
 - 다른 명령은 `labeler.py --config <설정> scan` 처럼 고른다(`--config` 는 하위 명령 **앞**). 새 프로젝트의 클래스는 첫 `scan`
   때 DB 에 들어간다. 새 프로젝트는 `data:`·`model.weights`·`train.overrides.name`·`wsl.dataset`·`wsl.name` 을 **전부** 새
   이름으로 — 하나라도 겹치면 가중치·학습 폴더·WSL 데이터셋을 서로 덮는다.
 
 ## 명령·도구
 
-명령은 `labeler.py --help`(scan·train·label·resume·review·tidy·check·split·dupcheck·prune·purge·export·status). 보조 도구는
+명령은 `labeler.py --help`. 보조 도구는
 `tools/` 에 있다(어느 폴더에서 돌려도 저장소의 `config.yaml`·`src/` 를 찾는다).
 
-도구마다 하는 일·옵션·조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표에 있다(2026-11-17 에 이 파일에서 옮겼다 — `tools/` 의
-파일을 다룰 때는 저절로 읽힌다). **도구를 돌리기만 할 때도 먼저 그 표에서 그 도구의 줄을 읽을 것.** 있는 도구:
-`test_baseline`·`label_qa`·`label_qa_claude`·`merge_class`·`import_o365`·`import_virat`·`import_aihub_pm`·`import_aihub_mv`·`build_aihub014_pretrain`·`import_roadplus`·`ovd_propose`·`import_proposals`·`crop_images`·`mask_images`·`finetune`·`probe_scale`·`extract_frames`·`auto_capture`·`its_incident_clips`·`legacy_groups`·`domain_review`·`prune_seed_json`·`build_subset_dataset`·`build_vehicle_crops`·`train_refiner`·`eval_refiner`·`embed_overlap`·`track_eval`·`track_compare`·`scheduled_stop`·`work_batch`. 늘 지킬 것:
+도구마다 하는 일·조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표에 있다(`tools/` 의 파일을 다룰 때는 저절로 읽힌다 — 옵션은
+각 도구의 `--help`). **도구를 돌리기만 할 때도 먼저 그 표에서 그 도구의 줄을 읽을 것.** 늘 지킬 것:
 - **VIRAT·Objects365·AI Hub(`import_aihub_pm`·`import_aihub_mv`)를 넣은 뒤 `labeler.py label --all` 금지**(넣어 둔 박스를 예측으로 덮는다).
 - 그림 파일을 바꾸는 도구(`crop_images`·`import_virat --recrop`)를 돌린 뒤에는 검수 화면을 새로 고칠 것.
 - `import_proposals --apply` 는 승인 이미지를 검수 대기로 돌린다. `mask_images` 는 11-24 부터 test 이미지에도 넣는다(아래 '가릴 영역').
@@ -190,7 +183,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 ## 회귀 테스트
 
 `tests/`(2026-11-12 — 사용법은 README '회귀 테스트', 파일마다 지키는 것의 표는 `tests/README.md`). **코드를 고친 뒤 돌릴 것:** `.venv\Scripts\python.exe -m pytest`
-(11-30 까지 1,144개·150초쯤. 임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
+(임시 폴더의 DB 만 쓰고 GPU·모델은 안 쓴다. pytest 는 기본 설치에 없다 — `requirements.txt` 끝).
 - **화면(JS) 테스트는 node 가 없어도 돈다 (11-16).** `tests/test_js_parity.find_node` 가 `NODE_BIN` → PATH 의 node →
   `C:\Program Files\nodejs\node.exe` → VS Code(`Code.exe` 를 `ELECTRON_RUN_AS_NODE=1` 로)를 차례로 찾는다. 하나도 없을 때만
   건너뛴다 — **건너뛴 테스트가 있으면 화면 코드를 확인한 것이 아니니 그렇게 보고할 것**(집 데스크탑은 그 전까지 38개가 늘 건너뛰어졌다).
@@ -199,11 +192,11 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   `locks/` 의 잠금을 새 venv 에 깔고(Python 3.14·CPU) pytest — **건너뛴 테스트가 있어도 실패**다. 저장소가 공개라 결과도 공개다.
   그래서 **테스트에 Windows 를 가정하지 말 것** — 대소문자(macOS 는 디스크가 대소문자를 안 가리는데
   `normcase`·`resolve` 가 글자를 그대로 둔다 — 같은 파일·폴더인지는 있는 것끼리 `os.path.samefile` 로, 11-30 CI), 드라이브 경로(`C:\`·`to_linux`),
-  줄끝(러너는 체크아웃 전에 `core.autocrlf false`). 11-28 에 WSL 의 새 venv 로 돌려 셋이 그래서 깨진 것을 고쳤다(tests/CLAUDE.md).
+  줄끝(러너는 체크아웃 전에 `core.autocrlf false`). 11-28 에 WSL 의 새 venv 로 돌려 셋이 그래서 깨진 것을 고쳤다(docs/test-history.md).
 - 테스트의 `cfg`(`tests/conftest.py`)는 `data.*` 경로를 전부 임시 폴더의 절대경로로 적는다. 새 경로 설정을 쓰는 코드를 시험하면
   거기에도 넣을 것 — 빼면 `config.resolve` 가 저장소의 `data/` 를 가리킨다.
-- 테스트 파일마다 무엇을 지키는지와 화면(JS) 함수를 글자로 떼는 규칙은 [tests/CLAUDE.md](tests/CLAUDE.md) 로 옮겼다(2026-11-17 —
-  `tests/` 의 파일을 다룰 때 읽힌다). 화면 함수의 이름·선언 모양을 바꿔 JS 테스트가 깨지면 그 테스트 파일의 `PARTS` 를 맞춘다.
+- 테스트 파일마다 무엇을 지키는지는 `tests/README.md` 의 표, 화면(JS) 함수를 글자로 떼는 것 같은 테스트를 쓸 때의 규칙은
+  [tests/CLAUDE.md](tests/CLAUDE.md)(`tests/` 의 파일을 다룰 때 읽힌다), 검증 기록은 docs/test-history.md. 화면 함수의 이름·선언 모양을 바꿔 JS 테스트가 깨지면 그 테스트 파일의 `PARTS` 를 맞춘다.
   늘 지킬 것 둘: **좌표가 '같은 자리' 인지는 반올림한 값을 견주지 말고 `masks.same_rect`(화면 `sameRect`)로 본다** ·
   **Ultralytics 를 올리면 `tests/test_eval_test.py` 부터 볼 것**(val 에 `conf=0.25` 를 넘겨 고치지 말 것).
 
@@ -391,11 +384,8 @@ docs/experiments.md '8클래스 첫 학습'. **학습 설정도 같은 날 운�
 - 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1).
 - **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행·`probe_scale.py`·`finetune.py`
   는 본 학습과 이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).
-- 8GB 에서 들어가는 최대치(`wsl/probe_vram.py`): s 640 b20 / s 960 b8 / s 1280 b4 / m 640 b10 / m 960 b4 / l 640 b8 / x 640 b5.
-  **16GB(집 데스크탑 RTX 5060 Ti, 화면이 안 붙은 GPU 1 — 11-27):** s 1280 b10 / m 1280 b5 (b12·b6 은 넘침) / n 640 b92 · 960 b39 ·
-  1280 b20 · 1600 b11 · 1920 b7 · 2240 b4 · 2560 b3 (n 은 같은 batch 도 장마다 0.5GB 쯤 오르내려 한도 끝은 한두 칸 낮춰 쓸 것). 화면이 붙은 GPU 0 은
-  약 1GB 를 덜 쓴다 — s 1280 b10 은 거기서 한도에 닿는다(docs/experiments.md '16GB 에서 1280').
-  WSL 도 넘치면 OOM 없이 느려진다(함정 9).
+- 모델·해상도별로 들어가는 batch 는 docs/experiments.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB)·'16GB 에서 1280'·
+  'yolo26n 은 어디까지'(16GB — 화면이 붙은 GPU 0 은 약 1GB 덜). WSL 도 넘치면 OOM 없이 느려진다(함정 9).
 - 손으로 돌리는 명령(동기화·학습·STOP·`--resume`)은 `wsl/train_wsl.py` 머리말에 있다. `wsl/train_ignore.py`(11-28, Stage 1 실험 —
   가릴 영역을 칠하지 않고 손실에서 뺌, docs/ignore-loss.md)는 Ultralytics 의 학습기를 이어받아 돌며 이어하기·정지 파일이 없다.
 

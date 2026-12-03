@@ -1464,7 +1464,7 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
                        기본은 보기만, --apply, --dissolve 로 풂)
 ```
 
-도구마다의 옵션과 조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표에 있습니다.
+도구마다의 옵션은 각 도구의 `--help`, 조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표에 있습니다.
 
 `data/`·`models/`·`weights/`·`export/`·`.venv/` 는 git 에 없습니다(데이터·가중치는 백업으로 지킵니다).
 `runs/` 는 텍스트 기록(`results.csv`·`args.yaml`·`history.jsonl`·스크립트)만 git 에 있습니다.
