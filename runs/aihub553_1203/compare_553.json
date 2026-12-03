@@ -1,5 +1,5 @@
 {
- "b5n_s0:b5n553_s0": {
+ "b5n_s0:b5n553r_s0": {
   "without": {
    "n": 909,
    "acc": 0.89,
@@ -63,31 +63,31 @@
    "n": 909,
    "acc": 0.8856,
    "resp_n": 32,
-   "resp_hit": 16,
-   "in553_hit": 9,
+   "resp_hit": 11,
+   "in553_hit": 7,
    "in553_n": 21,
-   "other_hit": 7,
+   "other_hit": 4,
    "other_n": 11,
-   "fp": 6,
+   "fp": 8,
    "fp_from": {
     "truck": 3,
-    "bus": 1,
-    "car": 1,
+    "car": 2,
+    "bus": 2,
     "pickup": 1
    },
    "resp_wrong_to": {
-    "bus": 3,
-    "car": 11,
-    "truck": 1,
+    "car": 13,
+    "bus": 4,
+    "truck": 3,
     "pickup": 1
    },
    "by_type": {
     "suv_responder": [
-     1,
+     0,
      2
     ],
     "fire": [
-     4,
+     3,
      5
     ],
     "ambulance": [
@@ -95,11 +95,11 @@
      9
     ],
     "tow": [
-     1,
+     0,
      7
     ],
     "unknown": [
-     4,
+     3,
      4
     ],
     "van_lightbar": [
@@ -111,7 +111,7 @@
      2
     ],
     "unknown_aihub": [
-     1,
+     0,
      1
     ],
     "arrow_board": [
@@ -120,12 +120,12 @@
     ]
    }
   },
-  "d_hit": 3,
-  "d_fp": 0,
+  "d_hit": -2,
+  "d_fp": 2,
   "d_acc": -0.0044,
-  "only_with": 7,
-  "only_without": 4,
-  "mcnemar_p": 0.5488,
+  "only_with": 3,
+  "only_without": 5,
+  "mcnemar_p": 0.7266,
   "criteria": {
    "① responder +6 이상": false,
    "② 잘못 responder +5 이하": true,
@@ -133,38 +133,38 @@
   },
   "pass": false
  },
- "b2n_s0:b2n553_s0": {
+ "b5n_s1:b5n553r_s1": {
   "without": {
    "n": 909,
-   "acc": 0.879,
+   "acc": 0.89,
    "resp_n": 32,
-   "resp_hit": 3,
-   "in553_hit": 1,
+   "resp_hit": 11,
+   "in553_hit": 8,
    "in553_n": 21,
-   "other_hit": 2,
+   "other_hit": 3,
    "other_n": 11,
-   "fp": 4,
+   "fp": 5,
    "fp_from": {
-    "pickup": 1,
-    "car": 3
+    "car": 3,
+    "bus": 2
    },
    "resp_wrong_to": {
-    "car": 13,
     "bus": 4,
-    "pickup": 3,
-    "truck": 9
+    "truck": 5,
+    "car": 10,
+    "pickup": 2
    },
    "by_type": {
     "suv_responder": [
-     0,
+     2,
      2
     ],
     "fire": [
-     0,
+     3,
      5
     ],
     "ambulance": [
-     1,
+     5,
      9
     ],
     "tow": [
@@ -180,7 +180,7 @@
      1
     ],
     "police": [
-     1,
+     0,
      2
     ],
     "unknown_aihub": [
@@ -195,25 +195,24 @@
   },
   "with": {
    "n": 909,
-   "acc": 0.8812,
+   "acc": 0.89,
    "resp_n": 32,
-   "resp_hit": 14,
-   "in553_hit": 10,
+   "resp_hit": 12,
+   "in553_hit": 9,
    "in553_n": 21,
-   "other_hit": 4,
+   "other_hit": 3,
    "other_n": 11,
-   "fp": 15,
+   "fp": 4,
    "fp_from": {
-    "car": 8,
-    "bus": 4,
     "truck": 2,
+    "car": 1,
     "pickup": 1
    },
    "resp_wrong_to": {
-    "truck": 6,
-    "car": 10,
-    "bus": 1,
-    "pickup": 1
+    "truck": 4,
+    "car": 11,
+    "bus": 2,
+    "pickup": 3
    },
    "by_type": {
     "suv_responder": [
@@ -221,7 +220,7 @@
      2
     ],
     "fire": [
-     5,
+     3,
      5
     ],
     "ambulance": [
@@ -229,11 +228,11 @@
      9
     ],
     "tow": [
-     1,
+     2,
      7
     ],
     "unknown": [
-     0,
+     1,
      4
     ],
     "van_lightbar": [
@@ -241,11 +240,11 @@
      1
     ],
     "police": [
-     1,
+     0,
      2
     ],
     "unknown_aihub": [
-     1,
+     0,
      1
     ],
     "arrow_board": [
@@ -254,15 +253,15 @@
     ]
    }
   },
-  "d_hit": 11,
-  "d_fp": 11,
-  "d_acc": 0.0022,
-  "only_with": 11,
-  "only_without": 0,
-  "mcnemar_p": 0.001,
+  "d_hit": 1,
+  "d_fp": -1,
+  "d_acc": 0.0,
+  "only_with": 3,
+  "only_without": 2,
+  "mcnemar_p": 1.0,
   "criteria": {
-   "① responder +6 이상": true,
-   "② 잘못 responder +5 이하": false,
+   "① responder +6 이상": false,
+   "② 잘못 responder +5 이하": true,
    "③ 정확도 −1%p 이내": true
   },
   "pass": false
