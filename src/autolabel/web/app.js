@@ -14,7 +14,8 @@ const url = (path) => (path.startsWith("/") ? BASE + path.slice(1) : path);
 
 const S = {
   classes: [],
-  classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ...}]
+  classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ..., masked}] — total 은 가려진 박스를 뺀 수(2026-12-03)
+  classLocked: null,  // 화면에서 지울 수 없는 클래스 번호 Set — null 이면 지우기 단추를 안 그린다(옛 서버·state 전)
   confidentAt: 0.9,
   images: [],         // 펼쳐진 묶음들의 이미지를 이어붙인 것 (탐색 대상)
   chunks: [],         // [{start, end, open, images}]
@@ -1747,31 +1748,70 @@ async function flushSave() {
 
 /* ───────────────────────── 목록 렌더링 ───────────────────────── */
 
+/** 클래스 칸의 줄마다 보일 것 (2026-12-03 사용자 요청 — '가릴 영역에 가려진 박스는 클래스 표시에서 빼고', '잘못 더한 빈 클래스
+ *  지우기'). here = 이 이미지의 박스 가운데 가릴 영역에 반 넘게 가려지지 **않은** 것(maskCover ≥ MASK_DROP 인 박스는 학습 라벨에서
+ *  빠진다 — 그 수는 hidden), total = 데이터 전체(서버가 같은 판정으로 뺐다 — 뺀 수는 masked, store.class_box_counts).
+ *  del = 지우기 단추 — null 이면 단추 없음(설정 파일·class_map 에 있는 클래스, 또는 locked 를 모르는 옛 서버), ok 가 거짓이면 누를 때
+ *  까닭만 알린다. 조건은 서버(/api/classes/remove)와 같다: 맨 끝 클래스이고 박스가 하나도 없을 것(가려진 박스·이 화면의 저장 전
+ *  박스 포함). 마지막 판정은 서버가 한다 */
+function classRowInfo(classes = S.classes, classBoxes = S.classBoxes, boxes = S.boxes, masks = S.masks,
+                      locked = S.classLocked) {
+  const here = classes.map(() => 0), hidden = classes.map(() => 0);
+  boxes.forEach((b) => {
+    if (!(b.cls >= 0 && b.cls < classes.length)) return;
+    if (masks.length && maskCover(b, masks) >= MASK_DROP) hidden[b.cls] += 1;
+    else here[b.cls] += 1;
+  });
+  const last = classes.length - 1;
+  return classes.map((name, i) => {
+    const info = classBoxes[i] || {};
+    const total = info.total || 0, masked = info.masked || 0;
+    let del = null;
+    if (locked && !locked.has(i)) {
+      const used = Math.max(total + masked, here[i] + hidden[i]);      // 가려진 박스도 박스다 — 서버는 휴지통까지 센다
+      del = i !== last
+        ? { ok: false, why: `맨 끝 클래스('${classes[last]}')만 지울 수 있습니다 — 가운데를 빼면 뒤 클래스의 번호가 밀립니다` }
+        : used
+          ? { ok: false, why: `'${name}' 박스가 ${used.toLocaleString()}개 있어 지울 수 없습니다 — 다른 클래스로 바꾸거나 지운 뒤에` }
+          : { ok: true, why: `클래스 '${name}' 지우기 — 박스가 하나도 없는 맨 끝 클래스` };
+    }
+    return { name, here: here[i], hidden: hidden[i], total, masked, info, del };
+  });
+}
+
 function renderClassList() {
   const ul = $("#class-list");
   ul.innerHTML = "";
-  const totals = S.classes.map((_, i) => (S.classBoxes[i] || {}).total || 0);
-  const max = Math.max(1, ...totals);
+  const rows = classRowInfo();
+  const max = Math.max(1, ...rows.map((r) => r.total));
 
-  // 지금 보고 있는 이미지의 클래스별 개수
-  const here = S.classes.map(() => 0);
-  S.boxes.forEach((b) => { if (b.cls < here.length) here[b.cls] += 1; });
-
-  S.classes.forEach((name, i) => {
+  rows.forEach((r, i) => {
     const li = document.createElement("li");
     li.className = i === S.curClass ? "active" : "";
-    const n = totals[i];
-    const info = S.classBoxes[i] || {};
+    const { name, here, hidden, info } = r;
+    const n = r.total;
     // 막대는 가장 많은 클래스를 100%로 본 상대 비율. 불균형이 한눈에 보인다.
     li.style.setProperty("--bar", `${(n / max) * 100}%`);
     li.style.setProperty("--barcolor", classColor(i));
     li.innerHTML =
       `<span class="swatch" style="background:${classColor(i)}"></span>` +
       `<span class="nm"></span>` +
-      `<span class="here${here[i] ? "" : " zero"}">${here[i] || "·"}</span>` +
+      (r.del ? `<button type="button" class="cls-del${r.del.ok ? "" : " off"}" aria-label="클래스 지우기">×</button>` : "") +
+      `<span class="here${here ? "" : " zero"}">${here || "·"}</span>` +
       `<span class="cnt">${n.toLocaleString()}</span>` +
       `<span class="idx">${i < 9 ? i + 1 : ""}</span>`;
     li.querySelector(".nm").textContent = name;
+    if (r.del) {
+      const del = li.querySelector(".cls-del");
+      del.title = r.del.why;
+      del.setAttribute("aria-disabled", String(!r.del.ok));
+      del.onclick = (e) => {
+        e.stopPropagation();          // 줄의 onclick(클래스 고르기)으로 가지 않게
+        e.currentTarget.blur();       // 포커스가 남으면 Space 가 승인 대신 이 단추를 누른다
+        if (r.del.ok) removeClass(i);
+        else toast(r.del.why, true);
+      };
+    }
 
     const STATUS_KO = {
       approved: "승인", reviewed: "검수 끝", pending: "검수 대기",
@@ -1782,14 +1822,45 @@ function renderClassList() {
       .map((s) => `  ${STATUS_KO[s]} ${info[s].toLocaleString()}`);
     li.title = [
       `${name}`,
-      `이 이미지: ${here[i]}개`,
-      `전체: ${n.toLocaleString()}개`,
+      `이 이미지: ${here}개` + (hidden ? ` (가릴 영역에 가려 뺀 박스 ${hidden}개 더)` : ""),
+      `전체: ${n.toLocaleString()}개` + (r.masked ? ` (가릴 영역에 가려 뺀 박스 ${r.masked.toLocaleString()}개 더)` : ""),
       ...breakdown,
     ].join("\n");
 
     li.onclick = () => setClass(i);
     ul.appendChild(li);
   });
+}
+
+/** 맨 끝의 빈 클래스를 지운다 (2026-12-03 사용자 요청 — 잘못 더한 클래스). 서버(/api/classes/remove)가 맨 끝·박스 없음·설정 파일과
+ *  class_map 에 없음·작업이 돌지 않음을 본다. 저장 전 수정을 먼저 보내고(그 클래스 박스면 서버가 막는다), 묻기 전에 dry_run 으로
+ *  변경 이력에 그 번호의 박스가 남았는지 받아 함께 알린다 */
+async function removeClass(i) {
+  const name = S.classes[i];
+  if (name == null || !(await saveBeforeLeaving())) return;
+  let info;
+  try {
+    info = await api("/api/classes/remove", { method: "POST", body: { index: i, name, dry_run: true } });
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  const hist = info.history
+    ? `\n\n변경 이력 ${info.history.toLocaleString()}줄에 이 클래스의 박스가 남아 있습니다 — 지우면 그 시점으로는 되돌릴 수 없고, `
+      + `나중에 새 클래스를 더하면 이 번호(${i + 1})를 이어받아 그 시점으로 되돌릴 때 새 클래스 박스로 들어옵니다.`
+    : "";
+  if (!confirm(`클래스 '${name}' (${i + 1}번)을 지울까요? 박스가 하나도 없는 맨 끝 클래스입니다.${hist}`)) return;
+  try {
+    const res = await api("/api/classes/remove", { method: "POST", body: { index: i, name } });
+    const filtered = S.filterClasses.has(i);
+    S.classes = res.classes;
+    if (S.curClass >= S.classes.length) S.curClass = Math.max(0, S.classes.length - 1);
+    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그리고 없어진 번호를 필터에서 뺀다
+    if (filtered) reloadList();
+    toast(`클래스 '${name}' 을 지웠습니다`);
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 function confClass(b) {
@@ -3867,6 +3938,8 @@ async function loadState({ lists = true } = {}) {
   const st = await api("/api/state");
   S.classes = st.classes;
   S.classBoxes = st.class_boxes || [];
+  // 화면에서 지울 수 없는 클래스(설정 파일·class_map — 2026-12-03). 옛 서버는 이 목록도 지우기 API 도 없다 → null(단추 없음)
+  S.classLocked = Array.isArray(st.class_locked) ? new Set(st.class_locked) : null;
   S.confidentAt = st.confident_at;
   S.counts = st.counts;
   S.paths = st.paths || {};

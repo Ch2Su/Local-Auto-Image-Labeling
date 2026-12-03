@@ -442,5 +442,18 @@
   dragstart 막기 없음 · 늘 막기)을 하나씩 되돌려 전부 실패하는 것을 봤다. 처리기의 이름·모양(맨 왼쪽 `function onMouseMove(e) {` … 맨
   왼쪽 `}`, 그 뒤 줄의 `addEventListener`)을 바꾸면 `PARTS`·`OLD` 도 맞출 것. 연결(`addEventListener`)은 테스트가 보지 않는다 — 합성
   그림 사본 서버에서 브라우저로 봤다(떨린 클릭·진짜 끌기·글자가 선택된 채 끌기, dragstart 막기를 떼고 놓친 mouseup).
+- **클래스 칸 (2026-12-03 사용자 요청 — 빈 클래스 지우기·가려진 박스 빼고 세기).** `tests/test_class_remove.py` 는 store·서버를 본다:
+  `class_box_counts` 가 가려진 박스를 `masked` 로 빼는가(판정이 `masks.drops` 와 같은가 — 60%·40%·다각형 75%·25%·겹친 둘의 합집합),
+  `drop_masked=False` 는 전부, 이미지별 캐시가 상태·영역·박스·**다른 Store 의 쓰기**·이미지 지우기를 따라가고 바뀌지 않은 장은 다시 재지
+  않는가(`store._masked_out` 을 세는 대역으로), `remove_last_class`(맨 끝·이름·박스 — 휴지통·가려진 박스도), `class_history_refs`, 그리고
+  `POST /api/classes/remove`(설정 파일·class_map·틀린 class_map 잠금, 맨 끝 아님, 다른 탭, 범위 밖 404, 박스 수, dry_run 은 안 지움, 지운 뒤
+  classes.txt, 작업 중 409, 설정 파일이 짧으면 그 뒤만)와 `/api/state` 의 `class_boxes`·`class_locked`. `tests/test_js_classes.py` 는 app.js 의
+  `classRowInfo`·`renderClassList`(가짜 마디 — innerHTML 에 든 class 이름만 querySelector 가 찾는다)·`removeClass`(저장·api·confirm·
+  loadState 는 부른 것을 적는 대역)를 진짜 `maskCover` 와 돌린다 — '현재' 에서 가려진 박스 빼기, 단추 상태 여덟 장면(옛 서버면 없음 포함),
+  줄의 title·막대, 단추를 눌러도 줄의 클래스 고르기로 안 감, 지우기 흐름 여섯 장면(저장 실패·미리 보기 실패·묻기 거절·서버 거절 등).
+  그날 두 파일을 HEAD(`4f31eed`)의 src 로 돌려 17개 전부 실패하는 것을 봤고(함수·API 가 없어서 — 약한 확인), 저장소 사본에서 규칙 열여덟
+  (기본 drop_masked·캐시 갱신·지운 장 캐시·박스 확인·아무 번호·설정 잠금·class_map 잠금·classes.txt·작업 중·화면의 현재·가려진 박스 사용·잠긴
+  줄 단추·옛 서버 단추·클릭 전파·저장 먼저·curClass 맞추기·reloadList·title)을 하나씩 깨뜨려 전부 실패하는 것을 봤다. 연결과 그림은 합성
+  그림 사본 서버에서 브라우저로 봤다(마우스를 올린 줄에만 ×, 가려진 car 가 그 장의 현재에서 빠짐, 흐린 단추는 알림만, 지우기·이력 알림).
 - `tools/test_baseline.py`·`test_tiles.py` 는 테스트가 아니다(`pytest.ini` 가 `tests/` 만 모은다). 테스트가 못 보는 것: 화면 조작(이벤트 처리기의 연결·그림),
   학습·추론, `trainer.py`·`train_wsl.py` 에 따로 있는 이어하기 로직(함정 8), WSL·Runpod, `tools/`.

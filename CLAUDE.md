@@ -293,7 +293,9 @@ width/height 는 회전 전 원시 크기다**(`labeler.py check` 도 원시 크
 - **클래스는 10개다** — 11-09 에 responder(8, 출동 차량)·cone(9, 라바콘)을 붙였다(사용자 결정 — DetectView 유고 단서용, 판정은
   docs/label-rules.md '출동 차량·라바콘'). 그 전 8개: pickup 은 09-20 에 사용자가 검수 UI 에서 추가했고, 같은 날 추가한 van 은
   11-02 에 car 로 합쳤다. **클래스 번호는 순서가 전부다** — config.yaml 의 `classes` 에 **뒤에만 붙이고** 중간에 끼우거나 빼지
-  말 것(박스가 번호로 가리킨다). 맨 끝 클래스를 없앨 때는 `tools/merge_class.py`.
+  말 것(박스가 번호로 가리킨다). 맨 끝 클래스를 없앨 때는 `tools/merge_class.py` — 박스가 하나도 없는 맨 끝 클래스(화면에서 잘못
+  더한 것)는 검수 UI 클래스 칸의 `×` 로도 지운다(12-03 — config.yaml 의 `classes`·`class_map` 이 가리키는 것은 못 지운다).
+  클래스 칸의 수(`class_box_counts`)는 12-03 부터 가릴 영역에 반 넘게 가려진 박스를 뺀 수다.
 - **점수는 클래스별로 비교할 것** — 클래스 수·라벨 기준이 다른 모델끼리는 전체 평균이 다른 것을 잰다(7클래스 모델은 pickup 을
   truck·car 로 잡아 그 둘까지 깎였다). test_baseline 의 CCTV·드론·비CCTV 는 사람이 정한 `images.domain` 이다(비어 있으면 카메라
   등록으로 짐작 — 아래 '출처 기록').

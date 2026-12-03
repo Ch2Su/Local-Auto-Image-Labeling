@@ -798,6 +798,25 @@
   막는다)가 그 끌어 옮기기를 막고, 그래도 놓친 mouseup 은 `onMouseMove` 가 `e.buttons === 0` 이면 `onMouseUp` 으로 끝낸다(그 움직임은
   받지 않는다). 마우스 처리기는 이름(`onCanvasMouseDown`·`onMouseMove`·`onMouseUp`)이 있다 — `tests/test_js_drag.py` 가 글자로 떼어
   돌리니 이름·모양을 바꾸면 그 `PARTS`·`OLD` 도 맞출 것. 끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것(origin human·자동 저장이 거기 있다).
+- **클래스 칸 — 가려진 박스 빼고 세기·빈 맨 끝 클래스 지우기 (2026-12-03 사용자 요청).**
+  - `store.class_box_counts()` 는 가릴 영역이 반 이상 덮은 박스(`masks.drops` — 라벨 파일에서 빠지는 박스)를 total·상태별 수에서 빼고
+    `masked` 로 따로 센다. **전에는 DB 박스 전부였다** — `/api/state` 의 `class_boxes` 를 읽는 `tools/auto_capture.py` 의 클래스 가중도 이제
+    라벨 파일의 박스로 센다(`class_rarity` 와 같은 뜻). 전부가 필요하면 `drop_masked=False`(클래스를 지워도 되는지가 그렇다). 영역이 있는
+    이미지의 판정은 Store 마다 이미지별 (rev, updated_at) 로 캐시한다(`_hidden_counts` — 저장·승인마다 부르는데 다 재면 그날 DB 사본(453장·
+    영역 2,149개)에서 50~90ms, 캐시로 4ms 남짓). 박스·영역 행이 바뀌면 트리거가 rev 를 올리므로 다른 Store·프로세스의 쓰기도 따라간다 —
+    **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(이 캐시가 낡는다). 화면 '현재' 는 `classRowInfo` 가 `maskCover ≥ MASK_DROP`
+    으로 같은 판정을 하고, 뺀 수는 두 칸 모두 줄의 title 에 적는다.
+  - 지우기는 `POST /api/classes/remove {index, name, dry_run}` → `store.remove_last_class`. **맨 끝 클래스만**(가운데를 빼면 번호가 밀린다 —
+    루트 CLAUDE.md '클래스 번호는 순서가 전부다'), 박스가 하나도 없을 때만(휴지통·가려진 박스 포함 — 같은 쓰기 트랜잭션에서 확인), 설정 파일의
+    `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked` → `/api/state` 의 `class_locked` — 앞은 다음 스캔의
+    `discover_classes` 가 되살리고, 뒤는 별칭이 갈 곳을 잃는다. class_map 이 틀린 모양이면 전부). `jobs.idle()`·`class_lock` 안에서 돈다
+    (자동 라벨링이 그 번호로 박스를 쓸 수 있다). 이름이 지금 목록과 다르면 409(다른 탭이 바꿈), 지운 뒤 classes.txt 를 다시 쓴다.
+  - **변경 이력은 건드리지 않는다.** dry_run 이 그 번호의 박스가 든 이력 줄 수(`class_history_refs`)를 주고 화면이 묻기 전에 알린다 — 지운
+    번호로 되돌리기는 서버가 막지만('지금 없는 클래스 번호'), 나중에 새 클래스를 더하면 그 번호를 이어받아 그 줄이 새 클래스로 되돌아온다.
+  - 화면: × 는 잠금 정보가 있을 때만(옛 서버면 안 그린다)·잠기지 않은 줄에만, 줄에 마우스를 올리거나 고른 줄·키보드 포커스일 때 보인다.
+    맨 끝이 아니거나 박스가 있으면(저장 전 박스 포함) 흐린 단추이고 누르면 까닭만 알린다. 누르면 줄의 클래스 고르기로 가지 않고 포커스를
+    놓는다(Space 가 승인 대신 단추를 다시 누르지 않게). `removeClass` 는 저장 먼저 → dry_run → 묻기 → 지우기 → `loadState({lists:false})`
+    (필터에 있던 번호면 목록도). `tests/test_class_remove.py`·`tests/test_js_classes.py`.
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(11-05, `server._RequestGuard` — 바깥 앱에 한 번). GET·HEAD·OPTIONS 가 아닌
   요청은 `Sec-Fetch-Site` 가 same-origin·none 이 아니거나 `Origin` 이 Host 와 다르면 403, Host 가 루프백·bind 주소가 아니면 400
   (`--host 0.0.0.0` 이면 Host 는 안 본다). 헤더 없는 요청(urllib·curl)은 통과한다. **TestClient 는 `base_url="http://127.0.0.1:7860"`**

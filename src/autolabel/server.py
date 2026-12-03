@@ -59,8 +59,8 @@ from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
-from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, EditConflict,
-                    Store, TagFilter, TemplateExists)
+from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassChanged,
+                    ClassInUse, EditConflict, Store, TagFilter, TemplateExists)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -189,6 +189,13 @@ class ClassIn(BaseModel):
 
 class ClassesIn(BaseModel):
     names: list[str]
+
+
+class ClassRemoveIn(BaseModel):
+    """맨 끝의 빈 클래스 지우기 (2026-12-03). 이름은 화면이 본 것 — 그새 목록이 바뀌었으면 409."""
+    index: int
+    name: str
+    dry_run: bool = False
 
 
 class WeightsIn(BaseModel):
@@ -666,10 +673,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def get_state() -> dict:
         job = jobs.current()
         classes = store.get_classes()
-        per_class = store.class_box_counts()
+        per_class = store.class_box_counts()      # 가릴 영역이 반 넘게 덮은 박스는 total 에서 빼고 masked 로 (2026-12-03)
         return {
             "classes": classes,
             "class_boxes": [per_class.get(i, {"total": 0}) for i in range(len(classes))],
+            "class_locked": sorted(class_locked(classes)),
             "counts": store.counts(),
             "weights": cfg.active_weights(),
             "trained": cfg.weights.exists(),
@@ -1482,6 +1490,62 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             classes = store.get_classes()
             write_classes_txt(classes)
         return {"index": idx, "classes": classes}
+
+    def class_locked(classes: list[str]) -> dict[int, str]:
+        """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
+        `discover_classes` 로 되살린다)과 class_map 이 모델 클래스를 받아 오는 것(지우면 그 별칭이 갈 곳을 잃는다). class_map 이
+        틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다)."""
+        n_cfg = len(cfg.get("classes") or [])
+        out = {i: f"설정 파일({cfg.path.name})의 classes 에 적힌 클래스라 화면에서 지울 수 없습니다 — 다음 폴더 스캔이 되살립니다"
+               for i in range(min(n_cfg, len(classes)))}
+        try:
+            aliases = cfg.class_map
+        except ValueError as exc:
+            return {**{i: f"설정의 class_map 이 틀린 모양이라 지울 수 없습니다: {exc}" for i in range(len(classes))}, **out}
+        for key, target in aliases.items():
+            if target in classes and classes.index(target) not in out:
+                out[classes.index(target)] = (f"설정의 class_map 이 모델의 '{key}' 를 이 클래스로 받아 와서 지울 수 없습니다")
+        return out
+
+    @app.post("/api/classes/remove")
+    def remove_class(payload: ClassRemoveIn) -> dict:
+        """잘못 더한 빈 클래스를 지운다 (2026-12-03 사용자 요청). **맨 끝 클래스만**(가운데를 빼면 뒤 번호가 밀려 박스·변경
+        이력·학습한 가중치가 다른 클래스를 가리킨다 — `store.remove_last_class`), 박스가 하나도 없을 때만(휴지통·가려진 박스
+        포함), 설정 파일·class_map 에 없는 것만(`class_locked`), 작업이 돌지 않을 때만(자동 라벨링이 그 번호로 박스를 쓸 수
+        있다). dry_run 이면 지우지 않고 변경 이력에 그 번호의 박스가 든 줄 수(`history`)를 돌려준다 — 화면이 묻기 전에 알린다."""
+        i, name = payload.index, payload.name
+        try:
+            with jobs.idle(), class_lock:
+                classes = store.get_classes()
+                if not 0 <= i < len(classes):
+                    raise HTTPException(404, f"클래스 {i + 1}번이 없습니다 — 화면을 새로 고치세요")
+                if classes[i] != name:
+                    raise HTTPException(409, f"{i + 1}번 클래스가 '{name}' 이 아니라 '{classes[i]}' 입니다 — 다른 탭에서 목록이 "
+                                             "바뀌었습니다. 화면을 새로 고치세요")
+                why = class_locked(classes).get(i)
+                if why:
+                    raise HTTPException(409, why)
+                if i != len(classes) - 1:
+                    raise HTTPException(409, f"맨 끝 클래스('{classes[-1]}')만 지울 수 있습니다 — 가운데 클래스를 빼면 뒤 클래스의 "
+                                             "번호가 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킵니다")
+                used = store.class_box_counts(drop_masked=False).get(i, {})
+                if used.get("total"):
+                    raise HTTPException(409, f"'{name}' 박스가 {used['total']}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 "
+                                             "바꾸거나 지운 뒤에 지울 수 있습니다")
+                if payload.dry_run:
+                    return {"index": i, "name": name, "history": store.class_history_refs(i)}
+                store.remove_last_class(i, name)
+                classes = store.get_classes()
+                write_classes_txt(classes)
+        except JobBusy as exc:
+            what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
+            raise HTTPException(409, f"{what} 작업이 도는 중이라 클래스를 지우지 않습니다 — 끝난 뒤에 하세요") from exc
+        except ClassChanged as exc:
+            raise HTTPException(409, "클래스 목록이 바뀌었습니다 — 화면을 새로 고치세요") from exc
+        except ClassInUse as exc:
+            raise HTTPException(409, f"그새 이 클래스 박스가 {exc.n}개 생겼습니다 — 지우지 않았습니다") from exc
+        print(f"[{label}] 클래스를 지웠습니다: {i + 1}번 '{name}' — 남은 {len(classes)}개")
+        return {"classes": classes}
 
     @app.put("/api/classes")
     def set_classes(payload: ClassesIn) -> dict:

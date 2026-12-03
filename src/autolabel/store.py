@@ -553,6 +553,25 @@ class BulkChanged(RuntimeError):
     """같은 자리 일괄 수정 — 찾은(미리 본) 박스가 적용하기 전에 바뀌었다. 아무것도 바꾸지 않았다(store.set_class_bulk 의 expect)."""
 
 
+class ClassChanged(RuntimeError):
+    """remove_last_class — 지우려던 (번호, 이름) 이 지금 클래스 목록의 맨 끝이 아니다(그새 목록이 바뀌었거나 가운데 클래스).
+    아무것도 바꾸지 않았다."""
+
+    def __init__(self, index: int, name: str):
+        super().__init__(f"클래스 {index} '{name}' 은 지금 목록의 맨 끝이 아닙니다")
+        self.index = index
+        self.name = name
+
+
+class ClassInUse(RuntimeError):
+    """remove_last_class — 지우려는 번호(또는 그 뒤 번호)를 쓰는 박스가 n 개 있다. 아무것도 바꾸지 않았다."""
+
+    def __init__(self, index: int, n: int):
+        super().__init__(f"클래스 {index} 번 이상을 쓰는 박스가 {n}개 있습니다")
+        self.index = index
+        self.n = n
+
+
 class IngestConflict(RuntimeError):
     """ingest_batch(adopt=True) — 넣으려는 경로가 이미 DB 에 있고, 폴더 스캔이 막 넣은 빈 행(미라벨·박스·영역 없음)도 아니다.
     아무것도 쓰지 않았다(트랜잭션째 되돌림). paths 는 그런 경로들."""
@@ -663,6 +682,9 @@ class Store:
         if not self._base_prefix.endswith(os.sep):
             self._base_prefix += os.sep
         self.migrated: str | None = None       # 열 때 더한 것(사람이 읽을 글) — migrated_from 과 짝
+        # 클래스 칸의 '가려진 박스' 판정 캐시 {이미지 id: ((rev, updated_at), {클래스: 수})} — class_box_counts (2026-12-03)
+        self._hidden_cache: dict[int, tuple[tuple, dict[int, int]]] = {}
+        self._hidden_lock = threading.Lock()
         self.relocated: dict | None = None     # 열 때 다시 찾은 이미지 경로 — _relocate
         # 작업 배치 (2026-11-23, 사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
         # images.work_batch 를 더하기 **전에** DB 를 통째로 떠 둔다(`<DB 폴더>/backups/<이름>_before_workbatch_<시각>.db` —
@@ -2255,24 +2277,112 @@ class Store:
                     " AND NOT EXISTS (SELECT 1 FROM image_tags t WHERE t.image_id = i.id)").fetchone()[0])
         return {"images": images, "boxes": boxes, "masks": masks, "tags": tag_rows, "untagged": untagged}
 
-    def class_box_counts(self) -> dict[int, dict[str, int]]:
-        """클래스별 박스 수를 이미지 상태별로 센다.
+    def class_box_counts(self, *, drop_masked: bool = True) -> dict[int, dict[str, int]]:
+        """클래스별 박스 수를 이미지 상태별로 센다(휴지통도 센다).
 
-        반환: {클래스인덱스: {"total": n, "approved": n, "pending": n, ...}}
+        반환: {클래스인덱스: {"total": n, "approved": n, "pending": n, ..., "masked": n}}
+
+        **가릴 영역이 반 이상 덮은 박스는 total·상태별 수에서 빼고 `masked` 로 따로 센다 (2026-12-03 사용자 요청 — 검수 화면
+        클래스 칸의 '전체' 에서 빼 달라).** 판정은 학습 세트·내보내기·데이터 점검과 같은 `masks.drops`(`_masked_out`) — 그
+        박스는 라벨 파일에 들어가지 않는다. drop_masked=False 면 DB 의 박스 전부(masked 없음) — 클래스를 지워도 되는지는 이것으로.
+        영역이 있는 이미지의 판정은 이미지마다 캐시한다(`_hidden_counts`) — /api/state 가 저장·승인마다 부르는데 그때마다 전부
+        재면 그날 DB(453장·영역 2,149개)에서 50~90ms 였고 이미지가 늘면 그만큼 는다.
         """
         with self.connect() as con:
+            con.execute("BEGIN")                # 박스·영역·상태를 같은 시점으로 읽는다
             rows = con.execute(
                 "SELECT b.cls AS cls, i.status AS status, COUNT(*) AS n"
                 " FROM boxes b JOIN images i ON i.id = b.image_id"
                 " GROUP BY b.cls, i.status"
             ).fetchall()
+            hidden = self._hidden_counts(con) if drop_masked else {}
         out: dict[int, dict[str, int]] = {}
         for r in rows:
             cls = int(r["cls"])
             bucket = out.setdefault(cls, {"total": 0})
             bucket[r["status"]] = bucket.get(r["status"], 0) + int(r["n"])
             bucket["total"] += int(r["n"])
+        for (cls, status), n in hidden.items():
+            bucket = out[cls]                   # 가려진 박스도 위의 GROUP BY 가 센 박스다
+            bucket["total"] -= n
+            bucket["masked"] = bucket.get("masked", 0) + n
+            bucket[status] -= n
+            if not bucket[status]:
+                del bucket[status]
         return out
+
+    def _hidden_counts(self, con: sqlite3.Connection) -> dict[tuple[int, str], int]:
+        """가릴 영역이 반 이상 덮은 박스 수 {(클래스, 이미지 상태): n} — `con` 의 읽기 시점으로(부르는 쪽이 BEGIN).
+
+        영역이 있는 이미지마다 {클래스: 가려진 수} 를 (편집 버전 rev, updated_at) 으로 캐시해 바뀐 이미지만 다시 잰다 — 박스·영역의
+        행이 바뀌면 트리거가 rev 를 올린다(`_REV_TRIGGERS`). 상태는 캐시하지 않는다(늘 지금 상태로 더한다)."""
+        imgs = con.execute(
+            "SELECT i.id, i.rev, i.updated_at, i.status FROM images i"
+            " WHERE EXISTS (SELECT 1 FROM masks m WHERE m.image_id = i.id)").fetchall()
+        mark = {int(r["id"]): (int(r["rev"]), r["updated_at"]) for r in imgs}
+        with self._hidden_lock:
+            cache = self._hidden_cache
+            stale = [i for i, m in mark.items() if cache.get(i, (None,))[0] != m]
+            for k in range(0, len(stale), 500):
+                part = stale[k:k + 500]
+                marks = ",".join("?" * len(part))
+                rects: dict[int, list] = {}
+                for m in con.execute(f"SELECT image_id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
+                                     " ORDER BY image_id, id", part):
+                    rects.setdefault(int(m[0]), []).append(from_row(*tuple(m)[1:]))
+                per: dict[int, dict[int, int]] = {i: {} for i in part}
+                for b in con.execute(f"SELECT image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
+                    if _masked_out(b, rects):
+                        mine = per[int(b["image_id"])]
+                        mine[int(b["cls"])] = mine.get(int(b["cls"]), 0) + 1
+                for i in part:
+                    cache[i] = (mark[i], per[i])
+            for i in [i for i in cache if i not in mark]:       # 영역을 다 지웠거나 지운 이미지
+                del cache[i]
+            out: dict[tuple[int, str], int] = {}
+            for r in imgs:
+                for cls, n in cache[int(r["id"])][1].items():
+                    out[(cls, r["status"])] = out.get((cls, r["status"]), 0) + n
+        return out
+
+    def class_history_refs(self, cls: int) -> int:
+        """변경 이력 줄 가운데 박스 목록(전·후)에 이 클래스 번호의 박스가 든 줄 수 — 클래스를 지우기 전에 알린다(2026-12-03).
+        지운 뒤 그 줄로 되돌리기는 서버가 막고('지금 없는 클래스 번호'), 나중에 새 클래스를 더하면 그 번호를 이어받아 그 박스가
+        새 클래스로 되돌아온다. 같은 목록은 한 번만 읽는다(이력의 목록은 hist_lists 에 한 번만 있다)."""
+        with self.connect() as con:
+            con.execute("BEGIN")
+            rows = con.execute("SELECT before, after FROM box_history").fetchall()
+            bodies = _hist_bodies(con, rows)
+        has: dict[str, bool] = {}
+        n = 0
+        for r in rows:
+            hit = False
+            for v in (r["before"], r["after"]):
+                if v is None:
+                    continue
+                if v not in has:
+                    has[v] = any(int(b[0]) == cls for b in json.loads(_hist_text(bodies, v) or "[]"))
+                hit = hit or has[v]
+            n += hit
+        return n
+
+    def remove_last_class(self, index: int, name: str) -> None:
+        """맨 끝 클래스를 목록에서 뺀다 (2026-12-03 사용자 요청 — 잘못 더한 빈 클래스 지우기).
+
+        **맨 끝만** — 가운데를 빼면 뒤 번호가 모두 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킨다(루트 CLAUDE.md
+        '클래스 번호는 순서가 전부다', `tools/merge_class.py` 와 같은 규칙). 한 쓰기 트랜잭션 안에서 확인하고 뺀다: 지금 목록의 맨
+        끝이 (index, name) 이 아니면 `ClassChanged`, 그 번호 이상을 쓰는 박스가 하나라도 있으면(휴지통·가려진 박스 포함)
+        `ClassInUse` — 둘 다 아무것도 바꾸지 않는다. 변경 이력은 건드리지 않는다(`class_history_refs`). 설정 파일·class_map 은
+        부르는 쪽(서버)이 본다 — 여기는 DB 만."""
+        with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
+            if not rows or int(rows[-1]["idx"]) != index or rows[-1]["name"] != name or index != len(rows) - 1:
+                raise ClassChanged(index, name)
+            used = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (index,)).fetchone()[0])
+            if used:
+                raise ClassInUse(index, used)
+            con.execute("DELETE FROM classes WHERE idx = ?", (index,))
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""
