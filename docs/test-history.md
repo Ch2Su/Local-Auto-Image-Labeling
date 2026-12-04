@@ -68,8 +68,8 @@
   500(IndexError), 목록 줄이기는 200, `classes.txt` 를 못 쓰면 PermissionError 가 그대로 500, 깨진 다각형 줄은 JSONDecodeError, 잠금
   테스트는 SQL 이 잠금 안에서 돎, 통째·타일 비교는 원래 검수 대기였던 장까지 셈, `compare.py` 는 짝 0 을 찍음, 화면 끌기는 떼기를 놓친
   자리의 박스를 고름. 약한 확인은 둘이다 — `UnknownClass` import 오류, `Config.max_det` 이 없어 AttributeError(기본값을 한 곳에서 읽는지는
-  글자 단언이 따로 실패했다). 오류 12개는 `test_js_classes` 전부(옛 app.js 에 `removeClassNow` 가 없어 떼기에서 멈춤)와 `test_js_drag` 의
-  옛 규칙 둘(OLD 짝이 옛 줄을 못 찾음)이라, `test_js_classes` 는 `PARTS` 에서 `removeClassNow` 만 빼고 옛 app.js 로 다시 돌려 5개 실패
+  글자 단언이 따로 실패했다). 오류 12개는 `test_js_classes` 의 node 테스트 10개(옛 app.js 에 `removeClassNow` 가 없어 떼기에서 멈춤 —
+  같은 파일의 CSS 테스트는 실패 15개 쪽이다. 처음에는 '전부' 로 적었다 — 다시 리뷰)와 `test_js_drag` 의 옛 규칙 둘(OLD 짝이 옛 줄을 못 찾음)이라, `test_js_classes` 는 `PARTS` 에서 `removeClassNow` 만 빼고 옛 app.js 로 다시 돌려 5개 실패
   (경고를 안 알림·다시 받기 실패를 지우기 실패로 알림·두 번 누르면 지우기 요청도 두 번·필터 수가 가려진 박스를 빼 4·CSS 의
   `visibility`)·6개 통과(전부터 있던 테스트)를 봤다. 짝 테스트 `test_class_delete_button_matches_the_server` 는 고치기 전에도 통과하는
   지킴 테스트라(화면과 서버의 답은 원래 같았다) 한쪽만 깨뜨린 넷(화면이 가려진 박스를 안 셈·화면이 잠금을 안 봄·서버가 잠금을 안 봄·
@@ -77,6 +77,18 @@
   사본 서버(`LAL_USER_DATA` 임시 폴더·`backup.keep: 0`, Bash 배경으로 띄워 navigate — launch.json 은 안 건드림)에서 숨은 `×` 가 opacity 0·
   pointer-events none 이면서 Tab 으로 포커스가 가면 보이고(opacity 1·auto) 벗어나면 숨는 것, 마우스를 올려도 보이는 것, 필터 칸의 car 가
   2(가려진 1 포함 — title 에 적힘)이고 클래스 칸의 car 전체는 1 인 것을 봤다. 전체 1,369 passed · 건너뜀 0.
+- **같은 날 다시 리뷰 — 위 고침(`949fcac`)의 빈틈** — 독립 리뷰(백엔드 한 명 + 문서·테스트·완결성 훑기, 지적마다 반박 검증)가 찾은
+  19건(겹침 포함)을 고쳤다. 처음 더한 테스트를 `949fcac` 코드에 얹은 worktree 에서는 6개 실패·105개 통과·11개 오류(오류는 새 함수
+  `dropGoneClasses` 를 떼지 못한 JS 하네스)였고, 옛 뜻의 `dropGoneClasses`(필터만 지움)를 넣으면 필터가 `[0, 3]` 으로 지운 번호를
+  되살렸고, `config.yaml` 의 `max_det` 을 500 으로 바꾸면 기본값 테스트가 실패했다. 나중에 더한 테스트는 고침을 하나씩 되돌린 scratch
+  worktree 에서 봤다 — 전부 실패: `apply_prediction` 의 번호 확인 빼기(지운 번호를 저장), 목록 줄이기에서 `jobs.idle` 빼기(작업 중
+  200), 지우기 미리 보기에서 목록 밖 번호 빼기(200), `change_model` 을 옛 직접 쓰기로(PermissionError), `_readable_mask` 에서
+  OverflowError·RecursionError 빼기(500), 영역 SELECT·영역 읽기를 캐시 잠금 안에 넣기(옛 테스트는 이때 19 passed — 박스 판정만
+  봤다), 작은따옴표로 기본값 다시 적기(옛 글자 찾기는 통과), sqlite 주소를 경로 글자로 잇기, 한도를 `cfg.get` 으로 적기(null →
+  `compare.py` TypeError), 화면 끌기 판정에서 Ctrl 빼기. 마지막 것은 처음에 대조 테스트(`test_the_old_pan_click_rule_reproduces_the_review`)만
+  깨졌다 — Ctrl 의 누르기·놓친 떼기 시나리오는 박스 모드로 돌아도 답이 같아서, 박스 위에서 끄는 시나리오(화면만 옮기는가)를 더해 그
+  테스트가 직접 실패하는 것을 봤다. 고친 파일의 테스트만 돌리다 전체를 돌리니 `test_js_lists` 4개가 오류였다 — `loadState` 를 떼어
+  돌리는 그 파일의 `PARTS` 에 `loadState` 가 새로 부르는 `dropGoneClasses` 를 안 넣었다. 맞춘 뒤 전체 1,378 passed · 건너뜀 0.
 
 ## 세 OS 의 CI (2026-11-28)
 

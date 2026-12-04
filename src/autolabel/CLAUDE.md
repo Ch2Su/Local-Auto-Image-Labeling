@@ -298,15 +298,24 @@
   (`renderClassFilter`)는 `total + masked`(필터는 DB 의 박스로 고른다).
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
     밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`). `jobs.idle()`·`class_lock` 안에서
-    돈다. **변경 이력은 건드리지 않는다** — 지운 번호를 나중에 새 클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다
-    (dry_run 의 `class_history_refs` 로 화면이 미리 알린다). `tests/test_class_remove.py`·`tests/test_js_classes.py`.
-  - **클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤 쓰기
-    전에 지우기가 끼면 없는 번호의 박스가 남았다): 박스 저장·변경 내역 되돌리기·같은 자리 일괄 수정은 `set_boxes_rev(check_classes=True)`·
-    `set_class_bulk`(→ `UnknownClass`, 400), 클래스 목록 줄이기(`PUT /api/classes`)는 `set_classes(refuse_used=True)`(→ `ClassInUse`).
-    **클래스 번호를 쓰는 새 길도 그렇게** — `class_lock` 은 이 프로세스 안의 잠금이고 자동 라벨링 같은 긴 작업은 그 잠금을 쥐지 않는다.
-  - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 응답의 `warning` 으로 알리고 화면이 띄운다(`write_classes_txt`).
-  - 화면의 지우기는 도는 동안 다시 누른 것을 버리고(`S.classRemoving`), 지운 뒤 상태 다시 받기가 실패해도 지운 것으로 그린다. `×` 는
-    `opacity`·`pointer-events` 로 숨긴다(`visibility: hidden` 이면 Tab 이 닿지 않는다) — 줄 hover·고른 줄·`:focus-within` 에서 보인다.
+    돈다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 규칙이다
+    (2026-12-04 다시 리뷰 — 미리 보기는 그 번호만 세어 묻기 창까지 띄운 뒤 막혔다). **변경 이력은 건드리지 않는다** — 지운 번호를 나중에
+    새 클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다(dry_run 의 `class_history_refs` 로 화면이 미리 알린다).
+    `tests/test_class_remove.py`·`tests/test_js_classes.py`.
+  - **서버가 클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤
+    쓰기 전에 지우기가 끼면 없는 번호의 박스가 남았다): 박스 저장·변경 내역 되돌리기·같은 자리 일괄 수정(받는 클래스 — 바꿀 클래스는 안
+    본다)은 `set_boxes_rev(check_classes=True)`·`set_class_bulk`(→ `UnknownClass`, 400), 클래스 목록 줄이기(`PUT /api/classes`)는
+    `set_classes(refuse_used=True)`(→ `ClassInUse`), 자동 라벨링의 쓰기(`store.apply_prediction`)는 그 장을 쓰지 않고 '바뀐 장' 으로
+    넘긴다(시작할 때 읽은 목록이 줄었다 — 다른 프로세스의 지우기). 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle()` 안에서 돌아 작업과
+    겹치지 않는다(`jobs`·`class_lock` 은 이 프로세스 안의 잠금이다). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다.** **서버에 클래스
+    번호를 쓰는 새 길도 트랜잭션 안에서 볼 것.** 다른 탭이 지운 뒤 같은 번호로 새 클래스까지 더했으면 옛 목록을 든 탭의 저장은 막지
+    못한다(번호가 다시 있다 — 저장에 클래스 이름을 싣지 않는다).
+  - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 클래스 더하기·지우기·목록 바꾸기와 시작 모델 바꾸기
+    (`projects.change_model`) 모두 응답의 `warning` 으로 알리고 화면이 띄운다. 쓰기는 `config.write_classes_txt` 한 곳이다.
+  - 화면의 지우기는 도는 동안 다시 누른 것을 버리고(`S.classRemoving`), 지운 뒤 상태 다시 받기가 실패해도 지운 것으로 그린다. 없어진
+    번호는 클래스 필터와 받아 둔 목록의 조건(`S.listAt`)에서 함께 뺀다(`dropGoneClasses` — `loadState` 와 지운 뒤 다시 받기 실패 둘 다.
+    `S.listAt` 에 남기면 목록 다시 받기가 실패해 칸을 되돌릴 때 되살아났다). `×` 는 `opacity`·`pointer-events` 로 숨긴다(`visibility:
+    hidden` 이면 Tab 이 닿지 않는다) — 줄 hover·고른 줄·`:focus-within` 에서 보인다.
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(`server._RequestGuard` — 규칙은 그 docstring). TestClient 는
   `base_url="http://127.0.0.1:7860"` 으로(기본 testserver 는 400). **엔드포인트의 `-> dict` 반환 주석은 지우지 말 것** — 그 덕에 결과의
   NaN 이 null 로 나간다.

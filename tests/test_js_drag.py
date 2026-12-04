@@ -9,7 +9,7 @@
    옮기기 시작해 mouseup 이 오지 않았다(브라우저로 재현 — 선택이 없으면 오지 않는 일은 없었다). mousemove 가 버튼을 보지 않아
    다음 클릭 때까지 박스가 따라다니며 자동 저장됐다. 이제 캔버스를 끄는 동안의 `dragstart` 를 막고(`stopNativeDrag`), 버튼을 다
    뗀 mousemove(`buttons === 0`)가 오면 놓은 것으로 끝낸다.
-3. (2026-12-04 코드 리뷰) 화면 끌기(가운데 버튼·끌기 모드)의 '클릭이면 박스 고르기' 가 놓은 자리를 보지 않아, mouseup 을 놓친 뒤
+3. (2026-12-04 코드 리뷰) 화면 끌기(가운데 버튼·끌기 모드·Ctrl+왼쪽)의 '클릭이면 박스 고르기' 가 놓은 자리를 보지 않아, mouseup 을 놓친 뒤
    박스 위로 다시 들어온 첫 움직임(2 의 끝내기)이 그 박스를 골랐다. 이제 놓은 자리도 누른 자리에서 `CLICK_SLOP` 안이어야 클릭이다.
 
 `onCanvasMouseDown`·`onMouseMove`·`onMouseUp`·`stopNativeDrag` 와 그것들이 쓰는 함수를 app.js 에서 글자로 떼어 **그대로** 돌리고,
@@ -92,6 +92,13 @@ SCENARIOS = {
     "pan_mode_click": {"mode": "pan", "events": [down(275, 200), move(277, 201), up(277, 201)]},
     "pan_lost_up_onto_box": [down(100, 400, button=1, buttons=4), move(275, 200, buttons=0)],
     "pan_mode_lost_up_onto_box": {"mode": "pan", "events": [down(100, 400), move(275, 200, buttons=0)]},
+    # Ctrl+왼쪽(박스 모드에서 Ctrl 을 누르고 있으면 화면 끌기 — effectiveMode)도 같은 길이다(다시 리뷰: 표에는 셋이라 적고 둘만 돌렸다)
+    "pan_ctrl_click": {"ctrl": True, "events": [down(275, 200), move(277, 201), up(277, 201)]},
+    "pan_ctrl_lost_up_onto_box": {"ctrl": True, "events": [down(100, 400), move(275, 200, buttons=0)]},
+    # 끌면 화면이 움직이고 박스는 그대로다 — Ctrl 이 정말 화면 끌기로 바꾸는지는 이것으로 가른다(위 둘은 박스 모드로 돌아도 답이
+    # 같다: Ctrl 을 끊어 보니 그대로 통과했다)
+    "pan_mode_drag": {"mode": "pan", "events": [down(275, 200), move(295, 200), up(295, 200)]},
+    "pan_ctrl_drag": {"ctrl": True, "events": [down(275, 200), move(295, 200), up(295, 200)]},
 }
 
 
@@ -126,7 +133,8 @@ def build(app: str, old=()) -> str:
         "for (const [name, sc] of Object.entries(SC)) {",
         "  const events = Array.isArray(sc) ? sc : sc.events;",
         f"  S = {{ cur: {{ id: 1, width: W, height: H }}, imgId: 1, view: {{ scale: {SCALE}, ox: 0, oy: 0 }},",
-        "        mode: (Array.isArray(sc) ? null : sc.mode) || 'box', ctrl: false, sel: -1, msel: -1, poly: null,",
+        "        mode: (Array.isArray(sc) ? null : sc.mode) || 'box', ctrl: !Array.isArray(sc) && !!sc.ctrl, sel: -1, msel: -1,",
+        "        poly: null,",
         "        boxes: [{ ...A }, { ...B }], masks: [{ ...M }], undo: [], masksTouched: false, dirty: false, marks: 0 };",
         "  drag = null; prevented = 0;",
         "  const marks = [];",
@@ -255,12 +263,19 @@ def test_a_middle_button_pan_stops_when_its_mouseup_is_lost(got):
 
 
 def test_a_pan_click_selects_but_a_lost_mouseup_elsewhere_does_not(got):
-    for name in ("pan_click", "pan_mode_click"):
+    for name in ("pan_click", "pan_mode_click", "pan_ctrl_click"):
         r = got[name]
         assert r["sel"] == 0 and r["drag"] is None and untouched(r), name           # 누른 자리의 박스를 고른다
-    for name in ("pan_lost_up_onto_box", "pan_mode_lost_up_onto_box"):
+    for name in ("pan_lost_up_onto_box", "pan_mode_lost_up_onto_box", "pan_ctrl_lost_up_onto_box"):
         r = got[name]
         assert r["sel"] == -1 and r["drag"] is None and untouched(r), name          # 다시 들어온 자리의 박스는 고르지 않는다
+
+
+def test_a_pan_drag_moves_the_view_not_the_box(got):
+    """끌기 모드와 박스 모드의 Ctrl+왼쪽은 박스 위에서 끌어도 화면만 옮긴다 — 박스 모드였으면 그 박스가 따라 옮겨졌다."""
+    for name in ("pan_mode_drag", "pan_ctrl_drag"):
+        r = got[name]
+        assert r["ox"] == 20 and r["sel"] == -1 and r["drag"] is None and untouched(r), name
 
 
 def test_the_old_rules_reproduce_the_report(old):
@@ -279,4 +294,5 @@ def test_the_old_rules_reproduce_the_report(old):
 def test_the_old_pan_click_rule_reproduces_the_review(old_pan):
     """대조: 놓은 자리를 보지 않던 클릭 판정으로는 다시 들어온 자리의 박스를 고른다(떨림 클릭은 그대로 고른다)."""
     assert old_pan["pan_lost_up_onto_box"]["sel"] == 0 and old_pan["pan_mode_lost_up_onto_box"]["sel"] == 0
-    assert old_pan["pan_click"]["sel"] == 0 and old_pan["pan_mode_click"]["sel"] == 0
+    assert old_pan["pan_ctrl_lost_up_onto_box"]["sel"] == 0
+    assert old_pan["pan_click"]["sel"] == 0 and old_pan["pan_mode_click"]["sel"] == 0 and old_pan["pan_ctrl_click"]["sel"] == 0

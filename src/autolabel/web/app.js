@@ -225,7 +225,7 @@ function tooSmall(b) {
  * 고르기 거르기·목록 크기에만 쓴다(polyMask 가 pts 에서 다시 센다 — 점을 바꾸면 polyMask 로 새로 만들 것). */
 const maskFromXyxy = ([x1, y1, x2, y2]) => ({ cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1 });
 const maskToXyxy = (m) => [m.cx - m.w / 2, m.cy - m.h / 2, m.cx + m.w / 2, m.cy + m.h / 2];
-const MASK_DROP = 0.5;      // masks.DROP — 이만큼 넘게 가려진 박스는 학습 라벨에서 빠진다
+const MASK_DROP = 0.5;      // masks.DROP — 이만큼 이상 가려진 박스는 학습 라벨에서 빠진다
 const MASK_MAX = 500;       // masks.MAX_MASKS (11-11 에 50 → 500)
 const MASK_MAX_PTS = 100;   // masks.MAX_POINTS — 다각형 하나의 꼭짓점 한도 (2026-11-19)
 
@@ -1876,7 +1876,7 @@ async function removeClassNow(i) {
     await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그리고 없어진 번호를 필터에서 뺀다
   } catch (err) {
     // 지우기는 됐다 — 수치만 다시 못 받았다. 가진 목록으로 그리고 없어진 번호를 필터에서 뺀다(loadState 와 같게)
-    [...S.filterClasses].filter((k) => k >= S.classes.length).forEach((k) => S.filterClasses.delete(k));
+    dropGoneClasses();
     renderClassList();
     renderClassFilter();
     note += ` — 화면의 수치는 다시 받지 못했습니다(${err.message})`;
@@ -3158,6 +3158,15 @@ function noFilters(status) {
            tagF: { inc: [], exc: [], any: false, none: false } };
 }
 
+/** 클래스 목록이 줄면 없어진 번호를 클래스 필터에서 뺀다 — 받아 둔 목록의 조건(S.listAt)에서도. S.listAt 에 남기면 reloadList 가
+ *  목록을 못 받아 칸을 S.listAt 으로 되돌릴 때 지운 번호가 필터에 되살아난다 — AND 필터라 그 뒤 목록이 늘 비고, 그 번호를 이어받은
+ *  새 클래스가 골라진 채로 나온다(2026-12-04 리뷰). loadState 와 클래스 지우기가 부른다. */
+function dropGoneClasses(n = S.classes.length) {
+  [...S.filterClasses].filter((k) => k >= n).forEach((k) => S.filterClasses.delete(k));
+  if (S.listAt && S.listAt.classes.some((k) => k >= n))
+    S.listAt = { ...S.listAt, classes: S.listAt.classes.filter((k) => k < n) };
+}
+
 /** 왼쪽 필터의 지금 값 — 상태 칸과 클래스·카메라·도메인·분할·작업 배치·태그 필터. 사본이라 setFilters 로 되돌릴 수 있다. */
 function filterState() {
   return {
@@ -3987,8 +3996,8 @@ async function loadState({ lists = true } = {}) {
   $("#btn-predict").textContent = pm.plain;
   $("#btn-predict-tiles").textContent = pm.tiles;
   renderClassList();
-  // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다. 없어진 클래스는 선택에서 뺀다.
-  [...S.filterClasses].filter((i) => i >= S.classes.length).forEach((i) => S.filterClasses.delete(i));
+  // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다. 없어진 클래스는 선택에서 뺀다(받아 둔 목록의 조건에서도).
+  dropGoneClasses();
   renderClassFilter();
   if (lists) {
     loadCameras();      // 스캔으로 새 카메라가 들어올 수 있다. 실패해도 검수는 되어야 하므로 기다리지 않는다

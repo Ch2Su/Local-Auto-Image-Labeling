@@ -19,7 +19,8 @@ config 로 갈리므로 여기서는 '어떤 config 를 어떤 이름으로
 - 만든 프로젝트의 자리: 설정 `data/<이름>/project.yaml`(데이터와 함께 — git 밖), 데이터 `data/<이름>/…`(DB·미라벨·정리·학습 세트·
   카메라 등록), 학습 결과 가중치 `models/<이름>/best.pt`, 학습 폴더 `runs/<이름>*`, WSL 데이터셋 `~/datasets/<이름>`. 설정은 첫
   프로젝트의 설정을 본떠(학습·추론 값 그대로) 이 자리들과 `classes`·`class_map`·`model.base` 만 바꿔 쓴다 — 주석은 옮기지 않는다.
-  **만들 때의 값을 옮겨 적는다** — 나중에 config.yaml 을 바꿔도 만든 프로젝트에는 닿지 않는다(2026-12-03 의 predict.max_det
+  **서버를 켤 때 읽은 첫 프로젝트의 설정(`projects[0].cfg`)을 옮겨 적는다** — 서버를 켠 뒤 config.yaml 을 고쳤으면 서버를 다시 켠
+  뒤에 만들어야 고친 값이 들어가고, 나중에 config.yaml 을 바꿔도 만든 프로젝트에는 닿지 않는다(2026-12-03 의 predict.max_det
   100 → 300 처럼. 그 전에 만든 project.yaml 을 불러올 때 맞추지는 않았다 — 사람이 일부러 적은 값과 가릴 수 없다, 2026-12-04 코드 리뷰).
 - 시작 가중치가 사용자 데이터의 `weights/`(사전학습 가중치 모음 — 학습이 덮지 않는다) 안이면 그 자리를 그대로 적고, 밖이면
   (다른 프로젝트의 best.pt 처럼 학습이 끝날 때마다 바뀌는 파일, 사용자가 받은 파일) `models/<이름>/start.pt` 로 복사해 그것을
@@ -528,7 +529,8 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
 
     못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정 → ConfigChanged, 틀린 고르기 → ValueError, 없는 파일 → FileNotFoundError —
     어느 것이든 아무것도 쓰지 않는다. 쓰는 순서: 가중치 복사 → DB 클래스(뒤에 붙이기만 — 도중에 멈춰도 남는 것은 검수 UI 의 '클래스
-    추가' 와 같은 꼴) → classes.txt → 설정 파일.
+    추가' 와 같은 꼴) → classes.txt → 설정 파일. classes.txt 를 못 쓰면 멈추지 않고 돌려주는 값의 `warning` 으로 알린다
+    (`config.write_classes_txt`).
     """
     with _change_lock:
         why = editable_problem(cfg)
@@ -566,8 +568,13 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             store.set_classes(classes)
         names = [str(c) for c in store.get_classes()]
         txt = "\n".join(names) + "\n"
-        if not cfg.classes_txt.is_file() or cfg.classes_txt.read_text(encoding="utf-8") != txt:
-            cfg.classes_txt.write_text(txt, encoding="utf-8")
+        try:
+            same = cfg.classes_txt.is_file() and cfg.classes_txt.read_text(encoding="utf-8") == txt
+        except (OSError, UnicodeDecodeError):
+            same = False
+        # 못 써도 멈추지 않는다 — DB 의 클래스는 이미 붙였으니 설정 파일까지 쓰고 응답의 warning 으로 알린다(2026-12-04 코드 리뷰: 전에는
+        # 여기서 PermissionError 가 나면 500 인데 DB 에는 새 클래스가 붙고 설정 파일·시작 모델은 그대로였다)
+        warning = None if same else _config.write_classes_txt(cfg, names)
 
         when = datetime.now().astimezone().isoformat(timespec="seconds")
         raw = copy.deepcopy(disk)
@@ -592,4 +599,4 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
         cfg.raw = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
     return {"base": base, "copied": copied, "classes": classes, "added": plan["added"], "class_map": plan["aliases"],
             "removed": plan["removed"], "kept": plan["kept"], "trained": plan["trained"], "effect": plan["effect"],
-            "config": _rel_to_root(cfg.path) or str(cfg.path)}
+            "config": _rel_to_root(cfg.path) or str(cfg.path), **({"warning": warning} if warning else {})}

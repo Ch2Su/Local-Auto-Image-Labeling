@@ -8,6 +8,9 @@ import numpy as np
 
 res = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 names = res["classes"]
+# tile_vs_plain 이 적은, 실제로 돈 한도. 없으면(옛 결과) '한도에 닿은 장' 은 세지 않는다 — 기본값을 여기에 따로 두면 설정과
+# 어긋난다(2026-12-04 리뷰: 전에는 100 을 따로 적었고, null 이면 비교에서 멈췄다)
+MAX_DET = res.get("max_det")
 P, T = res["modes"]["plain"]["images"], res["modes"]["tiles"]["images"]
 IMGSZ = 1280
 
@@ -38,8 +41,9 @@ for k in P:
     p, t = P[k], T[k]
     w, h = p["w"], p["h"]
     bp, bt = p["boxes"], t["boxes"]
-    at_cap_p += len(bp) >= res.get("max_det", 100)
-    at_cap_t += len(bt) >= res.get("max_det", 100)
+    if MAX_DET:
+        at_cap_p += len(bp) >= MAX_DET
+        at_cap_t += len(bt) >= MAX_DET
     for b in bp:
         cnt_p[names[b["cls"]]] += 1
     for b in bt:
@@ -67,7 +71,10 @@ for k in P:
             only_p.append({"img": k, **b, "L": long1280(b, w, h), "name": names[b["cls"]]})
     per_img.append((k, p["camera"], len(bp), len(bt), len(bt) - len(bp)))
 
-print("이미지", len(P), "· max_det 닿은 장: 통째", at_cap_p, "타일", at_cap_t)
+if MAX_DET:
+    print("이미지", len(P), f"· max_det({MAX_DET}) 닿은 장: 통째", at_cap_p, "타일", at_cap_t)
+else:
+    print("이미지", len(P), "· max_det 닿은 장: 결과에 한도가 적혀 있지 않아 세지 않음")
 print("박스 수: 통째", sum(cnt_p.values()), "타일", sum(cnt_t.values()))
 print("클래스별 (통째 → 타일):")
 for c in names:

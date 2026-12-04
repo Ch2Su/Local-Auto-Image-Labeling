@@ -25,7 +25,8 @@ from autolabel.store import Store  # noqa: E402
 def copy_db(src: Path, dst: Path) -> None:
     if dst.exists():
         dst.unlink()
-    s = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    # 주소는 as_uri 로 — 경로를 글자로 이어 붙이면 '#' 가 든 경로에서 '?mode=ro' 가 떨어져 나가 다른(빈) DB 를 연다(2026-12-04 리뷰)
+    s = sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)
     d = sqlite3.connect(dst)
     s.backup(d)
     d.close()
@@ -40,7 +41,9 @@ def main():
     cfg.raw.setdefault("model", {})["device"] = int(device) if device.isdigit() else device
     if len(sys.argv) > 3:
         cfg.raw.setdefault("predict", {})["max_det"] = int(sys.argv[3])
-    res_md = cfg.get("predict.max_det")
+    # 실제로 돈 값 — 설정에 predict.max_det 이 없으면 AutoLabeler 는 Config.max_det 의 기본값으로 돈다(2026-12-04 리뷰: 전에는
+    # cfg.get 으로 적어 그때 null 이 남고 compare.py 가 멈췄다)
+    res_md = cfg.max_det
     src = cfg.db
     res = {"device": device, "max_det": res_md, "modes": {}}
     for mode in ("plain", "tiles"):
@@ -58,7 +61,7 @@ def main():
         dt = time.perf_counter() - t0
         print(rep.summary(), flush=True)
         print(f"[{mode}] {dt:.1f}s", flush=True)
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
         imgs = {}
         for r in con.execute("select id, name, camera, width, height, path, model_version from images "

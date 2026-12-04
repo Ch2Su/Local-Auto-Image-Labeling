@@ -70,11 +70,18 @@ def test_plain_autolabel_keeps_one_box_per_vehicle(cfg, store, add_image):
 
 
 def test_max_det_default_matches_config_yaml(cfg, store, add_image):
-    """설정에 predict.max_det 이 없으면 config.yaml 과 같은 300 (2026-12-04 코드 리뷰 — 부르는 곳마다 기본값 100 을 따로 적어
-    2026-12-03 의 100 → 300 과 어긋났다). 적혀 있으면 그 값."""
-    assert "max_det" not in (cfg.raw.get("predict") or {}) and cfg.max_det == 300
-    for name, want in (("m1.jpg", 300), ("m2.jpg", 50)):
-        if want != 300:
+    """설정에 predict.max_det 이 없으면 config.yaml 과 같은 값(2026-12-04 코드 리뷰 — 부르는 곳마다 기본값 100 을 따로 적어
+    2026-12-03 의 100 → 300 과 어긋났다). 적혀 있으면 그 값. 기본값(MAX_DET)과 저장소의 config.yaml 이 같은지도 파일을 읽어 본다
+    (다시 리뷰: 전에는 300 을 글자로만 견줘, 둘 중 하나만 바꿔도 통과했다)."""
+    import yaml
+
+    from autolabel.config import MAX_DET
+
+    shipped = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.yaml").read_text(encoding="utf-8"))
+    assert shipped["predict"]["max_det"] == MAX_DET
+    assert "max_det" not in (cfg.raw.get("predict") or {}) and cfg.max_det == MAX_DET
+    for name, want in (("m1.jpg", MAX_DET), ("m2.jpg", 50)):
+        if want != MAX_DET:
             cfg.raw["predict"] = {"max_det": want}
         image_id = add_image(name, status="unlabeled", size=(W, H))
         path = Path(store.get_image(image_id)["path"])
@@ -86,11 +93,22 @@ def test_max_det_default_matches_config_yaml(cfg, store, add_image):
 
 
 def test_max_det_default_is_read_in_one_place():
-    """predict.max_det 의 기본값은 Config.max_det 한 곳에서만 읽는다 — 패키지·tools·wsl 에 따로 적은 기본값이 없다."""
+    """predict.max_det 의 기본값은 Config.max_det 한 곳에서만 읽는다 — 패키지·tools·wsl·runs/max_det_1203 에 따로 적은 기본값이 없다.
+    따옴표 모양과 상관없이 ast 의 문자열 상수로 찾고(다시 리뷰: 전에는 큰따옴표 글자만 찾아 작은따옴표로 쓴 기본값을 놓쳤다), 같은
+    찾기가 config.py 의 그 줄은 찾는지도 본다(찾는 자리가 틀려 아무것도 못 찾아도 통과하지 않게)."""
+    import ast
+
     root = Path(__file__).resolve().parents[1]
-    files = [*(root / "src" / "autolabel").rglob("*.py"), *(root / "tools").glob("*.py"), *(root / "wsl").glob("*.py")]
-    hits = [f"{p.relative_to(root)}:{i}" for p in files if p.name != "config.py"
-            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if '"predict.max_det"' in line]
+
+    def reads(p: Path) -> list[int]:
+        return [n.lineno for n in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+                if isinstance(n, ast.Constant) and n.value == "predict.max_det"]
+
+    config_py = root / "src" / "autolabel" / "config.py"
+    assert reads(config_py)                                 # Config.max_det 이 읽는 줄 — 찾는 방법이 맞다
+    files = [*(root / "src" / "autolabel").rglob("*.py"), *(root / "tools").glob("*.py"), *(root / "wsl").glob("*.py"),
+             *(root / "runs" / "max_det_1203").glob("*.py")]
+    hits = [f"{p.relative_to(root)}:{i}" for p in files if p != config_py for i in reads(p)]
     assert hits == []
 
 

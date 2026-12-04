@@ -101,11 +101,13 @@ def test_other_tools_read_a_db_whose_path_has_a_hash(tmp_path):
 
 def test_no_tool_builds_a_sqlite_uri_by_pasting_a_path():
     """sqlite 주소를 경로 글자로 이어 붙이지 않는다(`as_uri()` 나 `quote` 로) — 위 테스트가 못 부르는 곳(label_qa_claude 의 build_items 등)까지
-    글자로 본다. 주석·문서 글은 빼지 않으니 그 꼴을 예로 적지도 말 것."""
+    글자로 본다. 주석·문서 글은 빼지 않으니 그 꼴을 예로 적지도 말 것. `runs/max_det_1203` 은 테스트(test_max_det_scripts)가 돌리는
+    스크립트라 함께 본다(2026-12-04 리뷰 — tile_vs_plain.py 에 그 꼴이 둘 남아 있었다)."""
     import re
 
     bad = re.compile(r"""sqlite3\.connect\(\s*f["']file:\{""")
-    hits = [f"{p.relative_to(ROOT)}:{i}" for d in ("tools", "src/autolabel", "wsl") for p in sorted((ROOT / d).rglob("*.py"))
+    hits = [f"{p.relative_to(ROOT)}:{i}" for d in ("tools", "src/autolabel", "wsl", "runs/max_det_1203")
+            for p in sorted((ROOT / d).rglob("*.py"))
             for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if bad.search(line)]
     assert hits == []
 

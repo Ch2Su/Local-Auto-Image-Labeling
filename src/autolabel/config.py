@@ -84,6 +84,29 @@ def pretrained_path(spec: str) -> str:
     return spec
 
 
+def write_classes_txt(cfg: Config, names: list[str]) -> str | None:
+    """`cfg.classes_txt` 에 전체 클래스 목록(한 줄에 하나) — 설정의 classes 가 우선이라 평소에는 읽히지 않지만, 이름을 잃었을 때
+    되살릴 데가 여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01).
+
+    **못 쓰면(다른 프로그램이 파일을 쥐었다·디스크가 찼다) 그 까닭을 담은 경고 글을 돌려주고, 썼으면 None.** 부르는 쪽은 DB 의 목록을
+    이미 바꿨으니 실패로 끝내지 않고 알리기만 한다(2026-12-04 코드 리뷰: 전에는 클래스를 지운 뒤·시작 모델을 바꾸며 이 쓰기가 실패하면
+    화면에는 실패로 보이는데 DB 에서는 바뀌어 있었다). 다음에 목록을 바꿀 때 다시 쓴다. 서버의 클래스 더하기·지우기·목록 바꾸기와
+    시작 모델 바꾸기(`projects.change_model`)가 함께 쓴다."""
+    path = cfg.classes_txt
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return (f"클래스 목록은 바꿨지만 {path.name} 을 쓰지 못했습니다({exc}) — 그 파일은 옛 목록 그대로이고, "
+                "다음에 클래스를 더하거나 지울 때 다시 씁니다")
+    return None
+
+
 @dataclass
 class Config:
     raw: dict[str, Any]
@@ -222,5 +245,6 @@ class Config:
     @property
     def max_det(self) -> int:
         """자동 라벨링·예측 비교(P)·자동 캡처·넣기 도구가 한 장에 남길 최대 박스 수(`predict.max_det`, 없으면 MAX_DET).
-        새 프로젝트의 project.yaml 은 만들 때의 값을 본떠 둔다(projects.py 머리말) — config.yaml 을 바꿔도 그 파일에는 닿지 않는다."""
+        새 프로젝트의 project.yaml 은 서버를 켤 때 읽은 첫 프로젝트 설정의 값을 본떠 둔다(projects.py 머리말) — 그 뒤 config.yaml 을
+        바꿔도 그 파일에는 닿지 않는다."""
         return int(self.get("predict.max_det", MAX_DET))

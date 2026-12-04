@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import math
 import os
@@ -42,6 +41,7 @@ from .capture import MIN_FREE as CAPTURE_MIN_FREE
 from .classmap import alias_conflicts, name_problem
 from .classmap import norm as norm_class
 from .config import ROOT, Config, resolve
+from .config import write_classes_txt as write_classes_txt_file
 from .paths import APP
 from .export import default_export_dir, export_yolo
 from .health import GRID as HEALTH_GRID
@@ -1327,7 +1327,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if not change:
             return {"changed": 0, "batch": None}
         classes = store.get_classes()
-        # 그새 맨 끝 클래스를 지웠으면 이름이 없다 — 여기서 500 으로 멈추지 않고 아래 set_class_bulk 가 400 으로 막는다(2026-12-04)
+        # 그새 맨 끝 클래스를 지웠으면 이름이 없다 — 여기서 500 으로 멈추지 않는다(2026-12-04). 받는 클래스(to_cls)가 지워졌으면 아래
+        # set_class_bulk 가 400 으로 막고, 바꿀 클래스(from_cls)만 지워졌으면(박스가 0개라 지우기가 통과했다 — 바꿀 박스도 없다) 그대로
+        # 가고 묶음 이름에 cls_N 이 남는다
         cname = lambda c: classes[c] if 0 <= c < len(classes) else f"cls_{c}"
         src = "·".join(cname(c) for c in payload.from_cls) if payload.from_cls else "모든 클래스"
         batch = (f"{datetime.now():%m-%d %H:%M:%S} {found['grp']} {src}→{cname(payload.to_cls)}"
@@ -1465,24 +1467,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                          "받는 데 쓰는 이름입니다 — 다른 이름을 쓰세요")
 
     def write_classes_txt(names: list[str]) -> str | None:
-        """classes.txt 에 전체 목록 — config.yaml 의 classes 가 우선이라 평소에는 읽히지 않지만, 이름을 잃었을 때 되살릴 데가
-        여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01).
-
-        **못 쓰면(다른 프로그램이 파일을 쥐었다·디스크가 찼다) 경고를 찍고 그 글을 돌려준다** — 부르는 쪽은 DB 의 목록을 이미 바꿨으니
-        요청을 500 으로 끝내지 않고 응답의 `warning` 으로 알린다(2026-12-04 코드 리뷰: 전에는 클래스를 지운 뒤 이 쓰기가 실패하면
-        화면에는 실패로 보이는데 DB 에서는 지워져 있었다). 다음에 목록을 바꿀 때 다시 쓴다."""
-        tmp = cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp")
-        try:
-            tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
-            os.replace(tmp, cfg.classes_txt)
-        except OSError as exc:
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
-            msg = (f"클래스 목록은 바꿨지만 {cfg.classes_txt.name} 을 쓰지 못했습니다({exc}) — 그 파일은 옛 목록 그대로이고, "
-                   "다음에 클래스를 더하거나 지울 때 다시 씁니다")
+        """classes.txt 에 전체 목록(`config.write_classes_txt` — 규칙·이유는 그 docstring). **못 쓰면 경고를 찍고 그 글을 돌려준다** —
+        부르는 쪽은 DB 의 목록을 이미 바꿨으니 요청을 500 으로 끝내지 않고 응답의 `warning` 으로 알린다(2026-12-04 코드 리뷰)."""
+        msg = write_classes_txt_file(cfg, names)
+        if msg:
             print(f"[{label}] [경고] {msg}", flush=True)
-            return msg
-        return None
+        return msg
 
     def class_name_block(names: list[str], have: list[str] = ()) -> None:
         """프로젝트 클래스 이름으로 못 쓰는 이름(`classmap.name_problem` — '#' 시작·줄바꿈·길이)과 대소문자·빈칸만 다른 이름
@@ -1552,10 +1542,18 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if i != len(classes) - 1:
                     raise HTTPException(409, f"맨 끝 클래스('{classes[-1]}')만 지울 수 있습니다 — 가운데 클래스를 빼면 뒤 클래스의 "
                                              "번호가 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킵니다")
-                used = store.class_box_counts(drop_masked=False).get(i, {})
-                if used.get("total"):
-                    raise HTTPException(409, f"'{name}' 박스가 {used['total']}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 "
+                counts = store.class_box_counts(drop_masked=False)
+                used = counts.get(i, {}).get("total", 0)
+                if used:
+                    raise HTTPException(409, f"'{name}' 박스가 {used}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 "
                                              "바꾸거나 지운 뒤에 지울 수 있습니다")
+                # store.remove_last_class 와 같은 규칙 — 그 뒤 번호(목록 밖 — 손상된 박스)도 센다. 전에는 여기서만 빠져 미리 보기는
+                # 200 인데 묻고 난 뒤의 지우기가 '그새 생겼습니다' 409 였다(2026-12-04 리뷰). 화면은 목록 밖 번호를 받지 않는다
+                beyond = sum(c.get("total", 0) for k, c in counts.items() if k > i)
+                if beyond:
+                    raise HTTPException(409, f"목록에 없는 번호({i + 2}번 이상)의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 "
+                                             "포함 — 데이터 점검의 클래스 표에는 휴지통 밖의 것이 cls_ 로 시작하는 이름으로 "
+                                             "나옵니다). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
                 if payload.dry_run:
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)
@@ -1567,32 +1565,39 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except ClassChanged as exc:
             raise HTTPException(409, "클래스 목록이 바뀌었습니다 — 화면을 새로 고치세요") from exc
         except ClassInUse as exc:
-            raise HTTPException(409, f"그새 이 클래스 박스가 {exc.n}개 생겼습니다 — 지우지 않았습니다") from exc
+            raise HTTPException(409, f"그새 이 번호(또는 그 뒤 번호)의 박스가 {exc.n}개 생겼습니다 — 지우지 않았습니다") from exc
         print(f"[{label}] 클래스를 지웠습니다: {i + 1}번 '{name}' — 남은 {len(classes)}개")
         return {"classes": classes, **({"warning": warn} if warn else {})}
 
     @app.put("/api/classes")
     def set_classes(payload: ClassesIn) -> dict:
         names = [n.strip() for n in payload.names if n.strip()]
-        with class_lock:                        # 검사·바꾸기·classes.txt 까지 한 잠금(add_class 와 같다)
-            if len({norm_class(n) for n in names}) != len(names):
-                raise HTTPException(400, "클래스 이름이 중복됩니다(대소문자·빈칸만 다른 것도 같은 이름입니다).")
-            class_name_block(names)
-            alias_key_block(names)
-            used = store.max_class_id()
-            if used >= len(names):
-                raise HTTPException(
-                    400,
-                    f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
-                )
-            try:
-                # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰)
-                store.set_classes(names, drop_extra=True, refuse_used=True)
-            except ClassInUse as exc:
-                raise HTTPException(400, f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 {len(names)}개로 줄일 수 "
-                                         "없습니다.") from exc
-            warn = write_classes_txt(names)
-            classes = store.get_classes()
+        try:
+            # 작업이 돌지 않을 때만 (2026-12-04 다시 리뷰 — 클래스 지우기와 같다): 자동 라벨링은 시작할 때 읽은 번호로 박스를 쓰고 그
+            # 쓰기는 번호를 다시 보지 않아(store.apply_prediction), 도는 동안 줄이면 목록 밖 번호의 박스가 남는다. 검사·바꾸기·
+            # classes.txt 까지 한 잠금(add_class 와 같다)
+            with jobs.idle(), class_lock:
+                if len({norm_class(n) for n in names}) != len(names):
+                    raise HTTPException(400, "클래스 이름이 중복됩니다(대소문자·빈칸만 다른 것도 같은 이름입니다).")
+                class_name_block(names)
+                alias_key_block(names)
+                used = store.max_class_id()
+                if used >= len(names):
+                    raise HTTPException(
+                        400,
+                        f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
+                    )
+                try:
+                    # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰)
+                    store.set_classes(names, drop_extra=True, refuse_used=True)
+                except ClassInUse as exc:
+                    raise HTTPException(400, f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 {len(names)}개로 줄일 수 "
+                                             "없습니다.") from exc
+                warn = write_classes_txt(names)
+                classes = store.get_classes()
+        except JobBusy as exc:
+            what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
+            raise HTTPException(409, f"{what} 작업이 도는 중이라 클래스 목록을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc
         return {"classes": classes, **({"warning": warn} if warn else {})}
 
     # ------------------------------------------------------------ 시작 모델
@@ -1667,6 +1672,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, str(exc)) from exc
         added = f", 새 클래스 {', '.join(summary['added'])}" if summary["added"] else ""
         print(f"[{label}] 시작 모델을 바꿨습니다: {summary['base']}{added} — class_map {len(summary['class_map'])}개")
+        if summary.get("warning"):          # classes.txt 를 못 썼다 — 바꾸기는 됐다(config.write_classes_txt)
+            print(f"[{label}] [경고] {summary['warning']}", flush=True)
         return summary
 
     # ------------------------------------------------------------------ 작업

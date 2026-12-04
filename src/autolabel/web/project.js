@@ -690,7 +690,9 @@ async function mcApply() {
   try {
     const r = await api("/api/model", { method: "PUT",
       body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
-    toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`);
+    // warning — classes.txt 를 못 썼다(바꾸기는 됐다 — 서버 config.write_classes_txt)
+    toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`
+      + (r.warning ? ` — ${r.warning}` : ""), !!r.warning);
     closeModal();
     loadState();
   } catch (err) {

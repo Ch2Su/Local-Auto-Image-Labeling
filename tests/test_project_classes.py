@@ -645,6 +645,41 @@ def test_change_model_writes_nothing_when_it_should_not(root, template, monkeypa
         projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt")
 
 
+def test_change_model_finishes_when_classes_txt_cannot_be_written(root, template, monkeypatch, tmp_path):
+    """classes.txt 를 못 써도(Windows 에서 다른 프로그램이 파일을 쥐었다) 시작 모델 바꾸기는 끝까지 간다 — 전에는 PermissionError 가
+    그대로 나가 500 인데, DB 에는 새 클래스가 붙고 설정 파일·시작 모델은 옛것이었다(2026-12-04 다시 리뷰 — 클래스 지우기와 같은
+    꼴, `config.write_classes_txt`). 경고는 돌려주는 값의 warning 이고 임시 파일은 남지 않는다. 다음에 쓸 수 있으면 다시 쓴다."""
+    import os
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    old_txt = cfg.classes_txt.read_text(encoding="utf-8")
+    real = os.replace
+
+    def held(src, dst):
+        if Path(dst) == cfg.classes_txt:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert out["added"] == ["cone"] and cfg.classes_txt.name in out["warning"]
+    assert store.get_classes() == ["walker", "car", "cone"]
+    again = Config.load(cfg.path)                                     # 설정 파일까지 썼다
+    assert again.get("classes") == ["walker", "car", "cone"] and again.get("model.base") == out["base"]
+    assert cfg.classes_txt.read_text(encoding="utf-8") == old_txt    # 옛 목록 그대로
+    assert not cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp").exists()
+
+    monkeypatch.setattr(os, "replace", real)
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert "warning" not in out
+    assert cfg.classes_txt.read_text(encoding="utf-8").split() == ["walker", "car", "cone"]
+
+
 def test_a_bare_weights_name_is_found_in_weights_like_the_start_model(multi, root, monkeypatch):
     """설정의 `model.base` 를 이름만(`yolo26n.pt`) 적은 프로젝트 — `GET /api/model` 은 `weights/<이름>` 으로 찾아 '있다' 고 알리고 화면은
     그 글자를 그대로 미리 보기로 보낸다. 미리 보기도 같은 자리를 찾아야 한다 (2026-12-02, Gemini 리뷰 묶음 11 — 전에는 사용자 데이터

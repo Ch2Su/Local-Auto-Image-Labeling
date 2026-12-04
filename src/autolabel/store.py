@@ -1913,7 +1913,8 @@ class Store:
     ) -> bool:
         """자동 라벨링 결과로 박스를 바꾸고 검수 대기(pending)로 둔다 — **작업을 시작할 때 본 뒤로 아무도 손대지
         않았을 때만** (2026-11-05). expect 는 대상을 고를 때의 (status, rev — 편집 버전, `predict_snapshot`). 지금 값이
-        다르면 아무것도 쓰지 않고 False 를 돌려준다.
+        다르면 아무것도 쓰지 않고 False 를 돌려준다. 박스의 클래스 번호가 지금 목록에 없어도 같다(시작할 때 읽은 클래스 목록이
+        그새 줄었다 — 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle` 로 막히지만 다른 프로세스의 지우기와는 겹친다, 2026-12-04 다시 리뷰).
 
         자동 라벨링은 수천 장에 몇십 분씩 돈다. 예전에는 시작 때 고른 이미지를 상태를 다시 보지 않고 덮어써서, 그
         사이 사람이 승인·휴지통·직접 수정한 이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 확인과 쓰기를 한 잠금·한
@@ -1925,6 +1926,8 @@ class Store:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute("SELECT status, rev FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or (row["status"], int(row["rev"])) != (expect[0], int(expect[1])):
+                return False
+            if _unknown_classes(con, (b.cls for b in new)):      # 그 목록으로 낸 박스를 쓰면 목록 밖 번호가 남는다
                 return False
             self._replace_boxes(con, image_id, new, source="predict", batch=None)
             con.execute(
@@ -2404,7 +2407,9 @@ class Store:
             if (len(mk) >= 3) if is_poly(mk) else (len(mk) == 4):
                 return mk
             why = f"꼭짓점·좌표 수가 맞지 않습니다({len(mk)})"
-        except (ValueError, TypeError, IndexError, KeyError) as exc:
+        except (ValueError, TypeError, IndexError, KeyError, OverflowError, RecursionError) as exc:
+            # OverflowError — 309자리가 넘는 정수 좌표(float 로 못 바꾼다), RecursionError — 아주 깊이 겹친 배열(json.loads) — 둘 다
+            # 2026-12-04 리뷰(빠져 있어 /api/state 가 여전히 500 이었다)
             why = f"{type(exc).__name__}: {exc}"
         if image_id not in self._hidden_bad:
             self._hidden_bad.add(image_id)

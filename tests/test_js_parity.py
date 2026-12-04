@@ -490,7 +490,8 @@ def test_class_delete_button_matches_the_server(node, tmp_path, cfg, store, add_
     """클래스 칸의 × 가 켜지는 조건(app.js `classRowInfo`)이 서버의 지우기(`POST /api/classes/remove` dry_run)와 같은 답인가
     (2026-12-04 코드 리뷰 — 화면이 서버의 조건을 한 번 더 쓰는데 견주는 테스트가 없었다). 맨 끝·박스 없음(휴지통·가려진 박스·이력만
     남은 것)·설정 파일과 class_map 의 잠금을 장면마다 같은 `/api/state` 로 견준다. 화면만 아는 '저장 전 박스' 와 서버만 아는 '작업이
-    도는 중' 은 빼고 본다(앞은 화면이 더 막고, 뒤는 서버가 까닭을 알린다)."""
+    도는 중'·'목록 밖 번호의 박스'(손상된 박스 — `/api/state` 의 수는 목록 안 번호만 준다) 는 빼고 본다(앞은 화면이 더 막고, 뒤의
+    둘은 서버가 까닭을 알린다 — 목록 밖 번호는 `test_class_remove` 의 미리 보기가 지우기와 같게 막는지)."""
     from fastapi.testclient import TestClient
 
     from autolabel.server import create_app

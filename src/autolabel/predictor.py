@@ -24,7 +24,7 @@ class PredictReport:
     boxes: int = 0
     empty_images: int = 0
     dropped_unknown_class: int = 0
-    skipped_changed: int = 0     # 도는 동안 사람이 바꿔서 그대로 둔 이미지 (store.apply_prediction)
+    skipped_changed: int = 0     # 도는 동안 사람이 바꿔서(또는 클래스 목록이 줄어서) 그대로 둔 이미지 (store.apply_prediction)
     targets: int = 0             # 고른 대상 수 (store.predict_snapshot)
     weights: str = ""
     tiles: dict | None = None    # 타일 추론으로 돌렸으면 그 설정 (tiling.settings + 입력 크기 imgsz)
@@ -58,7 +58,7 @@ class PredictReport:
         if self.skipped_changed:
             lines.append(
                 f"  건너뛴 이미지 {self.skipped_changed}장: 자동 라벨링을 시작한 뒤 사람이 승인·휴지통·수정해서 "
-                "그대로 두었습니다"
+                "(또는 다른 프로그램이 클래스를 지워서) 그대로 두었습니다"
             )
         if self.dropped_unknown_class:
             lines.append(
@@ -238,7 +238,8 @@ class AutoLabeler:
 
         def changed(path: Path) -> None:
             report.skipped_changed += 1
-            print(f"\n[건너뜀] {path.name}: 자동 라벨링을 시작한 뒤 사람이 바꿔서(승인·휴지통·수정) 그대로 둡니다.",
+            print(f"\n[건너뜀] {path.name}: 자동 라벨링을 시작한 뒤 바뀌어서(승인·휴지통·수정 — 또는 다른 프로그램이 클래스를 "
+                  "지웠다, store.apply_prediction) 그대로 둡니다.",
                   flush=True)
 
         for n, image_id in enumerate(targets, 1):

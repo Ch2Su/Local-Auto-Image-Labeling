@@ -200,6 +200,26 @@ def test_remove_class_endpoint(client, cfg, store, add_image):
     assert client.get("/api/state").json()["classes"] == CLASSES
 
 
+def test_remove_preview_counts_boxes_past_the_list_like_the_real_remove(client, store, add_image):
+    """목록 밖 번호(손상된 박스 — 클래스를 SQL 로 줄였다 등)의 박스가 있으면 진짜 지우기(`store.remove_last_class` — `cls >= 번호`)는
+    막는데, 미리 보기(dry_run)는 그 번호만 세어 통과시켰다 — 화면은 묻기 창까지 띄운 뒤 '박스가 0개 생겼습니다' 로 끝났다(2026-12-04
+    다시 리뷰). 이제 둘 다 같은 규칙으로 막고 까닭을 말한다. 화면의 수(`/api/state`)는 목록 안 번호만 주니 × 는 켜진 채다."""
+    last = len(CLASSES)
+    url = "/api/classes/remove"
+    assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
+    i = add_image("t.jpg", status="trashed", boxes=[box(last + 2)])        # 목록에 없는 번호(oops 다음다음)
+    for dry in (True, False):
+        r = client.post(url, json={"index": last, "name": "oops", "dry_run": dry})
+        assert r.status_code == 409, r.text
+        assert "목록에 없는 번호" in r.json()["detail"] and "1개" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+    assert client.get("/api/state").json()["class_boxes"][last] == {"total": 0}  # 화면은 모른다 — 서버가 까닭을 알린다
+    store.set_boxes(i, [])
+    assert client.post(url, json={"index": last, "name": "oops", "dry_run": True}).status_code == 200
+    assert client.post(url, json={"index": last, "name": "oops"}).status_code == 200
+    assert store.get_classes() == CLASSES
+
+
 def test_remove_class_refused_while_a_job_runs(client, store, monkeypatch):
     from autolabel import jobs as jobs_mod
 
@@ -208,6 +228,22 @@ def test_remove_class_refused_while_a_job_runs(client, store, monkeypatch):
     r = client.post("/api/classes/remove", json={"index": len(CLASSES), "name": "oops"})
     assert r.status_code == 409
     assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_class_list_change_refused_while_a_job_runs(client, store, monkeypatch):
+    """목록 바꾸기(PUT /api/classes — 줄이기 포함)도 작업이 도는 동안은 409 — 자동 라벨링은 시작할 때 읽은 번호로 박스를 쓰고 그
+    쓰기는 번호를 다시 보지 않아, 도는 동안 줄이면 목록 밖 번호의 박스가 남았다(2026-12-04 다시 리뷰 — 지우기는 이미 막았다)."""
+    from autolabel import jobs as jobs_mod
+
+    store.set_classes([*CLASSES, "oops"])
+    busy = jobs_mod.JobManager.busy
+    monkeypatch.setattr(jobs_mod.JobManager, "busy", property(lambda self: True))
+    r = client.put("/api/classes", json={"names": CLASSES})
+    assert r.status_code == 409 and "작업이 도는 중" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+    monkeypatch.setattr(jobs_mod.JobManager, "busy", busy)
+    assert client.put("/api/classes", json={"names": CLASSES}).status_code == 200
+    assert store.get_classes() == CLASSES
 
 
 def test_class_map_targets_are_locked(client, cfg, store):
@@ -359,6 +395,20 @@ def test_store_checks_classes_inside_the_write(store, add_image):
     assert store.get_classes() == CLASSES
 
 
+def test_prediction_write_checks_classes_too(store, add_image):
+    """자동 라벨링의 쓰기(`apply_prediction`)도 쓰는 트랜잭션 안에서 번호를 본다 — 시작한 뒤 다른 프로세스(CLI·도구)가 맨 끝 클래스를
+    지웠으면 그 장은 쓰지 않고 '바뀐 장' 으로 넘긴다(2026-12-04 다시 리뷰: 서버 안에서는 jobs.idle 이 막지만 다른 프로세스와는 겹친다)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("p.jpg", status="unlabeled")
+    seen = (store.get_image(i)["status"], int(store.get_image(i)["rev"]))
+    store.remove_last_class(last, "oops")                                  # 작업이 시작할 때 읽은 목록에는 있었다
+    assert store.apply_prediction(i, [box(CAR), box(last)], expect=seen, uncertainty=0.5, model_version="m") is False
+    assert store.get_boxes(i) == [] and store.get_image(i)["status"] == "unlabeled"
+    assert store.apply_prediction(i, [box(CAR)], expect=seen, uncertainty=0.5, model_version="m") is True
+    assert [b.cls for b in store.get_boxes(i)] == [CAR] and store.get_image(i)["status"] == "pending"
+
+
 def test_classes_txt_failure_is_a_warning_not_a_failed_request(client, cfg, store, monkeypatch):
     """지운 뒤 classes.txt 를 못 쓰면(Windows 에서 다른 프로그램이 파일을 쥐었다) 전에는 500 — 화면은 실패로 보이는데 DB 에서는
     지워져 있었다. 이제 200 과 warning 이고 임시 파일은 남지 않는다. 더하기·목록 바꾸기도 같다."""
@@ -396,8 +446,10 @@ def test_an_unreadable_mask_row_does_not_break_the_state(client, store, add_imag
     장마다 한 번 알린다. 다른 장의 가려진 박스는 그대로 빠진다."""
     a = hidden_car_image(add_image, store)
     b = hidden_car_image(add_image, store, "b.jpg")
+    # 뒤의 둘은 다시 리뷰(같은 날)에서 — 아주 깊이 겹친 배열(RecursionError)·float 로 못 바꾸는 큰 정수(OverflowError)는 빠져 있었다
+    deep, huge = "[" * 100000 + "]" * 100000, "[[1" + "0" * 400 + ", 0.1], [0.2, 0.3], [0.4, 0.5]]"
     with store.connect() as con:
-        for bad in ("{not json", "[]", '{"a": 1}', "[[0.1]]"):
+        for bad in ("{not json", "[]", '{"a": 1}', "[[0.1]]", deep, huge):
             con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, 0, 0, 1, 1, ?)", (b, bad))
     r = client.get("/api/state")
     assert r.status_code == 200
@@ -411,13 +463,30 @@ def test_an_unreadable_mask_row_does_not_break_the_state(client, store, add_imag
 
 
 def test_hidden_counts_measure_outside_the_lock(store, add_image, monkeypatch):
-    """다시 재는 동안(SQL·판정) 캐시 잠금을 쥐지 않는다 — 전에는 그동안 다른 /api/state 가 모두 줄을 섰다."""
+    """다시 재는 동안(SQL·판정) 캐시 잠금을 쥐지 않는다 — 전에는 그동안 다른 /api/state 가 모두 줄을 섰다. SQL 은 연결의
+    trace 로, 영역 읽기(`_readable_mask`)·박스 판정(`_masked_out`)은 감싸서 그때마다 잠금을 본다(다시 리뷰: 전에는 박스 판정만
+    봐서, 영역 SELECT·영역 읽기를 잠금 안에 넣어도 통과했다)."""
+    import contextlib
+
     import autolabel.store as store_mod
 
     hidden_car_image(add_image, store)
-    held = []
-    real = store_mod._masked_out
+    seen = []                                               # (무엇, 그때 잠금을 쥐었나)
+    real_out, real_read, real_connect = store_mod._masked_out, store_mod.Store._readable_mask, store_mod.Store.connect
+
+    @contextlib.contextmanager
+    def traced(self):
+        with real_connect(self) as con:
+            con.set_trace_callback(lambda sql: seen.append((sql, self._hidden_lock.locked())))
+            yield con
+
+    monkeypatch.setattr(store_mod.Store, "connect", traced)
+    monkeypatch.setattr(store_mod.Store, "_readable_mask",
+                        lambda self, *a: seen.append(("read", self._hidden_lock.locked())) or real_read(self, *a))
     monkeypatch.setattr(store_mod, "_masked_out",
-                        lambda row, rects, **kw: held.append(store._hidden_lock.locked()) or real(row, rects, **kw))
+                        lambda row, rects, **kw: seen.append(("judge", store._hidden_lock.locked())) or real_out(row, rects, **kw))
     assert store.class_box_counts()[CAR] == {"total": 0, "masked": 1}
-    assert held and not any(held)
+    what = [w for w, _ in seen]
+    assert "read" in what and "judge" in what               # 다시 쟀다 — 탐지가 그 길을 지났다
+    assert any("FROM masks WHERE image_id IN" in w for w in what) and any("FROM boxes WHERE image_id IN" in w for w in what)
+    assert [w for w, locked in seen if locked] == []

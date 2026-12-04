@@ -17,7 +17,8 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
-PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText")   # 뒤의 것은 loadState 가 메뉴 글에 쓴다(11-29)
+# predictMenuText 는 loadState 가 메뉴 글에 쓴다(11-29), dropGoneClasses 는 loadState 가 지운 클래스를 필터에서 뺄 때(2026-12-04)
+PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText", "dropGoneClasses")
 
 
 @pytest.fixture(scope="module")

@@ -11,7 +11,9 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
 - 2026-12-04 코드 리뷰: 도는 동안 다시 누른 지우기는 버린다(묻기 창이 두 번 뜨지 않게). 지운 뒤 상태 다시 받기가 실패해도 지우기는 된
   것이라 가진 목록으로 그리고 따로 알린다. 서버의 warning(classes.txt 를 못 씀)도 알린다. 왼쪽 필터 칸(`renderClassFilter`)의 수는
   가려진 박스도 센다 — 필터는 DB 의 박스로 고른다.
-이름·모양을 바꾸면 PARTS·CONSTS 도 맞출 것.
+- 다시 리뷰(같은 날): 없어진 번호는 받아 둔 목록의 조건(`S.listAt`)에서도 뺀다(`dropGoneClasses`) — 남기면 목록 다시 받기가 실패해
+  칸을 그 조건으로 되돌릴 때 필터에 되살아났다(그 장면은 진짜 `reloadList`·`setListControls`·`setFilters` 로 — `build_listat`).
+이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS 도 맞출 것.
 """
 
 from __future__ import annotations
@@ -25,7 +27,10 @@ from test_js_parity import find_node, js_const, js_function
 
 CONSTS = ("maskFromXyxy", "maskToXyxy", "MASK_DROP")
 PARTS = ("ptsBox", "polyMask", "maskFromWire", "maskCover", "maskSlabs", "classRowInfo", "renderClassList", "removeClass",
-         "removeClassNow", "renderClassFilter")
+         "removeClassNow", "renderClassFilter", "dropGoneClasses")
+# 받아 둔 목록의 조건(S.listAt) 장면 — 목록 칸을 되돌리는 진짜 reloadList·setListControls·setFilters 까지
+LISTAT_PARTS = ("dropGoneClasses", "filterState", "setFilters", "listControls", "setListControls", "reloadList", "removeClass",
+                "removeClassNow")
 
 CLASSES = ["person", "bicycle", "car", "oops"]
 CAR = 2
@@ -180,6 +185,50 @@ def build(app: str) -> str:
     ]).replace("[...CLASSES_ALL]", json.dumps(CLASSES))
 
 
+def build_listat(app: str) -> str:
+    """3·0 번으로 걸러 받은 목록에서 3번(맨 끝)을 지운 뒤 목록 다시 받기가 실패하는 장면 — 상태 다시 받기가 된 때와 실패한 때.
+    loadState 대역은 진짜처럼 dropGoneClasses() 를 부른다(진짜가 그런지는 test_load_state_drops_gone_classes 가 글자로 본다)."""
+    return "\n".join([
+        "let S = null, calls = [], MODE = null;",
+        "const log = (...a) => calls.push(a);",
+        "const EL = {};",
+        "const $ = (sel) => EL[sel] || (EL[sel] = { value: '', classList: { toggle() {} } });",
+        "const tagFilter = null;",
+        "const syncClassFilter = () => log('syncClassFilter');",
+        "const renderWorkBar = () => {};",
+        "const syncListControls = () => {};",
+        "const renderClassList = () => log('renderClassList');",
+        "const renderClassFilter = () => log('renderClassFilter');",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const confirm = () => true;",
+        "const saveBeforeLeaving = async () => true;",
+        "const loadImage = async (id) => log('loadImage', id);",
+        "const loadImageList = async () => { log('loadImageList'); throw new Error('Failed to fetch'); };",
+        "const loadState = async () => {",
+        "  log('loadState');",
+        "  if (MODE === 'reload_fails') throw new Error('Failed to fetch');",
+        "  dropGoneClasses();",
+        "};",
+        "const api = async (url, o) => o.body.dry_run ? { history: 0 } : { classes: " + json.dumps(CLASSES[:3]) + " };",
+        *(js_function(app, name) for name in LISTAT_PARTS),
+        "const out = {};",
+        "(async () => {",
+        "  for (const mode of ['reload_ok', 'reload_fails']) {",
+        "    MODE = mode; calls = [];",
+        "    S = { classes: " + json.dumps(CLASSES) + ", curClass: 3, filterClasses: new Set([3, 0]), filterEmpty: false,",
+        "          filterCamera: '', filterDomain: '', filterSplit: '', filterWork: '', tagF: { inc: [], exc: [] }, images: [] };",
+        "    $('#filter-status').value = 'all'; $('#filter-order').value = 'name'; $('#chunk-size').value = '100';",
+        "    S.listAt = listControls();                       // 3·0 번으로 걸러 받은 목록",
+        "    await removeClass(3);",
+        "    await new Promise((r) => setTimeout(r, 20));     // 기다리지 않고 부른 reloadList 가 끝나게",
+        "    out[mode] = { filter: [...S.filterClasses].sort(), listAt: [...S.listAt.classes].sort(),",
+        "                  calls: calls.map((c) => c[0]), toasts: calls.filter((c) => c[0] === 'toast').map((c) => c[1]) };",
+        "  }",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+
+
 @pytest.fixture(scope="module")
 def node() -> str:
     found = find_node()
@@ -192,6 +241,12 @@ def node() -> str:
 def got(node, tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     return run_node(node, build(app), tmp_path_factory.mktemp("classes"))
+
+
+@pytest.fixture(scope="module")
+def listat(node, tmp_path_factory) -> dict:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build_listat(app), tmp_path_factory.mktemp("listat"))
 
 
 def row(got, name, i):
@@ -295,6 +350,25 @@ def test_remove_survives_a_failed_reload(got):
     assert r["classes"] == CLASSES[:3] and r["cur"] == 2
     assert r["filter"] == [0]                                                          # 없어진 번호는 필터에서 뺐다
     assert r["list"] == CLASSES[:3] and r["panel"] == CLASSES[:3]
+
+
+def test_removed_class_does_not_come_back_from_the_saved_list_filter(listat):
+    """지운 번호가 받아 둔 목록의 조건(S.listAt)에 남으면, 목록 다시 받기가 실패해 칸을 그 조건으로 되돌릴 때 필터에 되살아났다 —
+    클래스 필터는 AND 라 그 뒤 목록이 늘 비고, 그 번호를 이어받은 새 클래스가 골라진 채로 나온다(2026-12-04 다시 리뷰)."""
+    for mode in ("reload_ok", "reload_fails"):
+        r = listat[mode]
+        assert "loadImageList" in r["calls"], mode                       # 진짜 reloadList 가 목록을 받으려다 실패했다
+        assert any(t.startswith("목록을 받지 못했습니다") for t in r["toasts"]), mode
+        assert (r["filter"], r["listAt"]) == ([0], [0]), (mode, r)
+
+
+def test_load_state_drops_gone_classes():
+    """위 장면의 loadState 대역은 dropGoneClasses() 를 부른다 — 진짜 loadState 도 그런가(글자로). 필터에서만 따로 지우는 옛 줄이
+    다시 생기면 S.listAt 이 빠진다."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    body = js_function(app, "loadState")
+    assert "dropGoneClasses();" in body and "S.filterClasses.delete" not in body
+    assert "S.filterClasses.delete" not in js_function(app, "removeClassNow")
 
 
 def test_remove_ignores_a_second_press_while_running(got):
