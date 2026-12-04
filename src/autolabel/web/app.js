@@ -3516,7 +3516,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
  * 여러 장을 연달아 고친 뒤 사라진 박스가 없는지 보는 용도다(09-21 에는 백업과 대조했다).
  */
 async function openAudit(mode = "shrunk") {
-  openModal("변경 기록", `
+  // 이 창의 표 — 기록을 받는 사이·되돌리는 사이 닫았거나 다른 창(다시 연 변경 기록도)을 열었으면 그 창에 그리거나 다시 열지 않는다
+  // (2026-12-05 264755c 검증 C4 — 전에는 되돌리기가 끝나면 그새 연 다른 창을 변경 기록으로 바꾸거나 닫아 둔 창을 다시 열었다)
+  const dlg = openModal("변경 기록", `
     <div class="row">
       <select id="audit-mode">
         <option value="shrunk">박스가 줄어든 저장</option>
@@ -3536,14 +3538,14 @@ async function openAudit(mode = "shrunk") {
     data = await api(`/api/history?limit=500${mode === "shrunk" ? "&shrunk=1" : ""}`);
   } catch (err) {
     // 받는 사이 창을 닫았으면 칸이 없다 — 전에는 null 에 글을 쓰다 예외가 났다(Gemini 리뷰)
-    if (!modalOpen() || !$("#audit-body")) return;
+    if (!modalIs(dlg) || !$("#audit-body")) return;
     $("#audit-body").textContent = `불러오지 못했습니다: ${err.message}`;
     return;
   }
-  if (!modalOpen() || $("#audit-mode")?.value !== mode) return;   // 그 사이 닫았거나 바꿨다
+  if (!modalIs(dlg) || $("#audit-mode")?.value !== mode) return;   // 그 사이 닫았거나 바꿨다
 
   if (mode === "bulk") {
-    renderBatches(data.batches);
+    renderBatches(data.batches, dlg);
     return;
   }
   const rows = data.entries;
@@ -3577,8 +3579,8 @@ async function openAudit(mode = "shrunk") {
   });
 }
 
-/** '같은 자리 일괄 수정' 묶음 목록. 묶음째 되돌릴 수 있다 (그 뒤 또 고친 이미지는 건너뛴다). */
-function renderBatches(batches) {
+/** '같은 자리 일괄 수정' 묶음 목록. 묶음째 되돌릴 수 있다 (그 뒤 또 고친 이미지는 건너뛴다). dlg 는 이 변경 기록 창의 표(openAudit). */
+function renderBatches(batches, dlg) {
   $("#audit-open").disabled = true;
   const done = batches.filter((b) => b.source === "bulk");
   const undone = new Set(batches.filter((b) => b.source === "revert").map((b) => b.batch.replace(/^취소: /, "")));
@@ -3606,7 +3608,7 @@ function renderBatches(batches) {
         toast(`되돌림 ${r.reverted}장` + (r.skipped ? ` · 그 뒤 고쳐서 건너뜀 ${r.skipped}장` : ""));
         if (S.cur) await reloadCurrentBoxes();
         loadState().catch(() => {});
-        openAudit("bulk");
+        if (modalIs(dlg)) openAudit("bulk");      // 이 창이 그대로면 목록을 새로 — 그새 닫았거나 다른 창을 열었으면 알림만
       } catch (err) {
         toast(`되돌리기 실패: ${err.message}`, true);
       }
@@ -3636,7 +3638,9 @@ async function openSamePlace() {
     iou: 0.85,
     preview: null,
   };
-  openModal("같은 자리 일괄 수정", `
+  // 이 창의 표 — 미리 보기·적용의 답은 이 창이 그대로 열려 있을 때만 그리거나 닫는다(modalIs). 닫고 다른 박스로 다시 연 창에 늦게 온
+  // 앞 창의 미리 보기를 그리면 보이는 수와 적용하는 박스가 갈렸다(2026-12-05 264755c 검증 C3)
+  const dlg = openModal("같은 자리 일괄 수정", `
     <p>같은 묶음(같은 장면)의 <b>다른 이미지</b>에서 이 박스와 같은 자리에 있는 박스를
       <b class="to"></b> 로 바꿉니다. 이미지마다 가장 많이 겹치는 박스 하나만 봅니다.
       지금 이미지는 이미 저장된 그대로입니다.</p>
@@ -3677,12 +3681,12 @@ async function openSamePlace() {
     try {
       got = await api(`/api/images/${st.imageId}/same-place`, { method: "POST", body: body() });
     } catch (err) {
-      if (seq !== previewSeq || !modalOpen() || !$("#sp-preview")) return;
+      if (seq !== previewSeq || !modalIs(dlg) || !$("#sp-preview")) return;
       $("#sp-preview").innerHTML = `<p class="warn"></p>`;
       $("#sp-preview .warn").textContent = err.message;
       return;
     }
-    if (seq !== previewSeq || !modalOpen() || !$("#sp-preview")) return;
+    if (seq !== previewSeq || !modalIs(dlg) || !$("#sp-preview")) return;
     st.preview = got;
     const p = st.preview;
     const fmt = (o) => Object.entries(o).map(([k, v]) => `${esc(k)} ${v.toLocaleString()}`).join(" · ") || "-";
@@ -3707,7 +3711,7 @@ async function openSamePlace() {
     openIds(ids).catch((err) => toast(`목록으로 열지 못했습니다: ${err.message}`, true));
   };
   $("#sp-apply").onclick = async () => {
-    const dlg = MODAL.seq;      // 이 창 — 적용하는 동안 닫고 다른 창을 열었으면 그 창은 닫지 않는다(modalIs, V7[4] 와 같은 까닭)
+    // 적용하는 동안 닫고 다른 창을 열었으면 그 창은 닫지 않는다(modalIs(dlg), V7[4] 와 같은 까닭)
     $("#sp-apply").disabled = true;
     try {
       const r = await api(`/api/images/${st.imageId}/same-place/apply`,

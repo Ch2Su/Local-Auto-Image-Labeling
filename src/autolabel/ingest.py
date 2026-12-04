@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
-from .store import ClassesChanged, Store, UnknownClass
+from .store import ClassesChanged, ClassNumbering, Store, UnknownClass
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
 
 
@@ -152,10 +152,11 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
 
     **config 목록보다 뒤에 있는 클래스는 건드리지 않는다** — 검수 UI 의 '클래스 추가'로
     붙인 것이 그 자리에 있기 때문이다 (`store.set_classes` 의 drop_extra 참고).
+    DB 의 클래스 번호(idx)에 빈 자리가 있으면 목록을 쓰지 않고 알린다(`_write_listed` — 2026-12-05 264755c 독립 검증 S2).
     """
     from_cfg = [str(c) for c in (cfg.get("classes") or [])]
     if from_cfg:
-        store.set_classes(from_cfg)
+        _write_listed(store, from_cfg)
         return store.get_classes()
 
     if cfg.classes_txt.exists():
@@ -165,7 +166,7 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         if names:
-            store.set_classes(names)
+            _write_listed(store, names)
             return store.get_classes()
 
     existing = store.get_classes()
@@ -181,6 +182,17 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
         cfg.classes_txt.parent.mkdir(parents=True, exist_ok=True)
         cfg.classes_txt.write_text("\n".join(names) + "\n", encoding="utf-8")
     return names
+
+
+def _write_listed(store: Store, names: list[str]) -> None:
+    """폴더 스캔의 클래스 목록 쓰기 — DB 의 번호(idx)에 빈 자리가 있어 줄을 바꿔야 하면 쓰지 않고 그 까닭을 찍는다(스캔은 계속한다).
+    전에는 설정의 목록을 앞에서부터 써 빈 자리를 메워, 그 뒤 클래스의 번호가 옮겨 가고 그 번호의 박스가 다른 클래스가 됐다 — 서버를
+    켤 때 '맞출 때까지 클래스를 더하거나 지우지 않습니다' 라고 알린 바로 그 일이다(2026-12-05 264755c 독립 검증 S2 — 막는 것은
+    `set_classes` 의 같은 트랜잭션)."""
+    try:
+        store.set_classes(names)
+    except ClassNumbering as exc:
+        print(f"[경고] 클래스 목록을 쓰지 않았습니다(설정의 classes 를 DB 에 맞추지 않음) — {exc.problem}", flush=True)
 
 
 def append_config_classes(cfg: Config, store: Store) -> list[str]:
@@ -209,8 +221,9 @@ def class_front_problem(conf: list[str], db: list[str]) -> str | None:
     바뀌었습니다' 였다). 빈칸만 다르면 보이게 repr 로 적는다.
     **폴더 스캔을 무턱대고 권하지 않는다** — 스캔(`discover_classes`)은 DB 의 그 번호 이름을 설정의 이름으로 덮어 그 번호의 박스가
     다른 클래스가 된다(2026-12-04 B1 검증: 전에는 '폴더 스캔으로 맞춘 뒤' 만 권해, 다른 프로그램이 더한 클래스의 박스가 설정의
-    이름으로 바뀌었다). 어느 쪽이 맞는지는 사람이 본다."""
-    diff = [(str(c), str(d)) for c, d in zip(conf, db) if str(c) != str(d)]
+    이름으로 바뀌었다). 어느 쪽이 맞는지는 사람이 본다.
+    db 의 None 은 그 번호의 줄이 없다는 뜻이다(번호에 빈 자리가 있는 DB — `heal_config_classes`) — 견주지 않는다."""
+    diff = [(str(c), str(d)) for c, d in zip(conf, db) if d is not None and str(c) != str(d)]
     if not diff:
         return None
 
@@ -234,7 +247,9 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
     (8c34aa0 검증 B2: 전에는 한 try 로 묶여, 붙여 놓고 '붙이지 못했습니다 — 그 클래스의 예측은 저장되지 않습니다' 만 찍었다). 설정의
     classes 에 같은 이름이 두 번 있으면 다시 해도 안 되니 그것을 말한다(같은 검증 — 전에는 켤 때마다 UNIQUE 실패를 '다음에 다시').
     DB 의 클래스 번호(idx)에 빈 자리가 있으면 붙이지 않고 그것을 말한다(2026-12-04 독립 검증 V6[2] — 전에는 붙이기가 '그새 다른 이름'
-    으로 멈추고 아무 말이 없었다. 빈 자리면 화면·지우기·시작 모델 바꾸기가 다 어긋난다 — `store.class_numbering_problem`)."""
+    으로 멈추고 아무 말이 없었다. 빈 자리면 화면·지우기·시작 모델 바꾸기가 다 어긋난다 — `store.class_numbering_problem`). 그때도
+    설정과 DB 가 같은 번호에 다른 이름을 적었으면 그것을 함께 알린다(번호로 견준다 — 2026-12-05 264755c 독립 검증 S3: 전에는 빈 자리
+    줄만 찍고 돌아가, 빈 자리를 고친 뒤의 폴더 스캔이 그 번호의 박스를 설정의 이름으로 바꾼다는 경고가 빠졌다)."""
     conf = [str(c) for c in (cfg.get("classes") or [])]
     twice = [n for n, k in Counter(conf).items() if k > 1]
     if twice:
@@ -245,7 +260,13 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
     except Exception as exc:
         return [f"[경고] DB 의 클래스 목록을 읽지 못해 설정과 맞추지 못했습니다({exc})"]
     if numbering:
-        return [f"[경고] {numbering}"]
+        lines = [f"[경고] {numbering}"]
+        try:
+            held = store.class_names_by_idx()
+            problem = class_front_problem(conf, [held.get(i) for i in range(len(conf))])
+        except Exception as exc:
+            return lines + [f"[경고] DB 의 클래스 목록을 읽지 못해 설정과 견주지 못했습니다({exc})"]
+        return lines + ([f"[경고] {problem}"] if problem else [])
     try:
         appended = append_config_classes(cfg, store)
     except Exception as exc:
@@ -325,17 +346,24 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
         store.ingest_batch(pending)
         pending.clear()
 
-    def flush_coco() -> None:
-        """시드 COCO 는 쓰는 트랜잭션 안에서 박스의 클래스 번호가 아직 목록에 있는지 본다(`ingest_batch(check_classes=True)`) —
-        카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이 다른 프로세스가 맨 끝 클래스를 지우면 그 박스가 목록 밖 번호로 남아
-        다음에 더한 클래스가 가져갔다(2026-12-04 독립 검증 V6[3] — 같은 서버 안의 넣기는 class_lock 이 막는다)."""
+    def flush_coco(names: dict[int, str]) -> None:
+        """시드 COCO 는 쓰는 트랜잭션 안에서 박스의 클래스 번호가 아직 목록에 있고 번호를 이을 때 읽은 이름(names)과 같은지 본다
+        (`ingest_batch(check_classes=names)`) — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이 다른 프로세스가 맨 끝 클래스를
+        지우면 그 박스가 목록 밖 번호로 남아 다음에 더한 클래스가 가져갔고(2026-12-04 독립 검증 V6[3] — 같은 서버 안의 넣기는
+        class_lock 이 막는다), 지우고 새 클래스까지 더했으면 번호만 보는 확인을 지나 그 새 클래스로 승인됐다(2026-12-05 264755c 독립
+        검증 B3·D1). `_BATCH` 장마다 넣는 묶음도 이것으로 넣는다(`_ingest_coco` 가 부른다)."""
         try:
-            store.ingest_batch(pending, check_classes=True)
+            store.ingest_batch(pending, check_classes=names)
         except UnknownClass as exc:
             raise RuntimeError(
                 f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {', '.join(map(str, exc.missing))} 이(가) 목록에 없습니다"
                 f"(다른 탭·프로그램이 그 클래스를 지웠습니다). 이번 묶음의 시드 {len(pending)}장은 넣지 않았습니다 — 다시 스캔하면 "
                 "지금 목록으로 넣습니다") from exc
+        except ClassesChanged as exc:
+            raise RuntimeError(
+                f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {', '.join(map(str, exc.indexes))} 의 이름이 번호를 이을 때와 "
+                f"다릅니다(다른 탭·프로그램이 그 클래스를 지우고 새 클래스를 더했습니다). 이번 묶음의 시드 {len(pending)}장은 넣지 "
+                "않았습니다 — 다시 스캔하면 지금 목록으로 넣습니다") from exc
         pending.clear()
 
     def rest() -> IngestReport:
@@ -344,8 +372,7 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
 
     # --- 시드: 사람이 만든 정답이므로 곧바로 approved ---
     if cfg.seed_coco:
-        _ingest_coco(cfg, store, known, pending, report, flush_coco, guard)
-        flush_coco()
+        _ingest_coco(cfg, store, known, pending, report, flush_coco, guard)     # 마지막 묶음까지 넣는다
         return rest()
 
     for img in iter_images(cfg.seed_images):
@@ -441,7 +468,8 @@ def _plan_cameras(cfg: Config, images: list, known: set[str]) -> dict[str, Camer
 
 
 def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
-    """COCO JSON 에서 시드를 읽는다. 폴리곤을 거치지 않으므로 박스가 잘리지 않는다."""
+    """COCO JSON 에서 시드를 읽어 넣는다(마지막 묶음까지 — flush 는 `ingest` 의 flush_coco, 받는 것은 번호를 이을 때 읽은
+    {번호: 이름}). 폴리곤을 거치지 않으므로 박스가 잘리지 않는다."""
     from .coco_io import category_names, find_annotation_files, read_coco
 
     # COCO 는 카테고리 이름으로 매핑하므로 읽기 전에 클래스가 확정돼 있어야 한다.
@@ -454,15 +482,30 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
             f"클래스를 정할 수 없습니다. config.yaml 의 classes 를 채우거나 "
             f"{cfg.seed_coco} 의 COCO categories 를 확인하세요."
         )
-    store.set_classes(classes)
+    # 목록의 자리를 번호로 잇는다 — DB 의 번호(idx)에 빈 자리가 있으면 그 뒤 클래스의 박스가 다른 번호로 들어간다(2026-12-04 독립
+    # 검증 V6[2]·[3]). **목록을 쓰기 전에** 본다 — 쓴 뒤에 보면 그 쓰기가 빈 자리를 메워 그 뒤 클래스의 번호를 옮긴 다음이라 아무것도
+    # 못 보고 시드를 넣었다(2026-12-05 264755c 독립 검증 S1). 넣을 새 시드가 있을 때만 멈춘다 — 시드 폴더가 없거나 다 넣은 것이면
+    # 클래스 번호를 쓸 일이 없는데, 전에는 그때도 멈춰 같은 스캔의 미라벨 이미지(영상 캡처·이미지 넣기 포함)를 한 장도 넣지
+    # 못했다(같은 검증 A1·B1). 시드는 검수 없이 승인으로 들어간다
+    numbering = store.class_numbering_problem()
+    if numbering:
+        records, _creport = read_coco(cfg.seed_coco, {})        # 경로만 본다 — 번호를 잇지 않는다
+        new = [r for r in records if _key(str(r.path.resolve())) not in known]
+        if new:
+            raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {numbering} (넣을 새 시드 {len(new)}장 — 맞춘 뒤 다시 스캔하면 "
+                               "넣습니다)")
+        for _rec in records:
+            report.seed_images += 1
+            report.seed_already += 1
+        return
+    try:
+        store.set_classes(classes)
+    except ClassNumbering as exc:        # 위에서 본 뒤 그새 빈 자리가 생겼다(다른 프로세스·앱 밖) — 같은 트랜잭션이 막았다
+        raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {exc.problem}") from exc
     # UI 에서 추가한 클래스는 config 목록 뒤에 남아 있다. 그 이름이 COCO 카테고리에
     # 있으면 같은 인덱스로 받아야 하므로 합친 목록으로 매핑한다.
     classes = store.get_classes()
-    # 목록의 자리를 번호로 잇는다 — DB 의 번호(idx)에 빈 자리가 있으면 그 뒤 클래스의 박스가 다른 번호로 들어간다(2026-12-04 독립
-    # 검증 V6[2]·[3]). 넣지 않고 멈춘다 — 시드는 검수 없이 승인으로 들어간다
-    numbering = store.class_numbering_problem()
-    if numbering:
-        raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {numbering}")
+    names = dict(enumerate(classes))     # 넣는 트랜잭션이 번호마다 이 이름인지 다시 본다(flush_coco)
     index = {n.strip().lower(): i for i, n in enumerate(classes)}
     records, creport = read_coco(cfg.seed_coco, index)
     report.coco = creport
@@ -493,7 +536,8 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
         report.seed_images += 1
         report.seed_boxes += len(rec.boxes)
         if len(pending) >= _BATCH:
-            flush()
+            flush(names)
+    flush(names)
 
 
 def _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard,

@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Mapping
 
 from .masks import MAX_MASKS, as_mask, drops, from_row, is_poly, row_values, same_rects, to_wire
 from .masks import clean as clean_masks
@@ -613,32 +613,67 @@ def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
     return sorted(used - known)
 
 
+def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) -> tuple[list[int], list[int]]:
+    """used(클래스 번호들) 가운데 지금 classes 표에 없는 번호(missing)와, 있지만 이름이 expect(부르는 쪽이 번호를 이을 때 읽은
+    {번호: 이름})와 다른 번호(renamed) — 쓰기 트랜잭션 안에서 부른다. expect 에 없는 번호도 renamed 다(무엇으로 이었는지 모른다).
+    번호만 보면 다른 프로세스가 맨 끝 클래스를 지우고 새 클래스를 더한 사이에 이은 박스가 그 새 클래스로 들어갔다(2026-12-05
+    264755c 독립 검증 B3·D1 — `ingest_batch(check_classes=)`)."""
+    used = {int(c) for c in used}
+    if not used:
+        return [], []
+    held = {int(r[0]): str(r[1]) for r in con.execute("SELECT idx, name FROM classes")}
+    missing = sorted(c for c in used if c not in held)
+    renamed = sorted(c for c in used if c in held and held[c] != (str(expect[c]) if c in expect else None))
+    return missing, renamed
+
+
 def _numbering_problem(rows) -> str | None:
     """classes 표의 (idx, name) 줄(번호 순)이 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글, 이어지면 None (2026-12-04 독립 검증
     V6[2]). 빈 자리는 앱 밖(sqlite3 등)에서 classes 줄을 지웠거나 예전 판(B1 검증 전)의 다른 프로세스 더하기·지우기가 겹친 흔적이다.
     무엇이 빈 이름이었는지는 DB 가 모른다 — 고치는 것은 사람이다(하루 사본으로 되돌리기·빈 번호에 이름 넣기). 지우기·뒤에 붙이기는
     트랜잭션 안에서 이것으로 막고(`ClassNumbering`), 서버의 클래스 더하기·지우기·클래스를 붙이는 시작 모델 바꾸기의 미리 보기·서버를
     켤 때의 맞추기·시드 COCO 넣기는 먼저 이 글을 낸다(`Store.class_numbering_problem`). 붙이지 않는 시작 모델 바꾸기는 그대로 된다
-    (같은 목록은 쓰지 않는다 — 8c34aa0 검증 A2)."""
+    (같은 목록은 쓰지 않는다 — 8c34aa0 검증 A2). 폴더 스캔의 클래스 목록 쓰기(`set_classes`)도 빈 자리 위로는 쓰지 않는다(2026-12-05
+    264755c 독립 검증 S2 — 전에는 설정의 목록을 빈 자리에 써 그 뒤 클래스의 번호를 옮겼다).
+    빈 번호는 셈으로 센다 — 0 부터 가장 큰 번호까지 다 늘어놓으면 앱 밖에서 큰 번호(10억)를 쓴 DB 에서 한 번에 수십 초·수십 GB 를
+    썼다(쓰기 잠금 안에서도 — 같은 검증 B2). 늘어놓는 것은 앞의 다섯뿐이다."""
     pairs = [(int(r[0]), str(r[1])) for r in rows]
     if [i for i, _n in pairs] == list(range(len(pairs))):
         return None
-    have = {i for i, _n in pairs}
-    gaps = [k for k in range(max(have) + 1) if k not in have]
-    low = [f"{i}('{n}')" for i, n in pairs if i < 0]
+    nonneg = sorted({i for i, _n in pairs if i >= 0})
+    n_gaps = nonneg[-1] + 1 - len(nonneg) if nonneg else 0
+    gaps: list[int] = []                # 앞의 빈 번호 다섯까지
+    want = 0
+    for i in nonneg:
+        while want < i and len(gaps) < 5:
+            gaps.append(want)
+            want += 1
+        if len(gaps) >= 5:
+            break
+        want = i + 1
+    low_rows = [(i, n) for i, n in pairs if i < 0]
+    low = [f"{i}('{n}')" for i, n in low_rows]
     pos, (idx, name) = next((p, pr) for p, pr in enumerate(pairs) if pr[0] != p)
     what = []
-    if gaps:
-        what.append(f"빈 번호 {', '.join(map(str, gaps[:5]))}" + (f" 외 {len(gaps) - 5}개" if len(gaps) > 5 else ""))
+    if n_gaps:
+        what.append(f"빈 번호 {', '.join(map(str, gaps))}" + (f" 외 {n_gaps - len(gaps)}개" if n_gaps > len(gaps) else ""))
     if low:
         what.append(f"0 보다 작은 번호 {', '.join(low[:5])}")
-    fix = (f"빈 번호의 이름을 알면 검수 서버를 끈 뒤 sqlite3 로 \"INSERT INTO classes(idx, name) VALUES ({gaps[0]}, '이름')\" 을 "
-           "돌리세요" if gaps else "검수 서버를 끈 뒤 sqlite3 로 그 줄의 idx 를 0 부터 이어지게 고치세요")
+    if n_gaps and low_rows:
+        # 0 보다 작은 줄이 빈 자리에서 옮겨 간 것이면 INSERT 로는 못 고친다 — 이름은 UNIQUE 라 같은 이름을 못 넣고, 다른 이름을
+        # 넣으면 0 보다 작은 줄이 그대로 남는다(2026-12-05 264755c 독립 검증 B9)
+        fix = (f"0 보다 작은 번호의 줄을 빈 번호로 옮기세요 — 검수 서버를 끈 뒤 sqlite3 로 예: \"UPDATE classes SET idx = {gaps[0]} "
+               f"WHERE idx = {low_rows[0][0]}\"(그 이름의 박스가 쓰는 번호인지 먼저 보세요)")
+    elif n_gaps:
+        fix = (f"빈 번호의 이름을 알면 검수 서버를 끈 뒤 sqlite3 로 \"INSERT INTO classes(idx, name) VALUES ({gaps[0]}, '이름')\" 을 "
+               "돌리세요")
+    else:
+        fix = "검수 서버를 끈 뒤 sqlite3 로 그 줄의 idx 를 0 부터 이어지게 고치세요"
     return (f"DB 의 클래스 번호(classes 표의 idx)가 0 부터 빈 자리 없이 이어지지 않습니다({' · '.join(what)}) — 앱은 목록의 자리를 "
             f"번호로 쓰는데('{name}': idx {idx}, 목록의 자리 {pos}) 박스의 번호·클래스 지우기·뒤에 붙이기의 확인은 idx 를 봅니다. 앱 밖"
-            "(sqlite3 등)에서 classes 표의 줄을 지웠거나 예전 판의 클래스 더하기·지우기가 겹친 흔적이라, 맞출 때까지 클래스를 더하거나 "
-            "지우지 않습니다(클래스를 붙이는 시작 모델 바꾸기·시드 COCO 넣기도). 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 "
-            f"되돌리고, {fix}")
+            "(sqlite3 등)에서 classes 표의 줄을 지웠거나 예전 판의 클래스 더하기·지우기가 겹친 흔적이라, 맞출 때까지 클래스 목록을 "
+            "바꾸지 않습니다(클래스 더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기, 폴더 스캔이 설정의 목록을 쓰는 것, 시드 COCO "
+            f"넣기). 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, {fix}")
 
 
 def _hidden_fits(out: dict[int, dict[str, int]], hidden: dict[tuple[int, str], int]) -> bool:
@@ -757,10 +792,12 @@ class Store:
         if not self._base_prefix.endswith(os.sep):
             self._base_prefix += os.sep
         self.migrated: str | None = None       # 열 때 더한 것(사람이 읽을 글) — migrated_from 과 짝
-        # 클래스 칸의 '가려진 박스' 판정 캐시 {이미지 id: ((rev, updated_at), {클래스: 수})} — class_box_counts (2026-12-03)
+        # 클래스 칸의 '가려진 박스' 판정 캐시 {이미지 id: ((rev, updated_at, 박스 줄 수, 영역 줄 수), {클래스: 수})} — class_box_counts
+        # (2026-12-03, 줄 수는 12-04 독립 검증 V5[3] — `_hidden_counts`)
         self._hidden_cache: dict[int, tuple[tuple, dict[int, int]]] = {}
         self._hidden_lock = threading.Lock()
         self._hidden_bad: set[int] = set()     # 영역 줄을 못 읽었다고 이미 알린 이미지 — _readable_mask
+        self._bad_cls_warned = False            # 정수가 아닌 클래스 번호의 박스를 이미 알렸다 — class_box_counts
         self.relocated: dict | None = None     # 열 때 다시 찾은 이미지 경로 — _relocate
         # 작업 배치 (2026-11-23, 사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
         # images.work_batch 를 더하기 **전에** DB 를 통째로 떠 둔다(`<DB 폴더>/backups/<이름>_before_workbatch_<시각>.db` —
@@ -994,10 +1031,17 @@ class Store:
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
         return [r["name"] for r in rows]
 
+    def class_names_by_idx(self) -> dict[int, str]:
+        """classes 표 그대로 {번호(idx): 이름} — 번호에 빈 자리가 있어도 번호로 견줄 때(`ingest.heal_config_classes`). 목록의 자리를
+        번호로 쓰는 `get_classes` 는 빈 자리 뒤의 클래스를 한 칸씩 당겨 보인다."""
+        with self.connect() as con:
+            return {int(r["idx"]): str(r["name"]) for r in con.execute("SELECT idx, name FROM classes")}
+
     def class_numbering_problem(self) -> str | None:
         """클래스 번호(idx)가 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글(`_numbering_problem`), 이어지면 None — 서버의 클래스
         더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기의 미리 보기(`projects.plan_change`), 서버를 켤 때의 맞추기
-        (`ingest.heal_config_classes`), 시드 COCO 넣기가 먼저 본다(2026-12-04 독립 검증 V6[2])."""
+        (`ingest.heal_config_classes`), 시드 COCO 넣기(넣을 새 시드가 있을 때 — 목록을 쓰기 전에)가 먼저 본다(2026-12-04 독립 검증
+        V6[2], 12-05 264755c 독립 검증 A1·S1). 폴더 스캔의 목록 쓰기는 `set_classes` 가 트랜잭션 안에서 막는다."""
         with self.connect() as con:
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
         return _numbering_problem(rows)
@@ -1019,19 +1063,24 @@ class Store:
         뒤에 붙이기만 하는 쓰기(drop_extra 가 아닌 때)는 같은 트랜잭션 안에서 지금 목록(번호 순 이름)이 names 와 같으면 아무것도 쓰지
         않는다 — 번호에 빈 자리가 있는 DB(앱 밖 SQL·예전의 더하기·지우기 경합)에서는 같은 행을 다시 넣다 UNIQUE 로 실패해, 시작 모델
         바꾸기가 늘 DB 를 쓰게 된 뒤로 클래스를 더하지 않는 바꾸기까지 늘 500 이었다(2026-12-04 8c34aa0 검증 A2).
+        **번호에 빈 자리가 있으면 어느 쓰기든 줄을 바꿀 때는 `ClassNumbering`** — 앞에서부터 교체하면 빈 자리에 이름이 들어가 그 뒤
+        클래스의 번호가 옮겨 가고(박스는 옛 번호 그대로라 다른 클래스가 된다), drop_extra 는 번호를 통째로 다시 매긴다(2026-12-05
+        264755c 독립 검증 S1·S2 — 폴더 스캔·시드 COCO 넣기의 목록 쓰기가 빈 자리를 메워 'vest' 박스가 'helmet' 이 됐다). 바꿀 줄이
+        없으면(목록 길이 안의 번호마다 같은 이름 — 빈 자리가 목록 뒤에 있다) 아무것도 쓰지 않고 돌아간다. refuse_rename 은 전처럼
+        같은 목록이 아니면 늘 `ClassNumbering` 이다.
         """
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 연결이 끼지 않게
-            if not drop_extra:
-                now = [str(r["name"]) for r in con.execute("SELECT name FROM classes ORDER BY idx")]
-                if now == [str(n) for n in names]:
-                    return                      # 같은 목록 — 쓸 것이 없다(빈 트랜잭션은 connect 가 닫는다)
-            if refuse_rename:
-                problem = _numbering_problem(con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall())
-                if problem:
+            rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
+            held = {int(r["idx"]): str(r["name"]) for r in rows}
+            if not drop_extra and [str(r["name"]) for r in rows] == [str(n) for n in names]:
+                return                          # 같은 목록 — 쓸 것이 없다(빈 트랜잭션은 connect 가 닫는다)
+            problem = _numbering_problem(rows)
+            if problem:
+                if drop_extra or refuse_rename or any(held.get(i) != str(n) for i, n in enumerate(names)):
                     raise ClassNumbering(problem)
-                held = {int(r["idx"]): str(r["name"])
-                        for r in con.execute("SELECT idx, name FROM classes WHERE idx < ?", (len(names),))}
+                return                          # 바꿀 줄이 없다 — 빈 자리는 목록 뒤에 있고 그대로 둔다
+            if refuse_rename:
                 renamed = [i for i, n in enumerate(names) if i in held and held[i] != str(n)]
                 if renamed:
                     raise ClassesChanged(renamed)
@@ -2420,12 +2469,18 @@ class Store:
         with self.connect() as con:
             con.execute("BEGIN")                # 박스·영역·상태를 같은 시점으로 읽는다
             rows = con.execute(
-                "SELECT b.cls AS cls, i.status AS status, COUNT(*) AS n"
+                # 클래스 번호가 정수가 아닌 줄(앱 밖에서 쓴 'car'·2.5·BLOB)은 NULL 로 꺼내 빼고 알린다 — int() 로 바꾸다 /api/state 가
+                # 늘 500 이었다(2026-12-05 264755c 독립 검증 B7 — 좌표·rev·updated_at·영역 줄은 이미 그렇게 읽는다)
+                "SELECT CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls, i.status AS status, COUNT(*) AS n"
                 " FROM boxes b JOIN images i ON i.id = b.image_id"
                 " GROUP BY b.cls, i.status"
             ).fetchall()
             out: dict[int, dict[str, int]] = {}
+            bad = 0
             for r in rows:
+                if r["cls"] is None:
+                    bad += int(r["n"])
+                    continue
                 cls = int(r["cls"])
                 bucket = out.setdefault(cls, {"total": 0})
                 bucket[r["status"]] = bucket.get(r["status"], 0) + int(r["n"])
@@ -2439,9 +2494,14 @@ class Store:
                 with self._hidden_lock:
                     self._hidden_cache.clear()
                 hidden = self._hidden_counts(con)
+        if bad and not self._bad_cls_warned:
+            self._bad_cls_warned = True
+            print(f"[경고] boxes 표에 클래스 번호가 정수가 아닌 박스가 {bad}개 있습니다(앱 밖에서 쓴 줄) — 클래스 칸의 수에서 뺐습니다. "
+                  "검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id, cls FROM boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 "
+                  "고치세요", flush=True)
         for (cls, status), n in hidden.items():
             bucket = out.get(cls)
-            take = min(n, bucket.get(status, 0)) if bucket else 0      # 다시 재면 늘 든다 — 그래도 어긋나면 빼지 않는다(500 대신)
+            take = min(n, bucket.get(status, 0)) if bucket else 0      # 다시 재면 늘 든다 — 그래도 어긋나면 든 만큼만 뺀다(음수·500 대신)
             if not take:
                 continue
             bucket["total"] -= take
@@ -2497,7 +2557,10 @@ class Store:
             # 좌표가 수가 아닌 박스 줄(앱 밖에서 쓴 것)은 NULL 로 꺼내 그 박스만 '안 가려짐' 으로 센다 — 글자로 꺼내다 UTF-8 이 아니면
             # 커서가, 수가 아니면 덮는 몫 셈이 /api/state 를 늘 500 으로 만들었다(2026-12-04 B1 검증 — 영역 줄만 고쳤었다)
             num = ", ".join(f"CASE WHEN typeof({k}) IN ('integer', 'real') THEN {k} END AS {k}" for k in ("cx", "cy", "w", "h"))
-            for b in con.execute(f"SELECT id, image_id, cls, {num} FROM boxes WHERE image_id IN ({marks})", part):
+            for b in con.execute(f"SELECT id, image_id, CASE WHEN typeof(cls) = 'integer' THEN cls END AS cls, {num}"
+                                 f" FROM boxes WHERE image_id IN ({marks})", part):
+                if b["cls"] is None:            # 정수가 아닌 클래스 번호 — class_box_counts 도 뺀다(B7)
+                    continue
                 if None in (b["cx"], b["cy"], b["w"], b["h"]):
                     self._hidden_warn(int(b["image_id"]), f"박스(boxes 줄 {b['id']})의 좌표가 수가 아닙니다")
                     continue
@@ -2655,7 +2718,8 @@ class Store:
             rows = con.execute("SELECT path, status FROM images").fetchall()
         return {r["path"]: r["status"] for r in rows}
 
-    def ingest_batch(self, items: list[dict], *, adopt: bool = False, check_classes: bool = False) -> int:
+    def ingest_batch(self, items: list[dict], *, adopt: bool = False,
+                     check_classes: Mapping[int, str] | None = None) -> int:
         """새 이미지 + 박스를 한 트랜잭션으로 몰아 넣는다.
 
         이미지 한 장마다 연결을 새로 여는 방식은 수천 장에서 몇 분씩 걸린다.
@@ -2670,13 +2734,17 @@ class Store:
         **폴더 스캔이 막 넣은 빈 행**(미라벨·박스·영역 없음)일 때 이 항목의 출처·상태·박스·불확실도·모델 판·카메라·촬영
         시각·도메인으로 채운다(작업 배치는 스캔이 넣은 그대로). 손댄 흔적이 있는 행이면 아무것도 쓰지 않고 IngestConflict.
 
-        **check_classes — 박스의 클래스 번호가 쓰는 순간 목록에 있는지 같은 트랜잭션 안에서 본다**(없으면 아무것도 쓰지 않고
-        `UnknownClass`, 2026-12-04 독립 검증 V6[3]). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이 다른
-        프로세스(CLI 스캔과 검수 서버)가 맨 끝 클래스를 지우면 그 번호의 박스가 목록 밖에 남아 다음에 더한 클래스가 말없이 가져갔다
-        (같은 서버 안은 class_lock 이 막는다). YOLO 시드는 보지 않는다 — 그 번호는 넣은 뒤 `discover_classes` 가 목록을 늘린다.
+        **check_classes — 번호를 이을 때 읽은 {번호: 이름}. 박스의 클래스 번호가 쓰는 순간에도 목록에 있고 같은 이름인지 같은
+        트랜잭션 안에서 본다**(없으면 `UnknownClass`, 이름이 다르면 `ClassesChanged` — 둘 다 아무것도 쓰지 않는다. 2026-12-04 독립 검증
+        V6[3], 이름은 2026-12-05 264755c 독립 검증 B3·D1). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이
+        다른 프로세스(CLI 스캔과 검수 서버)가 맨 끝 클래스를 지우면 그 번호의 박스가 목록 밖에 남아 다음에 더한 클래스가 말없이
+        가져갔고, 지우고 새 클래스까지 더했으면 번호만 보는 확인을 지나 그 새 클래스로 승인됐다(같은 서버 안은 class_lock 이 막는다).
+        YOLO 시드는 보지 않는다 — 그 번호는 넣은 뒤 `discover_classes` 가 목록을 늘린다.
         """
         if not items:
             return 0
+        if check_classes is not None and not isinstance(check_classes, Mapping):
+            raise TypeError("check_classes 는 {번호: 이름} 이어야 합니다(번호를 이을 때 읽은 목록)")
         for it in items:
             if it.get("domain") is not None and it["domain"] not in DOMAINS:
                 raise ValueError(f"알 수 없는 도메인: {it['domain']}")
@@ -2686,10 +2754,13 @@ class Store:
             # 처음부터 쓰기 잠금 — 다른 프로세스의 폴더 스캔과 줄을 세운다(_adopt_scanned 의 '빈 행인가' 가 그 사이 바뀌지 않게,
             # 2026-12-01 Gemini 리뷰 묶음 10)
             con.execute("BEGIN IMMEDIATE")
-            if check_classes:
-                missing = _unknown_classes(con, {b.cls for it in items for b in it.get("boxes") or () if b.is_valid()})
+            if check_classes is not None:
+                missing, renamed = _class_mismatch(
+                    con, {b.cls for it in items for b in it.get("boxes") or () if b.is_valid()}, check_classes)
                 if missing:
                     raise UnknownClass(missing)
+                if renamed:
+                    raise ClassesChanged(renamed)
             for it in items:
                 # 이미 있는 경로면 크기만 맞추고(출처는 그대로 — 12-01) **박스는 넣지 않는다.** 예전에는
                 # `ON CONFLICT DO UPDATE` 뒤에 lastrowid 를 썼는데, UPDATE 로 끝나면

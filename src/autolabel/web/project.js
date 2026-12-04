@@ -209,6 +209,7 @@ async function openNewProject() {
     npRender();
   });
   $("#np-create").onclick = npCreate;
+  npRender();               // 만드는 중에 다시 연 창은 처음부터 '만드는 중…'(busy — 2026-12-05 264755c 검증 C5)
   $("#np-name").focus();
 
   try {
@@ -352,6 +353,7 @@ function npRender() {
   // 읽기 전에는 문제 칸을 비워 둔다
   $("#np-problems").innerHTML = NP.names.length ? problems.map((p) => `<div>${esc(p)}</div>`).join("") : "";
   $("#np-create").disabled = NP.busy || !NP.names.length || !!nameWhy || plan.problems.length > 0;
+  $("#np-create").textContent = NP.busy ? "만드는 중…" : "만들기";
 }
 
 async function npCreate() {
@@ -376,7 +378,14 @@ async function npCreate() {
     const r = await rootApi("/api/projects", { method: "POST", body: { name, title, weights: NP.weights, classes: picks } });
     toast(`'${r.title}' 프로젝트를 만들었습니다 — 그 탭으로 갑니다`);
     if (modalIs(dlg)) closeModal();
-    setTimeout(() => { location.href = r.base_url; }, 400);
+    // 넘어가기를 부른 뒤 busy 를 푼다 — 이 탭에 남으면(저장 안 된 이미지·올리는 중인 영상이 '사이트에서 나가시겠습니까?' 를 띄워
+    // 사람이 머물렀다) 다시 연 창에서 다음 프로젝트를 만들 수 있게(2026-12-05 264755c 검증 C1 — 전에는 풀 길이 없어 새로 고칠 때까지
+    // 만들기가 꺼져 있었다). 넘어가면 이 페이지는 곧 내려간다
+    setTimeout(() => {
+      location.href = r.base_url;
+      NP.busy = false;
+      npRender();
+    }, 400);
   } catch (err) {
     NP.busy = false;
     toast(`만들지 못했습니다: ${err.message}`, true);
@@ -410,6 +419,9 @@ const MC = {
   seq: 0,               // 마지막 미리 보기 요청
   pending: false,       // 고친 뒤 아직 미리 보기를 못 받았다
   timer: 0,
+  reading: "",          // 읽는 중인 가중치 경로(mcRead — 끝나면 비운다)
+  touched: false,       // 이 창에서 사람이 무엇이든 적거나 골랐다(mcRefresh — 바꾸기가 끝났을 때 다시 연 창을 처음부터 다시 그릴지)
+  edited: false,        // 마지막 읽기 뒤 사람이 고른 것·이름·지울 별칭을 고쳤다(아니면 sel 은 서버가 처음 고른 것 — mcRefresh)
   busy: false,          // 바꾸기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 바꾸지 않게, V7[4])
   dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
@@ -434,11 +446,11 @@ function mcGroups(classes, nOld, rows) {
 
 async function openModelChange() {
   Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "",
-                      plan: null, pending: false });       // busy 는 그대로(위 MC)
+                      plan: null, pending: false, reading: "", touched: false, edited: false });   // busy 는 그대로(위 MC)
   MC.seq++;
   clearTimeout(MC.timer);
   MC.dlg = openModal("시작 모델 바꾸기", `
-    <div class="np mc">
+    <div class="np mc" id="mc-root">
       <div id="mc-cur" class="dim np-info">지금 설정을 받는 중…</div>
       <div class="np-grid">
         <label for="mc-weights">모델</label>
@@ -485,25 +497,29 @@ async function openModelChange() {
     const k = e.target.dataset?.alias;
     if (k == null) return;
     if (e.target.checked) MC.drop.add(k); else MC.drop.delete(k);
+    MC.edited = true;
     mcSchedule();
   });
   $("#mc-apply").onclick = mcApply;
+  // 이 창에서 무엇이든 적거나 고르면(input·change 는 창 몸통까지 올라온다 — 코드가 넣는 값은 이벤트가 없다) 손댄 창이다(mcRefresh)
+  const touch = () => { MC.touched = true; };
+  $("#mc-root").addEventListener("input", touch);
+  $("#mc-root").addEventListener("change", touch);
+  mcRenderFoot();           // 바꾸는 중에 다시 연 창은 처음부터 '바꾸는 중…'(busy) — 전에는 시작 모델 파일이 있어 읽기까지 가야
+                            // 그렸다(2026-12-05 264755c 검증 C5·D4)
 
+  const dlg = MC.dlg;
+  let cur;
   try {
-    MC.cur = await api("/api/model");
+    cur = await api("/api/model");
   } catch (err) {
-    if ($("#mc-cur")) $("#mc-cur").innerHTML = `<span class="err">지금 설정을 받지 못했습니다: ${esc(err.message)}</span>`;
+    if (modalIs(dlg) && $("#mc-cur")) $("#mc-cur").innerHTML = `<span class="err">지금 설정을 받지 못했습니다: ${esc(err.message)}</span>`;
     return;
   }
-  if (!$("#mc-cur")) return;                          // 그 사이 닫았다
+  if (!modalIs(dlg)) return;                          // 그 사이 닫았거나 다시 열었다
+  MC.cur = cur;
+  mcRenderCur();
   const c = MC.cur;
-  const aliases = Object.entries(c.class_map || {}).map(([k, v]) => `${k} → ${v}`);
-  $("#mc-cur").innerHTML =
-    `지금 시작 모델 <b>${esc(c.base || "(없음)")}</b>${c.base_exists ? "" : ` <span class="err">— 파일이 없습니다</span>`}` +
-    ` · 자동 라벨링 가중치 <b>${esc(c.active)}</b>${c.trained ? " (학습한 것)" : " (학습 전 — 시작 모델)"}` +
-    ` · 클래스 ${c.classes.length}개` + (aliases.length ? ` · class_map ${esc(aliases.join(", "))}` : "") +
-    (c.class_map_error ? `<div class="err">${esc(c.class_map_error)}</div>` : "") +
-    (c.alias_problems?.length ? `<div class="err">${c.alias_problems.map(esc).join("<br>")}</div>` : "");
   if (c.base_exists) {                                 // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
     $("#mc-path").value = c.base;
     mcRead();
@@ -513,7 +529,7 @@ async function openModelChange() {
   try {
     const data = await api("/api/model/weights");
     const sel = $("#mc-weights");
-    if (!sel) return;
+    if (!modalIs(dlg) || !sel) return;
     const opts = (data.weights || []).map((w) => {
       const uses = w.uses && w.uses.length ? ` · ${w.uses.join(", ")}` : "";
       return `<option value="${esc(w.path)}">${esc(w.path)} (${npMB(w.size)}${esc(uses)})</option>`;
@@ -521,17 +537,57 @@ async function openModelChange() {
     sel.innerHTML = `<option value="">${opts.length ? "목록에서 고르기…" : "weights/·models/ 에 가중치가 없습니다 — 아래에 경로를 적으세요"}</option>` + opts.join("");
   } catch (err) {
     const sel = $("#mc-weights");
-    if (sel) sel.innerHTML = `<option value="">목록을 받지 못했습니다 — 아래에 경로를 적으세요</option>`;
+    if (modalIs(dlg) && sel) sel.innerHTML = `<option value="">목록을 받지 못했습니다 — 아래에 경로를 적으세요</option>`;
   }
 }
 
-/** 고른 가중치를 읽는다 — 서버가 지금 class_map 으로 처음 고른 것까지 돌려준다(picks 없이 묻기). */
-async function mcRead() {
-  const path = ($("#mc-path")?.value || "").trim();
+/** 지금 설정 줄 — GET model 로 받은 MC.cur 를 그린다(창을 열 때·바꾸기가 끝났을 때 mcRefresh). */
+function mcRenderCur() {
+  const c = MC.cur;
+  if (!c || !$("#mc-cur")) return;
+  const aliases = Object.entries(c.class_map || {}).map(([k, v]) => `${k} → ${v}`);
+  $("#mc-cur").innerHTML =
+    `지금 시작 모델 <b>${esc(c.base || "(없음)")}</b>${c.base_exists ? "" : ` <span class="err">— 파일이 없습니다</span>`}` +
+    ` · 자동 라벨링 가중치 <b>${esc(c.active)}</b>${c.trained ? " (학습한 것)" : " (학습 전 — 시작 모델)"}` +
+    ` · 클래스 ${c.classes.length}개` + (aliases.length ? ` · class_map ${esc(aliases.join(", "))}` : "") +
+    (c.class_map_error ? `<div class="err">${esc(c.class_map_error)}</div>` : "") +
+    (c.alias_problems?.length ? `<div class="err">${c.alias_problems.map(esc).join("<br>")}</div>` : "");
+}
+
+/** 바꾸기가 끝났을 때 그사이 다시 연 창을 새 설정에 맞춘다(mcApply — 그 창은 바꾸기 전 설정으로 그렸다).
+ *  - 사람이 손대지 않은 창은 새 설정으로 다시 연다 — 잃을 것이 없고 새 시작 모델을 읽어 새 class_map 으로 처음 고른다.
+ *  - 손댄 창(MC.touched)은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 다시 받는다(2026-12-05 264755c
+ *    검증 C2 — 전에는 손댄 창도 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 읽던 가중치와 사람이 고르지 않은 처음 고른 것은
+ *    다시 읽는다 — 옛 class_map 으로 고른 것을 새 설정에 그대로 보내면 첫 바꾸기가 남긴 별칭이 사람이 고르지 않았는데 빠진다.
+ *    사람이 고친 것(MC.edited)은 그대로 다시 묻는다(빠지는 별칭은 미리 보기에 보인다). 미리 보기를 받을 때까지 바꾸기는 꺼진다. */
+async function mcRefresh() {
+  if (!MC.touched) { openModelChange(); return; }
+  const dlg = MC.dlg;
+  if (MC.reading) mcRead(MC.reading);
+  else if (MC.weights && !MC.edited) mcRead(MC.weights);
+  else if (MC.weights) mcSchedule();
+  let cur;
+  try {
+    cur = await api("/api/model");
+  } catch (err) {
+    if (modalIs(dlg) && $("#mc-cur")) $("#mc-cur").innerHTML = `<span class="err">바뀐 설정을 받지 못했습니다: ${esc(err.message)}</span>`;
+    return;
+  }
+  if (!modalIs(dlg)) return;
+  MC.cur = cur;
+  mcRenderCur();
+  if (MC.plan && !MC.pending) mcRenderPlan();         // 별칭 칸은 MC.cur 의 class_map 으로 그린다 — 새 미리 보기가 먼저 왔으면 다시
+}
+
+/** 고른 가중치를 읽는다 — 서버가 지금 class_map 으로 처음 고른 것까지 돌려준다(picks 없이 묻기). want 가 없으면 경로 칸의 것.
+ *  읽는 동안의 경로는 MC.reading(바꾸기가 끝났을 때 다시 읽으려고 — mcRefresh). */
+async function mcRead(want) {
+  const path = String(want ?? $("#mc-path")?.value ?? "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
   const seq = ++MC.seq;
   clearTimeout(MC.timer);
   MC.pending = true;
+  MC.reading = path;
   $("#mc-info").textContent = "클래스를 읽는 중… (처음에는 몇 초 걸립니다)";
   $("#mc-read").disabled = true;
   mcRenderFoot();
@@ -542,6 +598,7 @@ async function mcRead() {
     MC.fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
     MC.sel = new Map((r.picks || []).map((p) => [p.model, p.name]));
     MC.drop = new Set();
+    MC.edited = false;
     MC.weights = r.path;
     MC.plan = r;
     MC.pending = false;
@@ -560,13 +617,17 @@ async function mcRead() {
     $("#mc-snippet").classList.add("hidden");
     mcRenderFoot();
   } finally {
-    if (seq === MC.seq && $("#mc-read")) $("#mc-read").disabled = false;
+    if (seq === MC.seq) {
+      MC.reading = "";
+      if ($("#mc-read")) $("#mc-read").disabled = false;
+    }
   }
 }
 
-/** 고친 뒤 미리 보기를 다시 받는다(0.2초 모아서). */
+/** 고친 뒤 미리 보기를 다시 받는다(0.2초 모아서). 읽는 중에는 묻지 않는다 — 읽기가 끝나면 그 모델의 목록·고른 것으로 다시 그린다
+ *  (전에는 읽는 동안 옛 목록을 고치면 이 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 그대로 남았다). */
 function mcSchedule() {
-  if (!MC.weights) return;
+  if (!MC.weights || MC.reading) return;
   MC.pending = true;
   mcRenderFoot();
   clearTimeout(MC.timer);
@@ -578,6 +639,11 @@ function mcSchedule() {
       if (seq !== MC.seq || !$("#mc-preview")) return;
       MC.plan = r;
       MC.pending = false;
+      // 바꾸기로 프로젝트 클래스가 늘면 이름이 같아 잠기는 모델 클래스가 는다(mcRefresh) — 그때만 목록을 다시 그린다(이름 칸의 포커스)
+      const fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
+      const moved = fixed.size !== MC.fixed.size || [...fixed].some((id) => !MC.fixed.has(id));
+      MC.fixed = fixed;
+      if (moved) mcRenderList();
       mcRenderPlan();
     } catch (err) {
       if (seq !== MC.seq || !$("#mc-preview")) return;
@@ -637,13 +703,14 @@ function mcListChange(e) {
   else { MC.sel.delete(id); as.value = name; }
   as.disabled = !e.target.checked;
   row.classList.toggle("on", e.target.checked);
+  MC.edited = true;
   mcSchedule();
 }
 
 function mcListInput(e) {
   if (!e.target.classList.contains("np-as")) return;
   const id = Number(e.target.closest(".mc-row").dataset.id);
-  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); mcSchedule(); }
+  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); MC.edited = true; mcSchedule(); }
 }
 
 /** 오른쪽 미리 보기·별칭·문제·설정에 적을 내용 — 서버가 돌려준 plan 을 그대로 그린다. */
@@ -719,11 +786,12 @@ async function mcApply() {
     return;
   }
   MC.busy = false;
+  mcRenderFoot();               // 다시 연 창의 '바꾸는 중…' 을 푼다 — 모델을 아직 안 읽은 창은 mcRefresh 가 다시 그리지 않는다
   // warning — classes.txt 를 못 썼다(바꾸기는 됐다 — 서버 config.write_classes_txt)
   toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`
     + (r.warning ? ` — ${r.warning}` : ""), !!r.warning);
   if (modalIs(dlg)) closeModal();
-  else if (modalIs(MC.dlg)) openModelChange();      // 바꾸는 동안 다시 연 창은 바꾸기 전 설정으로 그렸다 — 새 설정으로 다시 연다
+  else if (modalIs(MC.dlg)) mcRefresh();            // 바꾸는 동안 다시 연 창은 바꾸기 전 설정으로 그렸다 — 새 설정에 맞춘다
   loadState();
 }
 

@@ -600,8 +600,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # V2[5], projects.sweep_stale_copies). 한 시간 넘게 안 바뀐 것만 — 다른 서버가 지금 복사하는 것은 건드리지 않는다
     from .projects import sweep_stale_copies
 
-    for line in sweep_stale_copies(cfg.weights.parent):
-        print(f"[{label}] {line}")
+    try:
+        # 못 해도 서버는 켠다 — model.weights 가 경로 글자가 아니면(손으로 고친 숫자 등) cfg.weights 가 TypeError 로 서버를(여러
+        # 프로젝트를 띄우면 모두를) 못 켜게 했다(2026-12-05 264755c 독립 검증 A2)
+        for line in sweep_stale_copies(cfg.weights.parent):
+            print(f"[{label}] {line}")
+    except Exception as exc:
+        print(f"[{label}] [경고] 끊긴 시작 모델 복사 치우기를 건너뜁니다({type(exc).__name__}: {exc})")
     # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
     try:
         for line in alias_conflicts(cfg.class_map, store.get_classes()):
@@ -1523,9 +1528,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
         `discover_classes` 로 되살린다)과 class_map 이 모델 클래스를 받아 오는 것(지우면 그 별칭이 갈 곳을 잃는다). class_map 이
         틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다). raw 는 볼 설정 — 기본은 서버를 켤 때 읽은 `cfg.raw`, 지우기는 디스크의
-        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2])."""
+        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2]). classes 가 목록이 아니면(손으로 고친 숫자·참·
+        글자) 전부 잠근다 — 전에는 len() 의 TypeError 로 지우기·미리 보기가 409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3)."""
         raw = cfg.raw if raw is None else raw
-        n_cfg = len(raw.get("classes") or [])
+        listed = raw.get("classes")
+        if listed is not None and not isinstance(listed, list):
+            return {i: f"설정 파일({cfg.path.name})의 classes 가 목록이 아니라({type(listed).__name__}) 어느 클래스를 가리키는지 몰라 "
+                       "지울 수 없습니다 — 설정 파일의 classes 를 '- 이름' 줄로 고치세요" for i in range(len(classes))}
+        n_cfg = len(listed or [])
         out = {i: f"설정 파일({cfg.path.name})의 classes 에 적힌 클래스라 화면에서 지울 수 없습니다 — 다음 폴더 스캔이 되살립니다"
                for i in range(min(n_cfg, len(classes)))}
         try:
@@ -1538,10 +1548,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return out
 
     def disk_config() -> dict | None:
-        """설정 파일을 지금 디스크에서 다시 읽은 것(`Config.load` 와 같은 읽기) — 파일이 없으면 None(파일 없이 만든 설정 — 켤 때 읽은
-        것만 본다). 못 읽으면 409 — 무엇이 적혀 있는지 모르면 지우지 않는다. 클래스 지우기가 부른다: 같은 프로젝트를 띄운 다른 서버의
-        시작 모델 바꾸기가 DB 에만 있던 클래스를 설정 파일에 적었는데, 이 서버는 켤 때 읽은 `cfg.raw` 만 봐서 그 클래스를 지워 설정과
-        DB 가 갈렸다(2026-12-04 독립 검증 V1[2])."""
+        """설정 파일을 지금 디스크에서 다시 읽은 것 — 파일이 없으면 None(파일 없이 만든 설정 — 켤 때 읽은 것만 본다), 빈 문서는 {}.
+        못 읽으면 409 — 무엇이 적혀 있는지 모르면 지우지 않는다: UTF-8 이 아님(앞의 BOM 은 YAML 이 건너뛴다)·깨진 YAML·'이름: 값'
+        꼴이 아닌 문서. `Config.load`(`safe_load(...) or {}`)는 [] · false · 0 같은 빈 값의 문서도 {} 로 읽지만 여기서는 409 다
+        (2026-12-05 264755c 독립 검증 A4 — 전에는 'Config.load 와 같은 읽기' 라고 적었다). 클래스 지우기가 부른다: 같은 프로젝트를
+        띄운 다른 서버의 시작 모델 바꾸기가 DB 에만 있던 클래스를 설정 파일에 적었는데, 이 서버는 켤 때 읽은 `cfg.raw` 만 봐서 그
+        클래스를 지워 설정과 DB 가 갈렸다(2026-12-04 독립 검증 V1[2])."""
         name = cfg.path.name
         try:
             text = cfg.path.read_text(encoding="utf-8")
@@ -1672,6 +1684,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 except ClassInUse as exc:
                     raise HTTPException(400, f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 {len(names)}개로 줄일 수 "
                                              "없습니다.") from exc
+                except ClassNumbering as exc:
+                    # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05
+                    # 264755c 독립 검증 S2 — store.set_classes 가 막는다. 전에는 500)
+                    raise HTTPException(409, exc.problem) from exc
                 warn = write_classes_txt(names)
                 classes = store.get_classes()
         except JobBusy as exc:

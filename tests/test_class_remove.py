@@ -643,8 +643,12 @@ def test_remove_lists_at_most_twenty_image_ids(client, store, add_image):
 def test_same_class_list_writes_nothing_even_with_a_gap_in_the_numbers(store):
     """번호에 빈 자리가 있는 DB(앱 밖 SQL·예전의 더하기·지우기 경합 — 0·1·3)에 같은 목록을 다시 쓰면, 앞 번호를 지우고 다시 넣다 3번의
     이름과 겹쳐 UNIQUE 로 실패했다 — 시작 모델 바꾸기가 늘 DB 를 쓰게 된 뒤로 클래스를 더하지 않는 바꾸기까지 500(2026-12-04 8c34aa0 검증
-    A2). 같은 목록이면 아무것도 쓰지 않는다. 다른 목록은 예전처럼 쓴다(빈 자리에 이름이 겹치면 여전히 실패 — 그 DB 는 손으로 고친다)."""
+    A2). 같은 목록이면 아무것도 쓰지 않는다. 다른 목록은 줄을 바꿀 때 `ClassNumbering` 이다 — 빈 자리에 이름을 넣으면 그 뒤 클래스의
+    번호가 옮겨 가고, 통째로 다시 매기면(drop_extra) 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05 264755c 독립 검증 S2 — 전에는
+    둘 다 썼다). 바꿀 줄이 없으면(앞부분이 그대로) 쓰지 않고 돌아간다."""
     import sqlite3
+
+    from autolabel.store import ClassNumbering
 
     store.set_classes(["a", "b", "c"], drop_extra=True)
     con = sqlite3.connect(store.db_path)
@@ -662,8 +666,13 @@ def test_same_class_list_writes_nothing_even_with_a_gap_in_the_numbers(store):
     for kw in ({}, {"refuse_rename": True}):
         store.set_classes(["a", "b", "c"], **kw)
         assert rows() == [(0, "a"), (1, "b"), (3, "c")], kw                # 그대로 — 아무것도 쓰지 않았다
-    store.set_classes(["a", "b", "c"], drop_extra=True)                    # 목록 바꾸기(줄이기)는 예전처럼 통째로 쓴다
-    assert rows() == [(0, "a"), (1, "b"), (2, "c")]
+    store.set_classes(["a", "b"])                                          # 앞부분 그대로 — 바꿀 줄이 없다
+    assert rows() == [(0, "a"), (1, "b"), (3, "c")]
+    for names, kw in ((["a", "b", "c"], {"drop_extra": True}), (["a", "b", "x"], {}), (["a", "b", "c", "d"], {}),
+                      (["a", "b"], {"refuse_rename": True})):
+        with pytest.raises(ClassNumbering):
+            store.set_classes(names, **kw)
+        assert rows() == [(0, "a"), (1, "b"), (3, "c")], (names, kw)       # 다시 매기지도, 빈 자리에 넣지도 않았다
 
 
 # ----------------------------------------------------------------- 클래스 더하기 (2026-12-04 B1 검증)
@@ -1002,25 +1011,78 @@ def test_counts_never_go_negative_when_the_hidden_counts_still_do_not_fit(store,
     assert all(v >= 0 for counts in got.values() for v in counts.values())
 
 
+def seed_item(tmp_path, name, cls):
+    """시드 COCO 넣기가 `ingest_batch` 에 넘기는 꼴의 항목 하나(박스 하나)."""
+    return {"path": str(tmp_path / name), "source": "seed", "width": 10, "height": 10, "status": "approved",
+            "boxes": [box(cls)], "uncertainty": 0.0, "model_version": "seed-coco"}
+
+
+def table_counts(store) -> tuple[int, int]:
+    with store.connect() as con:
+        return tuple(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("images", "boxes"))
+
+
+def class_rows(store) -> list[tuple[int, str]]:
+    """classes 표 그대로(번호 순) — `get_classes` 는 빈 자리 뒤를 한 칸씩 당겨 보인다."""
+    with store.connect() as con:
+        return [(int(r[0]), str(r[1])) for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
+
+
 def test_ingest_batch_checks_the_class_numbers_inside_the_write(store, tmp_path):
-    """`ingest_batch(check_classes=True)`(시드 COCO 넣기)는 쓰는 트랜잭션 안에서 박스의 번호가 목록에 있는지 보고, 없으면 한 장도 안
-    넣는다(2026-12-04 독립 검증 V6[3]). 그 밖의 넣기는 전처럼 보지 않는다(YOLO 시드는 넣은 뒤 목록을 늘린다)."""
-    from autolabel.store import UnknownClass
-
-    def item(name, cls):
-        return {"path": str(tmp_path / name), "source": "seed", "width": 10, "height": 10, "status": "approved",
-                "boxes": [box(cls)], "uncertainty": 0.0, "model_version": "seed-coco"}
-
-    def counts():
-        with store.connect() as con:
-            return tuple(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("images", "boxes"))
+    """`ingest_batch(check_classes={번호: 이름})`(시드 COCO 넣기)는 쓰는 트랜잭션 안에서 박스의 번호가 목록에 있고 번호를 이을 때 읽은
+    이름인지 보고, 아니면 한 장도 안 넣는다(2026-12-04 독립 검증 V6[3]). 번호만 보던 때는 읽은 뒤 다른 프로세스가 맨 끝 클래스를 지우고
+    새 클래스를 더하면 그 시드 박스가 새 클래스로 승인돼 들어갔다(2026-12-05 264755c 독립 검증 B3·D1). 그 밖의 넣기는 전처럼 보지
+    않는다(YOLO 시드는 넣은 뒤 목록을 늘린다)."""
+    from autolabel.store import ClassesChanged, UnknownClass
 
     last = len(CLASSES)
     with pytest.raises(UnknownClass) as err:
-        store.ingest_batch([item("a.jpg", CAR), item("b.jpg", last)], check_classes=True)
-    assert err.value.missing == [last] and counts() == (0, 0)
-    assert store.ingest_batch([item("a.jpg", CAR)], check_classes=True) == 1 and counts() == (1, 1)
-    assert store.ingest_batch([item("b.jpg", last)]) == 1 and counts() == (2, 2)          # 보지 않는 길은 그대로
+        store.ingest_batch([seed_item(tmp_path, "a.jpg", CAR), seed_item(tmp_path, "b.jpg", last)],
+                           check_classes=dict(enumerate(CLASSES)))
+    assert err.value.missing == [last] and table_counts(store) == (0, 0)
+    store.set_classes([*CLASSES, "oops"])
+    read = dict(enumerate(store.get_classes()))                            # 넣는 쪽이 번호를 이을 때 읽은 목록
+    store.remove_last_class(last, "oops")                                  # 그 뒤 다른 프로세스가 지우고
+    assert store.add_class("helmet") == last                               # 같은 번호로 새 클래스를 더했다
+    with pytest.raises(ClassesChanged) as err:
+        store.ingest_batch([seed_item(tmp_path, "a.jpg", CAR), seed_item(tmp_path, "b.jpg", last)], check_classes=read)
+    assert err.value.indexes == [last] and table_counts(store) == (0, 0)
+    with pytest.raises(TypeError):
+        store.ingest_batch([seed_item(tmp_path, "a.jpg", CAR)], check_classes=True)   # 이름 없이 '본다' 만으로는 안 된다
+    assert table_counts(store) == (0, 0)
+    assert store.ingest_batch([seed_item(tmp_path, "a.jpg", CAR)], check_classes=read) == 1 and table_counts(store) == (1, 1)
+    assert store.ingest_batch([seed_item(tmp_path, "b.jpg", last)]) == 1 and table_counts(store) == (2, 2)   # 보지 않는 길
+
+
+def test_ingest_batch_checks_the_classes_inside_its_write_transaction(cfg, store, tmp_path, monkeypatch):
+    """시드 COCO 넣기의 클래스 확인은 쓰기 트랜잭션(BEGIN IMMEDIATE) 안에서 돈다 — 확인을 트랜잭션 앞으로 옮겨도(그 사이 다른 프로세스가
+    지울 수 있다) 전체 테스트가 통과했다(2026-12-05 264755c 독립 검증 B5·D2, 돌연변이 T14). 확인하는 동안 앱 밖의 지우기(다른 연결 —
+    다른 프로세스와 같다. 이 프로세스의 쓰기 잠금 `_write_lock` 은 쥐지 않는다)는 쓰기가 끝날 때까지 기다린다."""
+    import threading
+
+    import autolabel.store as st
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "vest"])
+    read = dict(enumerate(store.get_classes()))
+    real = st._class_mismatch
+    seen = {}
+
+    def spy(con, used, expect):
+        seen["in_tx"] = con.in_transaction
+        t = threading.Thread(target=outside_sql, args=(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,)), daemon=True)
+        seen["thread"] = t
+        t.start()
+        t.join(0.5)
+        seen["waited"] = t.is_alive()                                      # 쓰기 잠금을 쥐고 있으면 지우기가 기다린다
+        return real(con, used, expect)
+
+    monkeypatch.setattr(st, "_class_mismatch", spy)
+    assert store.ingest_batch([seed_item(tmp_path, "v.jpg", last)], check_classes=read) == 1
+    seen["thread"].join(10)
+    assert not seen["thread"].is_alive()
+    assert seen["in_tx"] and seen["waited"], seen
+    assert class_rows(store) == list(enumerate(CLASSES))                   # 지우기는 넣기가 끝난 뒤에 됐다
 
 
 def test_capture_and_upload_ingest_hold_the_class_lock(cfg, store, add_image, monkeypatch):
@@ -1087,3 +1149,118 @@ def test_capture_and_upload_ingest_hold_the_class_lock(cfg, store, add_image, mo
             r = answer["r"]
             assert r.status_code == 409 and "'oops' 박스가 1개" in r.json()["detail"], (kind, r.text)
             assert store.get_classes() == [*CLASSES, "oops"], kind
+
+
+# ----------------------------------------------------------------- 264755c 독립 검증 (2026-12-05)
+
+
+def test_remove_keeps_the_startup_lock_when_the_file_on_disk_differs(client, cfg, store):
+    """켤 때 읽은 설정(`cfg.raw`)의 classes 가 가리키는 클래스는 디스크의 설정 파일이 그 클래스를 빼고 바뀌었어도 지우지 않는다 — 이
+    서버의 다음 폴더 스캔이 cfg.raw 로 되살리고 화면은 × 를 숨겼다. 디스크의 판정이 켤 때의 판정을 갈아 치워도(`if not why:` → 늘)
+    전체 테스트가 통과했다(2026-12-05 264755c 독립 검증 S4)."""
+    import yaml
+
+    last = len(CLASSES)
+    cfg.raw["classes"] = [*CLASSES, "oops"]                                 # 켤 때 읽은 설정 — oops 가 적혀 있다
+    store.set_classes([*CLASSES, "oops"])
+    cfg.path.write_text(yaml.safe_dump({**cfg.raw, "classes": list(CLASSES)}, allow_unicode=True), encoding="utf-8")
+    for dry in (True, False):
+        r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": dry})
+        assert r.status_code == 409 and "classes 에 적힌 클래스" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_remove_refuses_when_the_classes_on_disk_are_not_a_list(client, cfg, store):
+    """서버를 켠 뒤 디스크의 설정 파일에서 classes 가 목록이 아니게 되면(숫자·참·실수·글자) 지우기·미리 보기가 409 대신 500 이었다 —
+    `len()` 의 TypeError(2026-12-05 264755c 독립 검증 A3). 무엇을 가리키는지 모르면 지우지 않는다(전부 잠근다)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    for bad in ("5", "true", "3.5", "abc"):
+        cfg.path.write_text(f"classes: {bad}\n", encoding="utf-8")
+        for dry in (True, False):
+            r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": dry})
+            assert r.status_code == 409 and "classes 가 목록이 아니라" in r.json()["detail"], (bad, r.text)
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_a_class_number_that_is_not_an_integer_does_not_break_the_state(client, cfg, store, add_image, capsys):
+    """앱 밖에서 박스의 클래스 번호에 글자('car')·실수(2.5)·BLOB 을 쓰면 클래스 칸의 셈이 int() 로 /api/state 를 늘 500 으로
+    만들었다(`class_box_counts`, 영역이 있는 장은 `_hidden_counts` 도 — 2026-12-05 264755c 독립 검증 B7: 좌표·rev·영역 줄은 이미
+    견뎠다). 이제 그 박스는 빼고 서버마다 한 번 알린다. 다른 박스의 판정은 그대로다."""
+    i = hidden_car_image(add_image, store)                                  # car 는 가려짐, bicycle·person 은 아님
+    for bad in ("'car'", "2.5", "x'01'"):                                   # 셋 다 가려지는 자리 — 세면 가려짐으로 셌을 것
+        outside_sql(cfg.db, f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {bad}, 0.25, 0.5, 0.2, 0.2,"
+                            " 'human')", (i,))
+    # 가려진 판정(`_hidden_counts`)도 그 박스를 뺀다 — 2.5 를 int() 로 car(2)로 세면 다른 장의 안 가려진 car 가 가려짐으로 빠졌다
+    j = add_image("b.jpg", status="approved", boxes=[box(CAR, cx=0.75, w=0.2)])
+    store.set_masks(j, [LEFT])
+    outside_sql(cfg.db, "INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, 2.5, 0.25, 0.5, 0.2, 0.2, 'human')",
+                (j,))
+    for _ in range(2):
+        r = client.get("/api/state")
+        assert r.status_code == 200, r.text
+    boxes = r.json()["class_boxes"]
+    assert boxes[CAR] == {"total": 1, "approved": 1, "masked": 1}, boxes
+    assert boxes[BICYCLE] == boxes[PERSON] == {"total": 1, "approved": 1}, boxes
+    out = capsys.readouterr().out
+    assert out.count("클래스 번호가 정수가 아닌 박스가 4개") == 1, out
+    assert "읽지 못했습니다" not in out, out                                 # 이미 알렸다 — 장마다 또 알리지 않는다
+
+
+def test_numbering_problem_counts_the_gaps_without_listing_them():
+    """빈 번호를 0 부터 가장 큰 번호까지 다 늘어놓아, 앱 밖에서 큰 번호를 쓴 DB 에서는 확인 한 번에 그만큼의 시간·메모리를 썼다(10억이면
+    수십 초·수십 GB — 쓰기 잠금 안에서도, 2026-12-05 264755c 독립 검증 B2). 이제 셈으로 세고 앞의 다섯만 늘어놓는다."""
+    import tracemalloc
+
+    from autolabel.store import _numbering_problem
+
+    rows = [(0, "a"), (1, "b"), (10 ** 6, "c")]
+    tracemalloc.start()
+    try:
+        msg = _numbering_problem(rows)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1 << 20, peak                                             # 전에는 1e6 에서 약 39 MiB
+    assert "빈 번호 2, 3, 4, 5, 6 외 999993개" in msg and "VALUES (2, '이름')" in msg, msg
+    assert "(빈 번호 1, 3)" in _numbering_problem([(0, "a"), (2, "c"), (4, "e")])          # 가장 큰 번호 뒤는 빈 자리가 아니다
+
+
+def test_numbering_problem_moves_a_number_below_zero_into_the_gap():
+    """0 보다 작은 번호가 빈 자리에서 옮겨 간 것이면 고치는 길은 그 줄을 빈 번호로 옮기는 것이다 — INSERT 를 권하면 이름이 UNIQUE 라
+    같은 이름은 못 넣고 다른 이름을 넣으면 0 보다 작은 줄이 남아 DB 가 계속 막혔다(2026-12-05 264755c 독립 검증 B9)."""
+    from autolabel.store import _numbering_problem
+
+    msg = _numbering_problem([(-1, "person"), *((i, f"c{i}") for i in range(1, 10))])
+    assert "빈 번호 0" in msg and "0 보다 작은 번호 -1('person')" in msg, msg
+    assert "UPDATE classes SET idx = 0 WHERE idx = -1" in msg and "INSERT" not in msg, msg
+
+
+def test_a_folder_scan_does_not_write_the_class_list_over_a_gap(cfg, store, add_image, capsys):
+    """번호에 빈 자리가 있는 DB 에서 폴더 스캔(`discover_classes`)이 설정의 목록을 앞에서부터 써 빈 자리를 메웠다 — 'vest'(idx 11)가
+    10 으로 옮겨 가고 vest 박스(cls 11)는 설정의 다음 이름 'helmet' 이 됐다. 서버를 켤 때 '맞출 때까지 클래스를 더하거나 지우지
+    않습니다' 라고 알린 바로 그 일이다(2026-12-05 264755c 독립 검증 S2). 이제 쓰지 않고 알린다(스캔은 계속)."""
+    from autolabel.ingest import discover_classes
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    add_image("v.jpg", boxes=[box(last + 1)])                              # vest 박스
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    cfg.raw["classes"] = [*CLASSES, "vest", "helmet"]                      # 빈 자리 때문에 화면에서 못 더해 설정에 손으로 적었다
+    assert discover_classes(cfg, store) == [*CLASSES, "vest"]
+    assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")]
+    out = capsys.readouterr().out
+    assert "[경고] 클래스 목록을 쓰지 않았습니다" in out and f"빈 번호 {last}" in out, out
+    cfg.raw["classes"] = list(CLASSES)                                     # 앞부분만 — 바꿀 줄이 없으니 쓰지 않고 말도 없다
+    assert discover_classes(cfg, store) == [*CLASSES, "vest"] and "[경고]" not in capsys.readouterr().out
+
+
+def test_class_list_replace_refuses_a_gap(client, cfg, store):
+    """목록 바꾸기(`PUT /api/classes` — 통째로 다시 매긴다)도 번호에 빈 자리가 있으면 409 — 다시 매기면 박스는 옛 번호 그대로라 다른
+    클래스가 된다. 전에는 빈 자리를 메워 다시 매겼다(2026-12-05 264755c 독립 검증 S2 — store.set_classes 가 막는다)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    r = client.put("/api/classes", json={"names": [*CLASSES, "vest"]})
+    assert r.status_code == 409 and f"빈 번호 {last}" in r.json()["detail"], r.text
+    assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")]

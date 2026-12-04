@@ -73,17 +73,37 @@ def test_a_seed_json_directly_in_the_unlabeled_folder_does_not_hide_the_cameras(
     assert cfg.unlabeled.resolve() not in roots and (cfg.unlabeled / "images").resolve() in roots
 
 
-def seed_with(cfg, category: str):
-    """category 박스 하나가 든 시드 한 장(그림 + COCO json) — seed_coco 로 건다."""
+def seed_with(cfg, category: str, n: int = 1):
+    """category 박스 하나씩이 든 시드 n 장(그림 + COCO json) — seed_coco 로 건다. 장마다 색이 다르다(바이트가 같으면 중복으로 빠진다)."""
     seed = cfg.db.parent / "seed_v6"
     (seed / "images").mkdir(parents=True)
     (seed / "coco").mkdir()
-    Image.new("RGB", (10, 10), (30, 30, 200)).save(seed / "images" / "s.jpg")
+    names = ["s.jpg", *(f"s{k}.jpg" for k in range(1, n))]
+    for k, name in enumerate(names):
+        Image.new("RGB", (10, 10), (30, 30 + 40 * k, 200)).save(seed / "images" / name)
     (seed / "coco" / "train_annotations.json").write_text(json.dumps(       # 이름에 annotation 이 들어야 찾는다
-        {"images": [{"id": 1, "file_name": "s.jpg", "width": 10, "height": 10}],
-         "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]}],
+        {"images": [{"id": k + 1, "file_name": name, "width": 10, "height": 10} for k, name in enumerate(names)],
+         "annotations": [{"id": k + 1, "image_id": k + 1, "category_id": 1, "bbox": [1, 1, 4, 4]} for k in range(n)],
          "categories": [{"id": 1, "name": category}]}), encoding="utf-8")
     cfg.raw["data"]["seed_coco"] = str(seed)
+
+
+def outside_sql(db, sql, params=()):
+    """앱 밖의 손(sqlite3 셸)."""
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute(sql, params)
+    finally:
+        con.close()
+
+
+def class_rows(store) -> list[tuple[int, str]]:
+    """classes 표 그대로(번호 순)."""
+    with store.connect() as con:
+        return [(int(r[0]), str(r[1])) for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
 
 
 def table_rows(store) -> tuple[int, int]:
@@ -118,8 +138,8 @@ def test_seed_coco_refuses_a_gap_in_the_class_numbers(cfg, store):
 def test_seed_coco_stops_when_its_class_is_removed_before_the_write(cfg, store, monkeypatch):
     """시드 COCO 는 카테고리 이름을 읽어 둔 목록의 번호로 잇는다 — 그 뒤 쓰기 전에 다른 프로세스(다른 서버·CLI 스캔)가 맨 끝 클래스를
     지우면 그 박스가 목록 밖 번호로 승인돼 들어가, 다음에 더한 클래스가 그 박스를 말없이 가져갔다(2026-12-04 독립 검증 V6[3] — 같은
-    서버 안은 class_lock 이 막는다). 이제 쓰는 트랜잭션 안에서 번호를 보고(`ingest_batch(check_classes=True)`) 한 장도 안 넣고 까닭을
-    말한다."""
+    서버 안은 class_lock 이 막는다). 이제 쓰는 트랜잭션 안에서 번호를 보고(`ingest_batch(check_classes={번호: 이름})`) 한 장도 안 넣고
+    까닭을 말한다."""
     import pytest
 
     from autolabel.ingest import ingest
@@ -142,3 +162,127 @@ def test_seed_coco_stops_when_its_class_is_removed_before_the_write(cfg, store, 
     with pytest.raises(RuntimeError, match="시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 10"):
         ingest(cfg, store)
     assert fired and table_rows(store) == (0, 0) and store.get_classes() == CLASSES
+
+
+# ----------------------------------------------------------------- 264755c 독립 검증 (2026-12-05)
+
+
+def test_a_gap_stops_only_new_seeds_not_the_unlabeled_scan(cfg, store):
+    """번호에 빈 자리가 있는 DB 에서 시드 COCO 의 번호 확인이 넣을 시드가 없어도 돌아, seed_coco 를 적은 프로젝트(폴더가 없어도 —
+    저장소의 config.yaml 처럼)의 모든 스캔(영상 캡처·이미지 넣기의 '넣기', 폴더 스캔, labeler.py scan)이 미라벨 이미지를 한 장도 넣지
+    못했다(2026-12-05 264755c 독립 검증 A1·B1). 이제 넣을 새 시드가 있을 때만 멈추고, 없으면 클래스 목록을 건드리지 않고 미라벨을 넣는다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    seed_with(cfg, "vest")
+    ingest_as_batch(cfg, store, "scan")                                     # 빈 자리가 생기기 전에 넣은 시드
+    assert table_rows(store) == (1, 1)
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    before = class_rows(store)
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10), (120, 10, 60)).save(cfg.unlabeled / "u1.jpg")
+    report = ingest_as_batch(cfg, store, "scan")                            # 시드는 다 넣은 것 — 번호를 쓸 일이 없다
+    assert report.unlabeled_images == 1 and report.seed_already == 1 and table_rows(store) == (2, 1)
+    cfg.raw["data"]["seed_coco"] = str(cfg.db.parent / "no_seed_here")    # 적혀 있지만 폴더가 없다
+    Image.new("RGB", (10, 10), (10, 120, 220)).save(cfg.unlabeled / "u2.jpg")
+    ingest_as_batch(cfg, store, "scan")
+    assert table_rows(store) == (3, 1)
+    assert class_rows(store) == before
+
+
+def test_a_gap_is_checked_before_the_seed_writes_the_class_list(cfg, store, add_image):
+    """시드 COCO 넣기가 설정의 목록을 DB 에 쓴 **뒤에** 번호를 봐서, 그 쓰기가 빈 자리를 메워 vest(idx 11)를 10 으로 옮긴 다음이라
+    아무것도 못 보고 시드를 넣었다 — 옛 vest 박스(cls 11)는 helmet 이 되고 새 helmet 시드도 같은 번호로 승인됐다(2026-12-05 264755c
+    독립 검증 S1). 이제 쓰기 전에 보고 아무것도 안 바꾼다."""
+    import pytest
+
+    from autolabel.ingest import ingest
+    from helpers import CLASSES, box
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    add_image("v.jpg", boxes=[box(last + 1)])                              # vest 박스
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    cfg.raw["classes"] = [*CLASSES, "vest", "helmet"]
+    seed_with(cfg, "helmet")
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣지 않았습니다 — .*빈 번호 {last}.*넣을 새 시드 1장"):
+        ingest(cfg, store, force=True)                                      # force — v.jpg 는 행만 있다(파일 없음 검사)
+    assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")] and table_rows(store) == (1, 1)
+
+
+def test_a_gap_made_after_the_check_stops_the_class_write(cfg, store, monkeypatch):
+    """번호를 본(`class_numbering_problem`) 뒤 목록을 쓰기 전에 다른 프로세스·앱 밖에서 빈 자리가 생기면 그 쓰기(`set_classes`)가 같은
+    트랜잭션 안에서 막는다(`ClassNumbering`) — 스캔은 그것을 '시드 COCO 를 넣지 않았습니다' 로 알리고 아무것도 넣지도 바꾸지도 않는다
+    (2026-12-05 264755c 독립 검증 S1·S2. 앞의 확인을 지나는 틈은 대역으로 연다)."""
+    import pytest
+
+    from autolabel.ingest import ingest
+    from autolabel.store import Store
+
+    gap = 3                                                                 # 설정의 classes 안의 번호(motorcycle)
+    seed_with(cfg, "car")
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (gap,))
+    before = class_rows(store)
+    monkeypatch.setattr(Store, "class_numbering_problem", lambda self: None)   # 앞의 확인은 빈 자리가 생기기 전에 봤다
+    with pytest.raises(RuntimeError, match=f"^시드 COCO 를 넣지 않았습니다 — .*빈 번호 {gap}"):
+        ingest(cfg, store)
+    assert class_rows(store) == before and table_rows(store) == (0, 0)
+
+
+def test_seed_coco_stops_when_its_number_now_names_another_class(cfg, store, monkeypatch):
+    """번호를 이은 뒤 쓰기 전에 다른 프로세스가 맨 끝 클래스를 지우고 **새 클래스까지 더하면** 번호는 다시 있어, 번호만 보는 확인을
+    지나 그 시드 박스가 새 클래스(helmet)로 승인됐다(2026-12-05 264755c 독립 검증 B3·D1). 이제 이름까지 보고 한 장도 안 넣는다."""
+    import pytest
+
+    from autolabel.ingest import ingest
+    from autolabel.store import Store
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    seed_with(cfg, "oops")
+    real = Store.ingest_batch
+    fired = []
+
+    def swapped_first(self, items, **kw):                                   # 다시 들어오면 그대로 넘긴다(tests/CLAUDE.md)
+        if not fired:
+            fired.append(True)
+            other = Store(cfg.db)                                           # 다른 프로세스
+            other.remove_last_class(last, "oops")
+            assert other.add_class("helmet") == last
+        return real(self, items, **kw)
+
+    monkeypatch.setattr(Store, "ingest_batch", swapped_first)
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {last} 의 이름이"):
+        ingest(cfg, store)
+    assert fired and table_rows(store) == (0, 0) and store.get_classes() == [*CLASSES, "helmet"]
+
+
+def test_every_seed_batch_is_checked_not_just_the_last(cfg, store, monkeypatch):
+    """시드 COCO 는 `_BATCH` 장마다 넣는다 — 그 중간 묶음도 클래스 확인을 거친다. 중간 묶음만 확인 없이 넣어도(고치기 전의 인자)
+    전체 테스트가 통과했다(시험 시드가 다 500장 아래, 2026-12-05 264755c 독립 검증 B4·D3 — 돌연변이 I1)."""
+    import pytest
+
+    from autolabel import ingest as ing
+    from autolabel.store import Store
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    seed_with(cfg, "oops", n=2)
+    monkeypatch.setattr(ing, "_BATCH", 1)                                   # 한 장마다 넣는다 — 둘 다 중간 묶음
+    real = Store.ingest_batch
+    fired = []
+
+    def removed_first(self, items, **kw):
+        if not fired:
+            fired.append(True)
+            Store(cfg.db).remove_last_class(last, "oops")                  # 첫 묶음을 쓰기 전 — 다른 프로세스의 지우기
+        return real(self, items, **kw)
+
+    monkeypatch.setattr(Store, "ingest_batch", removed_first)
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {last}.*시드 1장"):
+        ing.ingest(cfg, store)
+    assert fired and table_rows(store) == (0, 0)

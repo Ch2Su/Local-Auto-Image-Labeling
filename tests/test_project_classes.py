@@ -1974,6 +1974,16 @@ def test_change_model_and_server_start_sweep_old_copies(root, template, monkeypa
     assert "[시험] 끊긴 시작 모델 복사가 남긴 임시 파일을 지웠습니다" in capsys.readouterr().out
 
 
+def test_server_starts_when_the_weights_setting_is_not_a_path(cfg, store, capsys):
+    """켤 때의 끊긴 복사 치우기만 감싸지 않아, model.weights 가 경로 글자가 아니면(손으로 고친 숫자) 서버가 TypeError 로 못 켜졌다 —
+    여러 프로젝트를 띄우면 그 하나 때문에 모두(2026-12-05 264755c 독립 검증 A2). 이제 건너뛰고 알린다(켤 때의 다른 일처럼)."""
+    from autolabel.server import create_app
+
+    cfg.raw.setdefault("model", {})["weights"] = 5
+    assert create_app(cfg, label="시험", bind_host="127.0.0.1") is not None
+    assert "[시험] [경고] 끊긴 시작 모델 복사 치우기를 건너뜁니다(TypeError" in capsys.readouterr().out
+
+
 def test_change_model_that_adds_classes_on_a_db_with_a_gap_says_why_first(root, template, monkeypatch, tmp_path):
     """번호에 빈 자리가 있는 DB 에서 클래스를 붙이는 바꾸기는 미리 보기에서부터 그 까닭을 말하고(화면의 바꾸기 단추가 꺼진다) 바꾸기는
     무엇이든 쓰기 전에 멈춘다 — 전에는 미리 보기가 통과하고 가중치를 복사·설정 파일을 쓴 뒤 DB 쓰기만 '그사이 다른 프로그램이 클래스를
@@ -2020,6 +2030,34 @@ def test_heal_names_a_gap_in_the_class_numbers(cfg, store):
     finally:
         con.close()
     cfg.raw["classes"] = [*CLASSES, "vest", "helmet"]                        # 설정에만 있는 helmet
-    (line,) = ingest.heal_config_classes(cfg, store)
+    line, front = ingest.heal_config_classes(cfg, store)
     assert line.startswith("[경고] DB 의 클래스 번호(classes 표의 idx)") and f"빈 번호 {last}" in line, line
+    # 번호로 견준다 — 11 번은 DB 에서 vest, 설정에서 helmet(빈 자리 10 은 견주지 않는다, 264755c 독립 검증 S3)
+    assert front.startswith("[경고] 설정의 classes 와 DB 의") and "설정 'helmet' ↔ DB 'vest'" in front, front
     assert store.get_classes() == [*CLASSES, "vest"]
+
+
+def test_heal_still_names_a_front_difference_over_a_gap(cfg, store):
+    """번호에 빈 자리가 있으면 맞추기가 빈 자리 줄만 찍고 돌아가, 설정과 DB 가 같은 번호에 다른 이름을 적었다는 경고(폴더 스캔이 그
+    번호의 박스를 설정의 이름으로 바꾼다)가 빠졌다 — 빈 자리를 고친 뒤의 스캔이 car 박스를 말없이 sedan 으로 바꿨다(2026-12-05 264755c
+    독립 검증 S3). 이제 둘 다 찍는다. 빈 번호는 설정의 classes 안에 있어도 견주지 않는다 — 그 번호의 줄이 없는 것이지 다른 이름이
+    아니다('DB None' 으로 적지 않는다)."""
+    import sqlite3
+
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    gap = len(CLASSES) - 1                                                  # 설정의 classes 안의 번호(cone)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    con = sqlite3.connect(cfg.db)
+    try:
+        with con:
+            con.execute("DELETE FROM classes WHERE idx = ?", (gap,))
+    finally:
+        con.close()
+    cfg.raw["classes"] = ["sedan" if c == "car" else c for c in CLASSES]
+    lines = ingest.heal_config_classes(cfg, store)
+    assert len(lines) == 2 and f"빈 번호 {gap}" in lines[0], lines
+    assert "설정 'sedan' ↔ DB 'car'" in lines[1] and "폴더 스캔" in lines[1], lines
+    assert "None" not in lines[1] and "'cone'" not in lines[1], lines
+    assert store.get_classes() == [*CLASSES[:-1], "oops", "vest"]

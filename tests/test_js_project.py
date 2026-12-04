@@ -163,6 +163,96 @@ def test_model_change_helpers_follow_the_server_plan(tmp_path):
                                                                       "added": True}
 
 
+def test_model_change_read_and_replan_keep_their_state(tmp_path):
+    """읽기(`mcRead`)는 읽는 동안 그 경로를 `MC.reading` 에 두고 마지막 읽기가 끝나면(됐든 못 했든) 비운다 — 바꾸기가 끝났을 때 그
+    경로를 다시 읽으려고(mcRefresh). 앞 읽기가 늦게 끝나도 뒤 읽기의 것은 비우지 않는다. 읽는 동안 미리 보기 다시 묻기(`mcSchedule`)는
+    묻지 않는다 — 전에는 그 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 남았다. 미리 보기를 받으면 잠긴 모델
+    클래스(`MC.fixed`)를 그 답으로 바꾸고 바뀐 때만 목록을 다시 그린다(이름 칸의 포커스 — 2026-12-05 264755c 검증 C2)."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "let calls = [], PENDING = [];",
+        "const log = (...a) => calls.push(a);",
+        "const mkEl = () => ({ textContent: '', innerHTML: '', value: '', disabled: false,",
+        "                      classList: { add() {}, remove() {} } });",
+        "const ELS = Object.fromEntries(['#mc-info', '#mc-read', '#mc-cols', '#mc-find', '#mc-snippet', '#mc-preview',",
+        "                                '#mc-problems', '#mc-path'].map((k) => [k, mkEl()]));",
+        "const $ = (sel) => ELS[sel] ?? null;",
+        "const api = (url, o) => { log('api', url, o.body);",
+        "  return new Promise((resolve, reject) => PENDING.push({ resolve, reject })); };",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const npMB = (n) => String(n);",
+        "const mcRenderFoot = () => log('foot');",
+        "const mcRenderList = () => log('list');",
+        "const mcRenderPlan = () => log('plan');",
+        js_const_lines(app, "esc"),
+        js_const_lines(src, "MC"),
+        js_function(src, "mcPicks"),
+        js_function(src, "mcRead"),
+        js_function(src, "mcSchedule"),
+        "const tick = () => new Promise((r) => setTimeout(r, 0));",
+        "const wait = (ms) => new Promise((r) => setTimeout(r, ms));",
+        "const count = (k) => calls.filter((c) => c[0] === k).length;",
+        "const NAMES = [{ id: 0, name: 'car' }, { id: 3, name: 'cone' }, { id: 5, name: 'bus' }];",
+        "const READ = (path) => ({ names: NAMES, rows: [{ model: 0, fixed: true }], picks: [], path, file: path, nc: 3,",
+        "                          size: 1, arch: '', same: false });",
+        "const read = (p) => { ELS['#mc-path'].value = p; return mcRead(p); };   // 경로 칸에도 적는다(칸을 읽던 옛 mcRead 도 같은 경로)",
+        "async function replan(rows) {             // 다시 묻고 답한다 — 그 사이 목록·미리 보기를 몇 번 그렸나",
+        "  calls = []; PENDING = [];",
+        "  mcSchedule();",
+        "  await wait(250);",
+        "  const body = calls.find((c) => c[0] === 'api')?.[2] ?? null;",
+        "  PENDING[0].resolve({ rows });",
+        "  await tick(); await tick();",
+        "  return { fixed: [...MC.fixed].sort((a, b) => a - b), lists: count('list'), plans: count('plan'), body };",
+        "}",
+        "(async () => {",
+        "  const out = {};",
+        "  MC.weights = 'weights/old.pt';",
+        "  MC.edited = true;                        // 앞 모델에서 고친 것 — 새로 읽으면 서버가 처음 고른 것이다",
+        "  const r1 = read('weights/a.pt');",
+        "  out.during = { reading: MC.reading, btn: ELS['#mc-read'].disabled };",
+        "  mcSchedule();                            // 읽는 동안 — 묻지 않는다",
+        "  await wait(250);",
+        "  out.whileReading = { apis: count('api') };",
+        "  PENDING[0].resolve(READ('weights/a.pt'));",
+        "  await r1;",
+        "  out.read = { reading: MC.reading, btn: ELS['#mc-read'].disabled, weights: MC.weights, fixed: [...MC.fixed],",
+        "               edited: MC.edited };",
+        "  calls = []; PENDING = [];",
+        "  const r2 = read('weights/b.pt');",
+        "  const r3 = read('weights/c.pt');",
+        "  PENDING[0].resolve(READ('weights/b.pt'));   // 앞 읽기가 늦게 끝났다",
+        "  await r2;",
+        "  out.stale = { reading: MC.reading, btn: ELS['#mc-read'].disabled, weights: MC.weights };",
+        "  PENDING[1].reject(new Error('못 읽음'));",
+        "  await r3;",
+        "  out.failed = { reading: MC.reading, btn: ELS['#mc-read'].disabled, weights: MC.weights };",
+        "  Object.assign(MC, { weights: 'weights/a.pt', names: NAMES, fixed: new Set([0]), sel: new Map([[3, 'cone'], [5, 'bus']]),",
+        "                      reading: '' });",
+        "  out.grew = await replan([{ model: 0, fixed: true }, { model: 3, fixed: true }]);",
+        "  out.same = await replan([{ model: 3, fixed: true }, { model: 0, fixed: true }]);",
+        "  out.swapped = await replan([{ model: 0, fixed: true }, { model: 5, fixed: true }]);",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+    got = run_node(node, script, tmp_path)
+    assert got["during"] == {"reading": "weights/a.pt", "btn": True}
+    assert got["whileReading"] == {"apis": 1}                               # 읽기의 요청 하나뿐
+    assert got["read"] == {"reading": "", "btn": False, "weights": "weights/a.pt", "fixed": [0], "edited": False}
+    assert got["stale"] == {"reading": "weights/c.pt", "btn": True, "weights": "weights/a.pt"}
+    assert got["failed"] == {"reading": "", "btn": False, "weights": ""}
+    assert got["grew"]["body"] == {"weights": "weights/a.pt", "picks": [{"model": 3, "name": "cone"},
+                                                                        {"model": 5, "name": "bus"}],
+                                   "drop_aliases": []}
+    assert got["grew"] == {**got["grew"], "fixed": [0, 3], "lists": 1, "plans": 1}
+    assert got["same"] == {**got["same"], "fixed": [0, 3], "lists": 0, "plans": 1}       # 그대로면 목록은 그대로(포커스)
+    assert got["swapped"] == {**got["swapped"], "fixed": [0, 5], "lists": 1, "plans": 1}  # 수는 같아도 바뀌었다
+
+
 def test_model_change_reports_the_server_warning(tmp_path):
     """시작 모델 바꾸기는 됐는데 classes.txt 를 못 썼으면 서버가 응답에 warning 을 싣는다 — 화면(`mcApply`)은 그 글을 오류 알림으로
     띄우고 대화상자를 닫는다(2026-12-04 세 번째 리뷰 — 클래스 지우기의 같은 길은 test_js_classes 가 보는데 이 길은 아무 테스트도 돌리지
