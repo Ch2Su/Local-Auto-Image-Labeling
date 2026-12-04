@@ -29,11 +29,16 @@
   - 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이다(config.yaml 은 주석이 지워진다 — `config_snippet` 으로 적을 내용만). 쓴 뒤
     **`cfg.raw` 를 통째로 바꿔 끼운다** — 서버의 모든 곳(작업·예측 비교·`alias_key_block`)이 같은 `Config` 를 쥔다.
   - **시작 모델 바꾸기는 가중치 복사 → 설정 파일 → DB 클래스 → classes.txt 순서로 쓴다**(실패마다 남는 것은 `change_model` docstring).
-    DB 쓰기는 `set_classes(refuse_rename=True)` — 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(설정 파일을 쓰는 사이 다른
-    프로세스가 더했다) 아무것도 안 쓰고 `ClassesChanged` → 설정 파일을 되돌리고 409. 설정 파일이 옛것인 채 실패하면 이번에 복사한
-    가중치도 지운다. DB 를 쓴 뒤로는 예외로 끝내지 않는다(`cfg.raw` 는 쓴 글로 — 다시 읽지 않는다, classes.txt 는 경고). DB 쓰기와 설정
-    되돌리기가 둘 다 실패하면(두 쓰기 사이에 프로세스가 죽어도) **서버를 켤 때 `ingest.append_config_classes` 가 설정에만 있는 뒤쪽
-    클래스를 DB 에 붙인다** — DB 가 비었거나 앞부분이 다르면 그대로 둔다(덮지 않는다). `tests/test_project_classes.py`.
+    쓸 글은 무엇이든 쓰기 전에 다시 읽어 견준다(`_read_back` — YAML 이 다르게 읽는 이름이면 멈춘다. 새 이름은 `classmap.name_problem`
+    이 막는다 — 줄바꿈 NEL·LS·PS 까지, 화면 `ctl` 과 **고치면 둘 다**). DB 쓰기는 목록이 같아 보여도 건너뛰지 않고(앞에서 읽은 목록은
+    복사하는 동안 낡는다) `set_classes(refuse_rename=True)` — 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(설정 파일을 쓰는 사이
+    다른 프로세스가 더했다) 아무것도 안 쓰고 `ClassesChanged` → 설정 파일을 되돌리고 409. **되돌리기는 디스크의 설정이 이번에 쓴 바이트
+    그대로일 때만**(그새 다른 프로그램이 다시 썼으면 그 내용을 지우지 않게 되돌리지 않고 알린다). 설정 파일이 옛것인 채 실패하면 이번에
+    **새로 만든** 가중치 사본만 지운다(있던 것을 덮어쓴 것·디스크의 설정이 그 이름을 담은 것은 남긴다 — `drop_copy`). DB 를 쓴 뒤로는
+    예외로 끝내지 않는다(`cfg.raw` 는 쓴 글로 — 다시 읽지 않는다, classes.txt 는 경고). DB 쓰기와 설정 되돌리기가 둘 다 실패하면(두 쓰기
+    사이에 프로세스가 죽어도) **서버를 켤 때(하루 사본을 뜬 뒤)와 `labeler.py label` 앞에서 `ingest.heal_config_classes` 가 설정에만 있는
+    뒤쪽 클래스를 DB 에 붙인다** — DB 가 비었으면 그대로, 앞부분이 다르면 덮지 않고 경고만 한다(`class_front_problem` — 폴더 스캔은 DB 의
+    그 번호 이름을 설정의 이름으로 덮으니 무턱대고 권하지 말 것). `tests/test_project_classes.py`.
   - 상대경로 가중치는 `resolve` 로 본다 — `Path(cfg.base_weights)` 그대로 보면 서버를 켠 폴더 기준이 된다.
   - 학습한 뒤 다른 모델로 자동 라벨링하는 길은 일부러 없다 — 운영 가중치 자리를 바꾸면 학습이 끝날 때 그 파일을 덮는다
     (`trainer.promote_if_finished`).
@@ -62,8 +67,9 @@
     로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
   - 다각형 넓이 `masks.poly_area` ↔ app.js `polyAreaPx` 는 홀짝 규칙이다 — 고치면 둘 다(`tests/test_js_parity.py`). 분할 비율이 0 인
     val 은 test 처럼 뺀다 — `split._ratios` ↔ `health.used_splits` 를 같게.
-  - 화면의 비동기 응답은 마지막 것만 쓴다(목록 `S.listSeq`, 상태·태그·도메인으로 넘기기는 지금 이미지가 그대로일 때만, 영상 캡처
-    폴링은 보일 때만·비우기는 `C.seq` — `tests/test_js_ui_races.py`).
+  - 화면의 비동기 응답은 마지막 것만 쓴다(목록 `S.listSeq`, 상태 받기 `S.stateSeq` — 클래스 목록을 서버 응답으로 바꾸는 더하기·지우기도
+    올린다, 상태·태그·도메인으로 넘기기는 지금 이미지가 그대로일 때만, 영상 캡처 폴링은 보일 때만·비우기는 `C.seq` —
+    `tests/test_js_ui_races.py`·`tests/test_js_classes.py`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그사이 폴더 스캔이 먼저 등록한 빈 행만 채운다 —
   그 docstring). 항목의 `domain` 도 같은 트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것.
 - 라벨링 keydown 의 Space·Enter 는 Tab 으로 온 단추·링크면 그 단추에 맡긴다(`keyForControl`). **단추를 누른 뒤 `blur()` 하는 관례는
@@ -109,7 +115,8 @@
     적용한 크기로 본다**(`_display_ratio` — DB 의 원시 비율로 보면 돌려 보는 사진에 영역이 엉뚱한 자리로 간다).
   - `_replace_boxes` 는 박스가 그대로면 boxes 행을 다시 넣지 않는다(영역만 바꾸는 저장에서 박스 행 id 가 그대로 남는다).
 - DB 하루 사본은 `store.backup_daily`(때는 `server._DailyBackup` — `day` 는 사본을 뜬 **뒤에** 바꾼다). **DB 를 뜨는 새 길은 `copy_db`
-  로**(임시 이름에 뜬 뒤 바꿔 끼운다). 시험 서버는 `backup.keep: 0`.
+  로**(임시 이름에 뜬 뒤 바꿔 끼운다). 시험 서버는 `backup.keep: 0`. **서버를 켤 때 DB 에 쓰는 일(클래스 맞추기 등)은 그날 사본을 뜬
+  뒤에** 둘 것(그 전에 쓰면 쓰기 전 DB 의 사본이 없다).
 - 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다.
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 비교 규칙은 브라우저 `computeFindings` 와 `tools/label_qa.py`
   의 `analyze_image` 가 같다(예측 하한만 다르다 — label_qa 0.10, P 는 `predict.conf`) — **고치면 둘 다**. 모델이 모르는 클래스의 라벨과
@@ -300,13 +307,20 @@
   를 읽는 `tools/auto_capture.py` 의 가중도 그 뜻이다 — 전부가 필요하면 `drop_masked=False`). 판정은 이미지별 (rev, updated_at) 로
   캐시한다(`_hidden_counts`) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(캐시가 낡는다). 다시 재는 SQL·덮는 몫은 잠금
   **밖에서**, 잠금 안에서는 캐시를 읽고 쓰기만 한다. 못 읽는 영역 줄은 그 영역만 빼고 이미지마다 경고 한 번(`_readable_mask` — 전에는
-  `/api/state` 가 500). 화면 '현재' 는 `classRowInfo` 가 같은 판정(`maskCover ≥ MASK_DROP`)이다 — 고치면 둘 다. 왼쪽 필터 칸의 수
+  `/api/state` 가 500). 다시 재는 SQL 은 열의 형(`typeof`)대로 읽는다 — BLOB 영역 줄도 라벨 파일처럼 세고, 숫자가 아닌 박스 좌표(CASE 로
+  비운다)·UTF-8 이 아닌 `updated_at`(BLOB 으로 읽는다)에도 멈추지 않는다(셋 다 앱 밖에서 쓴 줄 — 2026-12-04 독립 검증 V5).
+  화면 '현재' 는 `classRowInfo` 가 같은 판정(`maskCover ≥ MASK_DROP`)이다 — 고치면 둘 다. 왼쪽 필터 칸의 수
   (`renderClassFilter`)는 `total + masked`(필터는 DB 의 박스로 고른다).
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
     밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`). `jobs.idle()`·`class_lock` 안에서
     돈다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 셈이다
     (`store.boxes_from_class` — boxes 표 그대로, 이미지 행이 없는 박스도. 2026-12-04 다시 리뷰·세 번째 리뷰 — 미리 보기는 그 번호만,
-    그다음엔 이미지를 잇는 셈으로 세어 묻기 창까지 띄운 뒤 막혔다). **변경 이력은 건드리지 않는다** — 지운 번호를 나중에
+    그다음엔 이미지를 잇는 셈으로 세어 묻기 창까지 띄운 뒤 막혔다). 막을 때(409)는 그 클래스의 박스·목록 밖 번호의 박스·이미지 행이
+    없는 박스를 따로 세어 말한다(`boxes_from_class_detail`) — **글이 가리키는 자리에서 그 박스가 실제로 보여야 한다**: 이미지 행이 없는
+    박스는 어느 화면에도 없다(앱 밖에서 이미지 행을 지운 흔적), 목록 밖 번호는 목록 요청이 400 으로 거절하니 데이터 점검의 '박스
+    위치' 로 찾는다(클래스 줄은 서버의 `listed` 로 가려 목록 밖이면 히트맵을 그 번호로 바꾼다 — `hcOpenClass`). 클래스 더하기
+    (`store.add_class`)는 MAX(idx)+1 읽기와 넣기를 한 `BEGIN IMMEDIATE` 에서 한다(그사이 지우기가 끼면 번호에 틈이 생겼다).
+    **변경 이력은 건드리지 않는다** — 지운 번호를 나중에
     새 클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다(dry_run 의 `class_history_refs` 로 화면이 미리 알린다).
     `tests/test_class_remove.py`·`tests/test_js_classes.py`.
   - **서버가 클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤
@@ -325,7 +339,12 @@
     폴더의 다른 파일이다.
   - 화면의 지우기는 도는 동안 다시 누른 것을 버리고(`S.classRemoving`), 지운 뒤 상태 다시 받기가 실패해도 지운 것으로 그린다. 없어진
     번호는 클래스 필터와 받아 둔 목록의 조건(`S.listAt`)에서 함께 뺀다(`dropGoneClasses` — `loadState` 와 지운 뒤 다시 받기 실패 둘 다.
-    `S.listAt` 에 남기면 목록 다시 받기가 실패해 칸을 되돌릴 때 되살아났다). `×` 는 `opacity`·`pointer-events` 로 숨긴다(`visibility:
+    `S.listAt` 에 남기면 목록 다시 받기가 실패해 칸을 되돌릴 때 되살아났다). **`S.classes` 를 바꾸는 곳은 바꾸기 전 목록을 넘겨
+    `dropGoneClasses(old)`** — 번호가 남아도 이름이 바뀌었으면(다른 탭이 지우고 같은 번호로 더했다) 없어진 것으로 보고, 이 탭이 몰랐던
+    번호는 그대로 둔다. 자동으로 뺀 때는 필터 요약을 다시 그리고 알리기만 한다 — 목록은 다시 받지 않는다(`noteGoneClasses`, 사람이
+    '↻ 새로 받기'). 목록을 못 받아 앞 필터로 되돌리는 길(`hcOpenFiltered`·`workOpen`)은 `liveFilters` 로 그새 지운 번호를 빼고
+    (`setFilters` 는 빼지 않는다 — 데이터 점검이 서버의 목록으로 건 필터), 박스를 골라도 목록 밖 클래스는 고른 클래스가 되지 않는다
+    (`selectBox`). `×` 는 `opacity`·`pointer-events` 로 숨긴다(`visibility:
     hidden` 이면 Tab 이 닿지 않는다) — 줄 hover·고른 줄·`:focus-within` 에서 보인다.
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(`server._RequestGuard` — 규칙은 그 docstring). TestClient 는
   `base_url="http://127.0.0.1:7860"` 으로(기본 testserver 는 400). **엔드포인트의 `-> dict` 반환 주석은 지우지 말 것** — 그 덕에 결과의
