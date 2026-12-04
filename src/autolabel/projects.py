@@ -160,11 +160,19 @@ def weight_candidates(projects: Iterable[Project], limit: int = 200) -> list[dic
     """고를 만한 가중치 — 사용자 데이터의 weights/(사전학습)·models/(학습한 것, 두 단계 아래까지)와 프로젝트마다 쓰는 가중치.
 
     목록에서는 파일을 열지 않는다(클래스는 고른 뒤 `read_model_info` 로 읽는다). 여기 없는 파일은 화면에서 경로를 적는다.
+    설정의 model.weights 가 경로가 아닌 프로젝트(손으로 고친 숫자 등)는 그 운영 가중치만 빼고 나머지를 보인다 — 전에는 그 하나 때문에
+    목록 전체가 500 이라, 멀쩡한 프로젝트에서 연 '새 프로젝트' 창도 가중치를 못 받았다(2026-12-05 77be829 독립 검증 D2 — 서버를 켤 때
+    그 프로젝트를 알린다).
     """
     root = _config.ROOT
     uses: dict[str, list[str]] = {}
     for pr in projects:
-        for what, w in (("시작", pr.cfg.base_weights), ("운영", str(pr.cfg.weights))):
+        mine = [("시작", pr.cfg.base_weights)]
+        try:
+            mine.append(("운영", str(pr.cfg.weights)))
+        except TypeError:
+            pass
+        for what, w in mine:
             p = resolve(w)
             if p.is_file():
                 uses.setdefault(os.path.normcase(str(p.resolve())), []).append(f"{pr.title} {what}")
@@ -487,11 +495,14 @@ def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None)
 def current_classes(cfg: Config, store) -> list[str]:
     """지금 프로젝트 클래스 — DB 와 설정의 classes 중 긴 쪽(검수 UI 로 더한 클래스는 DB 에만, 손으로 더한 것은 설정에만 있을 수
     있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다(글은 `ingest.class_front_problem` — 폴더
-    스캔은 설정이 맞을 때만 권한다)."""
-    from .ingest import class_front_problem
+    스캔은 설정이 맞을 때만 권한다). 설정의 classes 가 목록이 아니어도 ValueError(`ingest.classes_not_list` — 2026-12-05 77be829
+    독립 검증 server-3)."""
+    from .ingest import class_front_problem, classes_not_list, config_classes
 
     db = [str(c) for c in store.get_classes()]
-    conf = [str(c) for c in (cfg.get("classes") or [])]
+    conf = config_classes(cfg)
+    if conf is None:
+        raise ValueError(classes_not_list(cfg))
     problem = class_front_problem(conf, db)
     if problem:
         raise ValueError(problem)

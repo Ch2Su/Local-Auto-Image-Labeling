@@ -1976,12 +1976,34 @@ def test_change_model_and_server_start_sweep_old_copies(root, template, monkeypa
 
 def test_server_starts_when_the_weights_setting_is_not_a_path(cfg, store, capsys):
     """켤 때의 끊긴 복사 치우기만 감싸지 않아, model.weights 가 경로 글자가 아니면(손으로 고친 숫자) 서버가 TypeError 로 못 켜졌다 —
-    여러 프로젝트를 띄우면 그 하나 때문에 모두(2026-12-05 264755c 독립 검증 A2). 이제 건너뛰고 알린다(켤 때의 다른 일처럼)."""
+    여러 프로젝트를 띄우면 그 하나 때문에 모두(2026-12-05 264755c 독립 검증 A2). 이제 켜고, 무엇을 고칠지 말한다 — 전에는 '치우기를
+    건너뜁니다' 만 찍어, 그 프로젝트의 상태·시작 모델 창이 오류를 내는 까닭을 알 수 없었다(2026-12-05 77be829 독립 검증 D2)."""
     from autolabel.server import create_app
 
     cfg.raw.setdefault("model", {})["weights"] = 5
     assert create_app(cfg, label="시험", bind_host="127.0.0.1") is not None
-    assert "[시험] [경고] 끊긴 시작 모델 복사 치우기를 건너뜁니다(TypeError" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "[시험] [경고] 설정 파일(config.yaml)의 model.weights 가 경로가 아닙니다(int: 5)" in out, out
+    assert "model.weights 를 가중치 경로로 고친 뒤 서버를 다시 켜세요" in out and "치우기를 건너뜁니다(TypeError" not in out, out
+
+
+def test_one_project_with_a_bad_weights_setting_keeps_the_weight_list(root, template, monkeypatch, capsys):
+    """설정의 model.weights 가 경로가 아닌 프로젝트가 하나 있어도 루트의 가중치 목록('새 프로젝트…' 창)을 받는다 — 전에는 프로젝트마다
+    운영 가중치를 읽다 TypeError 로 목록 전체가 500 이라, 멀쩡한 프로젝트에서 연 창도 가중치를 못 받았다(2026-12-05 77be829 독립 검증
+    D2). 그 프로젝트의 시작 가중치는 목록에 그대로 나오고, 멀쩡한 프로젝트의 상태도 받는다."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_multi_app
+
+    project, _summary = make_o365_project(root, template, monkeypatch)
+    project.cfg.raw["model"]["weights"] = 5
+    Store(template.cfg.db).set_classes(["car", "person"])
+    client = TestClient(create_multi_app([template, project], bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    assert "[라바콘] [경고] 설정 파일(project.yaml)의 model.weights 가 경로가 아닙니다(int: 5)" in capsys.readouterr().out
+    r = client.get("/api/projects/weights")
+    assert r.status_code == 200, r.text
+    assert [(w["path"], w["uses"]) for w in r.json()["weights"]] == [("weights/yolo26m-objv1-150.pt", ["라바콘 시작"])]
+    assert client.get("/p/visible/api/state").status_code == 200
 
 
 def test_change_model_that_adds_classes_on_a_db_with_a_gap_says_why_first(root, template, monkeypatch, tmp_path):
@@ -2061,3 +2083,77 @@ def test_heal_still_names_a_front_difference_over_a_gap(cfg, store):
     assert "설정 'sedan' ↔ DB 'car'" in lines[1] and "폴더 스캔" in lines[1], lines
     assert "None" not in lines[1] and "'cone'" not in lines[1], lines
     assert store.get_classes() == [*CLASSES[:-1], "oops", "vest"]
+
+
+# ----------------------------------------------------------------- 77be829 독립 검증 (2026-12-05)
+
+
+@pytest.mark.parametrize("bad", [5, True, 3.5])
+def test_server_starts_when_the_config_classes_is_not_a_list(cfg, store, capsys, bad):
+    """설정의 classes 가 목록이 아니면(손으로 고친 숫자·참·실수) 서버를 켤 때의 클래스 맞추기가 첫 줄의 TypeError 로 서버를 못 켰다 —
+    여러 프로젝트를 띄우면 그 하나 때문에 모두(2026-12-05 77be829 독립 검증 server-3). 이제 켜고 그것을 말하며, 아무것도 바꾸지 않는다.
+    클래스는 전부 잠기고(지울 수 없다) 시작 모델 창은 그 까닭을 띄운다(500 이 아니다)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = bad
+    client = TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    out = capsys.readouterr().out
+    assert (f"[시험] [경고] 설정 파일(config.yaml)의 classes 가 목록이 아닙니다({type(bad).__name__}: {bad!r})" in out
+            and "고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다" in out), out
+    assert store.get_classes() == CLASSES
+    r = client.get("/api/model")
+    assert r.status_code == 200 and "classes 가 목록이 아닙니다" in (r.json()["class_map_error"] or ""), r.text
+    assert client.get("/api/state").status_code == 200
+    gone = client.post("/api/classes/remove", json={"index": len(CLASSES) - 1, "name": CLASSES[-1], "dry_run": True})
+    assert gone.status_code == 409 and "목록이 아니라" in gone.text, gone.text
+
+
+def test_one_project_with_a_bad_classes_setting_does_not_stop_the_others(root, template, monkeypatch, capsys):
+    """탭 서버는 프로젝트마다 앱을 만든다 — 설정의 classes 가 목록이 아닌 프로젝트 하나가 모든 프로젝트를 못 켜게 했다(2026-12-05 77be829
+    독립 검증 server-3)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_multi_app
+
+    project, _summary = make_o365_project(root, template, monkeypatch)
+    project.cfg.raw["classes"] = 5
+    Store(template.cfg.db).set_classes(["car", "person"])
+    client = TestClient(create_multi_app([template, project], bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    assert "[라바콘] [경고] 설정 파일(project.yaml)의 classes 가 목록이 아닙니다(int: 5)" in capsys.readouterr().out
+    assert client.get("/p/visible/api/state").status_code == 200
+    assert client.get("/p/cones/api/state").status_code == 200
+    assert Store(project.cfg.db).get_classes() == ["person", "cone", "helmet"]
+
+
+def test_a_text_classes_setting_is_not_read_letter_by_letter(cfg, store, capsys):
+    """설정의 classes 가 글자(`classes: abc`)면 한 글자씩 클래스 이름으로 읽었다 — 폴더 스캔(`discover_classes`)이 DB 의 0·1·2 번 이름을
+    'a'·'b'·'c' 로 덮어 그 번호의 박스가 다른 클래스가 됐고, 켤 때의 맞추기는 \"설정 'a' ↔ DB 'person'\" 같은 엉뚱한 경고를 냈다(2026-12-05
+    77be829 독립 검증 server-3). 이제 어디서도 쓰지 않고 목록이 아니라고 말한다."""
+    from autolabel import ingest, projects
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = "abc"
+    assert ingest.discover_classes(cfg, store) == CLASSES
+    assert "[경고] 클래스 목록을 쓰지 않았습니다 — 설정 파일(config.yaml)의 classes 가 목록이 아닙니다(str: 'abc')" in capsys.readouterr().out
+    assert ingest.append_config_classes(cfg, store) == []
+    (line,) = ingest.heal_config_classes(cfg, store)
+    assert line.startswith("[경고] 설정 파일(config.yaml)의 classes 가 목록이 아닙니다(str: 'abc')") and "'a'" not in line, line
+    with pytest.raises(ValueError, match="classes 가 목록이 아닙니다"):
+        projects.current_classes(cfg, store)
+    assert store.get_classes() == CLASSES
+
+
+def test_the_server_starts_even_if_the_class_heal_fails(cfg, store, capsys, monkeypatch):
+    """켤 때의 클래스 맞추기는 예외를 내지 않게 짰지만, 낸다 해도 서버는 켠다 — 설정의 값 하나가 서버를(탭 서버면 모든 프로젝트를)
+    못 켜게 하지 않게(2026-12-05 77be829 독립 검증 server-3 — 그 함수의 첫 줄이 TypeError 를 냈다)."""
+    from autolabel import server
+
+    def broken(cfg, store):
+        raise RuntimeError("맞추기 실패")
+
+    monkeypatch.setattr(server, "heal_config_classes", broken)
+    assert server.create_app(cfg, label="시험", bind_host="127.0.0.1") is not None
+    assert "[시험] [경고] 설정과 DB 의 클래스를 맞추지 못했습니다(RuntimeError: 맞추기 실패)" in capsys.readouterr().out

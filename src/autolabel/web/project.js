@@ -416,12 +416,14 @@ const MC = {
   drop: new Set(),      // 지울 옛 별칭 키(이 모델에 없는 것)
   weights: "",          // 읽은 가중치 경로(서버가 돌려준 대로)
   plan: null,           // 마지막 미리 보기
-  seq: 0,               // 마지막 미리 보기 요청
+  planFor: "",          // 그 미리 보기가 답한 본문(mcBody 의 JSON) — 지금 본문과 같을 때만 바꾸기를 켜고 보낸다(mcRenderFoot·mcApply)
+  seq: 0,               // 마지막 읽기·미리 보기 요청 — 고칠 때 올린다(mcSchedule)
   pending: false,       // 고친 뒤 아직 미리 보기를 못 받았다
   timer: 0,
   reading: "",          // 읽는 중인 가중치 경로(mcRead — 끝나면 비운다)
-  touched: false,       // 이 창에서 사람이 무엇이든 적거나 골랐다(mcRefresh — 바꾸기가 끝났을 때 다시 연 창을 처음부터 다시 그릴지)
-  edited: false,        // 마지막 읽기 뒤 사람이 고른 것·이름·지울 별칭을 고쳤다(아니면 sel 은 서버가 처음 고른 것 — mcRefresh)
+  keep: false,          // 그 읽기가 사람이 고친 것을 새 목록 위에 다시 얹는 다시 읽기다(mcRefresh → mcRead)
+  touched: false,       // 이 창에서 사람이 무엇이든 적거나 골랐다(찾기 칸 빼고 — mcRefresh: 바꾸기가 끝났을 때 처음부터 다시 그릴지)
+  mine: new Set(),      // 마지막 읽기 뒤 사람이 고르거나 풀거나 이름을 고친 모델 번호(나머지 줄의 sel 은 서버가 처음 고른 것 — mcRefresh)
   busy: false,          // 바꾸기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 바꾸지 않게, V7[4])
   dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
@@ -435,6 +437,12 @@ function mcPicks(names, sel, fixed) {
   return out;
 }
 
+/** 지금 고른 것으로 서버에 보낼 본문 — 미리 보기(mcSchedule)와 바꾸기(mcApply)가 같은 것을 보낸다. 지울 별칭은 정렬한다(같은 것이면
+ *  같은 글이 되게 — MC.planFor 와 견준다). */
+function mcBody() {
+  return { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop].sort() };
+}
+
 /** 미리 보기의 프로젝트 클래스 줄 — 번호마다 이어지는 모델 클래스 이름과 새로 붙는지. rows 는 plan.rows. */
 function mcGroups(classes, nOld, rows) {
   const from = classes.map(() => []);
@@ -445,8 +453,8 @@ function mcGroups(classes, nOld, rows) {
 }
 
 async function openModelChange() {
-  Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "",
-                      plan: null, pending: false, reading: "", touched: false, edited: false });   // busy 는 그대로(위 MC)
+  Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "", plan: null,
+                      planFor: "", pending: false, reading: "", keep: false, touched: false, mine: new Set() });   // busy 는 그대로(위 MC)
   MC.seq++;
   clearTimeout(MC.timer);
   MC.dlg = openModal("시작 모델 바꾸기", `
@@ -496,13 +504,14 @@ async function openModelChange() {
   $("#mc-aliases").addEventListener("change", (e) => {
     const k = e.target.dataset?.alias;
     if (k == null) return;
-    if (e.target.checked) MC.drop.add(k); else MC.drop.delete(k);
-    MC.edited = true;
+    if (e.target.checked) MC.drop.add(k); else MC.drop.delete(k);     // 지울 별칭은 늘 사람이 고른 것이다(읽으면 비운다)
     mcSchedule();
   });
   $("#mc-apply").onclick = mcApply;
-  // 이 창에서 무엇이든 적거나 고르면(input·change 는 창 몸통까지 올라온다 — 코드가 넣는 값은 이벤트가 없다) 손댄 창이다(mcRefresh)
-  const touch = () => { MC.touched = true; };
+  // 이 창에서 무엇이든 적거나 고르면(input·change 는 창 몸통까지 올라온다 — 코드가 넣는 값은 이벤트가 없다) 손댄 창이다(mcRefresh).
+  // 찾기 칸은 뺀다 — 목록을 거르기만 한다(2026-12-05 77be829 독립 검증 mp-3: 찾기 글만 친 창도 손댄 창이 되어, 바꾸기가 끝난 뒤 코드가
+  // 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를 켰다 — 찾기 글마저 읽기가 지웠다)
+  const touch = (e) => { if (e?.target?.id !== "mc-find") MC.touched = true; };
   $("#mc-root").addEventListener("input", touch);
   $("#mc-root").addEventListener("change", touch);
   mcRenderFoot();           // 바꾸는 중에 다시 연 창은 처음부터 '바꾸는 중…'(busy) — 전에는 시작 모델 파일이 있어 읽기까지 가야
@@ -555,17 +564,19 @@ function mcRenderCur() {
 }
 
 /** 바꾸기가 끝났을 때 그사이 다시 연 창을 새 설정에 맞춘다(mcApply — 그 창은 바꾸기 전 설정으로 그렸다).
- *  - 사람이 손대지 않은 창은 새 설정으로 다시 연다 — 잃을 것이 없고 새 시작 모델을 읽어 새 class_map 으로 처음 고른다.
- *  - 손댄 창(MC.touched)은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 다시 받는다(2026-12-05 264755c
- *    검증 C2 — 전에는 손댄 창도 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 읽던 가중치와 사람이 고르지 않은 처음 고른 것은
- *    다시 읽는다 — 옛 class_map 으로 고른 것을 새 설정에 그대로 보내면 첫 바꾸기가 남긴 별칭이 사람이 고르지 않았는데 빠진다.
- *    사람이 고친 것(MC.edited)은 그대로 다시 묻는다(빠지는 별칭은 미리 보기에 보인다). 미리 보기를 받을 때까지 바꾸기는 꺼진다. */
+ *  - 사람이 손대지 않은 창(찾기 칸만 쳤어도)은 새 설정으로 다시 연다 — 잃을 것이 없고 새 시작 모델을 읽어 새 class_map 으로 처음 고른다.
+ *  - 손댄 창(MC.touched)은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 새로 한다(2026-12-05 264755c
+ *    검증 C2 — 전에는 손댄 창도 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 읽던 가중치는 그 읽기 그대로 다시, 읽은 가중치는 새
+ *    설정으로 다시 읽어 서버가 새 class_map·새 클래스로 처음 고른 것(과 잠금·'지금 시작 모델' 표시) 위에 **사람이 고친 줄(MC.mine)과 지울
+ *    별칭만** 다시 얹는다(`mcRead(…, true)` — 다시 읽는 동안 고친 것도). 2026-12-05 77be829 독립 검증 mp-2·mp-4·mp-5: 전에는 한 줄이라도
+ *    고친 창은 고른 것 전부를 그대로 다시 물어, 옛 class_map 으로 서버가 처음 고른 다른 줄이 첫 바꾸기의 별칭을 사람 모르게 되돌렸고
+ *    (키가 같고 대상만 바뀌면 '빠지는 별칭' 에도 안 보였다), 이제 잠긴 줄의 고른 것을 보내 '바꾸기' 가 꺼진 채 멈췄으며, 고치지 않은 창의
+ *    다시 읽기는 그 사이 고른 것을 읽기가 끝날 때 말없이 지웠다. 미리 보기를 받을 때까지 바꾸기는 꺼진다. */
 async function mcRefresh() {
   if (!MC.touched) { openModelChange(); return; }
   const dlg = MC.dlg;
-  if (MC.reading) mcRead(MC.reading);
-  else if (MC.weights && !MC.edited) mcRead(MC.weights);
-  else if (MC.weights) mcSchedule();
+  if (MC.reading) mcRead(MC.reading, MC.keep);         // 사람이 시작한 읽기는 그대로(고친 것을 버린다 — mcSchedule)
+  else if (MC.weights) mcRead(MC.weights, true);
   let cur;
   try {
     cur = await api("/api/model");
@@ -580,38 +591,60 @@ async function mcRefresh() {
 }
 
 /** 고른 가중치를 읽는다 — 서버가 지금 class_map 으로 처음 고른 것까지 돌려준다(picks 없이 묻기). want 가 없으면 경로 칸의 것.
- *  읽는 동안의 경로는 MC.reading(바꾸기가 끝났을 때 다시 읽으려고 — mcRefresh). */
-async function mcRead(want) {
+ *  읽는 동안의 경로는 MC.reading(바꾸기가 끝났을 때 다시 읽으려고 — mcRefresh). keep 이면(바꾸기가 끝난 뒤의 다시 읽기) 읽기가 끝난 때
+ *  사람이 고친 줄(MC.mine — 읽는 동안 고친 것도)과 지울 별칭을 새로 처음 고른 것 위에 다시 얹고, 그래서 본문이 달라졌으면 그것으로
+ *  다시 묻는다(그 답이 올 때까지 바꾸기는 꺼진다). 찾기 칸도 그대로 둔다. */
+async function mcRead(want, keep = false) {
   const path = String(want ?? $("#mc-path")?.value ?? "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
   const seq = ++MC.seq;
   clearTimeout(MC.timer);
   MC.pending = true;
   MC.reading = path;
+  MC.keep = keep;
   $("#mc-info").textContent = "클래스를 읽는 중… (처음에는 몇 초 걸립니다)";
   $("#mc-read").disabled = true;
   mcRenderFoot();
   try {
     const r = await api("/api/model/plan", { method: "POST", body: { weights: path } });
     if (seq !== MC.seq || !$("#mc-info")) return;
+    const mine = keep ? [...MC.mine].map((id) => [id, MC.sel.has(id), MC.sel.get(id)]) : [];   // 끝난 때의 것
+    const drop = keep ? new Set(MC.drop) : new Set();
     MC.names = r.names || [];
     MC.fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
     MC.sel = new Map((r.picks || []).map((p) => [p.model, p.name]));
     MC.drop = new Set();
-    MC.edited = false;
+    MC.mine = new Set();
     MC.weights = r.path;
     MC.plan = r;
-    MC.pending = false;
+    MC.planFor = JSON.stringify(mcBody());              // 이 답은 서버가 처음 고른 것의 미리 보기다
+    for (const [id, picked, name] of mine) {
+      if (!MC.names.some((n) => n.id === id)) continue;  // 그 번호가 없는 모델
+      if (picked) MC.sel.set(id, name); else MC.sel.delete(id);
+      MC.mine.add(id);
+    }
+    MC.drop = drop;
+    MC.reading = "";
+    MC.keep = false;
+    $("#mc-read").disabled = false;
     const arch = r.arch ? ` · ${r.arch}` : "";
     $("#mc-info").innerHTML = `<b>${esc(r.file)}</b> — 검출 모델${esc(arch)} · 클래스 ${r.nc}개 (체크포인트의 model.names) · ${npMB(r.size)}` +
       (r.same ? " · <b>지금 시작 모델</b>" : "");
     $("#mc-cols").classList.remove("hidden");
-    $("#mc-find").value = "";
-    mcRenderList();
-    mcRenderPlan();
+    if (!keep) $("#mc-find").value = "";
+    if (JSON.stringify(mcBody()) === MC.planFor) {
+      MC.pending = false;
+      mcRenderList();
+      mcRenderPlan();
+    } else {                                             // 다시 얹었다 — 이 답은 얹기 전 것이라 그 본문으로 다시 묻는다(그 답이 그린다)
+      MC.plan = null;
+      MC.planFor = "";
+      mcRenderList();
+      mcSchedule();
+    }
   } catch (err) {
     if (seq !== MC.seq || !$("#mc-info")) return;
-    MC.names = []; MC.plan = null; MC.weights = ""; MC.pending = false;
+    MC.names = []; MC.plan = null; MC.planFor = ""; MC.weights = ""; MC.pending = false;
     $("#mc-info").innerHTML = `<span class="err">읽지 못했습니다: ${esc(err.message)}</span>`;
     $("#mc-cols").classList.add("hidden");
     $("#mc-snippet").classList.add("hidden");
@@ -619,31 +652,40 @@ async function mcRead(want) {
   } finally {
     if (seq === MC.seq) {
       MC.reading = "";
+      MC.keep = false;
       if ($("#mc-read")) $("#mc-read").disabled = false;
     }
   }
 }
 
 /** 고친 뒤 미리 보기를 다시 받는다(0.2초 모아서). 읽는 중에는 묻지 않는다 — 읽기가 끝나면 그 모델의 목록·고른 것으로 다시 그린다
- *  (전에는 읽는 동안 옛 목록을 고치면 이 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 그대로 남았다). */
+ *  (전에는 읽는 동안 옛 목록을 고치면 이 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 그대로 남았다). 사람이 시작한
+ *  읽기는 그동안 고친 것을 버리고, 바꾸기가 끝난 뒤의 다시 읽기(keep)는 끝날 때 다시 얹는다(mcRead).
+ *  표(MC.seq)는 묻는 때가 아니라 **고친 때** 올린다 — 앞서 나간 요청의 답은 그 뒤에 고친 것의 미리 보기가 아니다(2026-12-05 77be829 독립
+ *  검증 mp-1: 타이머가 돌 때 올려, 앞 요청의 답이 0.2초 대기 중에 오면 그 낡은 미리 보기로 '바꾸기' 가 켜졌다 — 확인 창은 낡은 미리
+ *  보기로, 보내는 것은 지금 고른 것으로 만들었다). 답은 보낸 본문과 함께 둔다(MC.planFor). */
 function mcSchedule() {
   if (!MC.weights || MC.reading) return;
+  const seq = ++MC.seq;
   MC.pending = true;
   mcRenderFoot();
   clearTimeout(MC.timer);
   MC.timer = setTimeout(async () => {
-    const seq = ++MC.seq;
+    const body = mcBody();
     try {
-      const r = await api("/api/model/plan", { method: "POST",
-        body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
+      const r = await api("/api/model/plan", { method: "POST", body });
       if (seq !== MC.seq || !$("#mc-preview")) return;
-      MC.plan = r;
-      MC.pending = false;
       // 바꾸기로 프로젝트 클래스가 늘면 이름이 같아 잠기는 모델 클래스가 는다(mcRefresh) — 그때만 목록을 다시 그린다(이름 칸의 포커스)
       const fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
       const moved = fixed.size !== MC.fixed.size || [...fixed].some((id) => !MC.fixed.has(id));
       MC.fixed = fixed;
       if (moved) mcRenderList();
+      // 잠금이 바뀌어 보낼 것이 달라졌으면(잠긴 줄은 보내지 않는다) 그것으로 다시 묻는다 — 이 답은 이제 보내지 않을 줄의 문제를 담아
+      // '바꾸기' 가 꺼진 채 멈췄다(2026-12-05 77be829 독립 검증 mp-4). 잠금은 프로젝트 클래스로만 정해져 다시 물은 답에서는 그대로다
+      if (JSON.stringify(mcBody()) !== JSON.stringify(body)) { mcSchedule(); return; }
+      MC.plan = r;
+      MC.planFor = JSON.stringify(body);
+      MC.pending = false;
       mcRenderPlan();
     } catch (err) {
       if (seq !== MC.seq || !$("#mc-preview")) return;
@@ -703,14 +745,14 @@ function mcListChange(e) {
   else { MC.sel.delete(id); as.value = name; }
   as.disabled = !e.target.checked;
   row.classList.toggle("on", e.target.checked);
-  MC.edited = true;
+  MC.mine.add(id);
   mcSchedule();
 }
 
 function mcListInput(e) {
   if (!e.target.classList.contains("np-as")) return;
   const id = Number(e.target.closest(".mc-row").dataset.id);
-  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); MC.edited = true; mcSchedule(); }
+  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); MC.mine.add(id); mcSchedule(); }
 }
 
 /** 오른쪽 미리 보기·별칭·문제·설정에 적을 내용 — 서버가 돌려준 plan 을 그대로 그린다. */
@@ -755,13 +797,18 @@ function mcRenderFoot() {
     note = `${p.effect}. 시작 모델 → ${where}` + (p.added.length ? ` · 새 클래스 ${p.added.length}개를 뒤에 붙입니다` : "");
   }
   $("#mc-note").textContent = note;
-  btn.disabled = MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length > 0;
+  // 미리 보기가 지금 고른 것의 답일 때만 켠다(MC.planFor — 확인 창은 그 미리 보기로, 보내는 것은 지금 고른 것으로 만든다, mp-1)
+  btn.disabled = MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length > 0 ||
+    MC.planFor !== JSON.stringify(mcBody());
   btn.textContent = MC.busy ? "바꾸는 중…" : p && !p.editable ? "설정 파일에 직접 적으세요" : "바꾸기";
 }
 
 async function mcApply() {
   const p = MC.plan;
   if (MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length) return;
+  const body = mcBody();
+  // 확인 창(아래 — 미리 보기 p 로 만든다)과 보내는 것(지금 고른 것)이 같은 것일 때만 — 아니면 지금 고른 것으로 다시 묻는다(mp-1)
+  if (JSON.stringify(body) !== MC.planFor) { mcSchedule(); return; }
   const renamed = Object.entries(p.aliases).map(([m, t]) => `${m} → ${t}`);
   const msg = `시작 모델을 바꿉니다.\n\n모델: ${MC.weights}\n` +
     (p.added.length ? `뒤에 붙는 새 클래스: ${p.added.map((a, i) => `${p.classes.length - p.added.length + i} ${a}`).join(", ")}\n` : "") +
@@ -776,8 +823,7 @@ async function mcApply() {
   mcRenderFoot();
   let r;
   try {
-    r = await api("/api/model", { method: "PUT",
-      body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
+    r = await api("/api/model", { method: "PUT", body });
   } catch (err) {
     MC.busy = false;
     toast(`바꾸지 못했습니다: ${err.message}`, true);

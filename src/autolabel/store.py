@@ -604,6 +604,13 @@ class UnknownClass(ValueError):
         self.missing = missing
 
 
+# 클래스 번호로 견줄 박스 — 정수와 실수(앱 밖에서 쓴 10.5 등)만. SQLite 는 글자·BLOB 을 어느 수보다도 크게 정렬해서 `cls >= ?` 가 그
+# 줄을 늘 세었다 — 글자('car')·BLOB 번호는 어느 클래스 번호도 가리키지 않으니 맨 끝 클래스를 지우거나 목록을 줄여도 뜻이 바뀌지 않는데,
+# 그 박스 하나가 모든 지우기를 막았다(2026-12-05 77be829 독립 검증 server-2). 실수는 정수처럼 자리로 견준다(10.5 는 10 번을 지우면 목록
+# 밖이 된다 — INTEGER 친화성이 10.0·'5' 는 정수로 넣으니 남은 실수는 늘 정수가 아니다). 클래스 칸의 수(`class_box_counts`)는 정수만 센다
+_NUMERIC_CLS = "typeof(cls) IN ('integer', 'real')"
+
+
 def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
     """used(클래스 번호들) 가운데 지금 classes 표에 없는 번호 — 쓰기 트랜잭션 안에서 부른다(그래야 지우기와 엇갈리지 않는다)."""
     used = {int(c) for c in used}
@@ -1085,7 +1092,7 @@ class Store:
                 if renamed:
                     raise ClassesChanged(renamed)
             if drop_extra and refuse_used:
-                n = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (len(names),)).fetchone()[0])
+                n = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (len(names),)).fetchone()[0])
                 if n:
                     raise ClassInUse(len(names), n)
             if drop_extra:
@@ -2655,46 +2662,55 @@ class Store:
                 raise ClassNumbering(problem)
             if not rows or int(rows[-1]["idx"]) != index or rows[-1]["name"] != name or index != len(rows) - 1:
                 raise ClassChanged(index, name)
-            used = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (index,)).fetchone()[0])
+            used = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (index,)).fetchone()[0])
             if used:
                 raise ClassInUse(index, used)
             if dry_run:
                 return                          # 미리 보기 — 확인만(빈 트랜잭션은 connect 가 닫는다)
             con.execute("DELETE FROM classes WHERE idx = ?", (index,))
 
-    def boxes_from_class(self, index: int) -> dict[int, int]:
+    def boxes_from_class(self, index: int) -> dict[int | None, int]:
         """그 번호 이상을 쓰는 박스 수 {클래스 번호: n} — `remove_last_class` 가 막는 것과 같은 셈이다(boxes 표 그대로 — 이미지를
         잇지 않으니 이미지 행이 없는 박스도 센다). 서버의 지우기 미리 보기가 이것으로 묻기 전에 막는다(2026-12-04 다시 리뷰 — 전에는
-        이미지를 잇는 `class_box_counts` 로 세어, 이미지 행이 없는 박스가 있으면 미리 보기는 통과하고 진짜 지우기만 409 였다)."""
+        이미지를 잇는 `class_box_counts` 로 세어, 이미지 행이 없는 박스가 있으면 미리 보기는 통과하고 진짜 지우기만 409 였다).
+        정수가 아닌 실수 번호의 박스는 None 키에 모은다(`boxes_from_class_detail`)."""
         return {c: n for c, (n, _lost) in self.boxes_from_class_detail(index).items()}
 
-    def boxes_from_class_detail(self, index: int) -> dict[int, tuple[int, int]]:
+    def boxes_from_class_detail(self, index: int) -> dict[int | None, tuple[int, int]]:
         """`boxes_from_class` 와 같은 셈에 그 가운데 **이미지 행이 없는 박스** 수를 붙인 {클래스 번호: (n, 이미지 행 없음)} — 한 읽기.
         이미지 행이 없는 박스는 앱 밖(외래 키를 끈 sqlite3 등)에서 images 행을 지운 흔적이라 어느 화면(클래스 칸·목록·데이터 점검 —
         모두 images 를 잇는다)에도 나오지 않고 앱으로는 지울 수 없다. 서버의 지우기가 그 박스를 따로 말한다(2026-12-04 독립 검증 V6 —
-        전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다)."""
+        전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다).
+        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄 — `class_box_counts` 가 칸의 수에서 빼는 것)는 `remove_last_class` 와 같이
+        견준다(`_NUMERIC_CLS`): 그 번호 이상의 실수(10.5 등)는 None 키 하나에 모으고(클래스 칸·필터에 안 나오니 서버가 따로 말한다),
+        글자·BLOB 은 세지 않는다(2026-12-05 77be829 독립 검증 server-2 — 전에는 int() 로 바꾸다 'car' 에서 지우기가 500 이었고, 10.5 는
+        10 번 클래스의 박스로 세어 칸의 수(0)와 '이 클래스 박스가 1개' 가 어긋났다)."""
         with self.connect() as con:
             rows = con.execute(
-                "SELECT b.cls AS cls, COUNT(*) AS n, "
+                "SELECT CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls, COUNT(*) AS n, "
                 "SUM(NOT EXISTS (SELECT 1 FROM images i WHERE i.id = b.image_id)) AS lost "
-                "FROM boxes b WHERE b.cls >= ? GROUP BY b.cls", (index,)).fetchall()
-        return {int(r["cls"]): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
+                f"FROM boxes b WHERE b.cls >= ? AND {_NUMERIC_CLS} GROUP BY 1", (index,)).fetchall()
+        return {(None if r["cls"] is None else int(r["cls"])): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
 
-    def images_with_boxes_from(self, index: int, limit: int = 20) -> tuple[list[int], int]:
+    def images_with_boxes_from(self, index: int, limit: int = 20, *, odd: bool = False) -> tuple[list[int], int]:
         """그 번호 이상을 쓰는 박스가 든 이미지(행이 있는 것 — 휴지통에 든 것도)의 id 를 작은 번호부터 limit 개와, 그런 이미지가
         모두 몇 장인지. 서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고
-        연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다)."""
+        연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다).
+        정수 번호의 박스만 본다 — odd 면 그 번호 이상의 실수 번호(정수가 아닌 — `boxes_from_class_detail` 의 None 키)의 박스만."""
         with self.connect() as con:
             rows = con.execute(
                 "SELECT DISTINCT b.image_id AS id FROM boxes b JOIN images i ON i.id = b.image_id "
-                "WHERE b.cls >= ? ORDER BY b.image_id", (index,)).fetchall()
+                "WHERE b.cls >= ? AND typeof(b.cls) = ? ORDER BY b.image_id",
+                (index, "real" if odd else "integer")).fetchall()
         ids = [int(r["id"]) for r in rows]
         return ids[:limit], len(ids)
 
     def max_class_id(self) -> int:
-        """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""
+        """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1. 정수 번호만 본다 — 앱 밖에서 쓴 정수가 아닌 번호는 클래스 칸의 수처럼
+        보지 않는다(2026-12-05 77be829 독립 검증 server-2 — 전에는 MAX 가 글자 'car' 를 골라 int() 로 바꾸다 목록 바꾸기가 500 이었다.
+        실수 번호는 목록을 줄이는 쓰기 트랜잭션이 센다 — `set_classes(refuse_used=True)`)."""
         with self.connect() as con:
-            row = con.execute("SELECT COALESCE(MAX(cls), -1) AS m FROM boxes").fetchone()
+            row = con.execute("SELECT COALESCE(MAX(cls), -1) AS m FROM boxes WHERE typeof(cls) = 'integer'").fetchone()
         return int(row["m"])
 
     def count_updated_since(self, when: datetime, *, status: str | None = None) -> int:

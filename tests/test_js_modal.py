@@ -16,6 +16,15 @@
 - C5 다시 연 창은 처음부터 '바꾸는 중…'·'만드는 중…' 이다(시작 모델 파일이 없어 읽기로 가지 않아도) — 가짜 DOM 의 단추는 틀의 글과
   disabled 를 가지고 시작해, 화면 함수가 그리지 않으면 틀의 '바꾸기' 가 남는다.
 
+77be829 독립 검증(2026-12-05)에서 더한 것:
+- 시작 모델 창 — 찾기 칸만 친 창은 손대지 않은 창이다(mp-3). 바꾸기가 끝나면 손댄 창은 읽은 가중치를 '다시 얹는 읽기'(keep)로 다시
+  읽는다(mp-2 — 다시 얹기는 test_js_project). 앞 창의 늦은 지금 설정은 다시 연 창에 쓰지 않는다.
+- 새 프로젝트 — 만드는 동안 다시 연 창도 넘어가기를 부른 뒤 단추가 풀린다(그 창을 다시 그리는 것은 넘어가기 타이머 하나다).
+- 변경 기록 — 되돌린 뒤 목록을 새로 받을지는 지금 열린 창(AUDIT)으로 본다: 같은 창에서 두 묶음을 연달아 되돌려도 뒤 것이 목록을 새로
+  받는다(modal-app-1), 지금 이미지를 다시 읽는 사이 닫았으면 다시 열지 않는다(modal-app-2), 일괄 수정 묶음 보기도 앞 창의 늦은 기록을
+  그리지 않는다(modal-app-3).
+- 같은 자리 — G 뒤 저장을 기다리는 사이 연 다른 창을 덮지 않는다(modal-app-4).
+
 진짜 대화상자 함수(app.js 의 `MODAL`·`openModal`·`closeModal`·`modalOpen`·`modalIs`·`esc`)와 진짜 창 함수를 글자로 떼어 가짜 DOM 에서
 돌린다 — 가짜 DOM 은 대화상자 몸통에 글을 넣을 때마다 그 글의 id 마다 새 요소를 만들어, 옛 창의 요소에 쓴 것과 다시 연 창의 요소에
 쓴 것이 갈린다. 바꾸기·만들기·미리 보기·적용·되돌리기의 답은 테스트가 정한 때에 준다(경합을 정해진 순서로 — tests/CLAUDE.md).
@@ -28,14 +37,14 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_const_lines, js_function
 
-APP_CONSTS = ("modalOpen", "MODAL", "modalIs")
+APP_CONSTS = ("modalOpen", "MODAL", "modalIs", "AUDIT")
 APP_LINES = ("esc",)
 APP_PARTS = ("openModal", "closeModal", "openSamePlace", "openAudit", "renderBatches")
 PROJECT_CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_STRIP_RE", "npMB")
 PROJECT_LINES = ("NP", "MC")
 PROJECT_PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan", "npPicks", "npRender",
-                 "npCreate", "openNewProject", "mcPicks", "mcRenderFoot", "mcApply", "openModelChange", "mcRenderCur",
-                 "mcRefresh", "mcListChange", "mcListInput")
+                 "npCreate", "openNewProject", "mcPicks", "mcBody", "mcRenderFoot", "mcApply", "openModelChange",
+                 "mcRenderCur", "mcRefresh", "mcListChange", "mcListInput")
 
 # 가짜 DOM·서버 — 대화상자 몸통(#modal-body)에 글을 넣으면 그 글의 id 마다 새 요소를 만든다(닫으면 비운다). 같은 대화상자를 다시
 # 열어도 요소가 새것이라, 옛 창의 요소에 쓴 것(inserted·disabled)과 다시 연 창의 요소에 쓴 것이 갈린다. 단추는 틀의 글과 disabled 를
@@ -104,16 +113,18 @@ const toast = (m, err) => log("toast", m, !!err);
 const loadState = () => { log("loadState"); return Promise.resolve(); };
 const loadImageList = () => Promise.resolve();
 const openIds = async () => {};
-const saveBeforeLeaving = async () => true;
-const reloadCurrentBoxes = async () => {};
+// 저장·지금 이미지 다시 읽기 — HOLD_SAVE·HOLD_RELOAD 면 테스트가 답할 때까지 기다린다
+const saveBeforeLeaving = () => { log("save"); return HOLD_SAVE ? later("save") : Promise.resolve(true); };
+const reloadCurrentBoxes = () => { log("reload"); return HOLD_RELOAD ? later("reload") : Promise.resolve(); };
 const setView = async () => {};
 const openImage = () => {};
 const fmtTime = (t) => String(t);
 const shortName = (n) => String(n);
 const SRC_KO = {};
 const clsName = (i) => ["car", "truck", "bus"][i] ?? String(i);
-// 읽기·다시 묻기의 대역 — 진짜처럼 미리 보기를 기다리는 중(pending)으로 둔다(답은 오지 않는다)
-const mcRead = (want) => { log("mcRead", want ?? null); MC.pending = true; };
+// 읽기·다시 묻기의 대역 — 진짜처럼 미리 보기를 기다리는 중(pending)으로 둔다(답은 오지 않는다). 읽기는 사람이 고친 것을 다시 얹는지(keep)도
+// 적는다(진짜 다시 얹기는 test_js_project 가 진짜 mcRead 로 본다)
+const mcRead = (want, keep) => { log("mcRead", want ?? null, !!keep); MC.pending = true; };
 const mcSchedule = () => {
   log("mcSchedule", MC.weights, [...MC.sel], [...MC.drop]);
   if (MC.weights && !MC.reading) MC.pending = true;
@@ -125,20 +136,24 @@ const npAddManual = () => {}, npSelectVisible = () => {};
 let S = null;
 const SP_PREVIEW = { grp: "g1", group_size: 3, matched: 2, to_change: 2, already: 0, by_class: { car: 2 },
                      by_split: { train: 2 }, by_status: { approved: 2 }, ids: [8, 9] };
-const AUDIT_BATCHES = [{ source: "bulk", batch: "같은 자리 car→truck", at: "2026-12-05T10:00:00", images: 300 }];
+const BATCH_X = { source: "bulk", batch: "같은 자리 car→truck", at: "2026-12-05T10:00:00", images: 300 };
+const BATCH_Y = { source: "bulk", batch: "같은 자리 car→bus", at: "2026-12-05T10:05:00", images: 200 };
+// 서버의 일괄 수정 묶음 — 되돌린 묶음(REVERTED — 테스트가 되돌리기의 답을 줄 때 적는다)은 '취소: …' 줄이 붙는다
+let AUDIT_BATCHES = [BATCH_X], REVERTED = [];
+const auditBatches = () => [...AUDIT_BATCHES, ...REVERTED.map((b) => ({ source: "revert", batch: `취소: ${b}`, at: "t", images: 0 }))];
 // 서버 — 읽기는 바로 답하고, 바꾸기·만들기·적용·되돌리기(와 HOLD_PREVIEW·HOLD_HISTORY·HOLD_MODEL 이면 같은 자리 미리 보기·변경 기록·
 // 지금 설정)는 테스트가 답할 때까지 기다린다
-let PENDING = [], HOLD_PREVIEW = false, HOLD_HISTORY = false, HOLD_MODEL = false;
-const later = (url) => new Promise((resolve, reject) => PENDING.push({ url, resolve, reject }));
+let PENDING = [], HOLD_PREVIEW = false, HOLD_HISTORY = false, HOLD_MODEL = false, HOLD_SAVE = false, HOLD_RELOAD = false;
+const later = (url, body = null) => new Promise((resolve, reject) => PENDING.push({ url, body, resolve, reject }));
 const CUR = { base: "weights/old.pt", base_exists: false, active: "models/best.pt", trained: true, classes: ["car"],
               class_map: {} };
 const api = async (url, o = {}) => {
   log("api", url, o.method || "GET", o.body ?? null);
   if (url === "/api/model" && !o.method) return HOLD_MODEL ? later(url) : CUR;
   if (url === "/api/model/weights") return { weights: [] };
-  if (url.startsWith("/api/history?") && !HOLD_HISTORY) return { batches: AUDIT_BATCHES, entries: [] };
+  if (url.startsWith("/api/history?") && !HOLD_HISTORY) return { batches: auditBatches(), entries: [] };
   if (url.endsWith("/same-place") && !HOLD_PREVIEW) return SP_PREVIEW;
-  return later(url);
+  return later(url, o.body ?? null);
 };
 const rootApi = async (url, o = {}) => {
   log("rootApi", url, o.method || "GET");
@@ -150,14 +165,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sent = (url) => calls.filter((c) => (c[0] === "api" || c[0] === "rootApi") && c[1] === url && c[2] !== "GET").length;
 const toasts = () => calls.filter((c) => c[0] === "toast").map((c) => [c[1], c[2]]);
 function reset() {
-  calls = []; PENDING = []; HOLD_PREVIEW = false; HOLD_HISTORY = false; HOLD_MODEL = false;
+  calls = []; PENDING = []; HOLD_PREVIEW = false; HOLD_HISTORY = false; HOLD_MODEL = false; HOLD_SAVE = false; HOLD_RELOAD = false;
+  AUDIT_BATCHES = [BATCH_X]; REVERTED = [];
   if (modalOpen()) closeModal();
   MC.busy = false; NP.busy = false;
   location.href = "";
 }
 function answer(a, i = 0) {
   const p = PENDING[i];
+  if (!p) return;                      // 그 요청이 나가지 않았다(옛 코드·돌연변이) — 단언이 잡는다
   if (typeof a === "string") p.reject(new Error(a)); else p.resolve(a);
+}
+// pred 에 맞는 기다리는 요청 모두에 답한다 — 같은 것을 두 번 보내는 코드(옛 코드·돌연변이)에서도 하네스가 멈추지 않게
+function answerAll(pred, a) {
+  for (const p of PENDING.filter(pred)) { if (typeof a === "string") p.reject(new Error(a)); else p.resolve(a); }
+}
+// 답이 끝내 오지 않는 기다림(옛 코드·돌연변이가 다른 요청을 기다린다)은 ms 뒤 hung 으로 끝낸다 — 그 경우만 실패하고 하네스는 계속 돈다
+function settle(p, ms = 3000) {
+  let t;
+  return Promise.race([p, new Promise((r) => { t = setTimeout(() => r({ hung: true }), ms); })]).finally(() => clearTimeout(t));
 }
 """
 
@@ -166,6 +192,7 @@ const PLAN = { editable: true, problems: [], aliases: {}, added: ["cone"], class
                effect: "다음 학습부터 이 모델에서 시작합니다" };
 function mcReadDone(weights = "weights/x.pt") {   // 읽기가 끝난 것처럼(mcRead → mcRenderPlan → mcRenderFoot — mcRead 는 대역)
   MC.plan = PLAN; MC.weights = weights; MC.reading = ""; MC.pending = false;
+  MC.planFor = JSON.stringify(mcBody());          // 그 미리 보기는 지금 고른 것의 답이다
   mcRenderFoot();
 }
 async function mcOpen() {
@@ -177,7 +204,7 @@ const mcShot = () => ({ open: modalOpen(), seq: MODAL.seq, busy: MC.busy, disabl
                         text: $("#mc-apply")?.textContent ?? null, problems: $("#mc-problems")?.inserted ?? null,
                         puts: sent("/api/model"), loads: calls.filter((c) => c[0] === "loadState").length,
                         toasts: toasts(), other: !!$("#other-box"), path: $("#mc-path")?.value ?? null,
-                        weights: MC.weights, sel: [...MC.sel], drop: [...MC.drop] });
+                        weights: MC.weights, sel: [...MC.sel], drop: [...MC.drop], mine: [...MC.mine] });
 async function mcCase(how, ans) {
   reset();
   const g1 = await mcOpen();
@@ -213,6 +240,8 @@ async function mcCase(how, ans) {
       MC.reading = "weights/y.pt"; MC.pending = true;
     } else if (how === "reopen_typed" || how === "reopen_blank") {   // 경로 칸에 적기만 했다 — 고른 것은 서버가 처음 고른 그대로
       const p = $("#mc-path"); p.value = "weights/z.pt"; bubble("input", p);
+    } else if (how === "reopen_find") {       // 찾기 칸에 치기만 했다 — 손댄 창이 아니다(목록을 거르기만 한다)
+      const f = $("#mc-find"); f.value = "pyl"; fire("#mc-find", "input", f);
     }
     mcApply();                  // 다시 연 창에서 또 누른다 — 보내지 않아야 한다(보냈다면 그 답은 오지 않으니 기다리지 않는다)
     await tick();
@@ -235,10 +264,30 @@ async function mcCase(how, ans) {
   }
   const next = calls.slice(mark);
   return { g1, during, reopened, again, after: mcShot(),
-           reads: next.filter((c) => c[0] === "mcRead").map((c) => c[1]),
+           reads: next.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)),
            schedules: next.filter((c) => c[0] === "mcSchedule").map((c) => c.slice(1)),
            gets: next.filter((c) => c[0] === "api" && c[1] === "/api/model" && c[2] === "GET").length,
            renders: next.filter((c) => c[0] === "mcRenderPlan").length };
+}
+
+async function mcLateFirst() {
+  // 창 A 를 열고 그 지금 설정(GET model)을 받기 전에 닫고 다시 연다(B — 바로 받는다). A 의 늦은 답(시작 모델 파일이 있는 옛 설정)은
+  // B 에 쓰지 않는다 — 쓰면 B 의 지금 설정 줄·경로가 옛 설정이 되고 옛 시작 모델을 읽는다
+  reset();
+  HOLD_MODEL = true;
+  const runA = openModelChange();             // PENDING[0]
+  await tick();
+  const gA = MODAL.seq;
+  closeModal();
+  HOLD_MODEL = false;
+  await openModelChange();
+  const gB = MODAL.seq;
+  answer({ ...CUR, base: "weights/a.pt", base_exists: true }, 0);
+  await runA;
+  await tick(); await tick();
+  return { gA, gB, open: modalOpen(), seq: MODAL.seq, base: MC.cur?.base ?? null, baseExists: MC.cur?.base_exists ?? null,
+           path: $("#mc-path")?.value ?? null, reads: calls.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)),
+           weightLists: calls.filter((c) => c[0] === "api" && c[1] === "/api/model/weights").length };
 }
 
 const NP_NAMES = [{ id: 0, name: "person" }, { id: 1, name: "car" }];
@@ -261,7 +310,7 @@ async function npCase(how, ans) {
   const run = npCreate();
   await tick();
   const during = npShot();
-  let reopened = null, again = null, stay = null;
+  let reopened = null, again = null, stay = null, waited = null;
   if (how === "reopen") {
     closeModal();
     await openNewProject();
@@ -279,11 +328,12 @@ async function npCase(how, ans) {
     // 만들었다 — 0.4초 뒤 넘어가기를 부른다. 넘어가기를 사람이 막고(저장 안 된 이미지·올리는 중인 영상) 이 탭에 머물면 다시 연 창에서
     // 다음 프로젝트를 만들 수 있어야 한다(가짜 location 은 주소를 적기만 한다 — 막힌 넘어가기)
     await wait(450);
+    waited = npShot();          // 다시 열지 않은 그대로 — 만드는 동안 다시 연 창이면 그 창의 단추가 풀렸는가(npCreate 의 타이머가 그린다)
     await openNewProject();
     npPick("cones2");
     stay = npShot();
   }
-  return { g1, during, reopened, again, after, stay };
+  return { g1, during, reopened, again, after, waited, stay };
 }
 
 async function spCase(how, ans) {
@@ -317,6 +367,25 @@ async function spCase(how, ans) {
            previews: sent("/api/images/7/same-place"), applies: sent("/api/images/7/same-place/apply"), toasts: toasts() };
 }
 
+async function spCovered(how) {
+  // G 를 누르고 저장을 기다리는 사이 — 그대로(same)·변경 기록을 열었다(other)·다른 이미지로 갔다(moved). 저장이 끝나도 그새 연 창을
+  // 같은 자리 창으로 덮지 않고, 다른 이미지면 열지 않는다(modal-app-4)
+  reset();
+  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
+  HOLD_SAVE = true;
+  const run = openSamePlace();                         // PENDING[0] = 저장
+  await tick();
+  if (how === "other") { await openAudit("shrunk"); await tick(); }
+  else if (how === "moved") S = { cur: { id: 8 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 2, cls0: 0 }] };
+  const g1 = MODAL.seq;
+  answer(true, 0);
+  await run;
+  await tick(); await tick();
+  return { g1, open: modalOpen(), seq: MODAL.seq, title: TITLE_EL.textContent, audit: !!$("#audit-body"),
+           previews: calls.filter((c) => c[0] === "api" && String(c[1]).endsWith("/same-place")).map((c) => c[1]),
+           toasts: toasts() };
+}
+
 const SP_A = { grp: "g1", group_size: 300, matched: 120, to_change: 120, already: 0, by_class: { car: 120 },
                by_split: { train: 120 }, by_status: { approved: 120 }, ids: [1, 2] };
 const SP_B = { grp: "g2", group_size: 3, matched: 3, to_change: 3, already: 0, by_class: { car: 3 },
@@ -348,7 +417,8 @@ async function spStale(lateA = SP_A) {     // lateA — 앞 창의 늦은 답(�
 }
 
 async function auditCase(how) {
-  // 변경 기록 → 일괄 수정 묶음에서 되돌리기를 누르고 답을 기다리는 사이 — 그대로 둔다·닫는다·다른 창을 연다
+  // 변경 기록 → 일괄 수정 묶음에서 되돌리기를 누르고 답을 기다리는 사이 — 그대로 둔다·닫는다·다른 창을 연다·변경 기록을 다른 보기로
+  // 다시 연다(view — 그 보기를 일괄 수정 묶음으로 바꾸지 않는다)
   reset();
   S = { cur: null };
   await openAudit("bulk");
@@ -358,12 +428,129 @@ async function auditCase(how) {
   await tick();
   if (how === "close") closeModal();
   else if (how === "other") { closeModal(); openModal("다른 창", `<div id="other-box"></div>`); }
+  else if (how === "view") { closeModal(); await openAudit("shrunk"); await tick(); }
   answer({ reverted: 300, skipped: 0 });
   await run;
   await tick(); await tick();
-  return { g1, open: modalOpen(), seq: MODAL.seq, title: TITLE_EL.textContent, other: !!$("#other-box"),
-           histories: calls.filter((c) => c[0] === "api" && String(c[1]).startsWith("/api/history?")).length,
+  return { g1, open: modalOpen(), seq: MODAL.seq, title: TITLE_EL.textContent, other: !!$("#other-box"), ...auditView(),
            reverts: sent("/api/history/batch/revert"), toasts: toasts() };
+}
+
+// 변경 기록 창의 보기 — 보기 칸·마지막으로 받은 기록 주소·묶음 표(되돌리기 단추 수·'되돌림' 수)
+const histories = () => calls.filter((c) => c[0] === "api" && String(c[1]).startsWith("/api/history?"));
+const auditView = () => ({ mode: $("#audit-mode")?.value ?? null, histories: histories().length,
+                           lastUrl: histories().at(-1)?.[1] ?? null, body: $("#audit-body")?.innerHTML ?? null,
+                           buttons: $("#audit-body")?.kids.length ?? null,
+                           undone: (String($("#audit-body")?.innerHTML ?? "").match(/되돌림<\/span>/g) || []).length });
+
+async function auditTwo() {
+  // 같은 변경 기록 창에서 묶음 X 를 되돌리는 동안 Y 도 되돌린다 — 서버는 X 를 먼저 끝낸다. X 가 끝나 목록을 새로 열 때 Y 는 아직
+  // 쓰는 중이라 되돌리기 단추로 남는다 — Y 가 끝나면 그 목록도 새로 받아야 한다(modal-app-1)
+  reset();
+  S = { cur: null };
+  AUDIT_BATCHES = [BATCH_X, BATCH_Y];
+  await openAudit("bulk");
+  await tick();
+  const g1 = MODAL.seq;
+  const [bx, by] = $("#audit-body").kids;
+  const runX = bx.onclick();
+  await tick();
+  const xOff = bx.disabled;              // 도는 동안 그 단추는 꺼진다
+  bx.onclick();                          // 다시 눌러도 — 두 번 보내지 않는다
+  await tick();
+  const runY = by.onclick();
+  await tick();
+  const sentBoth = sent("/api/history/batch/revert");
+  const of = (b) => (p) => p.url === "/api/history/batch/revert" && p.body?.batch === b.batch;
+  REVERTED.push(BATCH_X.batch);
+  answerAll(of(BATCH_X), { reverted: 300, skipped: 0 });
+  await settle(runX);
+  await tick(); await tick();
+  const mid = { seq: MODAL.seq, ...auditView() };
+  REVERTED.push(BATCH_Y.batch);
+  answerAll(of(BATCH_Y), { reverted: 200, skipped: 0 });
+  await settle(runY);
+  await tick(); await tick();
+  return { g1, xOff, sentBoth, mid, after: { open: modalOpen(), seq: MODAL.seq, ...auditView() }, toasts: toasts() };
+}
+
+async function auditRevertFails() {
+  // 되돌리기가 실패하면 그 단추를 다시 켠다(다시 누를 수 있게)
+  reset();
+  S = { cur: null };
+  await openAudit("bulk");
+  await tick();
+  const b = $("#audit-body").kids[0];
+  const run = b.onclick();
+  await tick();
+  const during = b.disabled;
+  answer("묶음을 찾지 못했습니다", 0);
+  await run;
+  return { during, after: b.disabled, toasts: toasts() };
+}
+
+async function auditSaveFails() {
+  // 되돌리기 전에 지금 이미지 저장이 실패하면 보내지 않고 그 단추를 다시 켠다(다시 누를 수 있게)
+  reset();
+  S = { cur: null };
+  HOLD_SAVE = true;
+  await openAudit("bulk");
+  await tick();
+  const b = $("#audit-body").kids[0];
+  const run = b.onclick();
+  await tick();
+  const during = b.disabled;
+  answerAll((p) => p.url === "save", false);
+  await settle(run);
+  return { during, after: b.disabled, reverts: sent("/api/history/batch/revert") };
+}
+
+async function auditReloadClose() {
+  // 되돌리기가 끝나고 지금 이미지를 다시 읽는 사이(S.cur 가 있다) 창을 닫았다 — 닫아 둔 변경 기록을 다시 열지 않는다(modal-app-2)
+  reset();
+  S = { cur: { id: 7 } };
+  HOLD_RELOAD = true;
+  await openAudit("bulk");
+  await tick();
+  const g1 = MODAL.seq;
+  const run = $("#audit-body").kids[0].onclick();
+  await tick();
+  answer({ reverted: 300, skipped: 0 }, 0);           // PENDING[0] = 되돌리기
+  await tick(); await tick();
+  const reloading = calls.filter((c) => c[0] === "reload").length;
+  closeModal();
+  answer(undefined, 1);                                // PENDING[1] = 지금 이미지 다시 읽기
+  await run;
+  await tick(); await tick();
+  return { g1, reloading, open: modalOpen(), seq: MODAL.seq, histories: histories().length };
+}
+
+const BATCH_A = { source: "bulk", batch: "A-late", at: "t", images: 9 };
+async function auditStaleBulk(how) {
+  // 일괄 수정 묶음 보기 A 의 기록을 받는 사이 닫고 — 같은 보기로 다시 열거나(reopen) 닫아 두거나(close) 다른 창을 연다(other). A 의
+  // 묶음은 늦게 온다 — 다시 연 창에 그리지 않고, 없는 칸을 만지다 멈추지도 않는다(modal-app-3)
+  reset();
+  const before = UNHANDLED.length;
+  S = { cur: null };
+  HOLD_HISTORY = true;
+  const runA = openAudit("bulk");                      // PENDING[0]
+  await tick();
+  const gA = MODAL.seq;
+  closeModal();
+  if (how === "reopen") {
+    const runB = openAudit("bulk");                    // PENDING[1]
+    await tick();
+    answer({ batches: [BATCH_Y], entries: [] }, 1);
+    await runB;
+  } else if (how === "other") {
+    openModal("다른 창", `<div id="other-box"></div>`);
+  }
+  answer({ batches: [BATCH_A], entries: [] }, 0);
+  let threw = null;
+  try { await runA; } catch (err) { threw = String(err?.message ?? err); }
+  await tick();
+  return { gA, open: modalOpen(), seq: MODAL.seq, title: TITLE_EL.textContent, other: !!$("#other-box"),
+           body: $("#audit-body")?.innerHTML ?? null, threw, unhandled: UNHANDLED.slice(before) };
 }
 
 const entry = (id) => ({ image_id: id, at: "t", name: `n${id}.jpg`, split: "train", status: "approved", n_before: 2,
@@ -398,26 +585,37 @@ async function auditStale(lateA = { batches: [], entries: [entry(1)] }) {   // l
                                    ["reopen_rename_ok", "reopen_rename", OK], ["reopen_alias_ok", "reopen_alias", OK],
                                    ["reopen_late_cur_ok", "reopen_late_cur", OK], ["reopen_blank_ok", "reopen_blank", OK],
                                    ["reopen_reading_ok", "reopen_reading", OK], ["reopen_typed_ok", "reopen_typed", OK],
+                                   ["reopen_find_ok", "reopen_find", OK],
                                    ["close_ok", "close", OK], ["close_no", "close", NO],
                                    ["other_ok", "other", OK], ["other_no", "other", NO]]) {
-    out.mc[name] = await mcCase(how, ans);
+    out.mc[name] = await settle(mcCase(how, ans));
   }
   const MADE = { title: "cones", base_url: "/p/cones/" };
-  for (const [name, how, ans] of [["same_ok", "same", MADE], ["same_no", "same", NO], ["reopen_no", "reopen", NO]]) {
-    out.np[name] = await npCase(how, ans);
+  for (const [name, how, ans] of [["same_ok", "same", MADE], ["same_no", "same", NO], ["reopen_ok", "reopen", MADE],
+                                   ["reopen_no", "reopen", NO]]) {
+    out.np[name] = await settle(npCase(how, ans));
   }
   const DONE = { changed: 2 };
   const MOVED = "대상이 바뀌었습니다 — 다시 보세요";
   for (const [name, how, ans] of [["same_ok", "same", DONE], ["same_no", "same", MOVED], ["other_ok", "other", DONE],
                                    ["other_no", "other", MOVED], ["reopen_ok", "reopen", DONE], ["reopen_no", "reopen", MOVED],
                                    ["close_ok", "close", DONE], ["close_no", "close", MOVED]]) {
-    out.sp[name] = await spCase(how, ans);
+    out.sp[name] = await settle(spCase(how, ans));
   }
-  out.spStale = await spStale();
-  out.spStaleErr = await spStale("앞 창의 오류");
-  for (const how of ["same", "close", "other"]) out.audit[how] = await auditCase(how);
-  out.auditStale = await auditStale();
-  out.auditStaleErr = await auditStale("앞 창의 오류");
+  out.mcLateFirst = await settle(mcLateFirst());
+  out.spStale = await settle(spStale());
+  out.spStaleErr = await settle(spStale("앞 창의 오류"));
+  for (const how of ["same", "close", "other", "view"]) out.audit[how] = await settle(auditCase(how));
+  out.auditTwo = await settle(auditTwo());
+  out.auditRevertFails = await settle(auditRevertFails());
+  out.auditSaveFails = await settle(auditSaveFails());
+  out.auditReloadClose = await settle(auditReloadClose());
+  out.auditStaleBulk = {};
+  for (const how of ["reopen", "close", "other"]) out.auditStaleBulk[how] = await settle(auditStaleBulk(how));
+  out.spCovered = {};
+  for (const how of ["same", "other", "moved"]) out.spCovered[how] = await settle(spCovered(how));
+  out.auditStale = await settle(auditStale());
+  out.auditStaleErr = await settle(auditStale("앞 창의 오류"));
   await tick();
   out.unhandled = UNHANDLED;
   console.log(JSON.stringify(out));
@@ -459,7 +657,7 @@ def test_model_change_keeps_busy_when_the_dialog_is_reopened(got):
         assert case["during"]["busy"] is True and case["during"]["disabled"] is True, name
         assert case["during"]["text"] == "바꾸는 중…", name
     for name in ("reopen_ok", "reopen_no", "reopen_pick_ok", "reopen_rename_ok", "reopen_alias_ok", "reopen_late_cur_ok",
-                 "reopen_blank_ok", "reopen_reading_ok", "reopen_typed_ok"):
+                 "reopen_blank_ok", "reopen_reading_ok", "reopen_typed_ok", "reopen_find_ok"):
         case = got["mc"][name]
         assert case["reopened"]["seq"] == case["g1"] + 1                        # 새 창이다
         assert case["reopened"]["busy"] is True and case["reopened"]["disabled"] is True, name
@@ -502,23 +700,25 @@ def test_model_change_keeps_what_the_reopened_dialog_picked(got):
     """바꾸는 동안 다시 연 창에서 사람이 고른 모델·이름·지울 별칭은 바꾸기가 끝나도 그대로다 — 지금 설정 줄과 미리 보기만 새 설정으로
     다시 받는다(264755c 검증 C2 — 전에는 그 창을 처음부터 다시 열어 고르던 것을 지웠다)."""
     mc = got["mc"]
-    # 목록의 칸으로 고른 것·이름 칸으로 고친 이름·별칭 칸으로 고른 지우기 — 진짜 처리기(mcListChange·mcListInput·별칭 처리기)가 고친 것을
-    # 적어 두어(MC.edited) 바꾸기가 끝난 뒤 다시 읽지 않고 고른 그대로 다시 묻는다
-    for name, sel, drop in (("reopen_pick_ok", [[1, "cone2"]], []), ("reopen_rename_ok", [[1, "cone2"]], []),
-                            ("reopen_alias_ok", [], ["pylon"])):
+    # 목록의 칸으로 고른 것·이름 칸으로 고친 이름·별칭 칸으로 고른 지우기 — 진짜 처리기(mcListChange·mcListInput·별칭 처리기)가 고친 줄을
+    # 적어 두고(MC.mine — 지울 별칭은 늘 사람이 고른 것) 바꾸기가 끝나면 읽은 가중치를 '다시 얹는 읽기'(keep)로 다시 읽는다. 고른 그대로
+    # 다시 묻지 않는다 — 그 본문에는 옛 class_map 으로 서버가 처음 고른 다른 줄이 들어 첫 바꾸기의 별칭을 되돌렸다(77be829 독립 검증
+    # mp-2). 다시 얹기 자체는 test_js_project 가 진짜 mcRead 로 본다
+    for name, sel, drop, mine in (("reopen_pick_ok", [[1, "cone2"]], [], [1]), ("reopen_rename_ok", [[1, "cone2"]], [], [1]),
+                                  ("reopen_alias_ok", [], ["pylon"], [])):
         case = mc[name]
         a = case["after"]
         assert a["open"] is True and a["seq"] == case["g1"] + 1, name            # 다시 그리지 않았다
         assert a["path"] == "weights/y.pt" and a["weights"] == "weights/y.pt", name
-        assert a["sel"] == sel and a["drop"] == drop, name
+        assert a["sel"] == sel and a["drop"] == drop and a["mine"] == mine, name  # 다시 읽기가 끝날 때까지 고른 것은 그대로
         assert case["gets"] == 1, name                                            # 지금 설정 줄을 새로 받았다
-        assert case["schedules"] == [["weights/y.pt", sel, drop]], name           # 고른 그대로 미리 보기를 다시
-        assert case["reads"] == [], name
+        assert case["reads"] == [["weights/y.pt", True]], name                    # 읽은 가중치를 다시 얹는 읽기로
+        assert case["schedules"] == [], name
         assert a["toasts"] == CHANGED and a["loads"] == 1, name
-        assert case["renders"] == 0, name                                        # 새 미리 보기가 오면 그것이 그린다
-    # 다시 물은 미리 보기가 지금 설정보다 먼저 왔으면 지금 설정을 받은 뒤 미리 보기(별칭 칸 — 지금 class_map 으로 그린다)를 다시 그린다
+        assert case["renders"] == 0, name                                        # 다시 읽기가 끝나면 그것이 그린다
+    # 다시 읽기가 지금 설정보다 먼저 끝났으면 지금 설정을 받은 뒤 미리 보기(별칭 칸 — 지금 class_map 으로 그린다)를 다시 그린다
     case = mc["reopen_late_cur_ok"]
-    assert case["schedules"] == [["weights/y.pt", [[1, "cone2"]], []]] and case["reads"] == [] and case["gets"] == 1
+    assert case["reads"] == [["weights/y.pt", True]] and case["schedules"] == [] and case["gets"] == 1
     assert case["renders"] == 1 and case["after"]["seq"] == case["g1"] + 1
     # 모델을 아직 안 읽은 창(경로만 적었다) — 다시 그리지도 읽지도 않고 단추의 '바꾸는 중…' 만 푼다(미리 보기가 없어 꺼진 채)
     case = mc["reopen_blank_ok"]
@@ -526,15 +726,32 @@ def test_model_change_keeps_what_the_reopened_dialog_picked(got):
     assert a["seq"] == case["g1"] + 1 and a["path"] == "weights/z.pt" and a["busy"] is False
     assert a["text"] == "바꾸기" and a["disabled"] is True
     assert case["reads"] == [] and case["schedules"] == [] and case["gets"] == 1 and case["renders"] == 0
-    # 읽던 가중치는, 사람이 고친 것 없이 서버가 처음 고른 그대로면 읽은 가중치를 새 설정으로 다시 읽는다(처음 고른 것이 옛 class_map 으로
-    # 고른 것이다) — 창은 그대로, 적던 경로도 그대로
-    for name, read in (("reopen_reading_ok", "weights/y.pt"), ("reopen_typed_ok", "weights/x.pt")):
+    # 사람이 시작한 읽기는 그 읽기 그대로 다시(그동안 고친 것을 버리는 읽기 — keep 아님), 경로만 적은 창은 읽은 가중치를 다시 얹는
+    # 읽기로 새 설정에 다시 읽는다(서버가 처음 고른 것이 옛 class_map 으로 고른 것이다) — 창은 그대로, 적던 경로도 그대로
+    for name, read in (("reopen_reading_ok", ["weights/y.pt", False]), ("reopen_typed_ok", ["weights/x.pt", True])):
         case = mc[name]
         assert case["reads"] == [read] and case["schedules"] == [], name
         assert case["after"]["seq"] == case["g1"] + 1 and case["gets"] == 1, name
     assert mc["reopen_typed_ok"]["after"]["path"] == "weights/z.pt"
-    # 손대지 않은 창은 새 설정으로 다시 열었다(위) — 읽지도 다시 묻지도 않았다(대역의 시작 모델 파일이 없다)
-    assert mc["reopen_ok"]["reads"] == [] and mc["reopen_ok"]["schedules"] == []
+    # 손대지 않은 창은 새 설정으로 다시 열었다(위) — 읽지도 다시 묻지도 않았다(대역의 시작 모델 파일이 없다). 찾기 칸에 치기만 한 창도
+    # 손대지 않은 창이다(77be829 독립 검증 mp-3 — 전에는 손댄 창이 되어, 코드가 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를
+    # 켰다)
+    for name in ("reopen_ok", "reopen_find_ok"):
+        case = mc[name]
+        a = case["after"]
+        assert a["open"] is True and a["seq"] == case["g1"] + 2 and case["gets"] == 1, name
+        assert case["reads"] == [] and case["schedules"] == [], name
+        assert a["weights"] == "" and a["path"] == "" and a["sel"] == [] and a["mine"] == [], name
+
+
+def test_model_change_late_first_settings_do_not_fill_the_reopened_dialog(got):
+    """시작 모델 창을 열고 지금 설정을 받기 전에 닫고 다시 열면, 앞 창의 늦게 온 지금 설정은 다시 연 창에 쓰지 않는다 — 쓰면 다시 연 창의
+    지금 설정 줄·경로가 앞 창이 받은 설정이 되고 그 시작 모델을 읽었다(77be829 독립 검증 — openModelChange 의 그 확인을 빼도 테스트가
+    몰랐다)."""
+    s = got["mcLateFirst"]
+    assert s["gB"] == s["gA"] + 1 and s["open"] is True and s["seq"] == s["gB"]
+    assert s["base"] == "weights/old.pt" and s["baseExists"] is False
+    assert s["path"] == "" and s["reads"] == [] and s["weightLists"] == 1
 
 
 def test_new_project_keeps_busy_and_writes_only_into_its_own_dialog(got):
@@ -558,11 +775,21 @@ def test_new_project_keeps_busy_and_writes_only_into_its_own_dialog(got):
 
 def test_new_project_can_create_again_when_the_tab_stays(got):
     """만든 뒤 넘어가기를 사람이 막고 이 탭에 머물면(저장 안 된 이미지·올리는 중인 영상의 '사이트에서 나가시겠습니까?') 다시 연 창에서
-    다음 프로젝트를 만들 수 있다(264755c 검증 C1 — 전에는 busy 를 풀 길이 없어 새로 고칠 때까지 만들기가 꺼져 있었다)."""
-    a = got["np"]["same_ok"]["stay"]
-    assert a["href"] == "/p/cones/"                                               # 넘어가기를 불렀다(막혔다)
-    assert a["busy"] is False and a["disabled"] is False and a["text"] == "만들기"
-    assert a["posts"] == 1
+    다음 프로젝트를 만들 수 있다(264755c 검증 C1 — 전에는 busy 를 풀 길이 없어 새로 고칠 때까지 만들기가 꺼져 있었다). 만드는 동안 다시
+    연 창도 넘어가기를 부른 뒤 그 창의 단추가 풀린다 — 그 창을 다시 그리는 것은 넘어가기 타이머 하나다(77be829 독립 검증 — 타이머의 다시
+    그리기를 빼도 같은 창의 경우는 창이 닫혀 있어 테스트가 몰랐다)."""
+    for name in ("same_ok", "reopen_ok"):
+        a = got["np"][name]["stay"]
+        assert a["href"] == "/p/cones/", name                                     # 넘어가기를 불렀다(막혔다)
+        assert a["busy"] is False and a["disabled"] is False and a["text"] == "만들기", name
+        assert a["posts"] == 1, name
+    case = got["np"]["reopen_ok"]
+    a = case["after"]                    # 답을 받은 바로 뒤 — 다시 연 창은 그대로, 넘어가기 전이라 아직 '만드는 중…'(글도 넣지 않는다)
+    assert a["open"] is True and a["seq"] == case["g1"] + 1 and a["busy"] is True and a["problems"] == []
+    assert a["text"] == "만드는 중…"
+    w = case["waited"]                   # 넘어가기를 부른 뒤 — 다시 열지 않은 그 창의 단추가 풀렸다
+    assert w["href"] == "/p/cones/" and w["open"] is True and w["seq"] == case["g1"] + 1
+    assert w["busy"] is False and w["disabled"] is False and w["text"] == "만들기" and w["posts"] == 1
 
 
 def test_same_place_apply_leaves_another_dialog_alone(got):
@@ -612,11 +839,69 @@ def test_bulk_revert_reopens_only_its_own_audit_dialog(got):
         assert a["reverts"] == 1 and a["toasts"] == [["되돌림 300장", False]], how
     a = au["same"]
     assert a["open"] is True and a["title"] == "변경 기록" and a["seq"] == a["g1"] + 1 and a["histories"] == 2
+    # 새로 연 것은 일괄 수정 묶음 보기다(77be829 독립 검증 modal-app-2 — 다른 보기로 다시 열어도 테스트가 몰랐다)
+    assert a["mode"] == "bulk" and a["lastUrl"] == "/api/history?limit=500" and a["buttons"] == 1
     a = au["close"]
     assert a["open"] is False and a["seq"] == a["g1"] and a["histories"] == 1
     a = au["other"]
     assert a["open"] is True and a["other"] is True and a["title"] == "다른 창"
     assert a["seq"] == a["g1"] + 1 and a["histories"] == 1
+    a = au["view"]                       # 변경 기록을 다른 보기로 다시 열었다 — 그 보기 그대로(일괄 수정 묶음으로 바꾸지 않는다)
+    assert a["open"] is True and a["title"] == "변경 기록" and a["seq"] == a["g1"] + 1
+    assert a["mode"] == "shrunk" and a["histories"] == 2 and a["lastUrl"] == "/api/history?limit=500&shrunk=1"
+    # 되돌린 뒤 지금 이미지를 다시 읽는 사이에 닫았으면 — 그 읽기를 기다린 뒤에 보고 다시 열지 않는다(modal-app-2 — 다른 경우는 S.cur 가
+    # 없어 그 기다림이 한 번도 돌지 않았다)
+    a = got["auditReloadClose"]
+    assert a["reloading"] == 1 and a["open"] is False and a["seq"] == a["g1"] and a["histories"] == 1
+
+
+def test_bulk_revert_refreshes_the_list_after_each_revert(got):
+    """같은 변경 기록 창에서 두 묶음을 연달아 되돌리면 뒤 것이 끝날 때도 목록을 새로 받는다 — 앞 것이 끝나 목록을 새로 열면(코드가 연 창)
+    표가 바뀌어, 되돌리기를 누른 창의 표로 보면 뒤 것은 새로 받지 않았다(77be829 독립 검증 modal-app-1 — 되돌린 묶음의 단추가 남아 다시
+    누르면 '되돌림 0장 · 그 뒤 고쳐서 건너뜀' 이라는 틀린 까닭이 떴다). 도는 동안 그 단추는 꺼져 두 번 보내지 않고, 실패하면 다시 켠다."""
+    s = got["auditTwo"]
+    assert s["xOff"] is True and s["sentBoth"] == 2                      # X 를 다시 눌러도 X·Y 하나씩
+    m = s["mid"]                                                         # X 가 끝났다 — Y 는 아직 쓰는 중이라 단추로 남는다
+    assert m["seq"] == s["g1"] + 1 and m["mode"] == "bulk" and m["buttons"] == 1 and m["undone"] == 1
+    a = s["after"]                                                       # Y 도 끝났다 — 목록을 새로 받아 단추가 없다
+    assert a["open"] is True and a["seq"] == s["g1"] + 2 and a["histories"] == 3
+    assert a["mode"] == "bulk" and a["lastUrl"] == "/api/history?limit=500" and a["buttons"] == 0 and a["undone"] == 2
+    assert s["toasts"] == [["되돌림 300장", False], ["되돌림 200장", False]]
+    assert got["auditRevertFails"] == {"during": True, "after": False,
+                                       "toasts": [["되돌리기 실패: 묶음을 찾지 못했습니다", True]]}
+    # 되돌리기 전의 저장이 실패해도 보내지 않고 다시 켠다
+    assert got["auditSaveFails"] == {"during": True, "after": False, "reverts": 0}
+
+
+def test_audit_draws_only_the_batches_of_its_own_dialog(got):
+    """일괄 수정 묶음 보기도 앞 창의 늦은 기록을 그리지 않는다 — 닫고 같은 보기로 다시 연 창에는 그 창의 묶음만, 닫아 둔 채거나 다른 창을
+    열었으면 아무것도 그리지 않고 없는 칸을 만지다 멈추지도 않는다(77be829 독립 검증 modal-app-3 — 표 확인 아래의 일괄 수정 분기를 위로
+    옮겨도 테스트가 몰랐다)."""
+    st = got["auditStaleBulk"]
+    for how, s in st.items():
+        assert s["threw"] is None and s["unhandled"] == [], how
+    r = st["reopen"]
+    assert r["open"] is True and r["seq"] == r["gA"] + 1 and r["title"] == "변경 기록"
+    assert "같은 자리 car→bus" in r["body"] and "A-late" not in r["body"]
+    c = st["close"]
+    assert c["open"] is False and c["seq"] == c["gA"] and c["body"] is None
+    o = st["other"]
+    assert o["open"] is True and o["other"] is True and o["title"] == "다른 창" and o["seq"] == o["gA"] + 1
+
+
+def test_same_place_does_not_cover_a_dialog_opened_while_saving(got):
+    """G 를 누르고 저장을 기다리는 사이 연 다른 창(변경 기록 등)을 저장이 끝난 뒤 같은 자리 창으로 덮지 않는다 — 알리기만 한다. 그사이
+    다른 이미지로 갔으면 열지 않는다(77be829 독립 검증 modal-app-4 — 전에는 저장이 끝나면 확인 없이 그 창을 덮었다)."""
+    sc = got["spCovered"]
+    s = sc["same"]
+    assert s["open"] is True and s["seq"] == s["g1"] + 1 and s["title"] == "같은 자리 일괄 수정"
+    assert s["previews"] == ["/api/images/7/same-place"] and s["toasts"] == []
+    o = sc["other"]
+    assert o["open"] is True and o["seq"] == o["g1"] and o["title"] == "변경 기록" and o["audit"] is True
+    assert o["previews"] == []
+    assert o["toasts"] == [["다른 창이 열려 있어 같은 자리 일괄 수정을 열지 않았습니다 — 그 창을 닫고 다시 G", False]]
+    m = sc["moved"]
+    assert m["open"] is False and m["seq"] == m["g1"] and m["previews"] == [] and m["toasts"] == []
 
 
 def test_audit_draws_only_the_history_of_its_own_dialog(got):

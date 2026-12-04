@@ -593,20 +593,35 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     daily = _DailyBackup(store, keep, label)
     daily.run()
     # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
-    # 앞부분이 다르면 알리기만, ingest.heal_config_classes — 2026-12-04 세 번째 리뷰 검증·B1 검증). 못 해도 서버는 켠다
-    for line in heal_config_classes(cfg, store):
-        print(f"[{label}] {line}")
+    # 앞부분이 다르면 알리기만, ingest.heal_config_classes — 2026-12-04 세 번째 리뷰 검증·B1 검증). 못 해도 서버는 켠다 — 그 함수는
+    # 예외를 내지 않지만, 설정의 값 하나가 서버를(탭 서버면 모든 프로젝트를) 못 켜게 하지 않게 여기서도 받는다(2026-12-05 77be829 독립
+    # 검증 server-3 — 전에는 classes 가 숫자·참·실수면 그 함수의 첫 줄이 TypeError 를 냈다)
+    try:
+        for line in heal_config_classes(cfg, store):
+            print(f"[{label}] {line}")
+    except Exception as exc:
+        print(f"[{label}] [경고] 설정과 DB 의 클래스를 맞추지 못했습니다({type(exc).__name__}: {exc})")
     # 시작 모델 바꾸기의 복사가 끊겨(창 닫기·정전) 남은 수백 MB 임시 파일 — 같은 가중치를 다시 고를 때만 덮였다(2026-12-04 독립 검증
     # V2[5], projects.sweep_stale_copies). 한 시간 넘게 안 바뀐 것만 — 다른 서버가 지금 복사하는 것은 건드리지 않는다
     from .projects import sweep_stale_copies
 
     try:
-        # 못 해도 서버는 켠다 — model.weights 가 경로 글자가 아니면(손으로 고친 숫자 등) cfg.weights 가 TypeError 로 서버를(여러
-        # 프로젝트를 띄우면 모두를) 못 켜게 했다(2026-12-05 264755c 독립 검증 A2)
-        for line in sweep_stale_copies(cfg.weights.parent):
-            print(f"[{label}] {line}")
-    except Exception as exc:
-        print(f"[{label}] [경고] 끊긴 시작 모델 복사 치우기를 건너뜁니다({type(exc).__name__}: {exc})")
+        weights_dir = cfg.weights.parent
+    except TypeError:
+        # model.weights 가 경로 글자가 아니다(손으로 고친 숫자 등) — 서버는 켜되(2026-12-05 264755c 독립 검증 A2 — 전에는 TypeError 로
+        # 서버를, 여러 프로젝트를 띄우면 모두를 못 켰다) 무엇을 고칠지 말한다: 이 프로젝트의 상태·시작 모델 창·자동 라벨링은 고칠 때까지
+        # 오류를 내고 학습은 끝난 뒤 운영 가중치를 올리지 못한다(전에는 '치우기를 건너뜁니다' 만 찍었다 — 77be829 독립 검증 D2)
+        weights_dir = None
+        print(f"[{label}] [경고] 설정 파일({cfg.path.name})의 model.weights 가 경로가 아닙니다"
+              f"({type(cfg.get('model.weights')).__name__}: {repr(cfg.get('model.weights'))[:40]}) — 고칠 때까지 이 프로젝트의 화면"
+              "(상태·시작 모델 창)과 자동 라벨링이 오류를 내고, 학습은 끝난 뒤 운영 가중치를 올리지 못합니다. 설정 파일의 "
+              "model.weights 를 가중치 경로로 고친 뒤 서버를 다시 켜세요(끊긴 시작 모델 복사 치우기도 건너뜁니다)")
+    if weights_dir is not None:
+        try:
+            for line in sweep_stale_copies(weights_dir):
+                print(f"[{label}] {line}")
+        except Exception as exc:        # 못 해도 서버는 켠다
+            print(f"[{label}] [경고] 끊긴 시작 모델 복사 치우기를 건너뜁니다({type(exc).__name__}: {exc})")
     # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
     try:
         for line in alias_conflicts(cfg.class_map, store.get_classes()):
@@ -1616,10 +1631,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 # 으로 보내 따라 할 수 없었다(2026-12-04 독립 검증 V6). 목록 밖 번호는 이미지 목록의 필터가 받지 않으니(400) 그 박스가
                 # 든 이미지의 id 를 말한다 — 'id 로 열기' 는 상태를 가리지 않는다. 전에는 데이터 점검의 '박스 위치' 로 보내 휴지통에 든
                 # 이미지의 박스는 어디에도 안 나왔다(8c34aa0 검증 B3)
+                # 클래스 번호가 정수가 아닌 실수 박스(앱 밖에서 쓴 10.5 등 — 키 None)도 따로 센다: 클래스 칸의 수와 필터에는 안 나오니
+                # '이 클래스 박스' 라고 하면 따라 할 수 없다(2026-12-05 77be829 독립 검증 server-2). 글자·BLOB 번호는 어느 번호도
+                # 가리키지 않아 세지 않는다(store.boxes_from_class_detail)
                 held = store.boxes_from_class_detail(i)
                 own, own_gone = held.get(i, (0, 0))
                 used = own - own_gone
-                beyond = sum(n - lost for k, (n, lost) in held.items() if k > i)
+                beyond = sum(n - lost for k, (n, lost) in held.items() if k is not None and k > i)
+                odd_n, odd_gone = held.get(None, (0, 0))
+                odd = odd_n - odd_gone
                 gone = sum(lost for _n, lost in held.values())
                 why = []
                 if used:
@@ -1632,6 +1652,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     why.append(f"목록에 없는 번호의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 이미지 "
                                f"{n_img}장의 id: {', '.join(map(str, ids))}{more}. 왼쪽 목록 위 'id 로 열기' 칸에 이 id 를 "
                                "넣고 Enter 를 누르면 열립니다(휴지통에 든 것도). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
+                if odd:
+                    ids, n_img = store.images_with_boxes_from(i, odd=True)
+                    more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
+                    why.append(f"클래스 번호가 정수가 아닌 박스가 {odd}개 있습니다({i} 이상의 실수 번호 — 앱 밖에서 쓴 줄이라 클래스 "
+                               f"칸의 수·필터에는 나오지 않습니다) — 그 박스가 든 이미지 {n_img}장의 id: "
+                               f"{', '.join(map(str, ids))}{more}. 검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id, cls FROM "
+                               "boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 정수 번호로 고치거나 지운 뒤에 지울 수 있습니다")
                 if gone:
                     why.append(f"이미지 행이 없는 박스가 {gone}개 있습니다 — 앱 밖(sqlite3 등)에서 이미지 행을 지운 흔적이라 어느 "
                                "화면에도 나오지 않고 앱으로는 지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 "
@@ -1672,6 +1699,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     raise HTTPException(400, "클래스 이름이 중복됩니다(대소문자·빈칸만 다른 것도 같은 이름입니다).")
                 class_name_block(names)
                 alias_key_block(names)
+                # 번호(idx)에 빈 자리가 있으면 먼저 그것을 말한다 — store.set_classes 가 어차피 막는데(아래 409), 빈 자리 뒤 클래스에
+                # 박스가 있으면 아래의 '줄일 수 없습니다'(400)가 먼저 나와 목록을 줄이지 않았는데 줄인다고 했다(2026-12-05 77be829 독립
+                # 검증 D5)
+                numbering = store.class_numbering_problem()
+                if numbering:
+                    raise HTTPException(409, numbering)
                 used = store.max_class_id()
                 if used >= len(names):
                     raise HTTPException(

@@ -166,8 +166,11 @@ def test_model_change_helpers_follow_the_server_plan(tmp_path):
 def test_model_change_read_and_replan_keep_their_state(tmp_path):
     """읽기(`mcRead`)는 읽는 동안 그 경로를 `MC.reading` 에 두고 마지막 읽기가 끝나면(됐든 못 했든) 비운다 — 바꾸기가 끝났을 때 그
     경로를 다시 읽으려고(mcRefresh). 앞 읽기가 늦게 끝나도 뒤 읽기의 것은 비우지 않는다. 읽는 동안 미리 보기 다시 묻기(`mcSchedule`)는
-    묻지 않는다 — 전에는 그 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 남았다. 미리 보기를 받으면 잠긴 모델
-    클래스(`MC.fixed`)를 그 답으로 바꾸고 바뀐 때만 목록을 다시 그린다(이름 칸의 포커스 — 2026-12-05 264755c 검증 C2)."""
+    묻지 않는다 — 전에는 그 요청이 읽기를 버려 '클래스를 읽는 중…' 과 꺼진 읽기 단추가 남았다. 사람이 시작한 읽기는 앞 모델에서 고친
+    것(고른 것·고친 줄 `MC.mine`·지울 별칭·찾기 글)을 버린다. 미리 보기를 받으면 잠긴 모델 클래스(`MC.fixed`)를 그 답으로 바꾸고 바뀐
+    때만 목록을 다시 그린다(이름 칸의 포커스 — 2026-12-05 264755c 검증 C2). 잠금이 바뀌어 보낼 것이 달라졌으면(잠긴 줄은 보내지
+    않는다) 그것으로 한 번 더 묻는다 — 그 답이 지금 고른 것의 미리 보기다(2026-12-05 77be829 독립 검증 mp-4: 전에는 이제 보내지 않을
+    줄의 문제를 담은 답을 그대로 써 '바꾸기' 가 꺼진 채 멈췄다)."""
     node = find_node()
     if node is None:
         pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
@@ -191,6 +194,7 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
         js_const_lines(app, "esc"),
         js_const_lines(src, "MC"),
         js_function(src, "mcPicks"),
+        js_function(src, "mcBody"),
         js_function(src, "mcRead"),
         js_function(src, "mcSchedule"),
         "const tick = () => new Promise((r) => setTimeout(r, 0));",
@@ -200,19 +204,24 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
         "const READ = (path) => ({ names: NAMES, rows: [{ model: 0, fixed: true }], picks: [], path, file: path, nc: 3,",
         "                          size: 1, arch: '', same: false });",
         "const read = (p) => { ELS['#mc-path'].value = p; return mcRead(p); };   // 경로 칸에도 적는다(칸을 읽던 옛 mcRead 도 같은 경로)",
-        "async function replan(rows) {             // 다시 묻고 답한다 — 그 사이 목록·미리 보기를 몇 번 그렸나",
+        "async function replan(rows) {             // 다시 묻고 답한다(다시 물으면 그것도 같은 rows 로 — 잠금은 프로젝트 클래스로만 정해진다)",
         "  calls = []; PENDING = [];",
         "  mcSchedule();",
-        "  await wait(250);",
-        "  const body = calls.find((c) => c[0] === 'api')?.[2] ?? null;",
-        "  PENDING[0].resolve({ rows });",
-        "  await tick(); await tick();",
-        "  return { fixed: [...MC.fixed].sort((a, b) => a - b), lists: count('list'), plans: count('plan'), body };",
+        "  for (let i = 0; i < 3; i++) {",
+        "    await wait(250);",
+        "    if (PENDING.length <= i) break;",
+        "    PENDING[i].resolve({ rows });",
+        "    await tick(); await tick();",
+        "  }",
+        "  return { fixed: [...MC.fixed].sort((a, b) => a - b), lists: count('list'), plans: count('plan'),",
+        "           bodies: calls.filter((c) => c[0] === 'api').map((c) => c[2]), pending: MC.pending,",
+        "           ready: MC.planFor === JSON.stringify(mcBody()) };",
         "}",
         "(async () => {",
         "  const out = {};",
         "  MC.weights = 'weights/old.pt';",
-        "  MC.edited = true;                        // 앞 모델에서 고친 것 — 새로 읽으면 서버가 처음 고른 것이다",
+        "  // 앞 모델에서 고친 것 — 사람이 새로 읽으면 버리고 서버가 처음 고른 것이다",
+        "  MC.sel = new Map([[3, 'x']]); MC.mine = new Set([3]); MC.drop = new Set(['k']); ELS['#mc-find'].value = 'q';",
         "  const r1 = read('weights/a.pt');",
         "  out.during = { reading: MC.reading, btn: ELS['#mc-read'].disabled };",
         "  mcSchedule();                            // 읽는 동안 — 묻지 않는다",
@@ -221,7 +230,8 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
         "  PENDING[0].resolve(READ('weights/a.pt'));",
         "  await r1;",
         "  out.read = { reading: MC.reading, btn: ELS['#mc-read'].disabled, weights: MC.weights, fixed: [...MC.fixed],",
-        "               edited: MC.edited };",
+        "               sel: [...MC.sel], mine: [...MC.mine], drop: [...MC.drop], find: ELS['#mc-find'].value, pending: MC.pending,",
+        "               ready: MC.planFor === JSON.stringify(mcBody()) };",
         "  calls = []; PENDING = [];",
         "  const r2 = read('weights/b.pt');",
         "  const r3 = read('weights/c.pt');",
@@ -242,15 +252,20 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
     got = run_node(node, script, tmp_path)
     assert got["during"] == {"reading": "weights/a.pt", "btn": True}
     assert got["whileReading"] == {"apis": 1}                               # 읽기의 요청 하나뿐
-    assert got["read"] == {"reading": "", "btn": False, "weights": "weights/a.pt", "fixed": [0], "edited": False}
+    assert got["read"] == {"reading": "", "btn": False, "weights": "weights/a.pt", "fixed": [0], "sel": [], "mine": [], "drop": [],
+                           "find": "", "pending": False, "ready": True}
     assert got["stale"] == {"reading": "weights/c.pt", "btn": True, "weights": "weights/a.pt"}
     assert got["failed"] == {"reading": "", "btn": False, "weights": ""}
-    assert got["grew"]["body"] == {"weights": "weights/a.pt", "picks": [{"model": 3, "name": "cone"},
-                                                                        {"model": 5, "name": "bus"}],
-                                   "drop_aliases": []}
-    assert got["grew"] == {**got["grew"], "fixed": [0, 3], "lists": 1, "plans": 1}
-    assert got["same"] == {**got["same"], "fixed": [0, 3], "lists": 0, "plans": 1}       # 그대로면 목록은 그대로(포커스)
-    assert got["swapped"] == {**got["swapped"], "fixed": [0, 5], "lists": 1, "plans": 1}  # 수는 같아도 바뀌었다
+    body = lambda *picks: {"weights": "weights/a.pt", "picks": [{"model": m, "name": n} for m, n in picks], "drop_aliases": []}
+    # 3 이 잠겼다 — 목록을 다시 그리고, 3 을 빼고 한 번 더 묻는다(그 답만 미리 보기로 그린다)
+    assert got["grew"] == {"fixed": [0, 3], "lists": 1, "plans": 1, "pending": False, "ready": True,
+                           "bodies": [body((3, "cone"), (5, "bus")), body((5, "bus"))]}
+    # 그대로면 목록도 그대로(포커스), 다시 묻지 않는다
+    assert got["same"] == {"fixed": [0, 3], "lists": 0, "plans": 1, "pending": False, "ready": True,
+                           "bodies": [body((5, "bus"))]}
+    # 수는 같아도 바뀌었다 — 3 은 풀려 고른 그대로(cone) 보내고 5 는 잠겨 빠진다
+    assert got["swapped"] == {"fixed": [0, 5], "lists": 1, "plans": 1, "pending": False, "ready": True,
+                              "bodies": [body((5, "bus")), body((3, "cone"))]}
 
 
 def test_model_change_reports_the_server_warning(tmp_path):
@@ -290,6 +305,7 @@ def test_model_change_reports_the_server_warning(tmp_path):
         "const PROBLEMS = { insertAdjacentHTML: (where, html) => log('problems', html) };",
         "const $ = (sel) => ({ '#mc-problems': PROBLEMS, '#mc-apply': BTN, '#mc-note': NOTE }[sel] ?? null);",
         js_const_lines(app, "esc"),
+        js_function(src, "mcBody"),
         js_function(src, "mcRenderFoot"),
         js_function(src, "mcApply"),
         f"const PLAN = {json.dumps(plan, ensure_ascii=False)};",
@@ -299,6 +315,7 @@ def test_model_change_reports_the_server_warning(tmp_path):
         "  for (const [name, a] of Object.entries(ANSWERS)) {",
         "    MC = { plan: PLAN, busy: false, pending: false, weights: 'weights/x.pt', names: [], sel: new Map(),",
         "           fixed: new Set(), drop: new Set() };",
+        "    MC.planFor = JSON.stringify(mcBody());   // 그 미리 보기는 지금 고른 것의 답이다",
         "    ANS = a; calls = []; BTN.disabled = false;",
         "    await mcApply();",
         "    out[name] = { calls, busy: MC.busy, disabled: BTN.disabled };",
@@ -321,3 +338,283 @@ def test_model_change_reports_the_server_warning(tmp_path):
     shown = [c[1] for c in r if c[0] == "problems"]
     assert len(shown) == 1 and "바꾸지 않았습니다" in shown[0]
     assert "(&lt;x&gt; &amp; &#39;y&#39;)" in shown[0] and "<x>" not in shown[0]
+
+
+# ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다
+
+MC_FLOW = r"""
+let calls = [], PENDING = [];
+const log = (...a) => calls.push(a);
+const mkEl = () => ({ textContent: '', innerHTML: '', value: '', disabled: false, classList: { add() {}, remove() {} } });
+let ELS = {};
+const fresh = () => {
+  ELS = Object.fromEntries(['#mc-info', '#mc-read', '#mc-cols', '#mc-find', '#mc-snippet', '#mc-preview', '#mc-problems',
+                            '#mc-path', '#mc-apply', '#mc-note'].map((k) => [k, mkEl()]));
+  calls = []; PENDING = [];
+};
+const $ = (sel) => ELS[sel] ?? null;
+const api = (url, o = {}) => {
+  log('api', url, o.method ?? 'GET', o.body ?? null);
+  return new Promise((resolve, reject) => PENDING.push({ resolve, reject }));
+};
+const toast = (m, err) => log('toast', m, !!err);
+const confirm = () => { log('confirm'); return true; };
+const npMB = (n) => String(n);
+const mcRenderList = () => log('list');
+const mcRenderPlan = () => { log('plan'); mcRenderFoot(); };      // 진짜처럼 끝에 단추를 그린다
+const modalIs = () => true;
+const closeModal = () => log('closeModal');
+const loadState = () => log('loadState');
+const mcRefresh = () => log('refresh');
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const count = (k) => calls.filter((c) => c[0] === k).length;
+// i 번째 요청에 답한다 — 그 요청이 나가지 않았으면(옛 코드·돌연변이) 넘어간다. 단언이 잡는다
+const res = (i, v) => { const p = PENDING[i]; if (p) p.resolve(v); };
+// 시나리오 하나가 던지거나 끝나지 않아도(옛 코드·돌연변이) 그 결과만 틀리고 나머지는 돈다
+async function guard(f, ms = 3000) {
+  let t;
+  try {
+    return await Promise.race([f(), new Promise((r) => { t = setTimeout(() => r({ hung: true }), ms); })]);
+  } catch (e) {
+    return { error: String(e) };
+  } finally {
+    clearTimeout(t);
+  }
+}
+// 미리 보기 요청(고른 것을 싣는다) — 읽기도 같은 주소지만 경로만 싣는다
+const asks = () => calls.filter((c) => c[0] === 'api' && c[1] === '/api/model/plan' && 'picks' in (c[3] ?? {})).map((c) => c[3]);
+const bySel = () => [...MC.sel].sort((a, b) => a[0] - b[0]);
+const NAMES = [{ id: 0, name: 'car' }, { id: 3, name: 'cone' }, { id: 5, name: 'bus' }];
+const PLAN = (tag) => ({ tag, editable: true, problems: [], aliases: {}, added: [], classes: ['car', 'cone', 'bus'],
+                         base: 'weights/y.pt', effect: '다음 학습부터 이 모델에서 시작합니다', rows: [{ model: 0, fixed: true }] });
+const READ = (picks) => ({ ...PLAN('읽기'), names: NAMES, picks, path: 'weights/y.pt', file: 'y.pt', nc: 3, size: 1, arch: '',
+                           same: false });
+const btn = () => ({ pending: MC.pending, disabled: ELS['#mc-apply'].disabled, plan: MC.plan?.tag ?? null });
+function setMC(o) {
+  Object.assign(MC, { weights: 'weights/y.pt', names: NAMES, fixed: new Set([0]), sel: new Map(), drop: new Set(), mine: new Set(),
+                      plan: null, planFor: '', pending: false, reading: '', keep: false, busy: false }, o);
+}
+
+async function staleAnswer() {
+  // 3 을 골라 미리 보기 요청이 나간 뒤 5 도 골랐다 — 0.2초 모으는 사이에 앞 요청(3 만)의 답이 온다
+  fresh();
+  setMC({ sel: new Map([[3, 'cone']]) });
+  mcSchedule();
+  await wait(250);
+  MC.sel.set(5, 'bus'); MC.mine.add(5);
+  mcSchedule();
+  res(0, PLAN('3 만'));
+  await tick(); await tick();
+  const during = { ...btn(), asks: asks().length };
+  await wait(250);
+  res(1, PLAN('3 과 5'));
+  await tick(); await tick();
+  return { during, after: btn(), asks: asks() };
+}
+
+async function staleError() {
+  // 앞 요청(3 만)이 실패로 끝났는데 그 사이 5 도 골랐다 — 그 실패는 지금 고른 것의 미리 보기가 아니니 알리지 않고 다음 요청을 기다린다
+  fresh();
+  setMC({ sel: new Map([[3, 'cone']]) });
+  mcSchedule();
+  await wait(250);
+  MC.sel.set(5, 'bus'); MC.mine.add(5);
+  mcSchedule();
+  if (PENDING[0]) PENDING[0].reject(new Error('앞 요청 실패'));
+  await tick(); await tick();
+  const during = { ...btn(), problems: ELS['#mc-problems'].innerHTML };
+  await wait(250);
+  res(1, PLAN('3 과 5'));
+  await tick(); await tick();
+  return { during, after: btn(), asks: asks().length };
+}
+
+async function applyGate() {
+  // 미리 보기를 받은 뒤 다시 묻지 않고 고른 것이 바뀌었다(코드가 바꾼 것처럼) — 바꾸기는 보내지 않고 지금 고른 것으로 다시 묻는다
+  fresh();
+  setMC({ sel: new Map([[3, 'cone'], [5, 'bus']]), plan: PLAN('3 과 5') });
+  MC.planFor = JSON.stringify(mcBody());
+  mcRenderFoot();
+  const before = btn();
+  MC.sel.set(3, 'cone9');
+  mcRenderFoot();                     // 다시 그려도 — 미리 보기가 답한 본문이 아니니 꺼진다
+  const silent = btn();
+  await mcApply();
+  const gated = { ...btn(), confirms: count('confirm'), puts: calls.filter((c) => c[2] === 'PUT').length };
+  await wait(250);
+  res(0, PLAN('cone9'));
+  await tick(); await tick();
+  const ready = btn();
+  const run = mcApply();
+  await tick();
+  const put = calls.find((c) => c[0] === 'api' && c[2] === 'PUT');
+  res(1, { base: 'weights/y.pt', added: [] });
+  await run;
+  return { before, silent, gated, ready, asks: asks(), confirms: count('confirm'), put: put ? put[3] : null };
+}
+
+async function keepMerge() {
+  // 바꾸기가 끝난 뒤의 다시 읽기(keep) — 사람이 고친 줄(3 의 이름, 5 를 푼 것)과 지울 별칭은 다시 얹고, 고치지 않은 줄(9)은 새
+  // class_map 으로 서버가 처음 고른 것을 받는다. 찾기 글도 그대로
+  fresh();
+  const names = [...NAMES, { id: 9, name: 'van' }];
+  setMC({ names, sel: new Map([[3, 'cone2'], [9, 'car']]), drop: new Set(['pylon']), mine: new Set([3, 5]), plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  ELS['#mc-find'].value = 'co';
+  const r = mcRead('weights/y.pt', true);
+  const during = { reading: MC.reading, keep: MC.keep, ...btn() };
+  res(0, { ...READ([{ model: 3, name: 'cone' }, { model: 5, name: 'bus' }, { model: 9, name: 'vehicle' }]), names });
+  await r;
+  const read = { sel: bySel(), mine: [...MC.mine].sort((a, b) => a - b), drop: [...MC.drop], find: ELS['#mc-find'].value,
+                 reading: MC.reading, keep: MC.keep, lists: count('list'), ...btn() };
+  await wait(250);
+  res(1, PLAN('다시 얹은 것'));
+  await tick(); await tick();
+  return { during, read, asks: asks(), after: btn() };
+}
+
+async function editsWhileReading() {
+  // 다시 읽는 동안 사람이 3 을 고르고 5 를 풀고 옛 별칭 하나를 지우기로 골랐다(진짜 처리기처럼 고친 줄을 MC.mine 에 — 다시 묻기는 읽는
+  // 중이라 나가지 않는다). 읽기가 끝나도 그것은 그대로다
+  fresh();
+  setMC({ sel: new Map([[5, 'bus']]), plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  const r = mcRead('weights/y.pt', true);
+  MC.sel.set(3, 'cone'); MC.mine.add(3); mcSchedule();
+  MC.sel.delete(5); MC.mine.add(5); mcSchedule();
+  MC.drop.add('pylon'); mcSchedule();
+  const whileReading = count('api');
+  res(0, READ([{ model: 5, name: 'coach' }]));
+  await r;
+  const read = { sel: bySel(), mine: [...MC.mine].sort((a, b) => a - b), drop: [...MC.drop], ...btn() };
+  await wait(250);
+  return { whileReading, read, asks: asks() };
+}
+
+async function keepUnchanged() {
+  // 다시 읽기인데 고친 것이 없다 — 서버가 처음 고른 그대로 그 답을 미리 보기로 쓰고 다시 묻지 않는다
+  fresh();
+  setMC({ sel: new Map([[5, 'bus']]), plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  const r = mcRead('weights/y.pt', true);
+  res(0, READ([{ model: 5, name: 'coach' }]));
+  await r;
+  await wait(250);
+  return { sel: bySel(), ...btn(), asks: asks().length, plans: count('plan') };
+}
+
+async function keepGone() {
+  // 다시 얹는 읽기인데 새로 읽은 모델에 사람이 고친 번호(7)가 없다(같은 경로의 파일을 그새 다른 모델로 바꿨다) — 그 줄은 얹지 않는다
+  fresh();
+  setMC({ names: [...NAMES, { id: 7, name: 'tram' }], sel: new Map([[5, 'bus'], [7, 'tram']]), mine: new Set([7]), plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  const r = mcRead('weights/y.pt', true);
+  res(0, READ([{ model: 5, name: 'bus' }]));          // 읽은 모델의 names 는 NAMES(0·3·5) — 7 이 없다
+  await r;
+  const read = { sel: bySel(), mine: [...MC.mine], ...btn() };
+  await wait(250);
+  return { read, asks: asks().length, plans: count('plan') };
+}
+
+(async () => {
+  const out = {};
+  out.staleAnswer = await guard(staleAnswer);
+  out.staleError = await guard(staleError);
+  out.applyGate = await guard(applyGate);
+  out.keepMerge = await guard(keepMerge);
+  out.editsWhileReading = await guard(editsWhileReading);
+  out.keepUnchanged = await guard(keepUnchanged);
+  out.keepGone = await guard(keepGone);
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.fixture(scope="module")
+def flow(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        js_const_lines(app, "esc"),
+        js_const_lines(src, "MC"),
+        *(js_function(src, f) for f in ("mcPicks", "mcBody", "mcRead", "mcSchedule", "mcRenderFoot", "mcApply")),
+        MC_FLOW,
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("mcflow"))
+
+
+def _body(*picks, drop=()):
+    return {"weights": "weights/y.pt", "picks": [{"model": m, "name": n} for m, n in picks], "drop_aliases": list(drop)}
+
+
+def test_model_change_drops_a_preview_of_what_was_picked_before(flow):
+    """미리 보기 요청을 낸 뒤 더 고쳤으면 그 요청의 답은 버린다 — 0.2초 모으는 사이에 와도(77be829 독립 검증 mp-1: 표를 타이머가 돌 때
+    올려, 그 사이에 온 앞 요청의 답으로 '바꾸기' 가 켜졌다 — 확인 창은 그 낡은 미리 보기로, 보내는 것은 지금 고른 것으로 만들었다)."""
+    s = flow["staleAnswer"]
+    assert s["during"] == {"pending": True, "disabled": True, "plan": None, "asks": 1}
+    assert s["after"] == {"pending": False, "disabled": False, "plan": "3 과 5"}
+    assert s["asks"] == [_body((3, "cone")), _body((3, "cone"), (5, "bus"))]
+
+
+def test_model_change_ignores_a_failed_preview_of_what_was_picked_before(flow):
+    """미리 보기를 묻고 나서 더 고쳤으면 그 요청의 실패도 알리지 않는다 — 지금 고른 것의 미리 보기가 아니다(77be829 독립 검증 mp-1: 표를
+    타이머가 돌 때 올리면 그 실패가 '미리 보기를 받지 못했습니다' 로 뜨고 기다리는 표시를 내렸다. 답이 오면 지금 고른 것과 본문을 견주는
+    검사(mp-4)도 낡은 답을 버리지만, 실패에는 견줄 본문이 없다)."""
+    s = flow["staleError"]
+    assert s["during"] == {"pending": True, "disabled": True, "plan": None, "problems": ""}
+    assert s["after"] == {"pending": False, "disabled": False, "plan": "3 과 5"} and s["asks"] == 2
+
+
+def test_model_change_sends_only_what_its_preview_answered(flow):
+    """바꾸기는 미리 보기가 답한 본문(MC.planFor)과 지금 고른 것이 같을 때만 보낸다 — 다르면 묻지도 보내지도 않고 지금 고른 것으로 다시
+    묻는다(그 답을 받으면 그것으로 묻고 보낸다)."""
+    s = flow["applyGate"]
+    assert s["before"] == {"pending": False, "disabled": False, "plan": "3 과 5"}
+    assert s["silent"] == {"pending": False, "disabled": True, "plan": "3 과 5"}
+    assert s["gated"] == {"pending": True, "disabled": True, "plan": "3 과 5", "confirms": 0, "puts": 0}
+    assert s["ready"] == {"pending": False, "disabled": False, "plan": "cone9"}
+    assert s["asks"] == [_body((3, "cone9"), (5, "bus"))]
+    assert s["confirms"] == 1 and s["put"] == _body((3, "cone9"), (5, "bus"))
+
+
+def test_model_change_reread_puts_back_only_what_the_person_changed(flow):
+    """바꾸기가 끝난 뒤의 다시 읽기는 새 class_map 으로 서버가 처음 고른 것 위에 사람이 고친 줄(이름·풀기)과 지울 별칭만 다시 얹고, 그
+    본문으로 다시 묻는다 — 고치지 않은 줄은 새로 처음 고른 것을 받는다(77be829 독립 검증 mp-2: 전에는 고른 것 전부를 그대로 다시 물어,
+    옛 class_map 으로 처음 고른 줄이 첫 바꾸기의 별칭을 사람 모르게 되돌렸다). 찾기 글은 그대로, 다시 물은 답이 올 때까지 바꾸기는
+    꺼진다."""
+    s = flow["keepMerge"]
+    assert s["during"] == {"reading": "weights/y.pt", "keep": True, "pending": True, "disabled": True, "plan": "앞"}
+    r = s["read"]
+    assert r["sel"] == [[3, "cone2"], [9, "vehicle"]]          # 3 은 고친 이름, 5 는 푼 그대로, 9 는 새로 처음 고른 것
+    assert r["mine"] == [3, 5] and r["drop"] == ["pylon"] and r["find"] == "co"
+    assert (r["reading"], r["keep"], r["pending"], r["disabled"], r["plan"], r["lists"]) == ("", False, True, True, None, 1)
+    assert s["asks"] == [_body((3, "cone2"), (9, "vehicle"), drop=["pylon"])]
+    assert s["after"] == {"pending": False, "disabled": False, "plan": "다시 얹은 것"}
+
+
+def test_model_change_keeps_what_was_changed_while_rereading(flow):
+    """다시 읽는 동안 고른 것·푼 것·지울 별칭도 읽기가 끝날 때 다시 얹는다(77be829 독립 검증 mp-5: 전에는 손대지 않은 창의 다시 읽기가
+    그 사이 고른 것을 읽기가 끝날 때 말없이 지웠다). 읽는 동안에는 다시 묻지 않는다."""
+    s = flow["editsWhileReading"]
+    assert s["whileReading"] == 1                               # 읽기의 요청 하나뿐
+    assert s["read"] == {"sel": [[3, "cone"]], "mine": [3, 5], "drop": ["pylon"], "pending": True, "disabled": True, "plan": None}
+    assert s["asks"] == [_body((3, "cone"), drop=["pylon"])]
+
+
+def test_model_change_reread_without_changes_uses_its_answer(flow):
+    """고친 것이 없는 다시 읽기는 서버가 새로 처음 고른 그대로이고, 그 읽기의 답이 곧 미리 보기다 — 다시 묻지 않는다."""
+    s = flow["keepUnchanged"]
+    assert s == {"sel": [[5, "coach"]], "pending": False, "disabled": False, "plan": "읽기", "asks": 0, "plans": 1}
+
+
+def test_model_change_reread_drops_an_edit_for_a_class_the_model_no_longer_has(flow):
+    """다시 얹는 읽기에서 사람이 고친 번호가 새로 읽은 모델에 없으면(같은 경로의 파일을 그새 다른 모델로 바꿨다) 그 줄은 얹지 않는다 —
+    얹으면 목록에 없는(그래서 풀 수도 없는) 모델 클래스를 보내, 미리 보기가 '모델에 7번 클래스가 없습니다' 로 바꾸기를 끈 채 둔다
+    (classmap.plan_model_change). 남은 것이 서버가 처음 고른 그대로면 그 읽기의 답을 쓴다."""
+    s = flow["keepGone"]
+    assert s["read"] == {"sel": [[5, "bus"]], "mine": [], "pending": False, "disabled": False, "plan": "읽기"}
+    assert s["asks"] == 0 and s["plans"] == 1

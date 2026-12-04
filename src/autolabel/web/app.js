@@ -3511,13 +3511,18 @@ function closeModal() {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+/** 지금 연 변경 기록 창의 표와 보기(openAudit 이 적는다) — 일괄 수정을 되돌린 뒤 목록을 새로 받을지는 이것으로 본다(renderBatches).
+ *  되돌리기를 누른 창의 표로 보면 안 된다 — 같은 창에서 먼저 끝난 되돌리기가 목록을 새로 열어도(코드가 연 창) 표가 바뀐다(2026-12-05
+ *  77be829 독립 검증 modal-app-1: 두 묶음을 연달아 되돌리면 뒤 것이 끝나도 목록을 새로 받지 않아 되돌린 묶음의 단추가 남았다). */
+const AUDIT = { dlg: 0, mode: "" };
+
 /**
  * '변경 기록' — 여러 이미지에 걸친 최근 변경. 기본은 **박스가 줄어든 저장만** 보여 준다.
  * 여러 장을 연달아 고친 뒤 사라진 박스가 없는지 보는 용도다(09-21 에는 백업과 대조했다).
  */
 async function openAudit(mode = "shrunk") {
-  // 이 창의 표 — 기록을 받는 사이·되돌리는 사이 닫았거나 다른 창(다시 연 변경 기록도)을 열었으면 그 창에 그리거나 다시 열지 않는다
-  // (2026-12-05 264755c 검증 C4 — 전에는 되돌리기가 끝나면 그새 연 다른 창을 변경 기록으로 바꾸거나 닫아 둔 창을 다시 열었다)
+  // 이 창의 표 — 기록을 받는 사이 닫았거나 다른 창(다시 연 변경 기록도)을 열었으면 그 창에 그리지 않는다(2026-12-05 264755c 검증 C4 —
+  // 전에는 앞 창의 늦은 기록이 다시 연 창의 것을 덮었다). 되돌린 뒤 다시 열지는 AUDIT 로 본다(renderBatches)
   const dlg = openModal("변경 기록", `
     <div class="row">
       <select id="audit-mode">
@@ -3530,6 +3535,7 @@ async function openAudit(mode = "shrunk") {
       <button id="audit-open" class="btn btn-sm" title="표의 이미지들을 왼쪽 목록으로 엽니다">목록으로 열기</button>
     </div>
     <div id="audit-body">불러오는 중…</div>`);
+  Object.assign(AUDIT, { dlg, mode });
   const sel = $("#audit-mode");
   sel.value = mode;
   sel.onchange = () => openAudit(sel.value);
@@ -3545,7 +3551,7 @@ async function openAudit(mode = "shrunk") {
   if (!modalIs(dlg) || $("#audit-mode")?.value !== mode) return;   // 그 사이 닫았거나 바꿨다
 
   if (mode === "bulk") {
-    renderBatches(data.batches, dlg);
+    renderBatches(data.batches);
     return;
   }
   const rows = data.entries;
@@ -3579,8 +3585,8 @@ async function openAudit(mode = "shrunk") {
   });
 }
 
-/** '같은 자리 일괄 수정' 묶음 목록. 묶음째 되돌릴 수 있다 (그 뒤 또 고친 이미지는 건너뛴다). dlg 는 이 변경 기록 창의 표(openAudit). */
-function renderBatches(batches, dlg) {
+/** '같은 자리 일괄 수정' 묶음 목록. 묶음째 되돌릴 수 있다 (그 뒤 또 고친 이미지는 건너뛴다). */
+function renderBatches(batches) {
   $("#audit-open").disabled = true;
   const done = batches.filter((b) => b.source === "bulk");
   const undone = new Set(batches.filter((b) => b.source === "revert").map((b) => b.batch.replace(/^취소: /, "")));
@@ -3599,17 +3605,24 @@ function renderBatches(batches, dlg) {
     </tbody></table>`;
   $("#audit-body").querySelectorAll("button[data-i]").forEach((btn) => {
     btn.onclick = async () => {
+      if (btn.disabled) return;
       const b = done[Number(btn.dataset.i)];
       if (!confirm(`일괄 수정 '${b.batch}' (이미지 ${b.images}장)을 되돌립니다.\n`
         + "그 뒤에 또 고친 이미지는 건드리지 않고 건너뜁니다.")) return;
-      if (!(await saveBeforeLeaving())) return;
+      // 도는 동안 그 단추를 끈다 — 같은 묶음을 두 번 되돌리면 둘째가 '되돌림 0장 · 그 뒤 고쳐서 건너뜀 N장' 이라는 틀린 까닭을 띄웠다
+      // (modal-app-1). 다른 묶음의 단추는 그대로다(서버가 차례로 쓴다)
+      btn.disabled = true;
+      if (!(await saveBeforeLeaving())) { btn.disabled = false; return; }
       try {
         const r = await api("/api/history/batch/revert", { method: "POST", body: { batch: b.batch } });
         toast(`되돌림 ${r.reverted}장` + (r.skipped ? ` · 그 뒤 고쳐서 건너뜀 ${r.skipped}장` : ""));
         if (S.cur) await reloadCurrentBoxes();
         loadState().catch(() => {});
-        if (modalIs(dlg)) openAudit("bulk");      // 이 창이 그대로면 목록을 새로 — 그새 닫았거나 다른 창을 열었으면 알림만
+        // 지금 열린 창이 일괄 수정 묶음 보기면 목록을 새로 — 그새 닫았거나 다른 창(다른 보기의 변경 기록도)을 열었으면 알림만. 기다린
+        // 뒤에 본다(지금 이미지를 다시 읽는 사이에 닫았을 수 있다 — modal-app-2)
+        if (modalIs(AUDIT.dlg) && AUDIT.mode === "bulk") openAudit("bulk");
       } catch (err) {
+        btn.disabled = false;
         toast(`되돌리기 실패: ${err.message}`, true);
       }
     };
@@ -3624,7 +3637,12 @@ function renderBatches(batches, dlg) {
 
 async function openSamePlace() {
   if (!S.cur || S.sel < 0) { toast("박스를 먼저 고르세요 (클래스를 바꾼 뒤 G)"); return; }
+  const id = S.cur.id;
   if (!(await saveBeforeLeaving())) return;          // 이 이미지의 수정부터 저장
+  // 저장을 기다리는 동안은 대화상자가 없어 다른 창(변경 기록·단축키 등)을 열 수 있고 이미지를 넘길 수도 있다 — 그 창을 덮지 않고, 다른
+  // 이미지로 갔으면 열지 않는다(2026-12-05 77be829 독립 검증 modal-app-4: 전에는 저장이 끝나면 그새 연 창을 같은 자리 창으로 덮었다)
+  if (modalOpen()) { toast("다른 창이 열려 있어 같은 자리 일괄 수정을 열지 않았습니다 — 그 창을 닫고 다시 G"); return; }
+  if (S.cur?.id !== id) return;
   const b = S.boxes[S.sel];
   if (!b) return;
   const from0 = b.cls0 ?? b.cls;

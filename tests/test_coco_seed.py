@@ -286,3 +286,128 @@ def test_every_seed_batch_is_checked_not_just_the_last(cfg, store, monkeypatch):
     with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {last}.*시드 1장"):
         ing.ingest(cfg, store)
     assert fired and table_rows(store) == (0, 0)
+
+
+# ----------------------------------------------------------------- 77be829 독립 검증 (2026-12-05)
+
+
+def seed_folder(cfg, files: dict[str, tuple[int, int, int] | str | None], category: str = "vest"):
+    """시드 폴더를 손으로 — files 는 {이름: 색(새 그림) | 다른 이름(그 그림의 바이트 사본) | None(JSON 에만 있고 파일 없음)}. 장마다
+    category 박스 하나. seed_coco 로 건다."""
+    import shutil
+
+    seed = cfg.db.parent / "seed_gap"
+    (seed / "images").mkdir(parents=True)
+    (seed / "coco").mkdir()
+    for name, what in files.items():
+        if isinstance(what, tuple):
+            Image.new("RGB", (10, 10), what).save(seed / "images" / name)
+    for name, what in files.items():
+        if isinstance(what, str):
+            shutil.copyfile(seed / "images" / what, seed / "images" / name)
+    names = list(files)
+    (seed / "coco" / "train_annotations.json").write_text(json.dumps(
+        {"images": [{"id": k + 1, "file_name": name, "width": 10, "height": 10} for k, name in enumerate(names)],
+         "annotations": [{"id": k + 1, "image_id": k + 1, "category_id": 1, "bbox": [1, 1, 4, 4]} for k in range(len(names))],
+         "categories": [{"id": 1, "name": category}]}), encoding="utf-8")
+    cfg.raw["data"]["seed_coco"] = str(seed)
+    return seed
+
+
+def test_a_gap_does_not_stop_the_scan_for_a_seed_copy_that_never_goes_in(cfg, store):
+    """빈 자리가 있을 때 '넣을 새 시드' 를 경로로만 세어, 이미 넣은 시드와 바이트가 같은 사본(로보플로 재내보내기 — 넣는 길에서는 중복으로
+    늘 빠진다) 하나 때문에 빈 자리가 있는 동안 모든 스캔이 멈추고 같은 스캔의 미라벨 이미지도 못 넣었다 — '맞춘 뒤 다시 스캔하면
+    넣습니다' 도 틀렸다(2026-12-05 77be829 독립 검증 gap-1). 이제 넣는 길처럼 중복을 거르고, 그 사본은 중복으로 알린다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    seed = seed_folder(cfg, {"s.jpg": (30, 30, 200), "s.rf.abc.jpg": "s.jpg"})
+    first = ingest_as_batch(cfg, store, "scan")                             # 빈 자리가 생기기 전 — 사본은 중복으로 빠진다
+    assert table_rows(store) == (1, 1) and [d["path"] for d in first.duplicates] == [str((seed / "images" / "s.rf.abc.jpg").resolve())]
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    before = class_rows(store)
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10), (120, 10, 60)).save(cfg.unlabeled / "u1.jpg")
+    report = ingest_as_batch(cfg, store, "scan")
+    assert report.unlabeled_images == 1 and table_rows(store) == (2, 1) and class_rows(store) == before
+    assert [d["path"] for d in report.duplicates] == [str((seed / "images" / "s.rf.abc.jpg").resolve())]
+    assert report.seed_images == 1 and report.seed_already == 1
+
+
+def test_a_gap_scan_still_reports_the_seed_folder(cfg, store):
+    """빈 자리로 시드를 넣지 않는 스캔의 요약에서 COCO 줄과 'JSON 에 있으나 파일이 없는 이미지' 경고(tools/prune_seed_json.py 를 돌리라는
+    신호)가 사라졌다(2026-12-05 77be829 독립 검증 gap-4). 시드 장수도 본다 — 셈을 빼도 테스트가 통과해 요약이 '신규 -1장' 이 될 수
+    있었다(같은 검증 gap-5)."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    seed_folder(cfg, {"s.jpg": (30, 30, 200), "gone.jpg": None})
+    ingest_as_batch(cfg, store, "scan")
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    report = ingest_as_batch(cfg, store, "scan")
+    assert (report.seed_images, report.seed_already, report.seed_boxes) == (1, 1, 0)
+    text = report.summary()
+    assert "COCO 파일 1개에서 이미지 1장" in text and "JSON 에 있으나 파일이 없는 이미지 1장 (예: ['gone.jpg'])" in text, text
+    assert "시드 이미지        : 1장  (신규 0장 / 박스 0개, 기존 1장)" in text, text
+
+
+def test_seed_coco_checks_the_names_it_mapped_not_the_names_at_the_write(cfg, store, monkeypatch):
+    """시드 박스의 번호는 읽어 둔 목록으로 잇는다 — 넣는 트랜잭션이 확인하는 이름도 **그때 읽은 것**이어야 한다. 그 사이(중복 검사가 DB
+    이미지 색인을 만들고 해시를 재는 동안) 다른 프로세스가 빈 'oops' 를 지우고 'helmet' 을 더하면 'oops' 시드 박스가 helmet 으로 승인될
+    뻔했다 — 넣기 직전에 이름을 다시 읽게 바꿔도 테스트가 다 통과했다(바꾸기를 넣는 함수 안에서만 일으켰다, 2026-12-05 77be829 독립
+    검증 gap-2). 대역은 클래스(`_DupGuard`)에 걸고 다시 들어오면 그대로 넘긴다."""
+    import pytest
+
+    from autolabel import ingest as ing
+    from autolabel.store import Store
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    seed_with(cfg, "oops")
+    real = ing._DupGuard.blocked
+    fired = []
+
+    def swapped_first(self, path, boxes=None):
+        if not fired:
+            fired.append(True)
+            other = Store(cfg.db)                                           # 다른 프로세스 — 번호를 이은 뒤·넣기 전
+            other.remove_last_class(last, "oops")
+            assert other.add_class("helmet") == last
+        return real(self, path, boxes)
+
+    monkeypatch.setattr(ing._DupGuard, "blocked", swapped_first)
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {last} 의 이름이"):
+        ing.ingest(cfg, store)
+    assert fired and table_rows(store) == (0, 0) and store.get_classes() == [*CLASSES, "helmet"]
+
+
+def test_seed_coco_is_not_mapped_when_the_config_classes_is_not_a_list(cfg, store):
+    """설정의 classes 가 목록이 아니면(숫자) 시드 COCO 넣기가 TypeError 로 스캔을 멈췄고, 글자면 한 글자씩 클래스 이름으로 읽어 DB 의 앞
+    번호를 덮었다(2026-12-05 77be829 독립 검증 server-3). 이제 무엇으로 이을지 모르니 넣을 새 시드가 있으면 그 까닭으로 멈추고(아무것도
+    안 넣고 안 바꾼다), 다 넣은 시드뿐이면 미라벨만 넣는다."""
+    import pytest
+
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    seed_with(cfg, "car")
+    for bad in (5, "abc"):
+        cfg.raw["classes"] = bad
+        with pytest.raises(RuntimeError, match=r"시드 COCO 를 넣지 않았습니다 — 설정 파일\(config.yaml\)의 classes 가 목록이 "
+                                               r"아닙니다.*넣을 새 시드 1장"):
+            ingest_as_batch(cfg, store, "scan")
+        assert table_rows(store) == (0, 0) and store.get_classes() == CLASSES, bad
+    cfg.raw["classes"] = list(CLASSES)
+    ingest_as_batch(cfg, store, "scan")
+    assert table_rows(store) == (1, 1)
+    cfg.raw["classes"] = "abc"
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10), (120, 10, 60)).save(cfg.unlabeled / "u1.jpg")
+    report = ingest_as_batch(cfg, store, "scan")
+    assert report.unlabeled_images == 1 and report.seed_already == 1 and table_rows(store) == (2, 1)
+    assert store.get_classes() == CLASSES

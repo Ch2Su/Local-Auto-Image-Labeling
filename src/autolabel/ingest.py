@@ -147,14 +147,39 @@ class _DupGuard:
         return True
 
 
+def config_classes(cfg: Config) -> list[str] | None:
+    """설정의 classes 를 이름 목록으로 — 없으면 [], **목록이 아니면 None**(손으로 고친 숫자·참·실수·글자·사전). None 이면 부르는 쪽은
+    설정의 목록으로 아무것도 하지 않고 `classes_not_list` 로 그 까닭을 말한다. 설정의 classes 를 읽는 패키지의 곳은 모두 이것으로 읽는다
+    (2026-12-05 77be829 독립 검증 server-3 — 전에는 곳마다 `cfg.get("classes") or []` 를 그대로 돌려, 숫자·참·실수면 서버를 켤 때의
+    맞추기가 TypeError 로 서버를(탭 서버면 모든 프로젝트를) 못 켜게 했고, 글자면 한 글자씩 클래스 이름으로 읽었다 — 폴더 스캔이 DB 의 앞
+    번호 이름을 'a'·'b'·'c' 로 덮을 수 있었다). 화면의 지우기 잠금(`server.class_locked`)도 같은 기준이다(목록이 아니면 전부 잠근다)."""
+    listed = cfg.get("classes")
+    if listed is None:
+        return []
+    if not isinstance(listed, list):
+        return None
+    return [str(c) for c in listed]
+
+
+def classes_not_list(cfg: Config) -> str:
+    """설정의 classes 가 목록이 아닐 때(`config_classes` 가 None) 알리는 글."""
+    listed = cfg.get("classes")
+    return (f"설정 파일({cfg.path.name})의 classes 가 목록이 아닙니다({type(listed).__name__}: {repr(listed)[:40]}) — 설정 파일의 "
+            "classes 를 '- 이름' 줄로 고치세요")
+
+
 def discover_classes(cfg: Config, store: Store) -> list[str]:
     """클래스 목록 확정. 우선순위: config.yaml > classes.txt(DB 옆) > 시드 라벨에서 추론.
 
     **config 목록보다 뒤에 있는 클래스는 건드리지 않는다** — 검수 UI 의 '클래스 추가'로
     붙인 것이 그 자리에 있기 때문이다 (`store.set_classes` 의 drop_extra 참고).
     DB 의 클래스 번호(idx)에 빈 자리가 있으면 목록을 쓰지 않고 알린다(`_write_listed` — 2026-12-05 264755c 독립 검증 S2).
+    설정의 classes 가 목록이 아니면 아무것도 쓰지 않고 알린다 — classes.txt 로 넘어가지도 않는다(설정에 적은 것이 따로 있다).
     """
-    from_cfg = [str(c) for c in (cfg.get("classes") or [])]
+    from_cfg = config_classes(cfg)
+    if from_cfg is None:
+        print(f"[경고] 클래스 목록을 쓰지 않았습니다 — {classes_not_list(cfg)}", flush=True)
+        return store.get_classes()
     if from_cfg:
         _write_listed(store, from_cfg)
         return store.get_classes()
@@ -203,7 +228,7 @@ def append_config_classes(cfg: Config, store: Store) -> list[str]:
     넣는다)·앞부분이 다르면(어느 번호가 맞는지 모른다 — 시작 모델 바꾸기의 `current_classes` 가 알린다) 그대로 두고, 붙이는 쓰기도 한
     트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(그새 다른 프로세스가 더했다) 멈춘다(`set_classes(refuse_rename=True)`)."""
     db = [str(c) for c in store.get_classes()]
-    conf = [str(c) for c in (cfg.get("classes") or [])]
+    conf = config_classes(cfg) or []            # 목록이 아니면 붙이지 않는다(heal_config_classes 가 알린다)
     if not db or len(conf) <= len(db) or conf[:len(db)] != db:
         return []
     try:
@@ -249,8 +274,18 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
     DB 의 클래스 번호(idx)에 빈 자리가 있으면 붙이지 않고 그것을 말한다(2026-12-04 독립 검증 V6[2] — 전에는 붙이기가 '그새 다른 이름'
     으로 멈추고 아무 말이 없었다. 빈 자리면 화면·지우기·시작 모델 바꾸기가 다 어긋난다 — `store.class_numbering_problem`). 그때도
     설정과 DB 가 같은 번호에 다른 이름을 적었으면 그것을 함께 알린다(번호로 견준다 — 2026-12-05 264755c 독립 검증 S3: 전에는 빈 자리
-    줄만 찍고 돌아가, 빈 자리를 고친 뒤의 폴더 스캔이 그 번호의 박스를 설정의 이름으로 바꾼다는 경고가 빠졌다)."""
-    conf = [str(c) for c in (cfg.get("classes") or [])]
+    줄만 찍고 돌아가, 빈 자리를 고친 뒤의 폴더 스캔이 그 번호의 박스를 설정의 이름으로 바꾼다는 경고가 빠졌다). 설정의 classes 가
+    목록이 아니면 맞추지 않고 그것을 말한다(DB 의 빈 자리는 그대로 알린다 — 2026-12-05 77be829 독립 검증 server-3: 전에는 이 함수의 첫
+    줄이 TypeError 를 내 서버를 켜지 못했다)."""
+    conf = config_classes(cfg)
+    if conf is None:
+        return ([f"[경고] {classes_not_list(cfg)} — 고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다"]
+                + _heal_lines(cfg, store, []))
+    return _heal_lines(cfg, store, conf)
+
+
+def _heal_lines(cfg: Config, store: Store, conf: list[str]) -> list[str]:
+    """`heal_config_classes` 의 몸통 — conf 는 설정의 classes(목록이 아니면 [] — 그때 `append_config_classes` 도 붙이지 않는다)."""
     twice = [n for n, k in Counter(conf).items() if k > 1]
     if twice:
         return [f"[경고] 설정의 classes 에 같은 이름이 두 번 이상 있습니다({', '.join(map(repr, twice))}) — 클래스 이름은 하나씩이어야 "
@@ -474,7 +509,16 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
 
     # COCO 는 카테고리 이름으로 매핑하므로 읽기 전에 클래스가 확정돼 있어야 한다.
     # (discover_classes 는 ingest 뒤에 도는 구조라 여기서 직접 정한다.)
-    classes = [str(c) for c in (cfg.get("classes") or [])] or store.get_classes()
+    listed = config_classes(cfg)
+    # 목록의 자리를 번호로 잇는다 — DB 의 번호(idx)에 빈 자리가 있으면 그 뒤 클래스의 박스가 다른 번호로 들어간다(2026-12-04 독립
+    # 검증 V6[2]·[3]). **목록을 쓰기 전에** 본다 — 쓴 뒤에 보면 그 쓰기가 빈 자리를 메워 그 뒤 클래스의 번호를 옮긴 다음이라 아무것도
+    # 못 보고 시드를 넣었다(2026-12-05 264755c 독립 검증 S1). 설정의 classes 가 목록이 아니어도 잇지 않는다(무엇으로 이을지 모른다 —
+    # 77be829 독립 검증 server-3). 그때는 넣을 새 시드가 있을 때만 멈춘다(`_count_coco`)
+    why = classes_not_list(cfg) if listed is None else store.class_numbering_problem()
+    if why:
+        _count_coco(cfg, known, report, guard, why)
+        return
+    classes = listed or store.get_classes()
     if not classes:
         classes = category_names(find_annotation_files(cfg.seed_coco))
     if not classes:
@@ -482,22 +526,6 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
             f"클래스를 정할 수 없습니다. config.yaml 의 classes 를 채우거나 "
             f"{cfg.seed_coco} 의 COCO categories 를 확인하세요."
         )
-    # 목록의 자리를 번호로 잇는다 — DB 의 번호(idx)에 빈 자리가 있으면 그 뒤 클래스의 박스가 다른 번호로 들어간다(2026-12-04 독립
-    # 검증 V6[2]·[3]). **목록을 쓰기 전에** 본다 — 쓴 뒤에 보면 그 쓰기가 빈 자리를 메워 그 뒤 클래스의 번호를 옮긴 다음이라 아무것도
-    # 못 보고 시드를 넣었다(2026-12-05 264755c 독립 검증 S1). 넣을 새 시드가 있을 때만 멈춘다 — 시드 폴더가 없거나 다 넣은 것이면
-    # 클래스 번호를 쓸 일이 없는데, 전에는 그때도 멈춰 같은 스캔의 미라벨 이미지(영상 캡처·이미지 넣기 포함)를 한 장도 넣지
-    # 못했다(같은 검증 A1·B1). 시드는 검수 없이 승인으로 들어간다
-    numbering = store.class_numbering_problem()
-    if numbering:
-        records, _creport = read_coco(cfg.seed_coco, {})        # 경로만 본다 — 번호를 잇지 않는다
-        new = [r for r in records if _key(str(r.path.resolve())) not in known]
-        if new:
-            raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {numbering} (넣을 새 시드 {len(new)}장 — 맞춘 뒤 다시 스캔하면 "
-                               "넣습니다)")
-        for _rec in records:
-            report.seed_images += 1
-            report.seed_already += 1
-        return
     try:
         store.set_classes(classes)
     except ClassNumbering as exc:        # 위에서 본 뒤 그새 빈 자리가 생겼다(다른 프로세스·앱 밖) — 같은 트랜잭션이 막았다
@@ -538,6 +566,37 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
         if len(pending) >= _BATCH:
             flush(names)
     flush(names)
+
+
+def _count_coco(cfg, known, report, guard, why: str) -> None:
+    """시드 COCO 를 넣지 않는 길(클래스 번호를 이을 수 없다 — why) — 넣을 새 시드가 있으면 멈추고(RuntimeError, 아무것도 넣지 않음),
+    없으면 보고만 채우고 돌아간다(같은 스캔의 미라벨 이미지는 넣는다 — 2026-12-05 264755c 독립 검증 A1·B1: 시드 폴더가 없거나 다 넣은
+    것이면 클래스 번호를 쓸 일이 없는데, 전에는 그때도 멈춰 영상 캡처·이미지 넣기까지 한 장도 못 넣었다).
+
+    '넣을 새 시드' 는 넣는 길(`_ingest_coco`)과 같이 거른다 — 이미 등록된 경로는 기존, 이미 있는 이미지와 바이트가 같은 것은 중복
+    (`_DupGuard` — 리포트에 남는다. 박스는 번호를 잇지 않아 견주지 않는다). 전에는 경로만 봐서, 넣는 길에서도 끝내 안 들어갈 중복 사본
+    (로보플로 재내보내기 등) 하나 때문에 빈 자리가 있는 동안 스캔마다 멈췄다(2026-12-05 77be829 독립 검증 gap-1). 보고(`report.coco`)도
+    넣는 길처럼 채운다 — 'JSON 에 있으나 파일이 없는 이미지' 는 tools/prune_seed_json.py 를 돌리라는 신호다(같은 검증 gap-4: 전에는 빈
+    자리가 있는 동안 그 줄이 사라졌다). 번호를 잇지 않고 세기만 하니 버린 카테고리는 말하지 않는다."""
+    from .coco_io import read_coco
+
+    records, creport = read_coco(cfg.seed_coco, None)       # 세기만 — 번호를 잇지 않는다
+    fresh: set[str] = set()
+    for rec in records:
+        resolved = str(rec.path.resolve())
+        key = _key(resolved)
+        if key in fresh:
+            continue
+        if key in known:
+            report.seed_images += 1
+            report.seed_already += 1
+            continue
+        if guard.blocked(resolved):
+            continue              # 내용이 같은 이미지가 이미 있다 — 넣는 길에서도 안 들어간다(리포트에 남는다)
+        fresh.add(key)
+    if fresh:
+        raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {why} (넣을 새 시드 {len(fresh)}장 — 맞춘 뒤 다시 스캔하면 넣습니다)")
+    report.coco = creport
 
 
 def _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard,

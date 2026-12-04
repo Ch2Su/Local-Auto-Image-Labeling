@@ -1264,3 +1264,88 @@ def test_class_list_replace_refuses_a_gap(client, cfg, store):
     r = client.put("/api/classes", json={"names": [*CLASSES, "vest"]})
     assert r.status_code == 409 and f"빈 번호 {last}" in r.json()["detail"], r.text
     assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")]
+
+
+# ----------------------------------------------------------------- 77be829 독립 검증 (2026-12-05)
+
+
+def test_class_list_replace_names_the_gap_before_saying_it_cannot_shrink(client, cfg, store, add_image):
+    """빈 자리 뒤 클래스에 박스가 있으면 같은 길이의 목록으로 바꿔도 '클래스 11 번을 쓰는 박스가 있어 11개로 줄일 수 없습니다'(400)가
+    먼저 나왔다 — 줄이지 않았는데 줄인다고 하고 빈 자리와 고치는 SQL 은 말하지 않았다(2026-12-05 77be829 독립 검증 D5). 이제 빈 자리를
+    먼저 말한다(409 — store.set_classes 가 어차피 막는다)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    add_image("v.jpg", boxes=[box(last + 1)])                              # vest 박스(빈 자리 뒤)
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    r = client.put("/api/classes", json={"names": [*CLASSES, "vest"]})
+    assert r.status_code == 409 and f"빈 번호 {last}" in r.json()["detail"], r.text
+    assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")]
+
+
+def test_set_classes_refuses_to_shorten_when_the_gap_is_behind_the_list(cfg, store):
+    """`set_classes(drop_extra=True)`(통째로 다시 매기기)는 빈 자리가 새 목록 **뒤에** 있어도 막는다 — 그 범위 안에는 바꿀 줄이 없어도
+    다시 매기면 빈 자리 뒤의 'vest'(idx 11)가 지워진다. 빈 자리가 목록 안인 경우만 시험해서 거절 조건의 `drop_extra or` 를 빼도 전체
+    테스트가 통과했고, 그러면 아무것도 안 쓰고 조용히 돌아가 PUT /api/classes 가 200 을 주고 classes.txt 만 10개로 썼다(2026-12-05 77be829
+    독립 검증 server-4 — tools/build_subset_dataset.py 도 이것을 부른다)."""
+    from autolabel.store import ClassNumbering
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    for kw in ({}, {"refuse_used": True}):
+        with pytest.raises(ClassNumbering):
+            store.set_classes(list(CLASSES), drop_extra=True, **kw)
+        assert class_rows(store) == [*enumerate(CLASSES), (last + 1, "vest")], kw
+
+
+def add_odd_box(cfg, image_id: int, cls) -> None:
+    """앱 밖에서 클래스 번호에 정수가 아닌 값(글자·실수·BLOB — SQL 글자 그대로)을 쓴 박스."""
+    outside_sql(cfg.db, f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {cls}, 0.5, 0.5, 0.2, 0.2, 'human')",
+                (image_id,))
+
+
+def test_text_or_blob_class_numbers_do_not_block_removing_or_shrinking(client, cfg, store, add_image):
+    """앱 밖에서 박스의 클래스 번호에 글자('car')·BLOB 을 쓰면 클래스 칸은 그 박스를 빼고(B7) 맨 끝 클래스의 × 를 켜는데, 지우기(미리
+    보기·진짜)는 `int('car')` 로 500, 목록 줄이기(`PUT /api/classes`)는 `MAX(cls)` 가 글자를 골라 500 이었다. int() 만 고쳐도
+    `cls >= 번호` 가 글자·BLOB 을 어느 수보다도 크게 봐 모든 맨 끝 지우기가 막혔다(2026-12-05 77be829 독립 검증 server-2). 글자·BLOB
+    번호는 어느 클래스 번호도 가리키지 않으니 지우기·줄이기를 막지 않고, 그 박스는 그대로 둔다(고치는 것은 사람 — 칸의 경고)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    for bad in ("'car'", "x'01'"):
+        add_odd_box(cfg, i, bad)
+    assert client.get("/api/state").json()["class_boxes"][last] == {"total": 0}
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops"})
+    assert r.status_code == 200 and store.get_classes() == list(CLASSES), r.text
+    store.set_classes([*CLASSES, "oops"])
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 200 and store.get_classes() == list(CLASSES), r.text
+    assert store.max_class_id() == CAR
+    with store.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer'").fetchone()[0] == 2
+
+
+def test_remove_names_a_box_whose_class_number_is_a_fraction(client, cfg, store, add_image):
+    """실수 번호(앱 밖에서 쓴 10.5)의 박스는 클래스 칸의 수·필터에 안 나오는데(B7), 지우기는 int() 로 10 번 클래스의 박스로 세어
+    "'oops' 박스가 1개 있습니다 — 다른 클래스로 바꾸거나 지운 뒤에" 라고 했다 — 칸은 0 이고 필터로도 못 찾는 박스다(2026-12-05 77be829
+    독립 검증 server-2). 맨 끝을 지우면 그 박스는 목록 밖이 되니 여전히 막되, 정수가 아닌 번호의 박스라고 그 이미지와 고치는 길을
+    말한다. 목록 줄이기는 400(쓰기 트랜잭션의 셈)이고, 남는 자리의 실수(9.5)는 막지 않는다."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, i, last + 0.5)
+    assert client.get("/api/state").json()["class_boxes"][last] == {"total": 0}
+    for dry in (True, False):
+        r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": dry})
+        detail = r.json()["detail"]
+        assert r.status_code == 409 and "클래스 번호가 정수가 아닌 박스가 1개" in detail and f"id: {i}." in detail, r.text
+        assert "'oops' 박스가" not in detail and "목록에 없는 번호" not in detail, detail
+    assert store.get_classes() == [*CLASSES, "oops"]
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 400 and "줄일 수 없습니다" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+    outside_sql(cfg.db, "UPDATE boxes SET cls = ? WHERE typeof(cls) = 'real'", (last - 0.5,))
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops"})
+    assert r.status_code == 200 and store.get_classes() == list(CLASSES), r.text
