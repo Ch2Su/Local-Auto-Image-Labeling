@@ -4,6 +4,8 @@
 `projects.name_form_problem` 을 옮긴 것이다(고치면 둘 다). 같은 입력을 node 와 Python 에 주고 클래스 목록·class_map·문제
 글을 견준다. 상수(이름 한도·쓸 수 없는 이름)도 같은 값인지 본다. 서버가 다시 검사하므로 어긋나도 잘못 만들어지지는 않지만,
 화면이 '만들기' 를 막거나 풀어 주는 때가 서버와 달라진다.
+
+시작 모델 바꾸기의 `mcPicks`·`mcGroups`(서버의 plan 을 그린다)와 `mcApply`(서버의 경고·거절을 어떻게 알리는지 — 2026-12-04)도 본다.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import pytest
 
 from autolabel import classmap, projects
 from helpers import WEB, run_node
-from test_js_parity import find_node, js_const, js_function
+from test_js_parity import find_node, js_const, js_const_lines, js_function
 
 PARTS = ("npNorm", "npNameProblem", "npProjectNameProblem", "npPlan")
 CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED")
@@ -121,3 +123,72 @@ def test_model_change_helpers_follow_the_server_plan(tmp_path):
     assert got["groups"] == want
     assert want[1]["from"] == ["Car", "Pickup Truck"] and want[3] == {"id": 3, "name": "cone", "from": ["Traffic cone"],
                                                                       "added": True}
+
+
+def test_model_change_reports_the_server_warning(tmp_path):
+    """시작 모델 바꾸기는 됐는데 classes.txt 를 못 썼으면 서버가 응답에 warning 을 싣는다 — 화면(`mcApply`)은 그 글을 오류 알림으로
+    띄우고 대화상자를 닫는다(2026-12-04 세 번째 리뷰 — 클래스 지우기의 같은 길은 test_js_classes 가 보는데 이 길은 아무 테스트도 돌리지
+    않았다). warning 이 없으면 보통 알림, 서버가 거절하면(설정 파일을 못 씀 — 아무것도 안 바꿨다) 닫지 않고 서버의 글을 대화상자에."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    plan = {"editable": True, "problems": [], "aliases": {}, "added": ["cone"], "classes": ["car", "cone"],
+            "base": "weights/x.pt", "effect": "다음 학습부터 이 모델에서 시작합니다"}
+    answers = {
+        "warned": {"base": "weights/x.pt", "added": ["cone"], "warning": "classes.txt 을 쓰지 못했습니다"},
+        "plain": {"base": "weights/x.pt", "added": []},
+        # 서버의 글은 OSError 글(따옴표 든 경로)을 그대로 싣는다 — 대화상자에는 HTML 로 들어가니 이스케이프되는지도 본다
+        "refused": "설정 파일(project.yaml)을 쓰지 못했습니다(<x> & 'y') — 시작 모델·클래스는 바꾸지 않았습니다",
+    }
+    # 단추(#mc-apply)는 진짜 mcRenderFoot 이 MC.busy 로 끄고 켠다 — 요청하는 동안 꺼져 있고(두 번 누르기), 거절된 뒤 다시 켜지는지
+    # (세 번째 리뷰 검증: 대역 mcRenderFoot 은 단추를 안 봐서 catch 의 mcRenderFoot·busy 되돌리기를 빼도 통과했다). esc 도 진짜.
+    script = "\n".join([
+        "let calls = [], ANS = null, MC = null;",
+        "const log = (...a) => calls.push(a);",
+        "const confirm = () => true;",
+        "const BTN = { disabled: false, textContent: '' }, NOTE = { textContent: '' };",
+        "const mcPicks = () => [];",
+        "const api = async (url, o) => {",
+        "  log('api', url, o.method, BTN.disabled);",
+        "  if (typeof ANS === 'string') throw new Error(ANS);",
+        "  return ANS;",
+        "};",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const closeModal = () => log('closeModal');",
+        "const loadState = () => log('loadState');",
+        "const PROBLEMS = { insertAdjacentHTML: (where, html) => log('problems', html) };",
+        "const $ = (sel) => ({ '#mc-problems': PROBLEMS, '#mc-apply': BTN, '#mc-note': NOTE }[sel] ?? null);",
+        js_const_lines(app, "esc"),
+        js_function(src, "mcRenderFoot"),
+        js_function(src, "mcApply"),
+        f"const PLAN = {json.dumps(plan, ensure_ascii=False)};",
+        f"const ANSWERS = {json.dumps(answers, ensure_ascii=False)};",
+        "(async () => {",
+        "  const out = {};",
+        "  for (const [name, a] of Object.entries(ANSWERS)) {",
+        "    MC = { plan: PLAN, busy: false, pending: false, weights: 'weights/x.pt', names: [], sel: new Map(),",
+        "           fixed: new Set(), drop: new Set() };",
+        "    ANS = a; calls = []; BTN.disabled = false;",
+        "    await mcApply();",
+        "    out[name] = { calls, busy: MC.busy, disabled: BTN.disabled };",
+        "  }",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+    got = run_node(node, script, tmp_path)
+    for name in answers:
+        assert ["api", "/api/model", "PUT", True] in got[name]["calls"], name     # 요청하는 동안 단추는 꺼져 있다
+    w = got["warned"]["calls"]
+    assert [c for c in w if c[0] == "toast"] == [
+        ["toast", "시작 모델을 바꿨습니다 — weights/x.pt · 새 클래스 cone — classes.txt 을 쓰지 못했습니다", True]]
+    assert w[-2:] == [["closeModal"], ["loadState"]]                       # 바꾸기는 됐다 — 닫고 다시 받는다
+    assert [c for c in got["plain"]["calls"] if c[0] == "toast"] == [["toast", "시작 모델을 바꿨습니다 — weights/x.pt", False]]
+    r = got["refused"]["calls"]
+    assert ["closeModal"] not in r
+    assert got["refused"]["busy"] is False and got["refused"]["disabled"] is False     # 다시 누를 수 있다
+    assert [c for c in r if c[0] == "toast"] == [["toast", f"바꾸지 못했습니다: {answers['refused']}", True]]
+    shown = [c[1] for c in r if c[0] == "problems"]
+    assert len(shown) == 1 and "바꾸지 않았습니다" in shown[0]
+    assert "(&lt;x&gt; &amp; &#39;y&#39;)" in shown[0] and "<x>" not in shown[0]

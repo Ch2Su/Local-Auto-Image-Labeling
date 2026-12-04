@@ -1524,8 +1524,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def remove_class(payload: ClassRemoveIn) -> dict:
         """잘못 더한 빈 클래스를 지운다 (2026-12-03 사용자 요청). **맨 끝 클래스만**(가운데를 빼면 뒤 번호가 밀려 박스·변경
         이력·학습한 가중치가 다른 클래스를 가리킨다 — `store.remove_last_class`), 박스가 하나도 없을 때만(휴지통·가려진 박스
-        포함), 설정 파일·class_map 에 없는 것만(`class_locked`), 작업이 돌지 않을 때만(자동 라벨링이 그 번호로 박스를 쓸 수
-        있다). dry_run 이면 지우지 않고 변경 이력에 그 번호의 박스가 든 줄 수(`history`)를 돌려준다 — 화면이 묻기 전에 알린다."""
+        포함), 설정 파일·class_map 에 없는 것만(`class_locked`), 작업이 돌지 않을 때만(자동 라벨링은 시작할 때 읽은 목록으로
+        박스를 만든다 — 도는 중에 지우면 그 번호를 낸 장의 예측은 쓰이지 않고 빠진다, `store.apply_prediction`). dry_run 이면 지우지 않고 변경 이력에 그 번호의 박스가 든 줄 수(`history`)를 돌려준다 — 화면이 묻기 전에 알린다."""
         i, name = payload.index, payload.name
         warn = None
         try:
@@ -1542,18 +1542,20 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if i != len(classes) - 1:
                     raise HTTPException(409, f"맨 끝 클래스('{classes[-1]}')만 지울 수 있습니다 — 가운데 클래스를 빼면 뒤 클래스의 "
                                              "번호가 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킵니다")
-                counts = store.class_box_counts(drop_masked=False)
-                used = counts.get(i, {}).get("total", 0)
+                # store.remove_last_class 와 같은 셈 — boxes 표 그대로(이미지 행이 없는 박스도), 그 번호 이상(뒤 번호는 목록 밖 —
+                # 손상된 박스). 전에는 이미지를 잇는 class_box_counts 로 세고 뒤 번호를 빼, 미리 보기는 200 인데 묻고 난 뒤의 지우기가
+                # '그새 생겼습니다' 409 였다(2026-12-04 리뷰·다시 리뷰). 화면은 목록 밖 번호를 받지 않는다
+                held = store.boxes_from_class(i)
+                used = held.get(i, 0)
                 if used:
                     raise HTTPException(409, f"'{name}' 박스가 {used}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 "
                                              "바꾸거나 지운 뒤에 지울 수 있습니다")
-                # store.remove_last_class 와 같은 규칙 — 그 뒤 번호(목록 밖 — 손상된 박스)도 센다. 전에는 여기서만 빠져 미리 보기는
-                # 200 인데 묻고 난 뒤의 지우기가 '그새 생겼습니다' 409 였다(2026-12-04 리뷰). 화면은 목록 밖 번호를 받지 않는다
-                beyond = sum(c.get("total", 0) for k, c in counts.items() if k > i)
+                beyond = sum(n for k, n in held.items() if k > i)
                 if beyond:
-                    raise HTTPException(409, f"목록에 없는 번호({i + 2}번 이상)의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 "
-                                             "포함 — 데이터 점검의 클래스 표에는 휴지통 밖의 것이 cls_ 로 시작하는 이름으로 "
-                                             "나옵니다). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
+                    raise HTTPException(409, f"목록에 없는 번호의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 포함). 데이터 "
+                                             "점검을 범위 '휴지통만 빼고 전부'·가려진 박스 '넣고 셈' 으로 보면 클래스 표에 "
+                                             f"cls_{i + 1} 부터의 이름으로 나옵니다(휴지통에 든 것은 나오지 않습니다). 그 박스의 "
+                                             "클래스를 먼저 고쳐야 지울 수 있습니다")
                 if payload.dry_run:
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)
@@ -1573,9 +1575,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def set_classes(payload: ClassesIn) -> dict:
         names = [n.strip() for n in payload.names if n.strip()]
         try:
-            # 작업이 돌지 않을 때만 (2026-12-04 다시 리뷰 — 클래스 지우기와 같다): 자동 라벨링은 시작할 때 읽은 번호로 박스를 쓰고 그
-            # 쓰기는 번호를 다시 보지 않아(store.apply_prediction), 도는 동안 줄이면 목록 밖 번호의 박스가 남는다. 검사·바꾸기·
-            # classes.txt 까지 한 잠금(add_class 와 같다)
+            # 작업이 돌지 않을 때만 (2026-12-04 리뷰 — 클래스 지우기와 같다): 자동 라벨링은 시작할 때 읽은 목록으로 박스를 만들고,
+            # 쓰기(store.apply_prediction)는 그 번호가 지금 목록에 없으면 그 장을 쓰지 않고 '바뀐 장' 으로 넘긴다 — 도는 동안
+            # 줄이면 그 장들의 예측이 조용히 빠진다. 같은 큐의 스캔은 시드 박스를 ingest_batch 로 넣어 번호를 보지 않는다.
+            # 검사·바꾸기·classes.txt 까지 한 잠금(add_class 와 같다)
             with jobs.idle(), class_lock:
                 if len({norm_class(n) for n in names}) != len(names):
                     raise HTTPException(400, "클래스 이름이 중복됩니다(대소문자·빈칸만 다른 것도 같은 이름입니다).")
@@ -1666,6 +1669,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc
         except (_projects.NotEditable, _projects.ConfigChanged) as exc:
             raise HTTPException(409, str(exc)) from exc
+        except _projects.ConfigWriteFailed as exc:
+            # 설정 파일을 못 썼다 — 아무것도 바꾸지 않았다고 알린다(2026-12-04 다시 리뷰: 전에는 맨 500 인데 DB 에는 클래스가 붙었다)
+            raise HTTPException(500, str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:

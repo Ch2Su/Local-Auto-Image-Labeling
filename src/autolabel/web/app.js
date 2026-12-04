@@ -1870,13 +1870,12 @@ async function removeClassNow(i) {
   }
   const filtered = S.filterClasses.has(i);
   S.classes = res.classes;
-  if (S.curClass >= S.classes.length) S.curClass = Math.max(0, S.classes.length - 1);
+  dropGoneClasses();        // 없어진 번호를 필터·받아 둔 목록의 조건·지금 고른 클래스에서 뺀다 — 다시 받기가 실패해도
   let note = res.warning ? ` — ${res.warning}` : "";      // classes.txt 를 못 썼다(서버는 지웠다)
   try {
-    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그리고 없어진 번호를 필터에서 뺀다
+    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그린다
   } catch (err) {
-    // 지우기는 됐다 — 수치만 다시 못 받았다. 가진 목록으로 그리고 없어진 번호를 필터에서 뺀다(loadState 와 같게)
-    dropGoneClasses();
+    // 지우기는 됐다 — 수치만 다시 못 받았다. 가진 목록으로 그린다(loadState 와 같게)
     renderClassList();
     renderClassFilter();
     note += ` — 화면의 수치는 다시 받지 못했습니다(${err.message})`;
@@ -3160,11 +3159,14 @@ function noFilters(status) {
 
 /** 클래스 목록이 줄면 없어진 번호를 클래스 필터에서 뺀다 — 받아 둔 목록의 조건(S.listAt)에서도. S.listAt 에 남기면 reloadList 가
  *  목록을 못 받아 칸을 S.listAt 으로 되돌릴 때 지운 번호가 필터에 되살아난다 — AND 필터라 그 뒤 목록이 늘 비고, 그 번호를 이어받은
- *  새 클래스가 골라진 채로 나온다(2026-12-04 리뷰). loadState 와 클래스 지우기가 부른다. */
+ *  새 클래스가 골라진 채로 나온다(2026-12-04 리뷰). 지금 고른 클래스(새 박스가 받을 번호)도 목록 안으로 — 남기면 다음에 그린 박스가
+ *  없어진 번호로 저장에서 400 이었다(다시 리뷰). S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)이
+ *  바꾼 바로 뒤에 부른다. */
 function dropGoneClasses(n = S.classes.length) {
   [...S.filterClasses].filter((k) => k >= n).forEach((k) => S.filterClasses.delete(k));
   if (S.listAt && S.listAt.classes.some((k) => k >= n))
     S.listAt = { ...S.listAt, classes: S.listAt.classes.filter((k) => k < n) };
+  if (S.curClass >= n) S.curClass = Math.max(0, n - 1);
 }
 
 /** 왼쪽 필터의 지금 값 — 상태 칸과 클래스·카메라·도메인·분할·작업 배치·태그 필터. 사본이라 setFilters 로 되돌릴 수 있다. */
@@ -3995,10 +3997,10 @@ async function loadState({ lists = true } = {}) {
   const pm = predictMenuText(c);
   $("#btn-predict").textContent = pm.plain;
   $("#btn-predict-tiles").textContent = pm.tiles;
-  renderClassList();
-  // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다. 없어진 클래스는 선택에서 뺀다(받아 둔 목록의 조건에서도).
+  // 없어진 클래스는 선택에서 뺀다(받아 둔 목록의 조건·지금 고른 클래스도) — 클래스 칸이 고른 줄을 맞게 그리도록 그리기 전에
   dropGoneClasses();
-  renderClassFilter();
+  renderClassList();
+  renderClassFilter();      // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다
   if (lists) {
     loadCameras();      // 스캔으로 새 카메라가 들어올 수 있다. 실패해도 검수는 되어야 하므로 기다리지 않는다
     loadDomains();
@@ -5316,6 +5318,7 @@ $("#btn-add-class").onclick = async () => {
   try {
     const res = await api("/api/classes", { method: "POST", body: { name } });
     S.classes = res.classes;
+    dropGoneClasses();      // 그새 다른 탭이 줄였으면 서버의 목록이 더 짧다 — 없어진 번호를 필터에서 뺀다(2026-12-04 다시 리뷰)
     if (res.warning) toast(res.warning, true);     // 더하기는 됐고 classes.txt 만 못 썼다(2026-12-04)
     $("#new-class").value = "";
     renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)

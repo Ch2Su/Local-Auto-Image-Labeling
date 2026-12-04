@@ -680,6 +680,66 @@ def test_change_model_finishes_when_classes_txt_cannot_be_written(root, template
     assert cfg.classes_txt.read_text(encoding="utf-8").split() == ["walker", "car", "cone"]
 
 
+def test_change_model_changes_nothing_when_the_config_file_cannot_be_written(root, template, monkeypatch, tmp_path):
+    """설정 파일(project.yaml)을 못 쓰면(다른 프로그램이 쥠·읽기 전용·디스크 꽉 참) 아무것도 바꾸지 않고 ConfigWriteFailed — 전에는
+    DB 에 새 클래스를 먼저 붙인 뒤 설정 파일을 써서, 못 쓰면 글 없는 500 인데 DB 에는 클래스가 붙고 시작 모델은 옛것이었다. 다시 하면
+    그 클래스가 '새로 붙는 것' 에서 빠져 기록(model_history 의 added)도 틀렸다(2026-12-04 다시 리뷰). 임시 파일은 남지 않고, 풀린 뒤
+    다시 하면 처음 한 것처럼 된다."""
+    import copy
+    import os
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes())
+    raw = copy.deepcopy(cfg.raw)
+    real = os.replace
+
+    def held(src, dst):
+        if Path(dst) == cfg.path:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    with pytest.raises(projects.ConfigWriteFailed, match="바꾸지 않았습니다"):
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes()) == before and cfg.raw == raw
+    assert not cfg.path.with_name(cfg.path.name + ".tmp").exists()
+
+    monkeypatch.setattr(os, "replace", real)
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert out["added"] == ["cone"] and store.get_classes() == ["walker", "car", "cone"]
+    assert Config.load(cfg.path).get("project.model_history")[-1]["added"] == ["cone"]
+
+
+def test_change_model_puts_the_config_file_back_when_the_db_write_fails(root, template, monkeypatch, tmp_path):
+    """설정 파일을 쓴 뒤 DB 에 클래스를 붙이다 실패하면(DB 잠김 등) 설정 파일을 옛 바이트로 되돌리고 오류를 그대로 낸다 — 설정에만 새
+    시작 모델·클래스가 적히고 DB 에는 없는 채로 남지 않게(2026-12-04 다시 리뷰 — 쓰는 순서를 설정 파일 먼저로 바꾼 짝)."""
+    import copy
+    import sqlite3
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes())
+    raw = copy.deepcopy(cfg.raw)
+
+    def locked(self, *a, **kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "set_classes", locked)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    with pytest.raises(sqlite3.OperationalError):
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes()) == before and cfg.raw == raw
+    assert not cfg.path.with_name(cfg.path.name + ".tmp").exists()
+
+
 def test_a_bare_weights_name_is_found_in_weights_like_the_start_model(multi, root, monkeypatch):
     """설정의 `model.base` 를 이름만(`yolo26n.pt`) 적은 프로젝트 — `GET /api/model` 은 `weights/<이름>` 으로 찾아 '있다' 고 알리고 화면은
     그 글자를 그대로 미리 보기로 보낸다. 미리 보기도 같은 자리를 찾아야 한다 (2026-12-02, Gemini 리뷰 묶음 11 — 전에는 사용자 데이터
@@ -743,6 +803,40 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
     assert cur["base"] == "weights/yolo26n.pt" and cur["class_map"] == {"Traffic cone": "cone"}
     assert multi.post("/p/cones/api/classes", json={"name": "traffic cone"}).status_code == 400
     assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
+
+
+def test_server_says_nothing_changed_when_the_config_file_cannot_be_written(multi, root, monkeypatch):
+    """설정 파일을 못 쓰면 서버는 500 이지만 '아무것도 바꾸지 않았다' 고 알린다 — 전에는 글 없는 500 인데 DB 에는 클래스가 붙었다
+    (2026-12-04 다시 리뷰). 화면의 클래스·시작 모델도 그대로고, 풀린 뒤 다시 하면 된다."""
+    import os
+
+    from autolabel import projects
+
+    body = {"name": "cones", "title": "라바콘", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    real = os.replace
+
+    def held(src, dst):
+        if Path(dst).name == projects.PROJECT_CONFIG:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(dst))
+        return real(src, dst)
+
+    good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
+    monkeypatch.setattr(os, "replace", held)
+    r = multi.put("/p/cones/api/model", json=good)
+    monkeypatch.setattr(os, "replace", real)
+    assert r.status_code == 500, r.text
+    assert "설정 파일" in r.json()["detail"] and "바꾸지 않았습니다" in r.json()["detail"]
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone"]
+    assert multi.get("/p/cones/api/model").json()["base"] == "weights/yolo26m-objv1-150.pt"
+    r = multi.put("/p/cones/api/model", json=good)
+    assert r.status_code == 200 and r.json()["added"] == ["car"]
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "car"]
 
 
 def test_new_projects_get_their_own_wsl_dataset_without_a_wsl_section(root, template, monkeypatch):

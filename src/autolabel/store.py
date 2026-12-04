@@ -2375,11 +2375,17 @@ class Store:
             part = stale[k:k + 500]
             marks = ",".join("?" * len(part))
             rects: dict[int, list] = {}
-            for m in con.execute(f"SELECT image_id, id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
-                                 " ORDER BY image_id, id", part):
-                mk = self._readable_mask(int(m[0]), int(m[1]), tuple(m)[2:])
-                if mk is not None:
-                    rects.setdefault(int(m[0]), []).append(mk)
+            # 글은 bytes 로 꺼낸다 — UTF-8 이 아닌 TEXT 가 든 줄(앱 밖에서 쓴 것)을 str 로 꺼내면 커서가 OperationalError 를 내
+            # 그 줄만 빼지 못하고 /api/state 가 통째로 500 이었다(2026-12-04 다시 리뷰). 푸는 것은 _readable_mask
+            con.text_factory = bytes
+            try:
+                for m in con.execute(f"SELECT image_id, id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
+                                     " ORDER BY image_id, id", part):
+                    mk = self._readable_mask(int(m[0]), int(m[1]), tuple(m)[2:])
+                    if mk is not None:
+                        rects.setdefault(int(m[0]), []).append(mk)
+            finally:
+                con.text_factory = str
             per: dict[int, dict[int, int]] = {i: {} for i in part}
             for b in con.execute(f"SELECT image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
                 if _masked_out(b, rects):
@@ -2401,8 +2407,10 @@ class Store:
 
     def _readable_mask(self, image_id: int, mask_id: int, cols: tuple):
         """masks 한 줄(x1, y1, x2, y2, poly) → 영역, 못 읽으면 None(장마다 한 번 알린다). 클래스 칸의 수에서만 이렇게 넘긴다 —
-        학습 세트·내보내기가 영역을 읽는 길은 그대로다."""
+        학습 세트·내보내기가 영역을 읽는 길은 그대로다. 글 칸은 bytes 로 올 수 있다(`_hidden_counts`) — 여기서 UTF-8 로 푼다."""
         try:
+            # UnicodeDecodeError 는 ValueError 다 — 아래에서 그 줄만 뺀다
+            cols = tuple(c.decode("utf-8") if isinstance(c, bytes) else c for c in cols)
             mk = from_row(*cols)
             if (len(mk) >= 3) if is_poly(mk) else (len(mk) == 4):
                 return mk
@@ -2455,6 +2463,14 @@ class Store:
             if used:
                 raise ClassInUse(index, used)
             con.execute("DELETE FROM classes WHERE idx = ?", (index,))
+
+    def boxes_from_class(self, index: int) -> dict[int, int]:
+        """그 번호 이상을 쓰는 박스 수 {클래스 번호: n} — `remove_last_class` 가 막는 것과 같은 셈이다(boxes 표 그대로 — 이미지를
+        잇지 않으니 이미지 행이 없는 박스도 센다). 서버의 지우기 미리 보기가 이것으로 묻기 전에 막는다(2026-12-04 다시 리뷰 — 전에는
+        이미지를 잇는 `class_box_counts` 로 세어, 이미지 행이 없는 박스가 있으면 미리 보기는 통과하고 진짜 지우기만 409 였다)."""
+        with self.connect() as con:
+            rows = con.execute("SELECT cls, COUNT(*) AS n FROM boxes WHERE cls >= ? GROUP BY cls", (index,)).fetchall()
+        return {int(r["cls"]): int(r["n"]) for r in rows}
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""

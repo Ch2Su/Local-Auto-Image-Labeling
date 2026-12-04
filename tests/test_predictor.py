@@ -72,7 +72,7 @@ def test_plain_autolabel_keeps_one_box_per_vehicle(cfg, store, add_image):
 def test_max_det_default_matches_config_yaml(cfg, store, add_image):
     """설정에 predict.max_det 이 없으면 config.yaml 과 같은 값(2026-12-04 코드 리뷰 — 부르는 곳마다 기본값 100 을 따로 적어
     2026-12-03 의 100 → 300 과 어긋났다). 적혀 있으면 그 값. 기본값(MAX_DET)과 저장소의 config.yaml 이 같은지도 파일을 읽어 본다
-    (다시 리뷰: 전에는 300 을 글자로만 견줘, 둘 중 하나만 바꿔도 통과했다)."""
+    (다시 리뷰: 전에는 config.yaml 을 읽지 않아 config.yaml 만 바꾸면 통과했다)."""
     import yaml
 
     from autolabel.config import MAX_DET

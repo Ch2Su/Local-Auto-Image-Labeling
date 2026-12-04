@@ -13,12 +13,15 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
   가려진 박스도 센다 — 필터는 DB 의 박스로 고른다.
 - 다시 리뷰(같은 날): 없어진 번호는 받아 둔 목록의 조건(`S.listAt`)에서도 뺀다(`dropGoneClasses`) — 남기면 목록 다시 받기가 실패해
   칸을 그 조건으로 되돌릴 때 필터에 되살아났다(그 장면은 진짜 `reloadList`·`setListControls`·`setFilters` 로 — `build_listat`).
-이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS 도 맞출 것.
+- 세 번째 리뷰(같은 날): `dropGoneClasses` 는 지금 고른 클래스도 목록 안으로 당기고, `S.classes` 를 서버의 목록으로 바꾸는 세 곳
+  (loadState·지우기·더하기)이 그리기 전에 부른다(진짜 loadState·더하기 처리기로 — `build_gone`).
+이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS 도 맞출 것.
 """
 
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -185,6 +188,60 @@ def build(app: str) -> str:
     ]).replace("[...CLASSES_ALL]", json.dumps(CLASSES))
 
 
+# 서버의 목록이 이 탭의 것보다 짧을 때(다른 탭의 × 등) — 진짜 loadState·클래스 더하기 처리기·dropGoneClasses 로
+GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses")
+ADD_HANDLER = '$("#btn-add-class").onclick = async () => {'
+
+
+def add_class_handler(app: str) -> str:
+    """클래스 더하기 단추의 처리기 — `$("#btn-add-class").onclick = async () => {` 부터 맨 왼쪽 `};` 까지(test_js_review_layout 과
+    같은 자리)."""
+    start = app.index(ADD_HANDLER)
+    return app[start:app.index("\n};", start) + 3]
+
+
+def build_gone(app: str) -> str:
+    """다른 탭이 클래스를 지워 서버의 목록이 줄었다 — 이 탭은 다섯 개를 들고 4·0 번으로 걸러 받았다. 상태 다시 받기(진짜 loadState —
+    지금 고른 클래스가 4번 / 1번)와 클래스 더하기(진짜 처리기 — 서버는 줄어든 목록 뒤에 새 클래스를 붙여 돌려준다), 목록이 다 빈 때."""
+    five = [*CLASSES, "extra"]
+    return "\n".join([
+        "let S = null, calls = [], ANS = null;",
+        "const log = (...a) => calls.push(a);",
+        "const EL = {};",
+        "const $ = (sel) => EL[sel] || (EL[sel] = { value: '', innerHTML: '', title: '', disabled: false, textContent: '' });",
+        "const api = async (url) => { log('api', url); return ANS[url]; };",
+        # 그릴 때의 고른 클래스·필터를 적는다 — 고른 줄을 맞게 그렸나
+        "const renderClassList = () => log('renderClassList', S.curClass);",
+        "const renderClassFilter = () => log('renderClassFilter', S.curClass, [...S.filterClasses]);",
+        "const watchJob = () => {};",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const setClass = (i) => { log('setClass', i); S.curClass = i; };",
+        "const openAddRow = (kind, open) => log('openAddRow', kind, open);",
+        *(js_function(app, name) for name in GONE_PARTS),
+        add_class_handler(app),
+        "const fresh = (cur) => ({ classes: " + json.dumps(five) + ", curClass: cur, filterClasses: new Set([4, 0]),",
+        "                          listAt: { status: 'all', classes: [4, 0] }, jobPoll: null });",
+        "const snap = () => ({ cur: S.curClass, filter: [...S.filterClasses].sort(), listAt: [...S.listAt.classes].sort(),",
+        "                      calls: calls.map((c) => [...c]) });",
+        "const out = {};",
+        "(async () => {",
+        "  ANS = { '/api/state': { classes: " + json.dumps(CLASSES[:3]) + ", counts: {}, class_boxes: [] } };",
+        "  for (const cur of [4, 1]) {",
+        "    S = fresh(cur); calls = [];",
+        "    await loadState({ lists: false });",
+        "    out['load' + cur] = snap();",
+        "  }",
+        "  ANS = { '/api/classes': { classes: " + json.dumps([*CLASSES[:3], "new"]) + ", index: 3 } };",
+        "  S = fresh(4); calls = []; $('#new-class').value = 'new';",
+        "  await EL['#btn-add-class'].onclick();",
+        "  out.add = snap();",
+        "  S = fresh(2); calls = []; S.classes = []; dropGoneClasses();",
+        "  out.empty = snap();",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+
+
 def build_listat(app: str) -> str:
     """3·0 번으로 걸러 받은 목록에서 3번(맨 끝)을 지운 뒤 목록 다시 받기가 실패하는 장면 — 상태 다시 받기가 된 때와 실패한 때.
     loadState 대역은 진짜처럼 dropGoneClasses() 를 부른다(진짜가 그런지는 test_load_state_drops_gone_classes 가 글자로 본다)."""
@@ -247,6 +304,12 @@ def got(node, tmp_path_factory) -> dict:
 def listat(node, tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     return run_node(node, build_listat(app), tmp_path_factory.mktemp("listat"))
+
+
+@pytest.fixture(scope="module")
+def gone(node, tmp_path_factory) -> dict:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build_gone(app), tmp_path_factory.mktemp("gone"))
 
 
 def row(got, name, i):
@@ -369,6 +432,41 @@ def test_load_state_drops_gone_classes():
     body = js_function(app, "loadState")
     assert "dropGoneClasses();" in body and "S.filterClasses.delete" not in body
     assert "S.filterClasses.delete" not in js_function(app, "removeClassNow")
+
+
+def test_a_shorter_server_list_drops_gone_classes_on_reload(gone):
+    """다른 탭이 클래스를 지워 서버의 목록이 줄면(× ·PUT /api/classes·CLI) 상태 다시 받기(진짜 loadState)가 없어진 번호를 필터·받아
+    둔 목록의 조건에서 빼고, 지금 고른 클래스도 목록 안으로 당긴다 — 전에는 고른 클래스가 없어진 번호에 남아 다음에 그린 박스가 그
+    번호로 저장에서 400 이었다(2026-12-04 세 번째 리뷰). 클래스 칸은 당긴 뒤에 그린다(고른 줄이 맞게)."""
+    r = gone["load4"]
+    assert (r["cur"], r["filter"], r["listAt"]) == (2, [0], [0])
+    assert ["renderClassList", 2] in r["calls"]                                       # 그릴 때 이미 당겼다
+    assert gone["load1"]["cur"] == 1                                                   # 목록 안의 번호는 그대로
+    e = gone["empty"]
+    assert (e["cur"], e["filter"], e["listAt"]) == (0, [], [])                         # 목록이 다 비어도 -1 이 아니다
+
+
+def test_adding_a_class_drops_classes_another_tab_removed(gone):
+    """클래스 더하기는 S.classes 를 서버의 목록으로 바꾸는 셋째 길이다 — 그새 다른 탭이 줄였으면 없어진 번호를 필터·받아 둔 목록의
+    조건에서 뺀다(전에는 그 번호가 남아 AND 필터가 목록을 비웠다 — 2026-12-04 세 번째 리뷰). 새 클래스를 고르는 것은 그대로."""
+    r = gone["add"]
+    assert (r["filter"], r["listAt"]) == ([0], [0])
+    assert ["renderClassFilter", 3, [0]] in r["calls"]                                # 필터 칸을 그릴 때 이미 빠졌다
+    assert ["setClass", 3] in r["calls"] and r["cur"] == 3
+
+
+def test_every_server_class_list_drops_gone_classes_before_drawing():
+    """S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)은 그 뒤 그리기 전에 dropGoneClasses() 를 부른다 —
+    클래스 더하기가 빠져 있었고 loadState 는 클래스 칸을 먼저 그렸다(2026-12-04 세 번째 리뷰). 새 길을 만들면 같이."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    sites = [m.start() for m in re.finditer(r"^\s*S\.classes = ", app, re.M)]
+    assert len(sites) == 3, len(sites)
+    for at in sites:
+        rest = app[at:]
+        span = rest[:re.search(r"^}", rest, re.M).start()]                              # 그 함수·처리기의 끝까지
+        assert "dropGoneClasses();" in span, span[:200]
+        before = span[:span.index("dropGoneClasses();")]
+        assert "renderClassList();" not in before and "renderClassFilter();" not in before, before
 
 
 def test_remove_ignores_a_second_press_while_running(got):

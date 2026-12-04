@@ -293,10 +293,22 @@ _CONFIG_HEAD_CHANGED = """\
 """ + _CONFIG_LEGEND
 
 
-def _write_text(path: Path, text: str) -> None:
+def _write_bytes(path: Path, data: bytes) -> None:
+    """임시 파일에 쓰고 바꿔 끼운다 — 못 쓰면 임시 파일을 지우고 예외를 그대로 낸다(2026-12-04 리뷰: 전에는 `.tmp` 가 남았다)."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _write_text(path: Path, text: str) -> None:
+    _write_bytes(path, text.encode("utf-8"))        # 줄끝은 글 그대로(\n) — newline="\n" 으로 쓰던 것과 같은 바이트
 
 
 def _register(added: Path, name: str, title: str, cfg_rel: str) -> None:
@@ -403,6 +415,10 @@ class NotEditable(RuntimeError):
 
 class ConfigChanged(RuntimeError):
     """서버를 켠 뒤 설정 파일이 바뀌었다."""
+
+
+class ConfigWriteFailed(RuntimeError):
+    """설정 파일을 쓰지 못했다(다른 프로그램이 쥠·읽기 전용·디스크 꽉 참) — DB·classes.txt 는 건드리기 전이다."""
 
 
 _change_lock = threading.Lock()
@@ -528,15 +544,18 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
     """시작 모델과 class_map 을 바꾸고(새 클래스는 뒤에 붙인다) 설정 파일을 다시 쓴다. `cfg.raw` 도 바꿔 끼워 서버가 곧바로 쓴다.
 
     못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정 → ConfigChanged, 틀린 고르기 → ValueError, 없는 파일 → FileNotFoundError —
-    어느 것이든 아무것도 쓰지 않는다. 쓰는 순서: 가중치 복사 → DB 클래스(뒤에 붙이기만 — 도중에 멈춰도 남는 것은 검수 UI 의 '클래스
-    추가' 와 같은 꼴) → classes.txt → 설정 파일. classes.txt 를 못 쓰면 멈추지 않고 돌려주는 값의 `warning` 으로 알린다
-    (`config.write_classes_txt`).
+    어느 것이든 아무것도 쓰지 않는다. 쓰는 순서: 가중치 복사 → **설정 파일 → DB 클래스**(뒤에 붙이기만) → classes.txt.
+    설정 파일을 못 쓰면 ConfigWriteFailed — DB·classes.txt 는 건드리기 전이다(2026-12-04 다시 리뷰: 전에는 DB 에 새 클래스를 붙인 뒤
+    설정 파일을 써서, 못 쓰면 500 인데 클래스만 붙고 시작 모델은 옛것이었고 다시 할 때마다 클래스가 더 붙었다). DB 쓰기가 실패하면
+    설정 파일을 옛 글로 되돌린다. classes.txt 를 못 쓰면 멈추지 않고 돌려주는 값의 `warning` 으로 알린다(`config.write_classes_txt`).
+    남을 수 있는 것은 복사한 가중치뿐이다(다음에 같은 파일이면 다시 복사하지 않는다).
     """
     with _change_lock:
         why = editable_problem(cfg)
         if why:
             raise NotEditable(why)
-        disk = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
+        old_bytes = cfg.path.read_bytes()               # DB 쓰기가 실패하면 이 바이트 그대로 되돌린다
+        disk = yaml.safe_load(old_bytes.decode("utf-8")) or {}
         if disk != cfg.raw:
             raise ConfigChanged(f"설정 파일({cfg.path.name})이 서버를 켠 뒤 바뀌었습니다 — 서버를 다시 켠 뒤 하세요")
         plan = plan_change(cfg, store, weights=weights, picks=picks, drop_aliases=drop_aliases, read_info=read_info)
@@ -564,17 +583,6 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 계획한 뒤 DB 의 클래스가 바뀌었다(다른 프로세스·탭이 더함) — 계획한 목록으로 쓰면 그 자리의 이름을 덮어 박스 번호의 뜻이
             # 바뀐다(2026-11-29, Gemini 리뷰 #11). 가중치 복사만 했고 DB·설정은 그대로다
             raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다 — 다시 열어 고른 뒤 하세요")
-        if now != list(classes):
-            store.set_classes(classes)
-        names = [str(c) for c in store.get_classes()]
-        txt = "\n".join(names) + "\n"
-        try:
-            same = cfg.classes_txt.is_file() and cfg.classes_txt.read_text(encoding="utf-8") == txt
-        except (OSError, UnicodeDecodeError):
-            same = False
-        # 못 써도 멈추지 않는다 — DB 의 클래스는 이미 붙였으니 설정 파일까지 쓰고 응답의 warning 으로 알린다(2026-12-04 코드 리뷰: 전에는
-        # 여기서 PermissionError 가 나면 500 인데 DB 에는 새 클래스가 붙고 설정 파일·시작 모델은 그대로였다)
-        warning = None if same else _config.write_classes_txt(cfg, names)
 
         when = datetime.now().astimezone().isoformat(timespec="seconds")
         raw = copy.deepcopy(disk)
@@ -593,8 +601,32 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
         project["model_history"] = history
         raw["project"] = project
         created = str(project.get("created") or "")[:10] or "?"
-        _write_text(cfg.path, _CONFIG_HEAD_CHANGED.format(created=created, when=when[:10])
-                    + yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+        # 설정 파일이 먼저다 — 다른 프로그램이 쥐었거나 읽기 전용이면 여기서 멈추고 DB·classes.txt 는 그대로다(독스트링)
+        try:
+            _write_text(cfg.path, _CONFIG_HEAD_CHANGED.format(created=created, when=when[:10])
+                        + yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
+        except OSError as exc:
+            raise ConfigWriteFailed(f"설정 파일({cfg.path.name})을 쓰지 못했습니다({exc}) — 시작 모델·클래스는 바꾸지 않았습니다. "
+                                    "그 파일을 연 프로그램을 닫거나 읽기 전용을 푼 뒤 다시 하세요") from exc
+        try:
+            if now != list(classes):
+                store.set_classes(classes)
+        except BaseException:
+            try:
+                _write_bytes(cfg.path, old_bytes)       # DB 는 옛 목록 그대로다 — 설정 파일도 옛 바이트로
+            except OSError as exc:
+                print(f"[경고] 클래스를 DB 에 붙이지 못해 설정 파일({cfg.path})을 되돌리려 했지만 그것도 못 썼습니다({exc}) — "
+                      "설정에는 새 시작 모델·클래스가 적혀 있고 DB 에는 없습니다. 서버를 다시 켜면 설정을 다시 읽습니다", flush=True)
+            raise
+        names = [str(c) for c in store.get_classes()]
+        txt = "\n".join(names) + "\n"
+        try:
+            same = cfg.classes_txt.is_file() and cfg.classes_txt.read_text(encoding="utf-8") == txt
+        except (OSError, UnicodeDecodeError):
+            same = False
+        # 못 써도 멈추지 않는다 — 설정 파일·DB 는 이미 바꿨으니 응답의 warning 으로 알린다(2026-12-04 코드 리뷰: 전에는 여기서
+        # PermissionError 가 나면 500 이었다)
+        warning = None if same else _config.write_classes_txt(cfg, names)
         # 바꿔 끼운다(한 번에) — 서버의 모든 곳이 같은 Config 를 쥐고 있다. 예측 비교는 가중치 경로가 바뀌면 다시 올린다
         cfg.raw = yaml.safe_load(cfg.path.read_text(encoding="utf-8")) or {}
     return {"base": base, "copied": copied, "classes": classes, "added": plan["added"], "class_map": plan["aliases"],

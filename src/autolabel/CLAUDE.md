@@ -298,8 +298,9 @@
   (`renderClassFilter`)는 `total + masked`(필터는 DB 의 박스로 고른다).
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
     밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`). `jobs.idle()`·`class_lock` 안에서
-    돈다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 규칙이다
-    (2026-12-04 다시 리뷰 — 미리 보기는 그 번호만 세어 묻기 창까지 띄운 뒤 막혔다). **변경 이력은 건드리지 않는다** — 지운 번호를 나중에
+    돈다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 셈이다
+    (`store.boxes_from_class` — boxes 표 그대로, 이미지 행이 없는 박스도. 2026-12-04 다시 리뷰·세 번째 리뷰 — 미리 보기는 그 번호만,
+    그다음엔 이미지를 잇는 셈으로 세어 묻기 창까지 띄운 뒤 막혔다). **변경 이력은 건드리지 않는다** — 지운 번호를 나중에
     새 클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다(dry_run 의 `class_history_refs` 로 화면이 미리 알린다).
     `tests/test_class_remove.py`·`tests/test_js_classes.py`.
   - **서버가 클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤
@@ -310,8 +311,11 @@
     겹치지 않는다(`jobs`·`class_lock` 은 이 프로세스 안의 잠금이다). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다.** **서버에 클래스
     번호를 쓰는 새 길도 트랜잭션 안에서 볼 것.** 다른 탭이 지운 뒤 같은 번호로 새 클래스까지 더했으면 옛 목록을 든 탭의 저장은 막지
     못한다(번호가 다시 있다 — 저장에 클래스 이름을 싣지 않는다).
-  - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 클래스 더하기·지우기·목록 바꾸기와 시작 모델 바꾸기
-    (`projects.change_model`) 모두 응답의 `warning` 으로 알리고 화면이 띄운다. 쓰기는 `config.write_classes_txt` 한 곳이다.
+  - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 서버의 클래스 더하기·지우기·목록 바꾸기(`PUT /api/classes` —
+    화면·도구는 부르지 않는다)와 시작 모델 바꾸기(`projects.change_model`)는 `config.write_classes_txt` 로 쓰고, 못 쓰면 응답의
+    `warning` 으로 알린다(화면은 더하기·지우기·시작 모델 바꾸기에서 띄운다). 새 프로젝트 만들기(`create_project` — 만든 것을 걷어
+    낸다)·첫 스캔(`ingest.discover_classes`)·`tools/merge_class.py` 는 직접 쓰고 못 쓰면 멈춘다. 내보내기의 `classes.txt` 는 내보낸
+    폴더의 다른 파일이다.
   - 화면의 지우기는 도는 동안 다시 누른 것을 버리고(`S.classRemoving`), 지운 뒤 상태 다시 받기가 실패해도 지운 것으로 그린다. 없어진
     번호는 클래스 필터와 받아 둔 목록의 조건(`S.listAt`)에서 함께 뺀다(`dropGoneClasses` — `loadState` 와 지운 뒤 다시 받기 실패 둘 다.
     `S.listAt` 에 남기면 목록 다시 받기가 실패해 칸을 되돌릴 때 되살아났다). `×` 는 `opacity`·`pointer-events` 로 숨긴다(`visibility:

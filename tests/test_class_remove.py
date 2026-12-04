@@ -202,8 +202,9 @@ def test_remove_class_endpoint(client, cfg, store, add_image):
 
 def test_remove_preview_counts_boxes_past_the_list_like_the_real_remove(client, store, add_image):
     """목록 밖 번호(손상된 박스 — 클래스를 SQL 로 줄였다 등)의 박스가 있으면 진짜 지우기(`store.remove_last_class` — `cls >= 번호`)는
-    막는데, 미리 보기(dry_run)는 그 번호만 세어 통과시켰다 — 화면은 묻기 창까지 띄운 뒤 '박스가 0개 생겼습니다' 로 끝났다(2026-12-04
-    다시 리뷰). 이제 둘 다 같은 규칙으로 막고 까닭을 말한다. 화면의 수(`/api/state`)는 목록 안 번호만 주니 × 는 켜진 채다."""
+    막는데, 미리 보기(dry_run)는 그 번호만 세어 통과시켰다 — 화면은 묻기 창까지 띄운 뒤 '그새 이 클래스 박스가 1개 생겼습니다' 로
+    끝났다(지우려던 클래스 자체의 박스는 0개였다 — 2026-12-04 다시 리뷰). 이제 둘 다 같은 규칙으로 막고 까닭을 말한다. 화면의 수
+    (`/api/state`)는 목록 안 번호만 주니 × 는 켜진 채다."""
     last = len(CLASSES)
     url = "/api/classes/remove"
     assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
@@ -212,12 +213,40 @@ def test_remove_preview_counts_boxes_past_the_list_like_the_real_remove(client, 
         r = client.post(url, json={"index": last, "name": "oops", "dry_run": dry})
         assert r.status_code == 409, r.text
         assert "목록에 없는 번호" in r.json()["detail"] and "1개" in r.json()["detail"], r.text
+        # 찾을 곳 — 데이터 점검의 이름은 0 부터 센 번호(cls_N)다. 기본 범위(승인만)에서는 안 보인다(세 번째 리뷰: 전에는 1 부터 센
+        # 번호로 말하고 cls_ 이름을 찾으라고 해 한 칸 어긋났고, 범위를 말하지 않았다)
+        assert f"cls_{last + 1} 부터" in r.json()["detail"] and "'휴지통만 빼고 전부'" in r.json()["detail"], r.text
     assert store.get_classes() == [*CLASSES, "oops"]
     assert client.get("/api/state").json()["class_boxes"][last] == {"total": 0}  # 화면은 모른다 — 서버가 까닭을 알린다
     store.set_boxes(i, [])
     assert client.post(url, json={"index": last, "name": "oops", "dry_run": True}).status_code == 200
     assert client.post(url, json={"index": last, "name": "oops"}).status_code == 200
     assert store.get_classes() == CLASSES
+
+
+def test_remove_preview_counts_boxes_whose_image_row_is_gone(client, store, add_image, cfg):
+    """이미지 행이 없는 박스(외래 키가 꺼진 sqlite3 셸로 images 행을 지웠다 등)도 진짜 지우기(`cls >= 번호` — boxes 표 그대로)는 막는데,
+    미리 보기는 이미지를 잇는 class_box_counts 로 세어 통과시켰다 — 묻기 창까지 띄운 뒤 '그새 … 생겼습니다' 409 였다(2026-12-04 세 번째
+    리뷰). 이제 둘 다 boxes 표 그대로 센다(`store.boxes_from_class`)."""
+    import sqlite3
+
+    last = len(CLASSES)
+    url = "/api/classes/remove"
+    assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
+    i = add_image("t.jpg", status="pending", boxes=[box(last), box(last + 1)])
+    con = sqlite3.connect(cfg.db)                       # 외래 키 꺼짐(sqlite3 기본) — 앱 밖의 손
+    try:
+        with con:
+            con.execute("DELETE FROM images WHERE id=?", (i,))
+    finally:
+        con.close()
+    assert store.boxes_from_class(last) == {last: 1, last + 1: 1}
+    assert store.boxes_from_class(last + 2) == {}
+    for dry in (True, False):
+        r = client.post(url, json={"index": last, "name": "oops", "dry_run": dry})
+        assert r.status_code == 409, r.text
+        assert "'oops' 박스가 1개" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
 
 
 def test_remove_class_refused_while_a_job_runs(client, store, monkeypatch):
@@ -231,8 +260,9 @@ def test_remove_class_refused_while_a_job_runs(client, store, monkeypatch):
 
 
 def test_class_list_change_refused_while_a_job_runs(client, store, monkeypatch):
-    """목록 바꾸기(PUT /api/classes — 줄이기 포함)도 작업이 도는 동안은 409 — 자동 라벨링은 시작할 때 읽은 번호로 박스를 쓰고 그
-    쓰기는 번호를 다시 보지 않아, 도는 동안 줄이면 목록 밖 번호의 박스가 남았다(2026-12-04 다시 리뷰 — 지우기는 이미 막았다)."""
+    """목록 바꾸기(PUT /api/classes — 줄이기 포함)도 작업이 도는 동안은 409 — 자동 라벨링은 시작할 때 읽은 목록으로 박스를 만들어,
+    도는 동안 줄이면 목록 밖 번호의 박스가 남았다(2026-12-04 다시 리뷰 — 지우기는 이미 막았다. 그 뒤 쓰기도 번호를 다시 봐 그 장을
+    건너뛰지만, 그러면 그 장들의 예측이 조용히 빠진다)."""
     from autolabel import jobs as jobs_mod
 
     store.set_classes([*CLASSES, "oops"])
@@ -451,6 +481,9 @@ def test_an_unreadable_mask_row_does_not_break_the_state(client, store, add_imag
     with store.connect() as con:
         for bad in ("{not json", "[]", '{"a": 1}', "[[0.1]]", deep, huge):
             con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, 0, 0, 1, 1, ?)", (b, bad))
+        # 세 번째 리뷰 — UTF-8 이 아닌 TEXT(앱 밖에서 쓴 것): 커서가 줄을 꺼내다 OperationalError 를 내 _readable_mask 까지 오지도 못했다
+        con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, 0, 0, 1, 1, CAST(x'5b5b30ff' AS TEXT))", (b,))
+        con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, CAST(x'ff' AS TEXT), 0, 1, 1, NULL)", (b,))
     r = client.get("/api/state")
     assert r.status_code == 200
     assert r.json()["class_boxes"][CAR] == {"total": 0, "masked": 2}       # b 의 car 는 남은 (온전한) 영역이 덮는다
