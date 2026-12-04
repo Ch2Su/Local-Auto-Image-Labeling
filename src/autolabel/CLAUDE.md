@@ -45,6 +45,10 @@
     클래스를 DB 에 붙인다** — DB 가 비었으면 그대로, 앞부분이 다르면(글자 그대로 견준다 — 앞뒤 빈칸만 달라도 다르다) 덮지 않고 경고만
     한다(`class_front_problem` — 폴더 스캔은 DB 의 그 번호 이름을 설정의 이름으로 덮으니 무턱대고 권하지 말 것). 설정의 classes 에 같은
     이름이 두 번 있으면 붙이지 않고 그것을 말한다. `tests/test_project_classes.py`.
+  - 복사가 끊겨(창 닫기·정전) 남은 임시 파일 `start_<sha 앞 12자>.pt.tmp` 는 서버를 켤 때와 바꾸기 앞(`_change_lock` 안)에서
+    `projects.sweep_stale_copies` 가 지운다 — **이름 전체가 그 꼴인 일반 파일이고 한 시간(`STALE_COPY_AGE`) 넘게 안 바뀐 것만**(다른
+    서버가 지금 복사하는 것은 시각이 바뀐다). 전에는 같은 가중치를 다시 고를 때만 덮였고 가중치 목록(*.pt)에도 안 보였다(2026-12-04 독립
+    검증 V2[5]).
   - 상대경로 가중치는 `resolve` 로 본다 — `Path(cfg.base_weights)` 그대로 보면 서버를 켠 폴더 기준이 된다.
   - 학습한 뒤 다른 모델로 자동 라벨링하는 길은 일부러 없다 — 운영 가중치 자리를 바꾸면 학습이 끝날 때 그 파일을 덮는다
     (`trainer.promote_if_finished`).
@@ -66,6 +70,9 @@
     가리킨다). 그림 자리 검사를 새로 만들면 **링크를 푼 자리**의 확장자·메타 폴더로 볼 것(`image_file_ok`·`Store._rel_target` 이 그렇다).
   - 작업 상태(끝남·오류)는 GPU 자리를 놓은 **뒤에** 적는다(화면이 '끝남' 을 보고 곧바로 다음 작업을 걸어도 409 가 안 나게). 작업이
     돌지 않을 때만 할 일은 `with jobs.idle():`(돌면 `JobBusy` → 409), 클래스 더하기·목록 바꾸기·시작 모델 바꾸기는 `class_lock` 도.
+    영상 캡처·이미지 넣기의 스캔도 `class_lock` 을 쥔다(작업 큐 밖이라 `jobs.idle` 이 못 막는다 — 시드 COCO 를 읽어 둔 목록의 번호로 잇는
+    사이 지우기가 끼면 그 박스가 목록 밖 번호로 남았다, 2026-12-04 독립 검증 V6[3]). **잠금 순서는 `capman.commit_lock` → `ingest_lock` →
+    `class_lock`** — `class_lock` 을 쥔 길은 앞의 둘을 쥐지 않는다. '폴더 스캔' 작업은 작업 큐에서 돌아 쥐지 않는다.
   - 학습 세트·내보내기는 승인 이미지와 영역을 `store.approved_snapshot()` 한 읽기로 뜬다 — 따로 읽으면 그사이 승인한 장의 영역이 빠진다.
   - 도구가 부르는 store 의 쓰기는 `BEGIN IMMEDIATE` 안에서 '본 값'(rev, 옛 도구는 updated_at — `_as_expected`)과 견준다. 새 쓰기
     메서드도 그렇게.
@@ -310,16 +317,26 @@
   `e.buttons === 0` 이면 `onMouseUp` 으로 끝낸다. 마우스 처리기는 `tests/test_js_drag.py` 가 글자로 떼어 돌리니 이름·모양을 바꾸면 그
   `PARTS`·`OLD` 도 맞출 것. **끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것**(origin human·자동 저장이 거기 있다).
 - **클래스 칸의 수(`store.class_box_counts`)는 가릴 영역이 반 이상 덮은 박스를 빼고 `masked` 로 따로 센다**(`/api/state` 의 `class_boxes`
-  를 읽는 `tools/auto_capture.py` 의 가중도 그 뜻이다 — 전부가 필요하면 `drop_masked=False`). 판정은 이미지별 (rev, updated_at) 로
-  캐시한다(`_hidden_counts`) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(캐시가 낡는다). 다시 재는 SQL·덮는 몫은 잠금
+  를 읽는 `tools/auto_capture.py` 의 가중도 그 뜻이다 — 전부가 필요하면 `drop_masked=False`). 판정은 이미지별 (rev, updated_at, 박스·영역
+  줄 수)로 캐시한다(`_hidden_counts`) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(캐시가 낡는다). 줄 수는 트리거를
+  비켜 가는 앱 밖의 `INSERT OR REPLACE`(지운 줄의 DELETE 트리거를 부르지 않는다) 때문이고, 가려진 수가 같은 읽기의 박스 수 안에 안 들면
+  캐시를 비우고 다시 재며, 그래도 어긋나면 빼지 않는다(`_hidden_fits` — 전에는 KeyError 로 `/api/state` 가 늘 500, 2026-12-04 독립 검증
+  V5[3]). rev·updated_at 은 같은지만 보니 바이트로 읽는다. 다시 재는 SQL·덮는 몫은 잠금
   **밖에서**, 잠금 안에서는 캐시를 읽고 쓰기만 한다. 못 읽는 영역 줄은 그 영역만 빼고 이미지마다 경고 한 번(`_readable_mask` — 전에는
   `/api/state` 가 500). 다시 재는 SQL 은 열의 형(`typeof`)대로 읽는다 — BLOB 영역 줄도 라벨 파일처럼 세고, 숫자가 아닌 박스 좌표(CASE 로
   비운다)·UTF-8 이 아닌 `updated_at`(BLOB 으로 읽는다)에도 멈추지 않는다(셋 다 앱 밖에서 쓴 줄 — 2026-12-04 독립 검증 V5).
   화면 '현재' 는 `classRowInfo` 가 같은 판정(`maskCover ≥ MASK_DROP`)이다 — 고치면 둘 다. 왼쪽 필터 칸의 수
   (`renderClassFilter`)는 `total + masked`(필터는 DB 의 박스로 고른다).
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
-    밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`). `jobs.idle()`·`class_lock` 안에서
-    돈다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 셈이다
+    밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`) — **설정은 켤 때 읽은 `cfg.raw` 와
+    디스크의 파일을 다시 읽은 것 둘 다 본다**(`disk_config` — 같은 프로젝트를 띄운 다른 서버의 시작 모델 바꾸기가 적은 클래스를 지워 설정과
+    DB 가 갈렸다, 2026-12-04 독립 검증 V1[2]. 못 읽으면 — 깨진 YAML·'이름: 값' 꼴 아님·UTF-8 아님 — 409, 없거나 비었으면 켤 때 것만).
+    `jobs.idle()`·`class_lock` 안에서 돈다. 미리 보기(dry_run)도 진짜 지우기와 같은 store 의 트랜잭션 확인을 거친다
+    (`remove_last_class(dry_run=True)` — 미리 보기는 통과하고 묻고 난 뒤의 지우기만 막히는 일이 확인을 더해도 다시 생기지 않게).
+    **classes 표의 번호(idx)에 빈 자리가 있으면** — 앱은 목록의 자리를 번호로 쓰는데 지우기·뒤에 붙이기의 확인은 idx 를 본다 — 클래스
+    더하기·지우기(미리 보기 포함)·클래스를 붙이는 시작 모델 바꾸기·서버를 켤 때의 맞추기·시드 COCO 넣기가 그 까닭(빈 번호·하루 사본·
+    INSERT 로 고치는 길)을 먼저 말하고 아무것도 안 바꾼다(`store.class_numbering_problem`·`ClassNumbering`, 2026-12-04 독립 검증 V6[2] —
+    전에는 미리 보기는 통과하고 진짜 지우기만 '목록이 바뀌었습니다' 였다). 붙이지 않는 바꾸기·같은 목록은 그대로 된다. 박스는 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도)를 센다 — 미리 보기(dry_run)도 진짜 지우기(`cls >= 번호`)와 같은 셈이다
     (`store.boxes_from_class` — boxes 표 그대로, 이미지 행이 없는 박스도. 2026-12-04 다시 리뷰·세 번째 리뷰 — 미리 보기는 그 번호만,
     그다음엔 이미지를 잇는 셈으로 세어 묻기 창까지 띄운 뒤 막혔다). 막을 때(409)는 그 클래스의 박스·목록 밖 번호의 박스·이미지 행이 없는
     박스를 따로 세어 말한다(`boxes_from_class_detail`) — **글이 가리키는 자리에서 그 박스가 실제로 보여야 한다**: 이미지 행이 없는
@@ -336,7 +353,8 @@
     `set_classes(refuse_used=True)`(→ `ClassInUse`), 시작 모델 바꾸기·서버를 켤 때의 클래스 맞추기(뒤에 붙이기만)는
     `set_classes(refuse_rename=True)`(→ `ClassesChanged`), 자동 라벨링의 쓰기(`store.apply_prediction`)는 그 장을 쓰지 않고 '바뀐 장' 으로
     넘긴다(시작할 때 읽은 목록이 줄었다 — 다른 프로세스의 지우기). 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle()` 안에서 돌아 작업과
-    겹치지 않는다(`jobs`·`class_lock` 은 이 프로세스 안의 잠금이다). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다.** **서버에 클래스
+    겹치지 않는다(`jobs`·`class_lock` 은 이 프로세스 안의 잠금이다). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다** — 시드 COCO
+    넣기만 `ingest_batch(check_classes=True)`(다른 프로세스가 그새 지웠으면 한 장도 안 넣고 까닭, V6[3]). **서버에 클래스
     번호를 쓰는 새 길도 트랜잭션 안에서 볼 것.** 다른 탭이 지운 뒤 같은 번호로 새 클래스까지 더했으면 옛 목록을 든 탭의 저장은 막지
     못한다(번호가 다시 있다 — 저장에 클래스 이름을 싣지 않는다).
   - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 서버의 클래스 더하기·지우기·목록 바꾸기(`PUT /api/classes` —
@@ -355,6 +373,11 @@
     받지 않았으면 아무것도 빼지 않는다(데이터 점검이 서버의 목록으로 건, 이 탭이 아직 모르는 번호 — `setFilters` 가 빼지 않는 것도 그
     때문), 박스를 골라도 목록 밖 클래스는 고른 클래스가 되지 않는다(`selectBox`). `×` 는 `opacity`·`pointer-events` 로
     숨긴다(`visibility: hidden` 이면 Tab 이 닿지 않는다) — 줄 hover·고른 줄·`:focus-within` 에서 보인다.
+- **답을 기다리는 대화상자의 요청은 그 창의 표(token)를 붙잡고 `modalIs(표)` 일 때만 그 창을 닫거나 글을 넣는다**(app.js `MODAL`·
+  `openModal` 이 돌려주는 값 — 시작 모델 바꾸기 `mcApply`·새 프로젝트 만들기 `npCreate`·같은 자리 일괄 수정의 적용, 2026-12-04 독립
+  검증 V7[4]: 전에는 기다리는 동안 닫고 다시 연 창을 첫 답이 닫거나 그 창에 서버 글을 넣었다). 요청 중(busy)은 창을 다시 열어도 풀지
+  않는다 — 다시 연 창에서 두 번째 요청을 보내지 않게('바꾸는 중…'). 바꾸기가 끝났을 때 다시 연 시작 모델 창이 열려 있으면 새 설정으로
+  다시 연다. **답을 기다리는 새 대화상자도 그렇게**(`tests/test_js_modal.py`).
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(`server._RequestGuard` — 규칙은 그 docstring). TestClient 는
   `base_url="http://127.0.0.1:7860"` 으로(기본 testserver 는 400). **엔드포인트의 `-> dict` 반환 주석은 지우지 말 것** — 그 덕에 결과의
   NaN 이 null 로 나간다.
