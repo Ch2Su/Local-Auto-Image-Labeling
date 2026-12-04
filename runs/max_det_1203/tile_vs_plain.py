@@ -47,6 +47,11 @@ def main():
         db = out / f"{mode}.db"
         copy_db(src, db)
         store = Store(db)
+        # 이번에 예측할 장 — 사본에 원래 있던 검수 대기(pending)는 견주지 않는다(옛 박스가 두 모드에 똑같이 들어가 수치를
+        # 부풀린다 — 2026-12-04 코드 리뷰. 12-03 측정의 두 사본에는 원래 검수 대기가 0장이라 기록된 수치는 그대로다)
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+        todo = {r[0] for r in con.execute("select id from images where status='unlabeled'")}
+        con.close()
         lab = AutoLabeler(cfg, store)
         t0 = time.perf_counter()
         rep = lab.run(statuses=("unlabeled",), tiles=(mode == "tiles"))
@@ -58,6 +63,8 @@ def main():
         imgs = {}
         for r in con.execute("select id, name, camera, width, height, path, model_version from images "
                              "where status='pending' order by id"):
+            if r["id"] not in todo:
+                continue
             imgs[r["id"]] = {"name": r["name"], "camera": r["camera"], "w": r["width"], "h": r["height"],
                              "path": r["path"], "mv": r["model_version"],
                              "boxes": [{"cls": int(b.cls), "cx": b.cx, "cy": b.cy, "w": b.w, "h": b.h, "conf": b.conf}

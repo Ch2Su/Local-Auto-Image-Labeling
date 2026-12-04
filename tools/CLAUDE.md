@@ -17,7 +17,7 @@
 | | |
 |---|---|
 | `tools/test_baseline.py` | 지금 DB 라벨로 test 를 잰다(DB 읽기 전용, `--domains`·`--history`). **`--out` 에 이미 있는 폴더는 기본 자리 아래이거나 이 도구의 표식(`.test_split_out.json`)이 있을 때만 비운다**(`test_tiles.py` 도 같은 `build_split`). test 의 가릴 영역은 채점에서 뺀다(루트 'UI 조작') — 11-24 전 기록과는 박스 수가 다를 수 있다 |
-| `tools/label_qa.py` | 승인 라벨과 예측이 어긋나는 곳·라벨끼리 겹친 곳을 후보 CSV·대조 시트로(DB 읽기 전용). 가릴 영역이 반 넘게 덮은 것과 모델이 모르는 클래스(지금 운영 모델의 responder·cone)는 견주지 않는다 |
+| `tools/label_qa.py` | 승인 라벨과 예측이 어긋나는 곳·라벨끼리 겹친 곳을 후보 CSV·대조 시트로(DB 읽기 전용). 가릴 영역이 반 이상 덮은 것과 모델이 모르는 클래스(지금 운영 모델의 responder·cone)는 견주지 않는다 |
 | `tools/label_qa_claude.py` | missing 후보를 Claude API 로 거르는 파일럿 — API 키 필요, 아직 한 번도 호출 안 함. **후보의 크롭을 밖(Claude API)으로 보낸다 — 저장소에서 그림을 인터넷으로 보내는 코드는 이것 하나다.** 밖으로 보내면 안 되는 그림(`local_only`: 출처 `aihub_pm`·`aihub_mv` 이거나 카메라 키가 `ah-` 로 시작)은 후보·대조군 어디에도 싣지 않는다(`--dry-run` 도, 끄는 옵션 없음 — 그 후보는 사람이 본다). 출처 이름은 `import_aihub_pm` 의 `SOURCE` 와 같아야 하고 키 검사는 그 도구의 `KEY_RE` 보다 넓어야 한다(`tests/test_label_qa_claude.py` 가 견준다). 밖으로 못 보내는 데이터셋이 또 생기면 `LOCAL_ONLY_SOURCES` 에 더할 것. **클래스를 더하면 `CLASS_NOTES`·`INSTRUCTION` 도 볼 것** |
 | `tools/merge_class.py` | 맨 끝 클래스를 다른 클래스로 합친다(이력을 남긴다. 기본은 보기만, `--apply` 때 DB 를 먼저 뜬다. config.yaml 에서 먼저 빼야 돈다) |
 | `tools/import_o365.py` | Objects365 사진을 검수 대기로 넣는다(위 'Objects365') |

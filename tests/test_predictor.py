@@ -36,10 +36,12 @@ class FakeModel:
     def __init__(self):
         self.calls = 0
         self.sizes = []                     # 받은 imgsz (예열 포함)
+        self.max_dets = []                  # 받은 max_det
 
     def predict(self, source=None, **kw):
         self.calls += 1
         self.sizes.append(kw.get("imgsz"))
+        self.max_dets.append(kw.get("max_det"))
         return [SimpleNamespace(boxes=results.Boxes(torch.tensor(DETS, dtype=torch.float32), orig_shape=(H, W)))]
 
 
@@ -65,6 +67,31 @@ def test_plain_autolabel_keeps_one_box_per_vehicle(cfg, store, add_image):
     assert (report.processed, report.boxes, report.merged, report.class_iou) == (1, 4, 1, 0.6)
     assert "겹친 차량 박스 1개" in report.summary()
     assert row["status"] == "pending" and "+tiles" not in (row["model_version"] or "")
+
+
+def test_max_det_default_matches_config_yaml(cfg, store, add_image):
+    """설정에 predict.max_det 이 없으면 config.yaml 과 같은 300 (2026-12-04 코드 리뷰 — 부르는 곳마다 기본값 100 을 따로 적어
+    2026-12-03 의 100 → 300 과 어긋났다). 적혀 있으면 그 값."""
+    assert "max_det" not in (cfg.raw.get("predict") or {}) and cfg.max_det == 300
+    for name, want in (("m1.jpg", 300), ("m2.jpg", 50)):
+        if want != 300:
+            cfg.raw["predict"] = {"max_det": want}
+        image_id = add_image(name, status="unlabeled", size=(W, H))
+        path = Path(store.get_image(image_id)["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        labeler = labeler_for(cfg, store)
+        labeler.run([image_id])
+        assert labeler._model.max_dets == [want], name
+
+
+def test_max_det_default_is_read_in_one_place():
+    """predict.max_det 의 기본값은 Config.max_det 한 곳에서만 읽는다 — 패키지·tools·wsl 에 따로 적은 기본값이 없다."""
+    root = Path(__file__).resolve().parents[1]
+    files = [*(root / "src" / "autolabel").rglob("*.py"), *(root / "tools").glob("*.py"), *(root / "wsl").glob("*.py")]
+    hits = [f"{p.relative_to(root)}:{i}" for p in files if p.name != "config.py"
+            for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if '"predict.max_det"' in line]
+    assert hits == []
 
 
 def test_class_iou_zero_saves_what_the_model_gave(cfg, store, add_image):

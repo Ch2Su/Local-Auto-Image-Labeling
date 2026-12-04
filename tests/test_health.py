@@ -289,7 +289,7 @@ def test_an_image_whose_boxes_are_all_masked_counts_as_empty(store, add_image):
 
 
 def test_boxes_under_masks_on_test_images_are_dropped_too(store, add_image):
-    """2026-11-24 사용자 결정 — test 의 가릴 영역은 칠하지 않고 채점에서 빼는 자리라, 반 넘게 덮인 test 박스도 라벨에서 빠진다
+    """2026-11-24 사용자 결정 — test 의 가릴 영역은 칠하지 않고 채점에서 빼는 자리라, 반 이상 덮인 test 박스도 라벨에서 빠진다
     (학습 세트·내보내기·평가 세트가 함께 — masks.drops). 그 전(11-15 리뷰 ~ 11-23)에는 test 는 칠하지도 빼지도 않아 여기서도
     test 박스를 세었다. 영역이 있는 test 이미지 수는 따로 알린다."""
     tr = add_image("tr.jpg", camera="cam-01", boxes=[box(CAR)])

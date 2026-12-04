@@ -27,6 +27,10 @@ def resolve(p: str | Path) -> Path:
 # DB 폴더 안이지만 그림 원본이 아닌 자리 — 원본 보기·휴지통 비우기·정리가 건드리지 않는다(Config.image_file_ok)
 META_DIRS = ("backups", "thumbs", "capture", "upload", "autocapture")
 
+# 설정에 predict.max_det 이 없을 때 한 장에 남길 최대 박스 수 — config.yaml 의 값과 같다(2026-12-03 에 100 → 300). 읽는 곳은
+# Config.max_det 하나다(2026-12-04 코드 리뷰: 부르는 곳마다 기본값 100 을 따로 적어 config.yaml 과 어긋났다)
+MAX_DET = 300
+
 
 def inside(path: str | Path, roots: list[Path]) -> bool:
     """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을
@@ -214,3 +218,9 @@ class Config:
     @property
     def imgsz(self) -> int:
         return int(self.get("model.imgsz", 640))
+
+    @property
+    def max_det(self) -> int:
+        """자동 라벨링·예측 비교(P)·자동 캡처·넣기 도구가 한 장에 남길 최대 박스 수(`predict.max_det`, 없으면 MAX_DET).
+        새 프로젝트의 project.yaml 은 만들 때의 값을 본떠 둔다(projects.py 머리말) — config.yaml 을 바꿔도 그 파일에는 닿지 않는다."""
+        return int(self.get("predict.max_det", MAX_DET))

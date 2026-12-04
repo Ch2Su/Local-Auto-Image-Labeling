@@ -484,3 +484,66 @@ def test_extraction_rules():
     assert js_const_lines(many, "two") == "const two = (s) => f(s,\n  (c) => c);"
     with pytest.raises(AssertionError, match="const four"):
         js_const_lines(many, "four")
+
+
+def test_class_delete_button_matches_the_server(node, tmp_path, cfg, store, add_image):
+    """클래스 칸의 × 가 켜지는 조건(app.js `classRowInfo`)이 서버의 지우기(`POST /api/classes/remove` dry_run)와 같은 답인가
+    (2026-12-04 코드 리뷰 — 화면이 서버의 조건을 한 번 더 쓰는데 견주는 테스트가 없었다). 맨 끝·박스 없음(휴지통·가려진 박스·이력만
+    남은 것)·설정 파일과 class_map 의 잠금을 장면마다 같은 `/api/state` 로 견준다. 화면만 아는 '저장 전 박스' 와 서버만 아는 '작업이
+    도는 중' 은 빼고 본다(앞은 화면이 더 막고, 뒤는 서버가 까닭을 알린다)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+    from helpers import CLASSES, box
+    from test_server import ORIGIN
+
+    states = []
+    with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url=ORIGIN) as c:
+        def snap(name: str) -> None:
+            st = c.get("/api/state").json()
+            ok = [c.post("/api/classes/remove", json={"index": i, "name": n, "dry_run": True}).status_code == 200
+                  for i, n in enumerate(st["classes"])]
+            states.append({"name": name, "classes": st["classes"], "boxes": st["class_boxes"],
+                           "locked": st.get("class_locked"), "server": ok})
+
+        for n in ("oops", "vest"):
+            assert c.post("/api/classes", json={"name": n}).status_code == 200
+        vest = len(CLASSES) + 1
+        snap("empty")
+        i = add_image("t.jpg", status="trashed", boxes=[box(vest)])
+        snap("trashed")
+        store.set_status(i, "approved")
+        store.set_masks(i, [(0.0, 0.0, 1.0, 1.0)])                   # 다 가려져 '전체' 에서 빠진 박스
+        snap("masked")
+        store.set_masks(i, [])
+        store.set_boxes(i, [])
+        snap("history_only")                                          # 변경 이력에만 남았다 — 지울 수 있다
+        cfg.raw["class_map"] = {"Traffic Light": "vest"}
+        snap("class_map")
+        del cfg.raw["class_map"]
+        cfg.raw["classes"] = CLASSES[:8]
+        snap("short_config")
+    assert store.get_classes() == [*CLASSES, "oops", "vest"]          # 미리 보기만 했다
+
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const S = {};",
+        "const maskCover = () => { throw new Error('영역이 없는 장면이라 불리면 안 된다'); };",
+        js_const(app, "MASK_DROP"), js_function(app, "classRowInfo"),
+        'const input = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));',
+        "const out = input.map((st) => classRowInfo(st.classes, st.boxes, [], [], st.locked ? new Set(st.locked) : null)",
+        "  .map((r) => !!(r.del && r.del.ok)));",
+        'require("fs").writeFileSync(process.argv[3], JSON.stringify(out));',
+    ])
+    (tmp_path / "run.js").write_text(script, encoding="utf-8")
+    (tmp_path / "in.json").write_text(json.dumps(states), encoding="utf-8")
+    done = subprocess.run([node, str(tmp_path / "run.js"), str(tmp_path / "in.json"), str(tmp_path / "out.json")],
+                          capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert done.returncode == 0, f"node 실패:\n{done.stderr}"
+    screen = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    for st, got in zip(states, screen, strict=True):
+        assert got == st["server"], st["name"]
+    # 장면마다 답이 정해진 대로다 — 늘 거절·늘 허락으로 통과하지 않게
+    allowed = {st["name"]: [st["classes"][k] for k, ok in enumerate(st["server"]) if ok] for st in states}
+    assert allowed == {"empty": ["vest"], "trashed": [], "masked": [], "history_only": ["vest"], "class_map": [],
+                       "short_config": ["vest"]}

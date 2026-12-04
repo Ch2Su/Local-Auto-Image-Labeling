@@ -2,7 +2,7 @@
 
 `src/autolabel/segmenter.py` 와 같은 길로 부른다 — Ultralytics `SAM(가중치)` 의 predictor 에 `set_image` 한 번, 프롬프트마다
 `predictor(bboxes=…, points=…, labels=[1])`, 돌아온 첫 마스크의 외접 박스. 정답은 지금 DB 의 **승인 박스**(직접 모은 그림만 —
-AI Hub `ah-*`·출처 aihub_pm 은 뺀다. 가릴 영역이 반 넘게 덮은 박스도 뺀다 — 학습 라벨과 같은 `masks.drops`).
+AI Hub `ah-*`·출처 aihub_pm 은 뺀다. 가릴 영역이 반 이상 덮은 박스도 뺀다 — 학습 라벨과 같은 `masks.drops`).
 
 프롬프트 셋 (박스마다 같은 값을 모든 갈래에 준다 — 박스 번호로 seed):
   center  박스 정중앙 한 점 (09월 측정의 '중심 1클릭')

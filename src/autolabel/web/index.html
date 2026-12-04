@@ -197,7 +197,7 @@
       <span class="tool-bar" role="group" aria-label="그리는 도구">
         <button class="btn btn-sm tool" data-mode="box" title="새 박스 (B). 빈 곳을 끌어 박스를 그리고, 박스를 눌러 고르거나 끌어 옮깁니다">새 박스 <kbd>B</kbd></button>
         <button id="btn-sam" class="btn btn-sm tool" data-mode="sam" title="SAM 클릭 모드 (C). 객체를 한 번 찍으면 박스가 생기고, 끌면 그 범위를 다듬습니다. 이 모드에서는 모든 좌클릭이 SAM 으로 갑니다 — 박스를 고르거나 옮기려면 B 모드나 오른쪽 목록을 쓰세요. R = 고른 박스를 SAM 으로 다듬기">SAM 클릭 <kbd>C</kbd></button>
-        <button id="btn-mask" class="btn btn-sm tool" data-mode="mask" title="가릴 영역 (M). 사람을 포함해 라벨하기 애매한 물체(가를 수 없는 무리·조각만 보이는 사람 등)를 덮으면, 학습 세트를 만들 때만 그 자리를 회색으로 칠합니다(원본 그림은 그대로). 끌면 사각형, 누르기만 하면 다각형 꼭짓점입니다 — 첫 점을 누르거나 마지막 점을 한 번 더 누르거나 Enter 로 닫고, Esc 로 버리고, Backspace 로 한 점 지웁니다. 그리는 동안 W·A·S·D 를 누르고 있으면 그쪽으로 화면이 옮겨 갑니다(Shift 와 함께면 빠르게). 그리는 동안 Q·E(도메인)·T(태그) 키는 막힙니다. 반 넘게 가려진 박스는 학습 라벨에서 빠집니다. 라벨된 박스와 조금 겹치는 것은 괜찮지만, 물체를 크게 덮으면 그 물체에 회색 조각이 붙은 채로 배웁니다. 이 모드에서는 영역만 고르고 옮깁니다(우클릭·Del = 지우기, 고른 다각형은 꼭짓점 끌기·변 가운데 끌어 더하기·꼭짓점 우클릭 지우기). test 이미지에도 둡니다 — 그림은 칠하지 않고, 그 자리의 라벨과 예측을 채점에서 뺍니다.">가릴 영역 <kbd>M</kbd></button>
+        <button id="btn-mask" class="btn btn-sm tool" data-mode="mask" title="가릴 영역 (M). 사람을 포함해 라벨하기 애매한 물체(가를 수 없는 무리·조각만 보이는 사람 등)를 덮으면, 학습 세트를 만들 때만 그 자리를 회색으로 칠합니다(원본 그림은 그대로). 끌면 사각형, 누르기만 하면 다각형 꼭짓점입니다 — 첫 점을 누르거나 마지막 점을 한 번 더 누르거나 Enter 로 닫고, Esc 로 버리고, Backspace 로 한 점 지웁니다. 그리는 동안 W·A·S·D 를 누르고 있으면 그쪽으로 화면이 옮겨 갑니다(Shift 와 함께면 빠르게). 그리는 동안 Q·E(도메인)·T(태그) 키는 막힙니다. 반 이상 가려진 박스는 학습 라벨에서 빠집니다. 라벨된 박스와 조금 겹치는 것은 괜찮지만, 물체를 크게 덮으면 그 물체에 회색 조각이 붙은 채로 배웁니다. 이 모드에서는 영역만 고르고 옮깁니다(우클릭·Del = 지우기, 고른 다각형은 꼭짓점 끌기·변 가운데 끌어 더하기·꼭짓점 우클릭 지우기). test 이미지에도 둡니다 — 그림은 칠하지 않고, 그 자리의 라벨과 예측을 채점에서 뺍니다.">가릴 영역 <kbd>M</kbd></button>
         <button class="btn btn-sm tool" data-mode="pan" title="화면 끌기 (D). 끌어서 화면을 옮깁니다. 다른 도구에서도 Ctrl 을 누르고 있는 동안은 잠시 화면 끌기가 됩니다(그동안 이 단추 테두리가 점선) — Ctrl 을 누른 채 화면 끌기에서는 반대로 새 박스">화면 끌기 <kbd>D</kbd></button>
       </span>
       <button id="btn-pred" class="btn btn-sm" title="예측 비교 (P). 운영 모델을 이 이미지에 돌려, 라벨과 다르게 본 곳을 점선으로 겹쳐 보여 줍니다. 어느 도구와도 함께 켜 둘 수 있습니다. 오른쪽 목록에서 받아들이거나 무시합니다. A = 맨 위 항목 받기">예측 비교 <kbd>P</kbd></button>
@@ -266,7 +266,7 @@
       <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span>
         <button id="btn-new-class" class="linkbtn head-add" title="새 클래스 추가 — 이름 칸을 엽니다. 클래스는 목록의 뒤에만 붙습니다(번호가 박스를 가리킨다). 잘못 더한 빈 클래스는 그 줄의 × 로 지웁니다(맨 끝만)" aria-expanded="false">+</button>
         <span class="spacer"></span>
-        <span class="cls-cols c-here" title="지금 이미지의 그 클래스 박스 수 — 가릴 영역에 반 넘게 가려진 박스(학습 라벨에서 빠진다)는 뺀다">현재</span><span class="cls-cols c-all" title="데이터 전체(휴지통 포함)의 그 클래스 박스 수 — 가릴 영역에 반 넘게 가려진 박스는 뺀다. 뺀 수는 줄에 마우스를 올리면">전체</span><span class="cls-cols c-idx"></span></div>
+        <span class="cls-cols c-here" title="지금 이미지의 그 클래스 박스 수 — 가릴 영역에 반 이상 가려진 박스(학습 라벨에서 빠진다)는 뺀다">현재</span><span class="cls-cols c-all" title="데이터 전체(휴지통 포함)의 그 클래스 박스 수 — 가릴 영역에 반 이상 가려진 박스는 뺀다. 뺀 수는 줄에 마우스를 올리면">전체</span><span class="cls-cols c-idx"></span></div>
       <div class="sec-body">
         <div class="add-class hidden" id="add-class-row">
           <input id="new-class" type="text" placeholder="새 클래스 이름 (Enter 추가 · Esc 닫기)" autocomplete="off">

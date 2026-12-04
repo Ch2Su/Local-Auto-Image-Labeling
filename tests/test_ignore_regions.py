@@ -1,8 +1,8 @@
 """test 이미지의 가릴 영역 = 채점에서 뺄 자리 (2026-11-24 사용자 결정 — src/autolabel/masks.py 머리말 'test 의 영역').
 
 test 그림은 칠하지 않는다(평가는 실제 화면 그대로). 세트를 만드는 쪽(학습 세트·내보내기·`tools/test_baseline.py`·
-`tools/build_subset_dataset.py`)이 반 넘게 덮인 정답 박스를 라벨에서 빼고 칠할 자리를 `ignore/…png` 로 남기면, 평가 쪽
-(`wsl/eval_test.py` 의 `IgnoreValidator`·`drop_ignored` — test_baseline·test_tiles 도 쓴다)이 그 자리에 반 넘게 든 예측을
+`tools/build_subset_dataset.py`)이 반 이상 덮인 정답 박스를 라벨에서 빼고 칠할 자리를 `ignore/…png` 로 남기면, 평가 쪽
+(`wsl/eval_test.py` 의 `IgnoreValidator`·`drop_ignored` — test_baseline·test_tiles 도 쓴다)이 그 자리에 반 이상 든 예측을
 세지 않는다. 여기서는 그 둘이 **같은 자리**를 보는지(쓰는 곳 = 찾는 곳), 픽셀 몫을 맞게 세는지, 검증기가 Ultralytics 의 입력
 좌표(레터박스)를 원본으로 되돌려 거르는지를 본다. 모델은 돌리지 않는다 — 검증기의 부모 `update_metrics` 를 받아 적는 대역으로 간다.
 """

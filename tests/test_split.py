@@ -166,7 +166,7 @@ def test_negative_or_non_numeric_ratios_stop(cfg, store, singles, val, test):
 
 
 def test_boxes_under_a_masking_region_do_not_steer_the_split(cfg, store, add_image):
-    """가릴 영역이 반 넘게 덮은 박스는 라벨 파일에 없다 — 계층화가 그 박스로 클래스 비중을 맞추면 안 된다 (2026-11-25,
+    """가릴 영역이 반 이상 덮은 박스는 라벨 파일에 없다 — 계층화가 그 박스로 클래스 비중을 맞추면 안 된다 (2026-11-25,
     Gemini 리뷰 묶음 6).
 
     네 장을 반반으로 나눈다. `decoy` 에는 차 박스 20개가 있지만 전부 영역 아래라 라벨에는 하나도 없고, 라벨에 남는 차는

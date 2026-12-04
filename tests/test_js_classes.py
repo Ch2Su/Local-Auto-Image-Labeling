@@ -8,6 +8,9 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
 - 지우기 단추는 서버가 `class_locked` 를 줄 때만(옛 서버면 안 그린다), 잠긴 클래스(설정 파일·class_map)에는 안 그린다. 맨 끝이 아니거나
   박스가 있으면(가려진 박스·저장 전 박스 포함) 흐린 단추이고 누르면 까닭만 알린다.
 - 지우기는 저장 먼저 → 미리 보기(dry_run)로 변경 이력 줄 수 → 묻기 → 지우기 → 상태 다시 받기(필터에 있던 번호면 목록도).
+- 2026-12-04 코드 리뷰: 도는 동안 다시 누른 지우기는 버린다(묻기 창이 두 번 뜨지 않게). 지운 뒤 상태 다시 받기가 실패해도 지우기는 된
+  것이라 가진 목록으로 그리고 따로 알린다. 서버의 warning(classes.txt 를 못 씀)도 알린다. 왼쪽 필터 칸(`renderClassFilter`)의 수는
+  가려진 박스도 센다 — 필터는 DB 의 박스로 고른다.
 이름·모양을 바꾸면 PARTS·CONSTS 도 맞출 것.
 """
 
@@ -21,7 +24,8 @@ from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
 CONSTS = ("maskFromXyxy", "maskToXyxy", "MASK_DROP")
-PARTS = ("ptsBox", "polyMask", "maskFromWire", "maskCover", "maskSlabs", "classRowInfo", "renderClassList", "removeClass")
+PARTS = ("ptsBox", "polyMask", "maskFromWire", "maskCover", "maskSlabs", "classRowInfo", "renderClassList", "removeClass",
+         "removeClassNow", "renderClassFilter")
 
 CLASSES = ["person", "bicycle", "car", "oops"]
 CAR = 2
@@ -59,6 +63,11 @@ FLOWS = {
                  "filter": []},
     "refused": {"save": True, "dry": {"history": 0}, "yes": True, "real": "'oops' 박스가 1개 있습니다", "cur": 3,
                 "filter": [3]},
+    # 2026-12-04 — 서버는 지웠는데 classes.txt 를 못 썼다 / 지운 뒤 상태 다시 받기가 실패했다
+    "warning": {"save": True, "dry": {"history": 0}, "yes": True,
+                "real": {"classes": CLASSES[:3], "warning": "classes.txt 을 쓰지 못했습니다"}, "cur": 1, "filter": []},
+    "reload_fails": {"save": True, "dry": {"history": 0}, "yes": True, "real": {"classes": CLASSES[:3]}, "cur": 3,
+                     "filter": [3, 0], "reload": "Failed to fetch"},
 }
 
 
@@ -72,24 +81,32 @@ def build(app: str) -> str:
         # 가짜 마디 — innerHTML 에 든 class 이름만 querySelector 가 찾는다
         "function node(tag) {",
         "  const kids = {}, props = {};",
-        "  const n = { tag, className: '', title: '', onclick: null, children: [], attrs: {}, style: { setProperty(k, v) { props[k] = v; } },",
-        "    props, appendChild(c) { this.children.push(c); },",
+        "  const n = { tag, className: '', title: '', onclick: null, children: [], attrs: {}, dataset: {},",
+        "    style: { setProperty(k, v) { props[k] = v; } },",
+        "    props, appendChild(c) { this.children.push(c); }, append(...cs) { this.children.push(...cs); },",
         "    setAttribute(k, v) { this.attrs[k] = v; },",
         "    querySelector(sel) {",
         "      const cls = sel.replace(/^\\./, '');",
         "      if (!new RegExp('class=\"' + cls + '[\" ]').test(this._html || '')) return null;",
         "      return kids[sel] || (kids[sel] = node(sel));",
         "    } };",
-        "  Object.defineProperty(n, 'innerHTML', { get() { return this._html || ''; }, set(v) { this._html = v; } });",
+        # innerHTML = '' 은 진짜처럼 자식을 비운다(다시 그린 목록만 남게)
+        "  Object.defineProperty(n, 'innerHTML', { get() { return this._html || ''; },",
+        "    set(v) { this._html = v; if (v === '') this.children.length = 0; } });",
         "  return n;",
         "}",
-        "let UL = node('ul');",
-        "const $ = (sel) => sel === '#class-list' ? UL : null;",
-        "const document = { createElement: (t) => node(t) };",
+        "let UL = node('ul'), PANEL = node('div');",
+        "const $ = (sel) => sel === '#class-list' ? UL : sel === '#cf-panel' ? PANEL : null;",
+        "const document = { createElement: (t) => node(t), createTextNode: (text) => ({ text }) };",
+        "const syncClassFilter = () => log('syncClassFilter');",
         "let ANS = null;",
-        "const saveBeforeLeaving = async () => { log('save'); return ANS.save; };",
+        "const saveBeforeLeaving = async () => {",
+        "  log('save');",
+        "  if (ANS.save === 'throw') throw new Error('저장 중 오류');",
+        "  return ANS.save;",
+        "};",
         "const confirm = (m) => { log('confirm', m); return ANS.yes; };",
-        "const loadState = async (o) => { log('loadState', o); };",
+        "const loadState = async (o) => { log('loadState', o); if (ANS.reload) throw new Error(ANS.reload); };",
         "const reloadList = () => log('reloadList');",
         "const api = async (url, o) => {",
         "  log('api', url, o.method, o.body);",
@@ -107,25 +124,50 @@ def build(app: str) -> str:
         "}",
         # 그리기 — 지금 이미지와 상태를 S 로 두고 줄을 그린 뒤, 단추를 누른다
         "S = { classes: ROWS.plain[0], classBoxes: ROWS.plain[1], boxes: ROWS.plain[2], masks: [maskFromXyxy(ROWS.plain[3][0])],",
-        "      classLocked: new Set([0, 1, 2]), curClass: 2 };",
+        "      classLocked: new Set([0, 1, 2]), curClass: 2, filterClasses: new Set([2]), filterEmpty: false };",
         "renderClassList();",
-        "const removed = [];",
+        "const RENDERED = [...UL.children];",
         "const realRemove = removeClass;",
-        "out.render = UL.children.map((li) => {",
+        "out.render = RENDERED.map((li) => {",
         "  const del = li.querySelector('.cls-del');",
         "  return { cls: li.className, title: li.title, html: li.innerHTML, nm: li.querySelector('.nm').textContent, bar: li.props['--bar'],",
         "           del: del && { title: del.title, disabled: del.attrs['aria-disabled'] } };",
         "});",
+        # 왼쪽 필터 칸 — 줄마다 [칸, 이름 글, 수]
+        "const filterRows = () => PANEL.children.filter((r) => r.tag === 'label' && r.children[0].dataset.cls !== undefined)",
+        "  .map((r) => ({ name: r.children[1].text, n: r.children[2].textContent, title: r.children[2].title,",
+        "                 checked: r.children[0].checked }));",
+        "renderClassFilter();",
+        "out.filter = filterRows();",
+        "const fresh = (f) => ({ classes: [...CLASSES_ALL], curClass: f.cur, filterClasses: new Set(f.filter), filterEmpty: false,",
+        "                        classBoxes: ROWS.plain[1], boxes: [], masks: [], classLocked: new Set([0, 1, 2]) });",
         "(async () => {",
         "  for (const [name, f] of Object.entries(FLOWS)) {",
         "    ANS = f; calls = [];",
-        "    S = { classes: [...CLASSES_ALL], curClass: f.cur, filterClasses: new Set(f.filter) };",
+        "    S = fresh(f);",
         "    await realRemove(3);",
-        "    out.flows[name] = { calls, classes: S.classes, cur: S.curClass };",
+        "    out.flows[name] = { calls, classes: S.classes, cur: S.curClass, filter: [...S.filterClasses].sort(),",
+        "                        list: UL.children.map((li) => li.querySelector('.nm').textContent),",
+        "                        panel: filterRows().map((r) => r.name) };",
         "  }",
-        # 단추 누르기 — 줄의 onclick 으로 가지 않고, 흐린 단추는 까닭만
+        # 빨리 두 번 누르기 — 첫 지우기가 저장을 기다리는 사이에 다시 누른다. 끝난 뒤에는 다시 누를 수 있다
+        "  ANS = FLOWS.ok; calls = []; S = fresh(FLOWS.ok);",
+        "  await Promise.all([realRemove(3), realRemove(3)]);",
+        "  out.double = { calls: calls.map((c) => c[0]), removing: S.classRemoving };",
+        "  calls = []; S.classes = [...CLASSES_ALL];",
+        "  await realRemove(3);",
+        "  out.again = calls.map((c) => c[0]);",
+        # 도중에 예외가 나도 막아 둔 것은 풀린다
+        "  ANS = { save: 'throw' }; calls = []; S = fresh(FLOWS.ok);",
+        "  try { await realRemove(3); out.threw = null; } catch (err) { out.threw = err.message; }",
+        "  out.afterThrow = { removing: S.classRemoving };",
+        "  ANS = FLOWS.ok; calls = [];",
+        "  await realRemove(3);",
+        "  out.afterThrow.calls = calls.map((c) => c[0]);",
+        # 단추 누르기 — 줄의 onclick 으로 가지 않고, 흐린 단추는 까닭만(저장에서 멈추는 대역으로)
+        "  ANS = { save: false }; S = fresh(FLOWS.ok);",
         "  const clicks = [];",
-        "  for (const li of UL.children) {",
+        "  for (const li of RENDERED) {",
         "    const del = li.querySelector('.cls-del');",
         "    if (!del) continue;",
         "    calls = []; let stopped = 0, blurred = 0;",
@@ -233,10 +275,55 @@ def test_remove_flow(got):
     assert r["calls"][-1][2] is True and r["classes"] == CLASSES                       # 서버가 거절하면 화면 목록 그대로
 
 
+def test_remove_reports_the_server_warning(got):
+    """서버는 지웠는데 classes.txt 를 못 썼다(2026-12-04 코드 리뷰 — 전에는 500 이라 지운 것을 몰랐다)."""
+    w = got["flows"]["warning"]
+    assert [c[0] for c in w["calls"]] == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert w["classes"] == CLASSES[:3]
+    assert w["calls"][-1] == ["toast", "클래스 'oops' 을 지웠습니다 — classes.txt 을 쓰지 못했습니다", True]
+
+
+def test_remove_survives_a_failed_reload(got):
+    """지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — '지우지 못했다' 로 알리지 않고, 가진 목록으로 그린다."""
+    r = got["flows"]["reload_fails"]
+    names = [c[0] for c in r["calls"]]
+    assert names[:5] == ["save", "api", "confirm", "api", "loadState"]
+    assert names[-2:] == ["reloadList", "toast"]                                       # 필터에 있던 번호 — 목록도 다시
+    assert "syncClassFilter" in names                                                  # 필터 칸도 다시 그렸다
+    msg, err = r["calls"][-1][1:]
+    assert msg.startswith("클래스 'oops' 을 지웠습니다") and "Failed to fetch" in msg and err is True
+    assert r["classes"] == CLASSES[:3] and r["cur"] == 2
+    assert r["filter"] == [0]                                                          # 없어진 번호는 필터에서 뺐다
+    assert r["list"] == CLASSES[:3] and r["panel"] == CLASSES[:3]
+
+
+def test_remove_ignores_a_second_press_while_running(got):
+    """× 를 빨리 두 번 누르면 묻기 창이 두 번 뜨고 둘째 지우기가 서버 오류로 끝났다(2026-12-04 코드 리뷰)."""
+    assert got["double"]["calls"] == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert got["double"]["removing"] is False
+    assert got["again"] == ["save", "api", "confirm", "api", "loadState", "toast"]    # 끝난 뒤에는 다시 누를 수 있다
+    assert got["threw"] == "저장 중 오류"
+    assert got["afterThrow"]["removing"] is False                                     # 예외로 끝나도 풀린다
+    assert got["afterThrow"]["calls"] == ["save", "api", "confirm", "api", "loadState", "toast"]
+
+
+def test_filter_counts_include_masked_boxes(got):
+    """필터는 DB 의 박스로 고른다 — 가려진 박스만 남은 클래스도 고르면 장이 나오니 0 으로 보이면 안 된다(2026-12-04 코드 리뷰)."""
+    rows = got["filter"]
+    assert [r["name"] for r in rows] == CLASSES
+    assert [r["n"] for r in rows] == ["3", "0", "6", "0"]                             # car: 뺀 4 + 가려진 2
+    assert rows[CAR]["title"] == "가릴 영역에 가려진 박스 2개 포함" and rows[0]["title"] == ""
+    assert [r["checked"] for r in rows] == [False, False, True, False]
+
+
 def test_css_hides_the_button_until_hover():
+    """보이지 않을 때도 Tab 은 닿아야 한다 — visibility: hidden 이면 키보드로 고르지 않은 줄의 × 를 못 눌렀다(2026-12-04 코드 리뷰)."""
     css = (WEB / "style.css").read_text(encoding="utf-8")
     assert ".class-list .cls-del {" in css
     base = css.split(".class-list .cls-del {", 1)[1].split("}", 1)[0]
-    assert "visibility: hidden" in base.replace(":hidden", ": hidden")
-    for sel in (".class-list li:hover .cls-del", ".class-list li.active .cls-del", ".class-list .cls-del:focus-visible"):
-        assert sel in css, sel
+    assert "visibility" not in base and "display: none" not in base
+    assert "opacity: 0" in base and "pointer-events: none" in base                     # 숨은 동안은 줄 클릭이 그대로 간다
+    show = (".class-list li:hover .cls-del, .class-list li.active .cls-del, .class-list li:focus-within .cls-del {"
+            " opacity: 1; pointer-events: auto; }")
+    assert show in css
+    assert ".class-list li:focus-within .cls-del.off" in css

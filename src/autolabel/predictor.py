@@ -200,7 +200,7 @@ class AutoLabeler:
         empty_score = float(self.cfg.get("review.empty_score", 0.60))
         conf = float(self.cfg.get("predict.conf", 0.25))
         iou = float(self.cfg.get("predict.iou", 0.6))
-        max_det = int(self.cfg.get("predict.max_det", 100))
+        max_det = self.cfg.max_det
         version = Path(self.weights).name
 
         imread = None
@@ -403,7 +403,7 @@ class LiveDetector:
                 source=str(path),
                 conf=float(self.cfg.get("predict.conf", 0.25)),
                 iou=float(self.cfg.get("predict.iou", 0.6)),
-                max_det=int(self.cfg.get("predict.max_det", 100)),
+                max_det=self.cfg.max_det,
                 imgsz=int(self.cfg.get("predict.imgsz") or self.cfg.imgsz),
                 device=device,
                 verbose=False,

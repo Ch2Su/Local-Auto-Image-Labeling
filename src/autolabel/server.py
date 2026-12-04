@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import math
 import os
@@ -60,7 +61,7 @@ from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassChanged,
-                    ClassInUse, EditConflict, Store, TagFilter, TemplateExists)
+                    ClassInUse, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -631,9 +632,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
                    masks: list | None = None, expect_rev: int | None = None):
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
-        expect_rev 가 지금 버전과 다르면 store.EditConflict(아무것도 안 씀)."""
+        expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
+        아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다, 2026-12-04 코드 리뷰)."""
         return store.set_boxes_rev(image_id, boxes, uncertainty=score_of(boxes), source=source, batch=batch,
-                                   masks=masks, expect_rev=expect_rev)
+                                   masks=masks, expect_rev=expect_rev, check_classes=True)
 
     def check_mask_count(masks_in: list[MaskIn]) -> None:
         """한 장 한도(MAX_MASKS)와 다각형 꼭짓점 한도(MAX_POINTS) — 넘으면 400 (화면 app.js 도 같은 한도로 막는다)."""
@@ -673,7 +675,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def get_state() -> dict:
         job = jobs.current()
         classes = store.get_classes()
-        per_class = store.class_box_counts()      # 가릴 영역이 반 넘게 덮은 박스는 total 에서 빼고 masked 로 (2026-12-03)
+        per_class = store.class_box_counts()      # 가릴 영역이 반 이상 덮은 박스는 total 에서 빼고 masked 로 (2026-12-03)
         return {
             "classes": classes,
             "class_boxes": [per_class.get(i, {"total": 0}) for i in range(len(classes))],
@@ -1228,6 +1230,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev)
         except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200 (Gemini 리뷰 #9)
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
+        except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다 — 아무것도 쓰지 않았다
+            raise HTTPException(400, f"없는 클래스 인덱스입니다: {', '.join(map(str, exc.missing))}") from exc
         except EditConflict as exc:
             # 그 사이 다른 탭·작업이 이 이미지를 바꿨다 — 아무것도 쓰지 않았다. 화면은 그린 것을 그대로 두고 사람에게 묻는다
             # (app.js saveBoxes·resolveConflict, 2026-11-29 GPT-6.2 Astra 리뷰)
@@ -1268,6 +1272,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                                 expect_rev=payload.rev if payload else None)
         except LookupError:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
+        except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다
+            raise HTTPException(400, "지금 없는 클래스 번호가 들어 있어 되돌릴 수 없습니다.") from exc
         except EditConflict as exc:
             return JSONResponse(status_code=409, content={
                 "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 되돌리지 않았습니다 — 다시 읽어 확인할 것.",
@@ -1321,8 +1327,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if not change:
             return {"changed": 0, "batch": None}
         classes = store.get_classes()
-        src = "·".join(classes[c] for c in payload.from_cls) if payload.from_cls else "모든 클래스"
-        batch = (f"{datetime.now():%m-%d %H:%M:%S} {found['grp']} {src}→{classes[payload.to_cls]}"
+        # 그새 맨 끝 클래스를 지웠으면 이름이 없다 — 여기서 500 으로 멈추지 않고 아래 set_class_bulk 가 400 으로 막는다(2026-12-04)
+        cname = lambda c: classes[c] if 0 <= c < len(classes) else f"cls_{c}"
+        src = "·".join(cname(c) for c in payload.from_cls) if payload.from_cls else "모든 클래스"
+        batch = (f"{datetime.now():%m-%d %H:%M:%S} {found['grp']} {src}→{cname(payload.to_cls)}"
                  f" ({len(change)}장) #{secrets.token_hex(2)}")
         by_image: dict[int, list[int]] = {}
         for m in change:
@@ -1333,6 +1341,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect)
         except BulkChanged as exc:
             raise HTTPException(409, f"미리 본 뒤로 대상 박스가 바뀌었습니다 — 다시 확인하고 적용하세요. ({exc})") from exc
+        except UnknownClass as exc:             # _same_place 의 확인 뒤 그새 그 클래스를 지웠다
+            raise HTTPException(400, "없는 클래스 번호입니다.") from exc
         return {"changed": n, "batch": batch}
 
     @app.post("/api/history/batch/revert")
@@ -1454,12 +1464,25 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 raise HTTPException(400, f"'{n.strip()}' 는 config 의 class_map 에서 모델의 '{hit[0]}' 를 '{hit[1]}' 클래스로 "
                                          "받는 데 쓰는 이름입니다 — 다른 이름을 쓰세요")
 
-    def write_classes_txt(names: list[str]) -> None:
+    def write_classes_txt(names: list[str]) -> str | None:
         """classes.txt 에 전체 목록 — config.yaml 의 classes 가 우선이라 평소에는 읽히지 않지만, 이름을 잃었을 때 되살릴 데가
-        여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01)."""
+        여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01).
+
+        **못 쓰면(다른 프로그램이 파일을 쥐었다·디스크가 찼다) 경고를 찍고 그 글을 돌려준다** — 부르는 쪽은 DB 의 목록을 이미 바꿨으니
+        요청을 500 으로 끝내지 않고 응답의 `warning` 으로 알린다(2026-12-04 코드 리뷰: 전에는 클래스를 지운 뒤 이 쓰기가 실패하면
+        화면에는 실패로 보이는데 DB 에서는 지워져 있었다). 다음에 목록을 바꿀 때 다시 쓴다."""
         tmp = cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp")
-        tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
-        os.replace(tmp, cfg.classes_txt)
+        try:
+            tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
+            os.replace(tmp, cfg.classes_txt)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            msg = (f"클래스 목록은 바꿨지만 {cfg.classes_txt.name} 을 쓰지 못했습니다({exc}) — 그 파일은 옛 목록 그대로이고, "
+                   "다음에 클래스를 더하거나 지울 때 다시 씁니다")
+            print(f"[{label}] [경고] {msg}", flush=True)
+            return msg
+        return None
 
     def class_name_block(names: list[str], have: list[str] = ()) -> None:
         """프로젝트 클래스 이름으로 못 쓰는 이름(`classmap.name_problem` — '#' 시작·줄바꿈·길이)과 대소문자·빈칸만 다른 이름
@@ -1488,8 +1511,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             classes = store.get_classes()
-            write_classes_txt(classes)
-        return {"index": idx, "classes": classes}
+            warn = write_classes_txt(classes)
+        return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
 
     def class_locked(classes: list[str]) -> dict[int, str]:
         """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
@@ -1514,6 +1537,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         포함), 설정 파일·class_map 에 없는 것만(`class_locked`), 작업이 돌지 않을 때만(자동 라벨링이 그 번호로 박스를 쓸 수
         있다). dry_run 이면 지우지 않고 변경 이력에 그 번호의 박스가 든 줄 수(`history`)를 돌려준다 — 화면이 묻기 전에 알린다."""
         i, name = payload.index, payload.name
+        warn = None
         try:
             with jobs.idle(), class_lock:
                 classes = store.get_classes()
@@ -1536,7 +1560,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)
                 classes = store.get_classes()
-                write_classes_txt(classes)
+                warn = write_classes_txt(classes)       # 못 써도 지우기는 됐다 — 500 대신 경고로(2026-12-04 코드 리뷰)
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 클래스를 지우지 않습니다 — 끝난 뒤에 하세요") from exc
@@ -1545,7 +1569,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except ClassInUse as exc:
             raise HTTPException(409, f"그새 이 클래스 박스가 {exc.n}개 생겼습니다 — 지우지 않았습니다") from exc
         print(f"[{label}] 클래스를 지웠습니다: {i + 1}번 '{name}' — 남은 {len(classes)}개")
-        return {"classes": classes}
+        return {"classes": classes, **({"warning": warn} if warn else {})}
 
     @app.put("/api/classes")
     def set_classes(payload: ClassesIn) -> dict:
@@ -1561,10 +1585,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     400,
                     f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
                 )
-            store.set_classes(names, drop_extra=True)
-            write_classes_txt(names)
+            try:
+                # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰)
+                store.set_classes(names, drop_extra=True, refuse_used=True)
+            except ClassInUse as exc:
+                raise HTTPException(400, f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 {len(names)}개로 줄일 수 "
+                                         "없습니다.") from exc
+            warn = write_classes_txt(names)
             classes = store.get_classes()
-        return {"classes": classes}
+        return {"classes": classes, **({"warning": warn} if warn else {})}
 
     # ------------------------------------------------------------ 시작 모델
     # '모델 → 시작 모델 바꾸기…' (2026-11-29, projects.change_model·classmap.plan_model_change, 화면 web/project.js 의 mc*).

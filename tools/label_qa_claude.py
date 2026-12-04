@@ -14,7 +14,7 @@ missing 후보는 '모델은 확신하는데 라벨이 없는 곳'이다. 눈으
 을 만든다. 크기는 후보의 짧은 변 분포를 따른다. Claude 는 어느 것이 대조군인지 모른다.
 대조군 성적이 곧 이 필터를 믿어도 되는지에 대한 근거다. (음성 대조가 우연히 라벨 없는
 객체에 떨어질 수 있어서, 대조군 오답은 시트로 눈으로 확인할 것.)
-**가릴 영역(M — 사람이 '애매해서 라벨하지 않는다' 고 덮은 자리)은 대조군에서 뺀다 (2026-11-23 Gemini 리뷰).** 영역이 반 넘게
+**가릴 영역(M — 사람이 '애매해서 라벨하지 않는다' 고 덮은 자리)은 대조군에서 뺀다 (2026-11-23 Gemini 리뷰).** 영역이 반 이상
 덮은 라벨(학습 라벨에서 빠지는 것 — `masks.covered` ≥ `DROP`)은 양성으로 쓰지 않고, 음성은 영역이 `NEG_MASK` 도 덮지 않는
 곳에만 둔다 — 그 자리의 애매한 물체를 Claude 가 'missing' 이라고 해도 틀린 답이 아니라, 대조군 성적을 흐린다. 분할과 상관없이
 모든 영역을 본다(학습 세트가 test 에 영역을 적용하지 않는 것과 달리, 여기서는 '애매한 자리' 라는 표시로 쓴다).
@@ -267,7 +267,7 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     pool = [i for i in images if i not in cand_ids and Path(images[i]["path"]).exists()]
     sides = [float(r["side_px"]) for r in cands]
 
-    # 양성: 후보와 짧은 변이 비슷한 기존 라벨을 숨겨서 보여 준다 — 가릴 영역이 반 넘게 덮은 라벨은 빼고(머리말)
+    # 양성: 후보와 짧은 변이 비슷한 기존 라벨을 숨겨서 보여 준다 — 가릴 영역이 반 이상 덮은 라벨은 빼고(머리말)
     all_gt = [(iid, j, c, b, min(b[2] - b[0], b[3] - b[1]))
               for iid in pool for j, (c, b) in enumerate(gt[iid])
               if mask_cover(b, images[iid], masks[iid]) < DROP]

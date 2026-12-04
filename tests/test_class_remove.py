@@ -8,13 +8,20 @@
   바꿔도 트리거가 편집 버전을 올리니 따라와야 한다. `drop_masked=False` 는 전부(지워도 되는지 볼 때).
 - **지우기**: 맨 끝 클래스만, 박스가 하나도 없을 때만(휴지통·가려진 박스 포함), 설정 파일의 classes·class_map 이 가리키는 클래스는 아니고,
   작업이 돌지 않을 때만. 이름이 지금 목록과 다르면(다른 탭이 바꿈) 409. 지운 뒤 classes.txt 를 다시 쓴다.
+- **2026-12-04 코드 리뷰**: 저장·되돌리기·같은 자리 일괄 수정이 클래스 번호를 확인한 뒤 쓰기 전에 그 클래스가 지워지면(또는 목록 바꾸기가
+  확인한 뒤 그새 박스가 저장되면) 쓰는 트랜잭션이 다시 보고 막는다 — 서버가 목록을 읽은 바로 뒤에 다른 요청이 끝난 꼴을 대역으로
+  만든다. classes.txt 를 못 쓰면 500 이 아니라 warning. 가림 캐시는 영역 한 줄을 못 읽어도 셈을 멈추지 않고, 다시 재는 SQL 은 잠금
+  밖에서 돈다.
 """
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 
-from helpers import CLASSES, box
+from helpers import CLASSES, box, keys
 from test_server import ORIGIN
 
 CAR, PERSON, BICYCLE = 2, 0, 1
@@ -227,3 +234,190 @@ def test_shorter_config_list_leaves_the_rest_removable(client, cfg, store):
     assert client.post("/api/classes/remove", json={"index": 8, "name": CLASSES[8]}).status_code == 409   # 맨 끝이 아니다
     assert client.post("/api/classes/remove", json={"index": 9, "name": CLASSES[9]}).status_code == 200
     assert store.get_classes() == CLASSES[:9]
+
+
+# ----------------------------------------------------------------- 지우기와 쓰기가 겹칠 때 (2026-12-04 코드 리뷰)
+
+
+def after_the_nth_read(monkeypatch, act, nth=1):
+    """서버가 클래스 목록을 nth 번째로 읽은 바로 뒤에 다른 요청(act)이 끝난 꼴 — 그 틈이 요청의 확인과 쓰기 사이다. 서버는 Store 를
+    따로 여니 대역은 클래스에 건다(tests/CLAUDE.md '경합'). 돌았는지는 돌려준 목록으로 본다."""
+    from autolabel.store import Store
+
+    real = Store.get_classes
+    seen, fired = [], []
+
+    def stale(self):
+        out = real(self)
+        seen.append(len(out))
+        if len(seen) == nth:
+            act()
+            fired.append(True)
+        return out
+
+    monkeypatch.setattr(Store, "get_classes", stale)
+    return fired
+
+
+def test_box_save_refused_when_its_class_was_removed_after_the_check(client, store, add_image, monkeypatch):
+    """박스 저장이 번호를 확인한 뒤 쓰기 전에 다른 탭이 그 (빈 맨 끝) 클래스를 지웠다 — 전에는 목록에 없는 번호의 박스가 남아, 나중에
+    더한 클래스가 그 번호를 이어받아 그 박스를 말없이 가져갔다. 이제 쓰는 트랜잭션이 다시 보고 400(아무것도 안 씀)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", status="pending", boxes=[box(CAR)])
+    rev = store.get_image(i)["rev"]
+    fired = after_the_nth_read(monkeypatch, lambda: store.remove_last_class(last, "oops"))
+    r = client.put(f"/api/images/{i}/boxes",
+                   json={"boxes": [{"cls": last, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}], "rev": rev})
+    assert fired and r.status_code == 400 and str(last) in r.json()["detail"]
+    assert store.get_classes() == CLASSES
+    assert keys(store.get_boxes(i)) == keys([box(CAR)]) and store.history_count(i) == 0
+    assert store.max_class_id() < last
+    assert store.add_class("vest") == last and keys(store.get_boxes(i)) == keys([box(CAR)])   # 새 클래스가 가져갈 박스가 없다
+
+
+def test_history_restore_refused_when_its_class_was_removed_after_the_check(client, store, add_image, monkeypatch):
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", status="pending", boxes=[box(last)])
+    store.set_boxes(i, [box(CAR)])                                         # 이력 한 줄 — 전: oops 박스
+    entry = store.box_history(i)[0]
+    fired = after_the_nth_read(monkeypatch, lambda: store.remove_last_class(last, "oops"))
+    r = client.post(f"/api/images/{i}/history/{entry['id']}/restore",
+                    json={"which": "before", "rev": store.get_image(i)["rev"]})
+    assert fired and r.status_code == 400
+    assert store.get_classes() == CLASSES and keys(store.get_boxes(i)) == keys([box(CAR)])
+
+
+@pytest.mark.parametrize("nth", [1, 2])
+def test_same_place_apply_refused_when_the_target_class_was_removed_after_the_check(client, store, add_image,
+                                                                                   monkeypatch, nth):
+    """같은 자리 일괄 수정 — 미리 보기 조건을 확인할 때(1) 또는 묶음 이름을 지을 때(2) 읽은 목록 뒤에 그 클래스를 지웠다. 전에는
+    1 이면 묶음 이름에서 500, 2 면 목록에 없는 번호로 바꿨다. 이제 둘 다 400 이고 아무것도 안 바꾼다. 같은 묶음(grp)은 대역으로 준다."""
+    from autolabel.store import Store
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR, cx=0.3)])
+    j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
+    with store.connect() as con:
+        rows = [{**dict(r), "split": None, "status": "approved", "iou": 1.0}
+                for r in con.execute("SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id=?", (j,))]
+    monkeypatch.setattr(Store, "same_place",
+                        lambda self, image_id, ref, *, from_cls, iou_min: {"grp": "g1", "group_size": 2, "matches": rows})
+    fired = after_the_nth_read(monkeypatch, lambda: store.remove_last_class(last, "oops"), nth=nth)
+    r = client.post(f"/api/images/{i}/same-place/apply", json={"box": [0.3, 0.5, 0.25, 0.25], "to_cls": last, "expected": 1})
+    assert fired and r.status_code == 400, r.text
+    assert store.get_classes() == CLASSES
+    assert [b.cls for b in store.get_boxes(j)] == [CAR] and store.history_count(j) == 0
+
+
+def test_class_list_shrink_refused_when_a_box_was_saved_after_the_check(client, store, add_image, monkeypatch):
+    """목록 바꾸기(PUT /api/classes)가 박스가 쓰는 번호를 확인한 뒤 줄이기 전에 그 번호의 박스가 저장됐다 — 전에는 목록 밖 번호의
+    박스를 남기고 줄였다. 이제 줄이는 트랜잭션이 다시 세어 400."""
+    from autolabel.store import Store
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[])
+    real = Store.max_class_id
+
+    def stale(self):
+        out = real(self)
+        store.set_boxes(i, [box(last)])                                    # 확인 바로 뒤에 다른 탭이 저장했다
+        return out
+
+    monkeypatch.setattr(Store, "max_class_id", stale)
+    r = client.put("/api/classes", json={"names": CLASSES})
+    assert r.status_code == 400 and "1개" in r.json()["detail"]
+    assert store.get_classes() == [*CLASSES, "oops"] and [b.cls for b in store.get_boxes(i)] == [last]
+
+
+def test_store_checks_classes_inside_the_write(store, add_image):
+    from autolabel.store import ClassInUse, UnknownClass
+
+    last = len(CLASSES)
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    rev = store.get_image(i)["rev"]
+    with pytest.raises(UnknownClass) as err:
+        store.set_boxes_rev(i, [box(CAR), box(last), box(last + 3)], check_classes=True)
+    assert err.value.missing == [last, last + 3]
+    assert keys(store.get_boxes(i)) == keys([box(CAR)]) and store.get_image(i)["rev"] == rev
+    store.set_boxes_rev(i, [box(last)])                                    # 묻지 않으면 전처럼 쓴다(도구·옛 길)
+    store.set_boxes(i, [box(CAR)])
+    with store.connect() as con:
+        bid = int(con.execute("SELECT id FROM boxes WHERE image_id=?", (i,)).fetchone()[0])
+    with pytest.raises(UnknownClass):
+        store.set_class_bulk({i: [bid]}, last, batch="x")
+    assert [b.cls for b in store.get_boxes(i)] == [CAR]
+    store.set_classes([*CLASSES, "oops"])
+    store.set_boxes(i, [box(last)])
+    with pytest.raises(ClassInUse) as err:
+        store.set_classes(CLASSES, drop_extra=True, refuse_used=True)
+    assert (err.value.index, err.value.n) == (last, 1) and store.get_classes() == [*CLASSES, "oops"]
+    store.set_classes(CLASSES, drop_extra=True)                            # 묻지 않으면 전처럼 줄인다(도구의 길)
+    assert store.get_classes() == CLASSES
+
+
+def test_classes_txt_failure_is_a_warning_not_a_failed_request(client, cfg, store, monkeypatch):
+    """지운 뒤 classes.txt 를 못 쓰면(Windows 에서 다른 프로그램이 파일을 쥐었다) 전에는 500 — 화면은 실패로 보이는데 DB 에서는
+    지워져 있었다. 이제 200 과 warning 이고 임시 파일은 남지 않는다. 더하기·목록 바꾸기도 같다."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    real = os.replace
+    tmp = cfg.classes_txt.with_name(cfg.classes_txt.name + ".tmp")
+
+    def held(src, dst):
+        if Path(dst) == cfg.classes_txt:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops"})
+    assert r.status_code == 200 and r.json()["classes"] == CLASSES
+    assert cfg.classes_txt.name in r.json()["warning"]
+    assert store.get_classes() == CLASSES and not tmp.exists()
+    r = client.post("/api/classes", json={"name": "vest"})
+    assert r.status_code == 200 and r.json()["index"] == last and "warning" in r.json()
+    r = client.put("/api/classes", json={"names": CLASSES})
+    assert r.status_code == 200 and "warning" in r.json() and store.get_classes() == CLASSES
+    assert not tmp.exists()
+    monkeypatch.setattr(os, "replace", real)
+    r = client.post("/api/classes", json={"name": "vest"})
+    assert r.status_code == 200 and "warning" not in r.json()
+    assert cfg.classes_txt.read_text(encoding="utf-8").splitlines() == [*CLASSES, "vest"]
+
+
+# ----------------------------------------------------------------- 가림 캐시 (2026-12-04 코드 리뷰)
+
+
+def test_an_unreadable_mask_row_does_not_break_the_state(client, store, add_image, capsys):
+    """영역 한 줄의 다각형 JSON 이 깨졌다 — 전에는 /api/state 가 통째로 500 이라 검수 화면이 뜨지 않았다. 이제 그 줄만 빼고 세고
+    장마다 한 번 알린다. 다른 장의 가려진 박스는 그대로 빠진다."""
+    a = hidden_car_image(add_image, store)
+    b = hidden_car_image(add_image, store, "b.jpg")
+    with store.connect() as con:
+        for bad in ("{not json", "[]", '{"a": 1}', "[[0.1]]"):
+            con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, 0, 0, 1, 1, ?)", (b, bad))
+    r = client.get("/api/state")
+    assert r.status_code == 200
+    assert r.json()["class_boxes"][CAR] == {"total": 0, "masked": 2}       # b 의 car 는 남은 (온전한) 영역이 덮는다
+    assert client.get("/api/state").status_code == 200
+    out = capsys.readouterr().out
+    assert out.count(f"이미지 {b} 의 가릴 영역") == 1 and f"이미지 {a} " not in out
+    with store.connect() as con:
+        con.execute("DELETE FROM masks WHERE image_id=? AND poly IS NULL", (b,))   # 온전한 영역을 지웠다 — 깨진 줄만 남았다
+    assert client.get("/api/state").json()["class_boxes"][CAR] == {"total": 1, "approved": 1, "masked": 1}
+
+
+def test_hidden_counts_measure_outside_the_lock(store, add_image, monkeypatch):
+    """다시 재는 동안(SQL·판정) 캐시 잠금을 쥐지 않는다 — 전에는 그동안 다른 /api/state 가 모두 줄을 섰다."""
+    import autolabel.store as store_mod
+
+    hidden_car_image(add_image, store)
+    held = []
+    real = store_mod._masked_out
+    monkeypatch.setattr(store_mod, "_masked_out",
+                        lambda row, rects, **kw: held.append(store._hidden_lock.locked()) or real(row, rects, **kw))
+    assert store.class_box_counts()[CAR] == {"total": 0, "masked": 1}
+    assert held and not any(held)

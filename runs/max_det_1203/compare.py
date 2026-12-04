@@ -33,6 +33,7 @@ per_img = []
 only_t, only_p, cls_change = [], [], []
 cnt_p, cnt_t = Counter(), Counter()
 at_cap_p = at_cap_t = 0
+n_matched = 0
 for k in P:
     p, t = P[k], T[k]
     w, h = p["w"], p["h"]
@@ -54,6 +55,7 @@ for k in P:
         if i in ui or j in uj:
             continue
         ui.add(i); uj.add(j); matched.append((i, j, v))
+    n_matched += len(matched)
     for i, j, v in matched:
         if bp[i]["cls"] != bt[j]["cls"]:
             cls_change.append((k, names[bp[i]["cls"]], names[bt[j]["cls"]]))
@@ -71,7 +73,7 @@ print("클래스별 (통째 → 타일):")
 for c in names:
     if cnt_p[c] or cnt_t[c]:
         print(f"  {c:10s} {cnt_p[c]:5d} → {cnt_t[c]:5d}  ({cnt_t[c]-cnt_p[c]:+d})")
-print("짝 지은 박스", sum(1 for _ in range(0)), "· 타일에만", len(only_t), "· 통째에만", len(only_p), "· 같은 자리 클래스만 바뀜", len(cls_change))
+print("짝 지은 박스", n_matched, "· 타일에만", len(only_t), "· 통째에만", len(only_p), "· 같은 자리 클래스만 바뀜", len(cls_change))
 print("타일에만 — 클래스:", Counter(b["name"] for b in only_t).most_common())
 print("타일에만 — 긴 변(1280 기준) 분포:", np.percentile([b["L"] for b in only_t], [0, 25, 50, 75, 100]).round(1) if only_t else "-")
 print("타일에만 — conf 분포:", np.percentile([b["conf"] for b in only_t], [0, 25, 50, 75, 100]).round(2) if only_t else "-")

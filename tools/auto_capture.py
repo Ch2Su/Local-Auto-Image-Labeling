@@ -222,7 +222,7 @@ class Detector:
             source=images,
             conf=self.det_conf,
             iou=float(self.cfg.get("predict.iou", 0.6)),
-            max_det=int(self.cfg.get("predict.max_det", 100)),
+            max_det=self.cfg.max_det,
             imgsz=int(self.cfg.get("predict.imgsz") or self.cfg.imgsz),
             device=self.device,
             verbose=False,

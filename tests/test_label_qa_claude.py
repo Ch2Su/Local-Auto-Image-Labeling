@@ -162,7 +162,7 @@ def test_the_rule_names_what_the_import_tool_writes():
 
 def test_controls_stay_off_masked_places(cfg, store, data, qa):
     """2026-11-23 Gemini 리뷰 — 대조군이 가릴 영역(사람이 '애매해서 라벨하지 않는다' 고 덮은 자리)을 몰랐다: 음성 대조가 그 위에,
-    양성 대조가 반 넘게 덮인 라벨로 뽑힐 수 있었다(그 자리의 물체를 'missing' 이라고 해도 틀린 답이 아니라 대조군 성적을 흐린다).
+    양성 대조가 반 이상 덮인 라벨로 뽑힐 수 있었다(그 자리의 물체를 'missing' 이라고 해도 틀린 답이 아니라 대조군 성적을 흐린다).
     보내도 되는 그림마다 오른쪽 라벨(가운데 x 0.7)을 통째로 덮는 영역을 두고, 씨앗 여덟 개로 뽑아 본다."""
     W, H = SIZE
     for iid in data.open:

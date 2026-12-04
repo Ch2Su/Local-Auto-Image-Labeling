@@ -1,7 +1,7 @@
 """Stage 1 — P(칠하기)와 I(칠하지 않고 손실에서 뺌)를 fold 마다 같은 test 박스로 짝지어 견준다 (2026-11-28, docs/ignore-loss.md '3').
 
-fold f 의 test 꼴 세트(`C:\\datasets\\ignore_1128\\f<N>\\dataset` 의 `images/test` — 칠하지 않음, 반 넘게 덮인 라벨은 뺌, `ignore/test`
-그림)에서 두 가중치를 1280 · conf 0.25 · NMS IoU 0.6 으로 돌리고, **채점에서 뺄 자리에 반 넘게 든 예측은 버린 뒤**(`wsl/eval_test.py` 의
+fold f 의 test 꼴 세트(`C:\\datasets\\ignore_1128\\f<N>\\dataset` 의 `images/test` — 칠하지 않음, 반 이상 덮인 라벨은 뺌, `ignore/test`
+그림)에서 두 가중치를 1280 · conf 0.25 · NMS IoU 0.6 으로 돌리고, **채점에서 뺄 자리에 반 이상 든 예측은 버린 뒤**(`wsl/eval_test.py` 의
 `drop_ignored` — 평소 test 와 같다) 정답과 IoU 0.45 이상 1:1 로 짝짓는다(`tools/eval_refiner.match_one_to_one`, 클래스 무관 — 짝이
 있으면 '찾음', 클래스까지 같으면 '맞음'). 짝 없는 예측은 헛 박스(영역 밖에서만 센다 — 영역 안의 예측은 이미 버렸다).
 

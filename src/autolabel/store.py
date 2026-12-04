@@ -564,12 +564,32 @@ class ClassChanged(RuntimeError):
 
 
 class ClassInUse(RuntimeError):
-    """remove_last_class — 지우려는 번호(또는 그 뒤 번호)를 쓰는 박스가 n 개 있다. 아무것도 바꾸지 않았다."""
+    """remove_last_class·set_classes(refuse_used) — 지우려는 번호(또는 그 뒤 번호)를 쓰는 박스가 n 개 있다. 아무것도 바꾸지 않았다."""
 
     def __init__(self, index: int, n: int):
         super().__init__(f"클래스 {index} 번 이상을 쓰는 박스가 {n}개 있습니다")
         self.index = index
         self.n = n
+
+
+class UnknownClass(ValueError):
+    """박스를 쓰려는 트랜잭션 안에서 보니 그 클래스 번호가 클래스 목록에 없다 — 아무것도 쓰지 않았다(set_boxes_rev 의
+    check_classes·set_class_bulk). 서버는 요청을 받을 때 번호를 보지만, 그 확인과 쓰기 사이에 다른 요청이 맨 끝 클래스를 지우면
+    (`remove_last_class`) 목록에 없는 번호의 박스가 남아, 나중에 더한 클래스가 그 번호를 이어받아 그 박스를 말없이 가져갔다
+    (2026-12-04 코드 리뷰). missing 은 없는 번호들."""
+
+    def __init__(self, missing: list[int]):
+        super().__init__(f"클래스 목록에 없는 번호입니다: {', '.join(map(str, missing))}")
+        self.missing = missing
+
+
+def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
+    """used(클래스 번호들) 가운데 지금 classes 표에 없는 번호 — 쓰기 트랜잭션 안에서 부른다(그래야 지우기와 엇갈리지 않는다)."""
+    used = {int(c) for c in used}
+    if not used:
+        return []
+    known = {int(r[0]) for r in con.execute("SELECT idx FROM classes")}
+    return sorted(used - known)
 
 
 class IngestConflict(RuntimeError):
@@ -685,6 +705,7 @@ class Store:
         # 클래스 칸의 '가려진 박스' 판정 캐시 {이미지 id: ((rev, updated_at), {클래스: 수})} — class_box_counts (2026-12-03)
         self._hidden_cache: dict[int, tuple[tuple, dict[int, int]]] = {}
         self._hidden_lock = threading.Lock()
+        self._hidden_bad: set[int] = set()     # 영역 줄을 못 읽었다고 이미 알린 이미지 — _readable_mask
         self.relocated: dict | None = None     # 열 때 다시 찾은 이미지 경로 — _relocate
         # 작업 배치 (2026-11-23, 사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
         # images.work_batch 를 더하기 **전에** DB 를 통째로 떠 둔다(`<DB 폴더>/backups/<이름>_before_workbatch_<시각>.db` —
@@ -918,15 +939,22 @@ class Store:
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
         return [r["name"] for r in rows]
 
-    def set_classes(self, names: list[str], *, drop_extra: bool = False) -> None:
+    def set_classes(self, names: list[str], *, drop_extra: bool = False, refuse_used: bool = False) -> None:
         """클래스 목록을 앞에서부터 교체한다. 인덱스는 목록 순서를 그대로 따른다.
 
         기본값은 **목록보다 뒤에 있는 클래스를 지우지 않는다.** 검수 UI 의 '클래스 추가'는
         DB 에만 쓰는데(`add_class`), 예전에는 scan 이 config.yaml 의 목록으로 통째로
         덮어써서 추가한 클래스가 조용히 사라졌다 — 박스는 남아 UI 에 'cls_8' 로 보였다
         (2026-09-20 실제로 겪음). 목록을 진짜로 줄이려면 `drop_extra=True`.
+        refuse_used 면(drop_extra 와 함께) 같은 쓰기 트랜잭션 안에서 새 목록 밖의 번호를 쓰는 박스를 세어, 있으면 아무것도 바꾸지
+        않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게(2026-12-04 코드 리뷰).
         """
         with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 연결이 끼지 않게
+            if drop_extra and refuse_used:
+                n = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (len(names),)).fetchone()[0])
+                if n:
+                    raise ClassInUse(len(names), n)
             if drop_extra:
                 con.execute("DELETE FROM classes")
             else:
@@ -1807,11 +1835,13 @@ class Store:
         batch: str | None = None,
         masks: list | None = None,
         expect_rev: int | None = None,
+        check_classes: bool = False,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(2026-11-29,
         GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
-        돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다."""
+        돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다. check_classes 면 같은 트랜잭션 안에서 박스의 클래스 번호가 지금
+        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기(2026-12-04 코드 리뷰)."""
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
@@ -1822,6 +1852,10 @@ class Store:
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
+            if check_classes:
+                missing = _unknown_classes(con, (b.cls for b in new))
+                if missing:
+                    raise UnknownClass(missing)
             n_old = self._replace_boxes(con, image_id, new, source=source, batch=batch,
                                         masks=None if masks is None else clean_masks(masks))
             fields = ["updated_at=?"]
@@ -2040,11 +2074,16 @@ class Store:
         expect 를 주면({박스 행 id: (cls, cx, cy, w, h)} — 찾을 때 본 값) **같은 트랜잭션 안에서** 그 박스가 아직 그 이미지에 그 값
         그대로인지 보고, 하나라도 다르면 아무것도 바꾸지 않고 `BulkChanged` (2026-11-29, Gemini 리뷰 #9 — boxes.id 는
         AUTOINCREMENT 가 아니라, 찾은 뒤 다른 탭이 그 박스를 지우고 새 박스를 그리면 같은 id 가 다른 물체에 붙어 그 클래스를 바꿨다).
+        to_cls 가 같은 트랜잭션 안에서 클래스 목록에 없으면 아무것도 바꾸지 않고 `UnknownClass`(2026-12-04 코드 리뷰 — 서버가 번호를
+        확인한 뒤 그새 그 클래스를 지웠다).
         """
         now = _now()
         changed = 0
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")              # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
+            missing = _unknown_classes(con, [to_cls])
+            if missing:
+                raise UnknownClass(missing)
             for image_id, ids in box_ids.items():
                 target = set(ids)
                 old = con.execute(
@@ -2315,35 +2354,63 @@ class Store:
         """가릴 영역이 반 이상 덮은 박스 수 {(클래스, 이미지 상태): n} — `con` 의 읽기 시점으로(부르는 쪽이 BEGIN).
 
         영역이 있는 이미지마다 {클래스: 가려진 수} 를 (편집 버전 rev, updated_at) 으로 캐시해 바뀐 이미지만 다시 잰다 — 박스·영역의
-        행이 바뀌면 트리거가 rev 를 올린다(`_REV_TRIGGERS`). 상태는 캐시하지 않는다(늘 지금 상태로 더한다)."""
+        행이 바뀌면 트리거가 rev 를 올린다(`_REV_TRIGGERS`). 상태는 캐시하지 않는다(늘 지금 상태로 더한다).
+
+        **잠금(`_hidden_lock`) 안에서는 캐시를 보고 바꾸기만 하고, 다시 재는 SQL·판정은 잠금 밖에서 한다**(2026-12-04 코드 리뷰 — 전에는
+        다시 재는 동안 다른 /api/state 가 모두 줄을 섰다). 답은 이 읽기 시점에 맞는 값(`have`)으로만 만든다 — 그사이 다른 요청이 캐시에
+        더 새 값을 넣어도 섞이지 않는다. 두 요청이 같은 장을 함께 다시 재거나 서로의 값을 덮어도 다음 요청이 (rev, updated_at) 을 다시
+        견주니 틀린 값이 남지 않는다. 영역 한 줄을 못 읽으면(다각형 JSON 이 깨졌다) 그 줄만 빼고 세고 알린다(같은 리뷰 — 전에는
+        /api/state 가 통째로 500 이었다)."""
         imgs = con.execute(
             "SELECT i.id, i.rev, i.updated_at, i.status FROM images i"
             " WHERE EXISTS (SELECT 1 FROM masks m WHERE m.image_id = i.id)").fetchall()
         mark = {int(r["id"]): (int(r["rev"]), r["updated_at"]) for r in imgs}
         with self._hidden_lock:
+            have = {i: self._hidden_cache.get(i) for i in mark}
+        stale = [i for i, m in mark.items() if (have[i] or (None,))[0] != m]
+        for k in range(0, len(stale), 500):
+            part = stale[k:k + 500]
+            marks = ",".join("?" * len(part))
+            rects: dict[int, list] = {}
+            for m in con.execute(f"SELECT image_id, id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
+                                 " ORDER BY image_id, id", part):
+                mk = self._readable_mask(int(m[0]), int(m[1]), tuple(m)[2:])
+                if mk is not None:
+                    rects.setdefault(int(m[0]), []).append(mk)
+            per: dict[int, dict[int, int]] = {i: {} for i in part}
+            for b in con.execute(f"SELECT image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
+                if _masked_out(b, rects):
+                    mine = per[int(b["image_id"])]
+                    mine[int(b["cls"])] = mine.get(int(b["cls"]), 0) + 1
+            for i in part:
+                have[i] = (mark[i], per[i])
+        with self._hidden_lock:
             cache = self._hidden_cache
-            stale = [i for i, m in mark.items() if cache.get(i, (None,))[0] != m]
-            for k in range(0, len(stale), 500):
-                part = stale[k:k + 500]
-                marks = ",".join("?" * len(part))
-                rects: dict[int, list] = {}
-                for m in con.execute(f"SELECT image_id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
-                                     " ORDER BY image_id, id", part):
-                    rects.setdefault(int(m[0]), []).append(from_row(*tuple(m)[1:]))
-                per: dict[int, dict[int, int]] = {i: {} for i in part}
-                for b in con.execute(f"SELECT image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
-                    if _masked_out(b, rects):
-                        mine = per[int(b["image_id"])]
-                        mine[int(b["cls"])] = mine.get(int(b["cls"]), 0) + 1
-                for i in part:
-                    cache[i] = (mark[i], per[i])
+            for i in stale:
+                cache[i] = have[i]
             for i in [i for i in cache if i not in mark]:       # 영역을 다 지웠거나 지운 이미지
                 del cache[i]
-            out: dict[tuple[int, str], int] = {}
-            for r in imgs:
-                for cls, n in cache[int(r["id"])][1].items():
-                    out[(cls, r["status"])] = out.get((cls, r["status"]), 0) + n
+        out: dict[tuple[int, str], int] = {}
+        for r in imgs:
+            for cls, n in have[int(r["id"])][1].items():
+                out[(cls, r["status"])] = out.get((cls, r["status"]), 0) + n
         return out
+
+    def _readable_mask(self, image_id: int, mask_id: int, cols: tuple):
+        """masks 한 줄(x1, y1, x2, y2, poly) → 영역, 못 읽으면 None(장마다 한 번 알린다). 클래스 칸의 수에서만 이렇게 넘긴다 —
+        학습 세트·내보내기가 영역을 읽는 길은 그대로다."""
+        try:
+            mk = from_row(*cols)
+            if (len(mk) >= 3) if is_poly(mk) else (len(mk) == 4):
+                return mk
+            why = f"꼭짓점·좌표 수가 맞지 않습니다({len(mk)})"
+        except (ValueError, TypeError, IndexError, KeyError) as exc:
+            why = f"{type(exc).__name__}: {exc}"
+        if image_id not in self._hidden_bad:
+            self._hidden_bad.add(image_id)
+            print(f"[경고] 이미지 {image_id} 의 가릴 영역(masks 줄 {mask_id})을 읽지 못해 클래스 칸의 수에서 그 영역을 뺐습니다 — {why}",
+                  flush=True)
+        return None
 
     def class_history_refs(self, cls: int) -> int:
         """변경 이력 줄 가운데 박스 목록(전·후)에 이 클래스 번호의 박스가 든 줄 수 — 클래스를 지우기 전에 알린다(2026-12-03).

@@ -90,7 +90,7 @@ def test_builds_only_what_matches_and_keeps_the_source_untouched(source, tmp_pat
     assert list(spec["names"].values()) == CLASSES[:8]             # responder·cone 은 목록에서도 빠진다
     assert Path(spec["path"]) == ds and spec["test"] == "images/test"
 
-    # 가릴 영역: train 은 칠하고 반 넘게 가려진 박스를 뺀다, test 는 칠하지 않고(실제 화면) 박스만 뺀다 — 그 자리는 ignore/
+    # 가릴 영역: train 은 칠하고 반 이상 가려진 박스를 뺀다, test 는 칠하지 않고(실제 화면) 박스만 뺀다 — 그 자리는 ignore/
     assert [row[0] for row in labels(ds / "labels" / "train", "a")] == [str(PERSON)]
     assert (info["masked"], info["mask_dropped"], info["masked_test"]) == (1, 2, 1)
     (painted,) = [p for p in (ds / "images" / "train").iterdir() if p.stem.startswith("a__")]
@@ -154,7 +154,7 @@ def test_test_only_set_for_unseen_data(source, tmp_path):
     ds = out / "dataset"
     assert (info["train"], info["val"], info["test"]) == (0, 0, 4)
     assert stems(ds / "images" / "test") == {"a", "b", "c", "plaza"}
-    # 가릴 영역은 채점에서 뺄 자리 — 그림은 원본 그대로, 반 넘게 가려진 박스는 빼고 그 자리를 ignore/ 그림으로(2026-11-24.
+    # 가릴 영역은 채점에서 뺄 자리 — 그림은 원본 그대로, 반 이상 가려진 박스는 빼고 그 자리를 ignore/ 그림으로(2026-11-24.
     # 전에는 박스까지 그대로라 그 자리의 물체를 찾은 예측이 전부 헛 박스로 세어졌다)
     assert [row[0] for row in labels(ds / "labels" / "test", "a")] == [str(PERSON)]
     (raw,) = [p for p in (ds / "images" / "test").iterdir() if p.stem.startswith("a__")]

@@ -378,7 +378,7 @@ class Labeler:
             if unknown:
                 raise SystemExit(f"모델 클래스 {unknown} 를 어느 무리로 볼지 모릅니다 (GROUP)")
         self.kw = dict(conf=float(cfg.get("predict.conf", 0.25)), iou=float(cfg.get("predict.iou", 0.6)),
-                       max_det=int(cfg.get("predict.max_det", 100)),
+                       max_det=cfg.max_det,
                        imgsz=int(cfg.get("predict.imgsz") or cfg.imgsz), device=device, verbose=False)
         self.bands = (float(cfg.get("review.low_band", 0.30)), float(cfg.get("review.high_band", 0.80)),
                       float(cfg.get("review.empty_score", 0.60)))

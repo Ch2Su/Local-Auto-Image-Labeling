@@ -16,6 +16,7 @@ const S = {
   classes: [],
   classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ..., masked}] — total 은 가려진 박스를 뺀 수(2026-12-03)
   classLocked: null,  // 화면에서 지울 수 없는 클래스 번호 Set — null 이면 지우기 단추를 안 그린다(옛 서버·state 전)
+  classRemoving: false,  // 클래스 지우기가 도는 중(removeClass) — × 를 빨리 두 번 눌러 묻기 창이 두 번 뜨지 않게(2026-12-04)
   confidentAt: 0.9,
   images: [],         // 펼쳐진 묶음들의 이미지를 이어붙인 것 (탐색 대상)
   chunks: [],         // [{start, end, open, images}]
@@ -459,7 +460,7 @@ function draw() {
     const w = iw * S.view.scale, h = ih * S.view.scale;
     const color = classColor(b.cls);
     const selected = i === S.sel;
-    // 가릴 영역에 반 넘게 가려져 학습 라벨에서 빠지는 박스는 흐리게 (DB 에는 남는다)
+    // 가릴 영역에 반 이상 가려져 학습 라벨에서 빠지는 박스는 흐리게 (DB 에는 남는다)
     const out = cover !== null && cover[i] >= MASK_DROP;
     const alpha = out ? 0.4 : 1;
     ctx.globalAlpha = alpha;
@@ -1099,12 +1100,11 @@ function onMouseUp(e) {
   if (!drag) return;
   if (dragLost()) { drag = null; renderMode(); draw(); return; }
 
-  // 끌기 모드에서 거의 움직이지 않았으면 '클릭'으로 보고 박스를 선택한다.
+  // 끌기 모드에서 거의 움직이지 않았으면 '클릭'으로 보고 박스를 선택한다. 놓은 자리도 누른 자리 가까이여야 한다 — mouseup 을 놓친
+  // 끌기는 버튼을 뗀 채 다시 들어온 첫 움직임이 여기로 오는데(onMouseMove), 그 자리의 박스를 골랐다(2026-12-04 코드 리뷰)
   if (drag.mode === "pan") {
-    if ((drag.moved || 0) < 4) {
-      const [sx, sy] = mousePos(e);
-      selectBox(hitBox(sx, sy));
-    }
+    const [sx, sy] = mousePos(e);
+    if ((drag.moved || 0) < 4 && !pastClickSlop(drag, sx, sy)) selectBox(hitBox(sx, sy));
     drag = null;
     renderMode();
     draw();
@@ -1749,7 +1749,7 @@ async function flushSave() {
 /* ───────────────────────── 목록 렌더링 ───────────────────────── */
 
 /** 클래스 칸의 줄마다 보일 것 (2026-12-03 사용자 요청 — '가릴 영역에 가려진 박스는 클래스 표시에서 빼고', '잘못 더한 빈 클래스
- *  지우기'). here = 이 이미지의 박스 가운데 가릴 영역에 반 넘게 가려지지 **않은** 것(maskCover ≥ MASK_DROP 인 박스는 학습 라벨에서
+ *  지우기'). here = 이 이미지의 박스 가운데 가릴 영역에 반 이상 가려지지 **않은** 것(maskCover ≥ MASK_DROP 인 박스는 학습 라벨에서
  *  빠진다 — 그 수는 hidden), total = 데이터 전체(서버가 같은 판정으로 뺐다 — 뺀 수는 masked, store.class_box_counts).
  *  del = 지우기 단추 — null 이면 단추 없음(설정 파일·class_map 에 있는 클래스, 또는 locked 를 모르는 옛 서버), ok 가 거짓이면 누를 때
  *  까닭만 알린다. 조건은 서버(/api/classes/remove)와 같다: 맨 끝 클래스이고 박스가 하나도 없을 것(가려진 박스·이 화면의 저장 전
@@ -1834,8 +1834,19 @@ function renderClassList() {
 
 /** 맨 끝의 빈 클래스를 지운다 (2026-12-03 사용자 요청 — 잘못 더한 클래스). 서버(/api/classes/remove)가 맨 끝·박스 없음·설정 파일과
  *  class_map 에 없음·작업이 돌지 않음을 본다. 저장 전 수정을 먼저 보내고(그 클래스 박스면 서버가 막는다), 묻기 전에 dry_run 으로
- *  변경 이력에 그 번호의 박스가 남았는지 받아 함께 알린다 */
+ *  변경 이력에 그 번호의 박스가 남았는지 받아 함께 알린다. 도는 동안 다시 누른 것은 버린다(S.classRemoving — 2026-12-04 코드 리뷰:
+ *  × 를 빨리 두 번 누르면 묻기 창이 두 번 떴다). 지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — 가진 목록으로 그리고 따로 알린다 */
 async function removeClass(i) {
+  if (S.classRemoving) return;
+  S.classRemoving = true;
+  try {
+    await removeClassNow(i);
+  } finally {
+    S.classRemoving = false;
+  }
+}
+
+async function removeClassNow(i) {
   const name = S.classes[i];
   if (name == null || !(await saveBeforeLeaving())) return;
   let info;
@@ -1850,17 +1861,28 @@ async function removeClass(i) {
       + `나중에 새 클래스를 더하면 이 번호(${i + 1})를 이어받아 그 시점으로 되돌릴 때 새 클래스 박스로 들어옵니다.`
     : "";
   if (!confirm(`클래스 '${name}' (${i + 1}번)을 지울까요? 박스가 하나도 없는 맨 끝 클래스입니다.${hist}`)) return;
+  let res;
   try {
-    const res = await api("/api/classes/remove", { method: "POST", body: { index: i, name } });
-    const filtered = S.filterClasses.has(i);
-    S.classes = res.classes;
-    if (S.curClass >= S.classes.length) S.curClass = Math.max(0, S.classes.length - 1);
-    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그리고 없어진 번호를 필터에서 뺀다
-    if (filtered) reloadList();
-    toast(`클래스 '${name}' 을 지웠습니다`);
+    res = await api("/api/classes/remove", { method: "POST", body: { index: i, name } });
   } catch (err) {
     toast(err.message, true);
+    return;
   }
+  const filtered = S.filterClasses.has(i);
+  S.classes = res.classes;
+  if (S.curClass >= S.classes.length) S.curClass = Math.max(0, S.classes.length - 1);
+  let note = res.warning ? ` — ${res.warning}` : "";      // classes.txt 를 못 썼다(서버는 지웠다)
+  try {
+    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그리고 없어진 번호를 필터에서 뺀다
+  } catch (err) {
+    // 지우기는 됐다 — 수치만 다시 못 받았다. 가진 목록으로 그리고 없어진 번호를 필터에서 뺀다(loadState 와 같게)
+    [...S.filterClasses].filter((k) => k >= S.classes.length).forEach((k) => S.filterClasses.delete(k));
+    renderClassList();
+    renderClassFilter();
+    note += ` — 화면의 수치는 다시 받지 못했습니다(${err.message})`;
+  }
+  if (filtered) reloadList();
+  toast(`클래스 '${name}' 을 지웠습니다${note}`, !!note);
 }
 
 function confClass(b) {
@@ -1950,7 +1972,7 @@ function renderBoxList() {
       + '<span class="msize"></span><span class="del" title="삭제">✕</span>';
     li.querySelector(".nm").textContent = `가릴 영역 ${i + 1}` + (m.pts ? " (다각형)" : "");
     li.querySelector(".msize").textContent = (m.pts ? `${m.pts.length}점 · ` : "") + `${Math.round(iw)}×${Math.round(ih)}px`;
-    li.title = "학습 세트를 만들 때 이 자리를 회색(114)으로 칠합니다 — 원본 그림은 그대로입니다. 반 넘게 가려진 박스는 학습 라벨에서 빠집니다."
+    li.title = "학습 세트를 만들 때 이 자리를 회색(114)으로 칠합니다 — 원본 그림은 그대로입니다. 반 이상 가려진 박스는 학습 라벨에서 빠집니다."
       + (m.pts ? "\n다각형 — 고르면 꼭짓점을 끌어 옮기고, 변 가운데 점을 끌면 꼭짓점이 생기고, 꼭짓점을 우클릭하면 지웁니다. 크기는 바깥 사각형입니다." : "");
     li.onclick = (e) => {
       if (!S.cur || S.imgId !== S.cur.id) return;      // 사진이 뜨기 전 (#13)
@@ -3066,7 +3088,11 @@ function renderClassFilter() {
     };
     const n = document.createElement("span");
     n.className = "n";
-    n.textContent = (S.classBoxes[i]?.total ?? 0).toLocaleString();
+    // 필터는 DB 의 박스로 고른다(가려진 박스만 있는 장도 나온다) — 그래서 이 수는 클래스 칸의 '전체' 와 달리 가려진 박스도 센다
+    // (2026-12-04 코드 리뷰: 가려진 박스만 남은 클래스가 0 으로 보이는데 고르면 장이 나왔다)
+    const info = S.classBoxes[i] || {};
+    n.textContent = ((info.total ?? 0) + (info.masked ?? 0)).toLocaleString();
+    if (info.masked) n.title = `가릴 영역에 가려진 박스 ${info.masked.toLocaleString()}개 포함`;
     row.append(cb, document.createTextNode(name), n);
     panel.appendChild(row);
   });
@@ -3651,7 +3677,7 @@ function computeFindings() {
   const W = S.cur.width, H = S.cur.height;
   const gHit = labels.map(() => false);
   const pHit = preds.map(() => false);
-  // 가릴 영역에 반 넘게 가려진 곳은 학습에서 빠지는 자리라 견주지 않는다 — 칠한 무리 속 사람을 '빠짐' 으로 띄우지 않게
+  // 가릴 영역에 반 이상 가려진 곳은 학습에서 빠지는 자리라 견주지 않는다 — 칠한 무리 속 사람을 '빠짐' 으로 띄우지 않게
   const hidden = (b) => S.masks.length > 0 && maskCover(b) >= MASK_DROP;
 
   // 1) 짝짓기: 같은 클래스끼리, 신뢰도 높은 예측부터. 모델이 모르는 클래스의 라벨은
@@ -5281,6 +5307,7 @@ $("#btn-add-class").onclick = async () => {
   try {
     const res = await api("/api/classes", { method: "POST", body: { name } });
     S.classes = res.classes;
+    if (res.warning) toast(res.warning, true);     // 더하기는 됐고 classes.txt 만 못 썼다(2026-12-04)
     $("#new-class").value = "";
     renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)
     setClass(res.index);

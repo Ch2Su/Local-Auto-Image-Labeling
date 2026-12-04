@@ -63,6 +63,20 @@
 - **Gemini 리뷰 묶음 11 (2026-12-02)** — 합성 그림 사본 서버(사용자 데이터를 `LAL_USER_DATA` 로 임시 폴더에 — 프로젝트 둘·그림 12장씩·
   `backup.keep: 0`, `.claude/launch.json` 은 잠깐 그 서버로 바꿨다 되돌림)에서 1024×768·1100·1280×720·1280×480·1400×900 으로 잘린 수치
   칸·위 줄 넘침·'맞춤' 위치·클래스 칸 높이·Tab 포커스 링·시작 모델 바꾸기 미리 보기·예측 비교 꼬리표를 브라우저로 봤다.
+- **Claude 코드 리뷰(max) 2026-12-04 — 클래스 칸·`predict.max_det` 15건** — 새 테스트를 HEAD(`20ee91b`) worktree 의 코드로 돌려
+  15개 실패·12개 오류를 봤다. 실패는 뜻대로다: 저장·되돌리기·같은 자리 일괄 수정의 경합은 400 대신 200(없는 번호를 저장)이나
+  500(IndexError), 목록 줄이기는 200, `classes.txt` 를 못 쓰면 PermissionError 가 그대로 500, 깨진 다각형 줄은 JSONDecodeError, 잠금
+  테스트는 SQL 이 잠금 안에서 돎, 통째·타일 비교는 원래 검수 대기였던 장까지 셈, `compare.py` 는 짝 0 을 찍음, 화면 끌기는 떼기를 놓친
+  자리의 박스를 고름. 약한 확인은 둘이다 — `UnknownClass` import 오류, `Config.max_det` 이 없어 AttributeError(기본값을 한 곳에서 읽는지는
+  글자 단언이 따로 실패했다). 오류 12개는 `test_js_classes` 전부(옛 app.js 에 `removeClassNow` 가 없어 떼기에서 멈춤)와 `test_js_drag` 의
+  옛 규칙 둘(OLD 짝이 옛 줄을 못 찾음)이라, `test_js_classes` 는 `PARTS` 에서 `removeClassNow` 만 빼고 옛 app.js 로 다시 돌려 5개 실패
+  (경고를 안 알림·다시 받기 실패를 지우기 실패로 알림·두 번 누르면 지우기 요청도 두 번·필터 수가 가려진 박스를 빼 4·CSS 의
+  `visibility`)·6개 통과(전부터 있던 테스트)를 봤다. 짝 테스트 `test_class_delete_button_matches_the_server` 는 고치기 전에도 통과하는
+  지킴 테스트라(화면과 서버의 답은 원래 같았다) 한쪽만 깨뜨린 넷(화면이 가려진 박스를 안 셈·화면이 잠금을 안 봄·서버가 잠금을 안 봄·
+  서버가 가려진 박스를 안 셈)을 worktree 사본에서 돌려 넷 다 그 장면(masked·class_map)에서 실패하는 것을 봤다. 브라우저는 합성 그림
+  사본 서버(`LAL_USER_DATA` 임시 폴더·`backup.keep: 0`, Bash 배경으로 띄워 navigate — launch.json 은 안 건드림)에서 숨은 `×` 가 opacity 0·
+  pointer-events none 이면서 Tab 으로 포커스가 가면 보이고(opacity 1·auto) 벗어나면 숨는 것, 마우스를 올려도 보이는 것, 필터 칸의 car 가
+  2(가려진 1 포함 — title 에 적힘)이고 클래스 칸의 car 전체는 1 인 것을 봤다. 전체 1,369 passed · 건너뜀 0.
 
 ## 세 OS 의 CI (2026-11-28)
 

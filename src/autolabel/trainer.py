@@ -42,7 +42,7 @@ class BuildReport:
     data_yaml: Path | None = None
     split: SplitReport | None = None
     masked: int = 0             # 가릴 영역을 칠해 쓴 이미지 (masks.py)
-    mask_dropped: int = 0       # 그 영역에 반 넘게 가려져 학습 라벨에서 뺀 박스
+    mask_dropped: int = 0       # 그 영역에 반 이상 가려져 학습 라벨에서 뺀 박스
     masked_test: int = 0        # 영역이 있는 test 이미지 — 칠하지 않고 그 자리를 채점에서 뺀다(ignore/ 그림, 11-24)
     classes: list[str] = field(default_factory=list)                    # DB 의 클래스 목록(박스가 없는 클래스도 알리려고)
     per_split: dict[str, dict[str, int]] = field(default_factory=dict)  # 클래스 → {train, val, test} 라벨 파일에 쓴 박스 수
@@ -93,7 +93,7 @@ class BuildReport:
         if self.late:
             lines.append(f"  만드는 사이 승인돼 분할이 아직 없는 이미지 {self.late}장은 이번 세트에서 뺐습니다(다음 학습이 넣습니다)")
         if self.masked or self.masked_test:
-            lines.append(f"가릴 영역: {self.masked}장을 회색(114)으로 칠해 썼고, 반 넘게 가려진 박스 "
+            lines.append(f"가릴 영역: {self.masked}장을 회색(114)으로 칠해 썼고, 반 이상 가려진 박스 "
                          f"{self.mask_dropped}개는 라벨에서 뺐습니다 (DB 박스는 그대로)")
         if self.masked_test:
             lines.append(f"  test 이미지 {self.masked_test}장은 칠하지 않고 그 자리를 채점에서 뺍니다 "
@@ -229,7 +229,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
 
         rects = masks.get(row["id"])
         if rects:
-            # 반 넘게 가려진 박스는 어느 분할이든 라벨에서 뺀다(masks.drops). 그림은 train·val 만 칠하고, test 는 원본 그대로
+            # 반 이상 가려진 박스는 어느 분할이든 라벨에서 뺀다(masks.drops). 그림은 train·val 만 칠하고, test 는 원본 그대로
             # 두고 칠할 자리를 ignore/ 그림으로 남긴다 — 평가가 그 자리의 예측을 세지 않는다(masks.py 'test 의 영역', 11-24)
             boxes, dropped = split_boxes(boxes, rects)
             report.mask_dropped += len(dropped)

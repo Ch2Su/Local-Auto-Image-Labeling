@@ -18,8 +18,8 @@ docs/label-rules.md)를 **학습 세트를 만들 때만** 회색(114)으로 칠
 - 학습 세트(`trainer.build_dataset`)와 이미지를 함께 내보내기(`export.export_yolo`)가 칠한 JPEG 을 쓴다. 영역들의
   합집합이 박스 넓이의 반(DROP) 이상을 덮으면 그 박스는 **그 라벨 파일에서만** 뺀다 — DB 박스는 그대로다.
 - **test 의 영역은 '채점에서 빼는 자리' 다 (2026-11-24 사용자 결정)** — test 그림은 **칠하지 않는다**(평가는 실제 화면
-  그대로 — `paints`). 대신 반 넘게 덮인 라벨은 test 라벨 파일에서도 빼고(`drops` — 모든 분할에 같다), 영역이 칠할 픽셀을
-  `ignore/<분할>/<이름>.png`(라벨 파일과 같은 자리에 `labels` 대신 `ignore`)로 남겨, 평가 도구가 그 자리에 반 넘게 든 예측을
+  그대로 — `paints`). 대신 반 이상 덮인 라벨은 test 라벨 파일에서도 빼고(`drops` — 모든 분할에 같다), 영역이 칠할 픽셀을
+  `ignore/<분할>/<이름>.png`(라벨 파일과 같은 자리에 `labels` 대신 `ignore`)로 남겨, 평가 도구가 그 자리에 반 이상 든 예측을
   헛 박스로 세지 않는다(`wsl/eval_test.py` 의 `IgnoreValidator` — `tools/test_baseline.py`·`test_tiles.py` 도 그것을 쓴다).
   COCO 의 iscrowd·VOC 의 difficult 와 같은 생각이다. 전에는 서버가 test 이미지에 영역을 받지 않았고(11-09) test 에서는 애매한
   물체도 박스로 그리게 했는데(11-10), 라벨링이 분할보다 먼저라 학습 규칙대로 덮은 그림이 나중에 test 로 가면 영역은 무시되고
@@ -364,7 +364,7 @@ def _slab_union(bx1: float, by1: float, bx2: float, by2: float, parts: list, pol
 def paints(split: str | None) -> bool:
     """이 분할의 그림에 가릴 영역을 **칠하는가** — test 만 칠하지 않는다(평가는 실제 화면 그대로).
 
-    반 넘게 가려진 박스를 라벨에서 빼는 것(`drops`)은 분할과 상관없다 — test 에서는 그 자리를 채점에서 뺀다(머리말, 2026-11-24
+    반 이상 가려진 박스를 라벨에서 빼는 것(`drops`)은 분할과 상관없다 — test 에서는 그 자리를 채점에서 뺀다(머리말, 2026-11-24
     사용자 결정. 그 전 `applies_to` 는 test 에 칠하기·빼기를 둘 다 안 했다). **이 예외는 여기 한 곳에 둔다** — 학습 세트
     (trainer.build_dataset)·내보내기(export_yolo)가 함께 쓴다.
     """

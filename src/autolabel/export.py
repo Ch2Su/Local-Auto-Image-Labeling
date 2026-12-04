@@ -54,9 +54,9 @@ class ExportReport:
     splits: dict[str, int] = field(default_factory=dict)    # 분할 목록(train.txt …)에 넣은 장수. 비면 분할 없음
     unassigned: int = 0         # DB 에 분할이 아직 없어 목록에서 뺀 장수 (다음 학습·split 때 배정된다)
     masked: int = 0             # 가릴 영역을 칠해 내보낸 이미지 (masks.py — 이미지를 함께 내보낼 때만)
-    mask_dropped: int = 0       # 그 영역에 반 넘게 가려져 라벨에서 뺀 박스
+    mask_dropped: int = 0       # 그 영역에 반 이상 가려져 라벨에서 뺀 박스
     masked_raw: int = 0         # 영역이 있지만 칠하지 않고 DB 박스 그대로 쓴 train·val 이미지 (라벨만 내보냄)
-    masked_test: int = 0        # 영역이 있는 test 이미지 — 칠하지 않고 반 넘게 가려진 박스만 뺐다(그 자리는 ignore/, 11-24)
+    masked_test: int = 0        # 영역이 있는 test 이미지 — 칠하지 않고 반 이상 가려진 박스만 뺐다(그 자리는 ignore/, 11-24)
     outside: list[str] = field(default_factory=list)       # 그림 폴더 밖·그림 아닌 path — 그림을 내보내지 않고 뺐다(Gemini 리뷰 #3)
 
     def summary(self) -> str:
@@ -79,7 +79,7 @@ class ExportReport:
         elif self.images:
             lines.append("  DB 에 분할(train·val·test)이 없어 data.yaml 의 train·val 이 모두 images/ 입니다")
         if self.masked or self.masked_test:
-            lines.append(f"가릴 영역  : 반 넘게 가려진 박스 {self.mask_dropped}개를 라벨에서 뺐습니다"
+            lines.append(f"가릴 영역  : 반 이상 가려진 박스 {self.mask_dropped}개를 라벨에서 뺐습니다"
                          + (f" — {self.masked}장은 그 자리를 회색(114)으로 칠해 내보냈습니다" if self.masked else ""))
         if self.masked_test:
             lines.append(f"  test {self.masked_test}장은 칠하지 않았습니다 — 그 자리는 채점에서 뺄 곳으로 {IGNORE_DIR}/ 에 "
@@ -222,7 +222,7 @@ def export_yolo(
         rects = masks.get(row["id"])
         ignore = None
         if rects and not paints(row.get("split")):
-            # test — 그림은 실제 화면 그대로, 반 넘게 가려진 박스는 빼고 그 자리는 ignore/ 그림으로(masks.py 'test 의 영역')
+            # test — 그림은 실제 화면 그대로, 반 이상 가려진 박스는 빼고 그 자리는 ignore/ 그림으로(masks.py 'test 의 영역')
             boxes, dropped = split_boxes(boxes, rects)
             ignore, rects = rects, None
         elif rects and not with_images:
@@ -287,10 +287,10 @@ def export_yolo(
     if not with_images:
         head.append("# 이미지를 함께 내보내지 않았다(images/ 가 비어 있다) — 그대로는 학습할 수 없다.")
     if report.masked:
-        head.append(f"# 가릴 영역이 있는 {report.masked}장은 그 자리를 회색(114)으로 칠한 JPEG 이고, 반 넘게 가려진 박스는 라벨에서 뺐다.")
+        head.append(f"# 가릴 영역이 있는 {report.masked}장은 그 자리를 회색(114)으로 칠한 JPEG 이고, 반 이상 가려진 박스는 라벨에서 뺐다.")
     if report.masked_test:
         head.append(f"# test 에서 가릴 영역이 있는 {report.masked_test}장은 칠하지 않았고, 그 자리는 채점에서 뺄 곳으로 "
-                    f"{IGNORE_DIR}/ 에 그림이 있다(반 넘게 가려진 박스는 라벨에서 뺐다 — wsl/eval_test.py 가 읽는다).")
+                    f"{IGNORE_DIR}/ 에 그림이 있다(반 이상 가려진 박스는 라벨에서 뺐다 — wsl/eval_test.py 가 읽는다).")
     if report.masked_raw:
         head.append(f"# 가릴 영역이 있는 {report.masked_raw}장은 칠하지 않고 DB 박스 그대로다(라벨만 내보냈다).")
     (out_dir / "data.yaml").write_text(

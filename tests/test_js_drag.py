@@ -9,6 +9,8 @@
    옮기기 시작해 mouseup 이 오지 않았다(브라우저로 재현 — 선택이 없으면 오지 않는 일은 없었다). mousemove 가 버튼을 보지 않아
    다음 클릭 때까지 박스가 따라다니며 자동 저장됐다. 이제 캔버스를 끄는 동안의 `dragstart` 를 막고(`stopNativeDrag`), 버튼을 다
    뗀 mousemove(`buttons === 0`)가 오면 놓은 것으로 끝낸다.
+3. (2026-12-04 코드 리뷰) 화면 끌기(가운데 버튼·끌기 모드)의 '클릭이면 박스 고르기' 가 놓은 자리를 보지 않아, mouseup 을 놓친 뒤
+   박스 위로 다시 들어온 첫 움직임(2 의 끝내기)이 그 박스를 골랐다. 이제 놓은 자리도 누른 자리에서 `CLICK_SLOP` 안이어야 클릭이다.
 
 `onCanvasMouseDown`·`onMouseMove`·`onMouseUp`·`stopNativeDrag` 와 그것들이 쓰는 함수를 app.js 에서 글자로 떼어 **그대로** 돌리고,
 그리기·목록·저장 같은 화면 함수는 세기만 하는 대역이 받는다. 대조로 옛 규칙(가로+세로 3px, 버튼 확인 없음, dragstart 그대로)을
@@ -21,6 +23,7 @@ import json
 
 import pytest
 
+from autolabel.masks import SAME
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
@@ -33,6 +36,9 @@ OLD = (
     ("  return Math.hypot(sx - d.sx, sy - d.sy) >= CLICK_SLOP;", "  return Math.abs(sx - d.sx) + Math.abs(sy - d.sy) >= 3;"),
     ("  if (e.buttons === 0) { onMouseUp(e); return; }", ""),
     ("  if (drag) e.preventDefault();", ""),
+    # 화면 끌기의 '클릭' 판정에 놓은 자리를 보지 않던 꼴(2026-12-04 코드 리뷰)
+    ("    if ((drag.moved || 0) < 4 && !pastClickSlop(drag, sx, sy)) selectBox(hitBox(sx, sy));",
+     "    if ((drag.moved || 0) < 4) selectBox(hitBox(sx, sy));"),
 )
 
 W, H, SCALE = 1920, 1080, 0.5
@@ -80,14 +86,21 @@ SCENARIOS = {
     # 가운데 버튼 화면 끌기 — 놓친 mouseup 뒤에는 화면이 따라오지 않는다
     "pan_lost_up": [down(275, 200, button=1, buttons=4), move(285, 200, buttons=4), move(295, 200, buttons=0),
                     move(305, 200, buttons=0)],
+    # 화면 끌기의 클릭은 박스를 고른다(가운데 버튼·끌기 모드, 떨림 포함) — 빈 곳에서 누르고 mouseup 을 놓친 뒤 박스 위로 다시
+    # 들어온 첫 움직임은 클릭이 아니다(2026-12-04 코드 리뷰: 그 자리의 박스를 골랐다)
+    "pan_click": [down(275, 200, button=1, buttons=4), up(275, 200, button=1)],
+    "pan_mode_click": {"mode": "pan", "events": [down(275, 200), move(277, 201), up(277, 201)]},
+    "pan_lost_up_onto_box": [down(100, 400, button=1, buttons=4), move(275, 200, buttons=0)],
+    "pan_mode_lost_up_onto_box": {"mode": "pan", "events": [down(100, 400), move(275, 200, buttons=0)]},
 }
 
 
-def build(app: str, old: bool) -> str:
+def build(app: str, old=()) -> str:
+    """old — 넣을 옛 꼴 (지금 글자, 옛 글자) 목록(OLD 전부 또는 일부)."""
     parts = [js_function(app, name) for name in PARTS]
     if old:
         text = "\n".join(parts)
-        for new, was in OLD:
+        for new, was in old:
             assert text.count(new) == 1, f"app.js 에서 '{new.strip()}' 를 한 번 찾지 못했습니다 — OLD 를 맞출 것"
             text = text.replace(new, was)
         parts = [text]
@@ -142,14 +155,21 @@ def node() -> str:
 @pytest.fixture(scope="module")
 def got(node, tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
-    return run_node(node, build(app, old=False), tmp_path_factory.mktemp("drag_new"))
+    return run_node(node, build(app), tmp_path_factory.mktemp("drag_new"))
 
 
 @pytest.fixture(scope="module")
 def old(node, tmp_path_factory) -> dict:
     """대조 — 옛 규칙을 넣은 꼴(OLD)."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
-    return run_node(node, build(app, old=True), tmp_path_factory.mktemp("drag_old"))
+    return run_node(node, build(app, OLD), tmp_path_factory.mktemp("drag_old"))
+
+
+@pytest.fixture(scope="module")
+def old_pan(node, tmp_path_factory) -> dict:
+    """대조 — 화면 끌기의 클릭 판정만 옛 꼴(OLD 끝). 버튼을 뗀 움직임으로 끝내기(2026-12-03)는 그대로라 그 길로 온 끝내기가 박스를 고른다."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build(app, OLD[-1:]), tmp_path_factory.mktemp("drag_old_pan"))
 
 
 def shifted(box: dict, dx_px: float, dy_px: float) -> dict:
@@ -157,7 +177,8 @@ def shifted(box: dict, dx_px: float, dy_px: float) -> dict:
 
 
 def same_place(a: dict, b: dict) -> bool:
-    return all(abs(a[k] - b[k]) < 1e-12 for k in ("cx", "cy", "w", "h"))
+    """같은 자리 — 네 좌표의 차가 모두 SAME 이하(tests/CLAUDE.md, masks.same_rect 와 같은 기준)."""
+    return all(abs(a[k] - b[k]) <= SAME for k in ("cx", "cy", "w", "h"))
 
 
 def untouched(r: dict) -> bool:
@@ -233,6 +254,15 @@ def test_a_middle_button_pan_stops_when_its_mouseup_is_lost(got):
     assert r["ox"] == 10 and r["drag"] is None and untouched(r)
 
 
+def test_a_pan_click_selects_but_a_lost_mouseup_elsewhere_does_not(got):
+    for name in ("pan_click", "pan_mode_click"):
+        r = got[name]
+        assert r["sel"] == 0 and r["drag"] is None and untouched(r), name           # 누른 자리의 박스를 고른다
+    for name in ("pan_lost_up_onto_box", "pan_mode_lost_up_onto_box"):
+        r = got[name]
+        assert r["sel"] == -1 and r["drag"] is None and untouched(r), name          # 다시 들어온 자리의 박스는 고르지 않는다
+
+
 def test_the_old_rules_reproduce_the_report(old):
     """대조: 옛 규칙(가로+세로 3px, 버튼 확인 없음, dragstart 그대로)으로는 이 모의에서 같은 누르기가 박스를 옮긴다."""
     for dx, dy in JITTERS:
@@ -244,3 +274,9 @@ def test_the_old_rules_reproduce_the_report(old):
     assert same_place(old["lost_up_after_drag"]["boxes"][0], shifted(A, 200, 0))
     assert old["pan_lost_up"]["ox"] == 30
     assert old["dragstart"]["prevented"] == 0
+
+
+def test_the_old_pan_click_rule_reproduces_the_review(old_pan):
+    """대조: 놓은 자리를 보지 않던 클릭 판정으로는 다시 들어온 자리의 박스를 고른다(떨림 클릭은 그대로 고른다)."""
+    assert old_pan["pan_lost_up_onto_box"]["sel"] == 0 and old_pan["pan_mode_lost_up_onto_box"]["sel"] == 0
+    assert old_pan["pan_click"]["sel"] == 0 and old_pan["pan_mode_click"]["sel"] == 0

@@ -5,7 +5,7 @@
 `crops/<클래스>/<image_id>_<k>.jpg`(k = 그 이미지 박스 목록의 순번), `manifest.csv`, `crops_info.json`(이 도구가 쓴 폴더라는
 표식 — 표식이 있는 폴더만 비우고 다시 쓴다), `--sheet N` 이면 `sheets/<클래스>.jpg`(사람이 눈으로 보는 대조 시트).
 
-**고르는 것.** 승인 이미지의 `--classes`(기본 차량 다섯) 박스. **가릴 영역이 반 넘게 덮은 박스는 뺀다**(`masks.drops` — 학습
+**고르는 것.** 승인 이미지의 `--classes`(기본 차량 다섯) 박스. **가릴 영역이 반 이상 덮은 박스는 뺀다**(`masks.drops` — 학습
 세트·데이터 점검과 같은 판정). 크기 문턱(설계의 48px)은 여기서 걸지 않는다 — 목록의 `long_px` 로 학습 쪽이 거른다.
 
 **좌표.** 라벨과 같은 **EXIF 회전을 적용한 화면 기준**이다(`plain_image_open` + `ImageOps.exif_transpose`). 화면 크기가 DB 의

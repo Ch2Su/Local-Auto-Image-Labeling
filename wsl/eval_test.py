@@ -15,7 +15,7 @@ test 분할을 재는 도구라, 실험용으로 따로 만든 세트(`tools/bui
   견주지 말 것. `at_conf` 는 batch 와 상관없이 같았다. 11-12 기록은 batch 4, docs/experiments.md '새 풀 프레임 데이터').
 
 **채점에서 뺄 자리 (2026-11-24 사용자 결정 — `src/autolabel/masks.py` 머리말 'test 의 영역').** test 이미지의 가릴 영역은
-칠하지 않는다(평가는 실제 화면 그대로). 대신 세트를 만드는 쪽이 반 넘게 덮인 정답 박스를 라벨에서 빼고, 영역이 칠할 픽셀을
+칠하지 않는다(평가는 실제 화면 그대로). 대신 세트를 만드는 쪽이 반 이상 덮인 정답 박스를 라벨에서 빼고, 영역이 칠할 픽셀을
 `ignore/<분할>/<이름>.png`(라벨 파일 자리에 `labels` 대신 `ignore`) 흰색으로 남긴다. 여기서는 그 그림이 있는 이미지의 예측 가운데
 **박스 안 픽셀의 반 이상이 흰색인 것**을 셈에서 뺀다(`IgnoreValidator` — mAP·`at_conf` 둘 다). 그 자리의 애매한 물체를 모델이
 잡아도 헛 박스로 세지 않는다는 뜻이다(COCO 의 iscrowd·VOC 의 difficult 와 같은 생각). 프로젝트 코드를 import 하지 않으려고
@@ -101,7 +101,7 @@ def drop_ignored(boxes, bitmap, shape) -> list[bool]:
 
 
 def ignore_validator():
-    """`model.val(validator=…)` 에 줄 검증기 클래스 — 채점에서 뺄 자리에 반 넘게 든 예측을 mAP·혼동 행렬 전에 뺀다(머리말).
+    """`model.val(validator=…)` 에 줄 검증기 클래스 — 채점에서 뺄 자리에 반 이상 든 예측을 mAP·혼동 행렬 전에 뺀다(머리말).
 
     Ultralytics 의 `DetectionValidator.update_metrics` 앞에서 예측(입력 크기 좌표)을 원본 좌표로 되돌려(`ops.scale_boxes` —
     정답 박스를 원본으로 돌릴 때와 같은 함수) 거른다. 예측의 꼴(이미지마다 bboxes·conf·cls 사전)이 다른 버전이면 조용히

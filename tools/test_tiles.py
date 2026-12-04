@@ -17,7 +17,9 @@
 - mAP: conf 0.001·NMS 0.7·max_det 300 (Ultralytics `val` 과 같은 조건, 매칭 함수도 같다). 모델이 아는
   클래스(0–6)의 평균을 먼저 보인다 — 운영 가중치 visible-3 은 pickup 을 몰라 평균에 0 이 끼기 때문이다.
 - 운영 조건: conf 0.25·NMS 0.6·max_det 100 (`predict:` 설정) 에서 IoU 0.5 로 맞춘 P·R·F1·FP 수와, 객체
-  크기별(640 입력으로 줄였을 때의 변 길이) 재현율. 자동 라벨링이 실제로 내는 것은 이쪽이다.
+  크기별(640 입력으로 줄였을 때의 변 길이) 재현율. 자동 라벨링이 실제로 내는 것은 이쪽이다. 단 max_det 은 이 도구에 100 으로
+  박혀 있다 — 2026-12-03 에 predict.max_det 을 300 으로 올린 뒤에도 그대로라(옛 측정과 같은 조건), 한 장에 100개 넘게 내는
+  군중 장면이면 자동 라벨링보다 적게 센다.
 
 `full` 을 `model.val` 과 견준다(`--no-check-val` 로 끈다). **model.val 은 NMS 를 `multi_label=True` 로 돌려**
 한 박스가 여러 클래스 후보를 내므로(`ultralytics/models/yolo/detect/val.py`) 단일 라벨인 이 평가기보다

@@ -392,16 +392,17 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 }
 .class-list .idx { color: var(--fg-dim); font-size: 11px; width: 10px; text-align: right; }
 /* 클래스 지우기 × (2026-12-03 사용자 요청 — 잘못 더한 빈 클래스). 설정 파일·class_map 에 없는 클래스에만 있고(app.js classRowInfo),
-   줄 위에 올리거나 고른 줄일 때만 보인다. 지울 수 없는 줄(맨 끝이 아님·박스 있음)은 흐리게 — 누르면 까닭을 알린다.
-   자리는 이름 오른쪽이라 '현재 · 전체' 열(.cls-cols)의 폭은 그대로다 */
+   줄 위에 올리거나 고른 줄이거나 Tab 으로 왔을 때만 보인다. 숨길 때는 visibility 가 아니라 opacity 로 — visibility: hidden 이면 Tab 이
+   닿지 않아 키보드로는 고르지 않은 줄의 × 를 누를 수 없었다(2026-12-04 코드 리뷰). 지울 수 없는 줄(맨 끝이 아님·박스 있음)은
+   흐리게 — 누르면 까닭을 알린다. 자리는 이름 오른쪽이라 '현재 · 전체' 열(.cls-cols)의 폭은 그대로다 */
 .class-list .cls-del {
-  flex: none; visibility: hidden;
+  flex: none; opacity: 0; pointer-events: none;
   border: 0; background: none; color: var(--fg-dim); cursor: pointer;
   font: inherit; font-size: 14px; line-height: 1; padding: 0 4px; border-radius: 3px;
 }
-.class-list li:hover .cls-del, .class-list li.active .cls-del, .class-list .cls-del:focus-visible { visibility: visible; }
+.class-list li:hover .cls-del, .class-list li.active .cls-del, .class-list li:focus-within .cls-del { opacity: 1; pointer-events: auto; }
+.class-list li:hover .cls-del.off, .class-list li.active .cls-del.off, .class-list li:focus-within .cls-del.off { opacity: .45; }
 .class-list .cls-del:hover { color: var(--err); background: var(--bg-2); }
-.class-list .cls-del.off { opacity: .45; }
 .class-list .cls-del.off:hover { color: var(--fg-dim); background: none; }
 
 /* 태그 (2026-11-03). 줄 = T 로 붙일 태그 고르기, 칸 = 이 이미지에 붙이기/떼기 */

@@ -1,7 +1,7 @@
 """Stage 1 I 팔 — 가릴 영역을 칠하지 않은 학습 세트와 영역 박스 파일을 fold 마다 만든다 (2026-11-28, 사용자 'I만 구현·실행').
 
 설계는 docs/ignore-loss.md. 나눔은 Stage 3 크롭 세트의 카메라째 5-fold(`runs/a0b_1128/make_folds.py` 와 같은 그룹·fold):
-train = 다른 fold + 차량 크롭이 없는 그룹, **test = 그 fold**(P·I 둘 다 이것으로 잰다 — 칠하지 않고 반 넘게 덮인 라벨은 빼고
+train = 다른 fold + 차량 크롭이 없는 그룹, **test = 그 fold**(P·I 둘 다 이것으로 잰다 — 칠하지 않고 반 이상 덮인 라벨은 빼고
 `ignore/` 그림), val = 크롭 세트에서 뺀 그룹(11-27 첫 분할의 test 44장 — 학습 중 보기만, 가중치에 안 쓴다).
 
 `trainer.build_dataset` 을 그대로 쓰되 **이 실행에서만 칠하기를 끈다**(`autolabel.trainer.paints` 를 갈아 끼움) — 라벨에서 빼는 규칙

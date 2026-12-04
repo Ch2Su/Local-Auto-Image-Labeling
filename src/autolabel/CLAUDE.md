@@ -107,7 +107,7 @@
 - 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다.
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 비교 규칙은 브라우저 `computeFindings` 와 `tools/label_qa.py`
   의 `analyze_image` 가 같다(예측 하한만 다르다 — label_qa 0.10, P 는 `predict.conf`) — **고치면 둘 다**. 모델이 모르는 클래스의 라벨과
-  영역이 반 넘게 덮은 자리는 둘 다 견주지 않는다. **자동 라벨링(`AutoLabeler`)은 예열하지 않는다** — 첫 추론이 CUDA 초기화로 길어지면
+  영역이 반 이상 덮은 자리는 둘 다 견주지 않는다. **자동 라벨링(`AutoLabeler`)은 예열하지 않는다** — 첫 추론이 CUDA 초기화로 길어지면
   NMS 시간 제한에 걸려 검출이 'NMS time limit exceeded' 경고만 남기고 잘릴 수 있다(한 번 봤고 조건은 모른다).
 - **타일 추론(`tiling.py` — 운영 조합·문턱·측정은 그 머리말과 docs/experiments.md '타일 추론'·'통째 1280 + 작은 박스만 타일')** 은 자동
   라벨링의 선택지다. **`tools/test_tiles.py` 와 같은 함수를 쓴다** — 고치면 측정도 바뀐다. 그림은 `ultralytics.utils.patches.imread`
@@ -180,7 +180,7 @@
   장수를 바꾸지 않는다), 상태·태그·카메라를 바꾸는 길은 `loadState()`. `tests/test_js_lists.py`.
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
 - **내보내기도 가릴 영역이 있는 그림을 못 읽으면 어느 장인지 말하고 멈춘다**(학습 세트와 같다, `masks.UNREADABLE`). 라벨만 내보낼 때도
-  test 의 반 넘게 덮인 박스는 빼고 `ignore/` 그림을 쓴다 — train·val 처럼 DB 박스 그대로 두자는 리뷰 제안은 받지 않았다(같은 test 가
+  test 의 반 이상 덮인 박스는 빼고 `ignore/` 그림을 쓴다 — train·val 처럼 DB 박스 그대로 두자는 리뷰 제안은 받지 않았다(같은 test 가
   내보낸 방식에 따라 다른 정답으로 채점된다).
 - GPU 작업이 도는 동안 예측 비교·SAM 은 CPU 로 돈다(`jobs.gpu_busy` — 시작할 때 `server.free_gpu()` 가 모든 탭의 모델을 내린다, 함정 9).
   SAM 의 '작게 나오면 주변만 잘라 다시' 는 측정 `runs/sam_click_bench/bench.py --variant thybrid` 와 같은 규칙이다 — **고치면 둘 다**
@@ -292,12 +292,21 @@
   `PARTS`·`OLD` 도 맞출 것. **끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것**(origin human·자동 저장이 거기 있다).
 - **클래스 칸의 수(`store.class_box_counts`)는 가릴 영역이 반 이상 덮은 박스를 빼고 `masked` 로 따로 센다**(`/api/state` 의 `class_boxes`
   를 읽는 `tools/auto_capture.py` 의 가중도 그 뜻이다 — 전부가 필요하면 `drop_masked=False`). 판정은 이미지별 (rev, updated_at) 로
-  캐시한다(`_hidden_counts`) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(캐시가 낡는다). 화면 '현재' 는 `classRowInfo` 가
-  같은 판정(`maskCover ≥ MASK_DROP`)이다 — 고치면 둘 다.
+  캐시한다(`_hidden_counts`) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을 만들지 말 것**(캐시가 낡는다). 다시 재는 SQL·덮는 몫은 잠금
+  **밖에서**, 잠금 안에서는 캐시를 읽고 쓰기만 한다. 못 읽는 영역 줄은 그 영역만 빼고 이미지마다 경고 한 번(`_readable_mask` — 전에는
+  `/api/state` 가 500). 화면 '현재' 는 `classRowInfo` 가 같은 판정(`maskCover ≥ MASK_DROP`)이다 — 고치면 둘 다. 왼쪽 필터 칸의 수
+  (`renderClassFilter`)는 `total + masked`(필터는 DB 의 박스로 고른다).
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
     밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`). `jobs.idle()`·`class_lock` 안에서
     돈다. **변경 이력은 건드리지 않는다** — 지운 번호를 나중에 새 클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다
     (dry_run 의 `class_history_refs` 로 화면이 미리 알린다). `tests/test_class_remove.py`·`tests/test_js_classes.py`.
+  - **클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤 쓰기
+    전에 지우기가 끼면 없는 번호의 박스가 남았다): 박스 저장·변경 내역 되돌리기·같은 자리 일괄 수정은 `set_boxes_rev(check_classes=True)`·
+    `set_class_bulk`(→ `UnknownClass`, 400), 클래스 목록 줄이기(`PUT /api/classes`)는 `set_classes(refuse_used=True)`(→ `ClassInUse`).
+    **클래스 번호를 쓰는 새 길도 그렇게** — `class_lock` 은 이 프로세스 안의 잠금이고 자동 라벨링 같은 긴 작업은 그 잠금을 쥐지 않는다.
+  - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 응답의 `warning` 으로 알리고 화면이 띄운다(`write_classes_txt`).
+  - 화면의 지우기는 도는 동안 다시 누른 것을 버리고(`S.classRemoving`), 지운 뒤 상태 다시 받기가 실패해도 지운 것으로 그린다. `×` 는
+    `opacity`·`pointer-events` 로 숨긴다(`visibility: hidden` 이면 Tab 이 닿지 않는다) — 줄 hover·고른 줄·`:focus-within` 에서 보인다.
 - **검수 서버는 다른 사이트에서 부르기를 막는다**(`server._RequestGuard` — 규칙은 그 docstring). TestClient 는
   `base_url="http://127.0.0.1:7860"` 으로(기본 testserver 는 400). **엔드포인트의 `-> dict` 반환 주석은 지우지 말 것** — 그 덕에 결과의
   NaN 이 null 로 나간다.
