@@ -962,9 +962,16 @@ class Store:
         refuse_rename 면 같은 트랜잭션 안에서 바꿀 번호(목록 길이 안)에 이미 다른 이름이 있는지 보고, 있으면 아무것도 바꾸지 않고
         `ClassesChanged` — 뒤에 붙이기만 하는 쓰기(시작 모델 바꾸기·설정의 클래스 맞추기)가 읽은 뒤 다른 프로세스가 더한 클래스를
         덮지 않게(2026-12-04 세 번째 리뷰 검증). 목록보다 뒤의 클래스는 그대로라 보지 않는다.
+        뒤에 붙이기만 하는 쓰기(drop_extra 가 아닌 때)는 같은 트랜잭션 안에서 지금 목록(번호 순 이름)이 names 와 같으면 아무것도 쓰지
+        않는다 — 번호에 빈 자리가 있는 DB(앱 밖 SQL·예전의 더하기·지우기 경합)에서는 같은 행을 다시 넣다 UNIQUE 로 실패해, 시작 모델
+        바꾸기가 늘 DB 를 쓰게 된 뒤로 클래스를 더하지 않는 바꾸기까지 늘 500 이었다(2026-12-04 8c34aa0 검증 A2).
         """
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 연결이 끼지 않게
+            if not drop_extra:
+                now = [str(r["name"]) for r in con.execute("SELECT name FROM classes ORDER BY idx")]
+                if now == [str(n) for n in names]:
+                    return                      # 같은 목록 — 쓸 것이 없다(빈 트랜잭션은 connect 가 닫는다)
             if refuse_rename:
                 held = {int(r["idx"]): str(r["name"])
                         for r in con.execute("SELECT idx, name FROM classes WHERE idx < ?", (len(names),))}
@@ -2529,6 +2536,17 @@ class Store:
                 "SUM(NOT EXISTS (SELECT 1 FROM images i WHERE i.id = b.image_id)) AS lost "
                 "FROM boxes b WHERE b.cls >= ? GROUP BY b.cls", (index,)).fetchall()
         return {int(r["cls"]): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
+
+    def images_with_boxes_from(self, index: int, limit: int = 20) -> tuple[list[int], int]:
+        """그 번호 이상을 쓰는 박스가 든 이미지(행이 있는 것 — 휴지통에 든 것도)의 id 를 작은 번호부터 limit 개와, 그런 이미지가
+        모두 몇 장인지. 서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고
+        연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다)."""
+        with self.connect() as con:
+            rows = con.execute(
+                "SELECT DISTINCT b.image_id AS id FROM boxes b JOIN images i ON i.id = b.image_id "
+                "WHERE b.cls >= ? ORDER BY b.image_id", (index,)).fetchall()
+        ids = [int(r["id"]) for r in rows]
+        return ids[:limit], len(ids)
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""

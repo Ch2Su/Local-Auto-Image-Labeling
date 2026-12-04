@@ -27,7 +27,8 @@ from test_js_parity import find_node, js_const, js_function
 
 APP_PARTS = ("approveTarget", "approveText", "workLabel", "workTodo", "setStatus", "setStatusNow", "nextAfter", "curRev",
              "isConflict")
-OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters")   # liveFilters: 되돌릴 때 그새 지운 클래스를 뺀다
+# liveFilters·classGone: 되돌릴 때 그새 지운(이름이 바뀐) 클래스를 뺀다
+OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters", "classGone")
 WORK_PARTS = ("workFirstStatus", "workOpen", "upExtOk")
 
 HOLD = {"id": 7, "kind": "scan", "name": None, "hold": True}
@@ -195,6 +196,10 @@ def opened(node, tmp_path_factory) -> dict:
         "list_fails": {"id": 7, "listFails": True},
         # 저장 뒤 상태 다시 받기가 클래스 3번을 없앴다(다른 탭이 지웠다) — 되돌릴 때 되살리지 않는다(2026-12-04 독립 검증 V7)
         "list_fails_class_gone": {"id": 7, "listFails": True, "shrink": 3},
+        # 그새 다른 탭이 3번을 지우고 같은 번호로 새 클래스를 더했다(이름이 바뀌었다) — 그 번호도 되살리지 않는다(8c34aa0 검증 C1)
+        "list_fails_class_renamed": {"id": 7, "listFails": True, "rename": "truck2"},
+        # 이 탭은 셋만 알고 3번 필터는 데이터 점검이 서버의 목록으로 걸었다 — 다시 받지 않았으면 그대로 되돌린다(8c34aa0 검증 C2)
+        "list_fails_unknown_class": {"id": 7, "listFails": True, "known": 3},
         "empty_list": {"id": 7, "empty": True},
         "busy": {"id": 7, "navBusy": True},
         "unknown_batch": {"id": 42},
@@ -207,10 +212,12 @@ def opened(node, tmp_path_factory) -> dict:
         "const tagFilter = { render() {} }, syncClassFilter = () => {}, renderWorkBar = () => { log.bars.push(S.filterWork); };",
         "const syncListControls = () => { log.syncs++; };",
         "const navBusy = () => !!sc.navBusy;",
-        # shrink: 저장 뒤의 상태 다시 받기가 클래스 목록을 그만큼으로 줄였다(진짜 loadState 처럼 없어진 번호를 필터에서 뺀다)
+        # shrink: 저장 뒤의 상태 다시 받기가 클래스 목록을 그만큼으로 줄였다(진짜 loadState 처럼 없어진 번호를 필터에서 뺀다).
+        # rename: 그 받기가 3번의 이름이 바뀐 목록을 받았다(다른 탭이 지우고 같은 번호로 더했다 — dropGoneClasses 처럼 필터에서 뺀다)
         "const saveBeforeLeaving = async () => {",
         "  if (sc.shrink != null) { S.classes = S.classes.slice(0, sc.shrink);",
         "    for (const k of [...S.filterClasses]) if (k >= sc.shrink) S.filterClasses.delete(k); }",
+        "  if (sc.rename != null) { S.classes = [...S.classes.slice(0, 3), sc.rename]; S.filterClasses.delete(3); }",
         "  return sc.saveOk !== false;",
         "};",
         "const toast = (msg, bad) => { log.toasts.push(String(msg)); };",
@@ -231,7 +238,7 @@ def opened(node, tmp_path_factory) -> dict:
         "    sc = c; els = {};",
         "    log = { listed: [], loaded: [], views: [], toasts: [], bars: [], syncs: 0, reloads: 0 };",
         "    W = { opening: false }; VIEW = c.view || 'work';",
-        "    S = { works: WORKS, workNoneKey: '__none__', classes: ['person', 'bicycle', 'car', 'truck'],",
+        "    S = { works: WORKS, workNoneKey: '__none__', classes: ['person', 'bicycle', 'car', 'truck'].slice(0, c.known ?? 4),",
         "          filterClasses: new Set([3]), filterEmpty: false, filterCamera: 'cam-01',",
         "          filterDomain: '', filterSplit: '', filterWork: '', tagF: { inc: [], exc: [], any: false, none: false },",
         "          images: [{ id: 11 }] };",
@@ -295,6 +302,22 @@ def test_going_back_does_not_bring_back_a_class_removed_meanwhile(opened):
     되돌리면 3번이 되살아나 그 뒤 목록이 늘 비었다(AND 필터 — 2026-12-04 독립 검증 V7, health.js hcOpenFiltered 와 같다)."""
     got = opened["list_fails_class_gone"]
     assert got["now"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == ["목록을 받지 못했습니다: 서버가 꺼져 있습니다"]
+
+
+def test_going_back_drops_a_class_number_whose_name_changed_meanwhile(opened):
+    """그새 다른 탭이 3번을 지우고 같은 번호로 새 클래스를 더했다 — 번호는 남아도 다른 클래스다. 되돌릴 때 길이만 보면 그 번호가 필터에
+    남아 새 클래스(빈 클래스)로 거른 목록이 됐다(2026-12-04 8c34aa0 검증 C1 — dropGoneClasses 와 같은 규칙 classGone 으로 뺀다)."""
+    got = opened["list_fails_class_renamed"]
+    assert got["now"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == ["목록을 받지 못했습니다: 서버가 꺼져 있습니다"]
+
+
+def test_going_back_keeps_a_class_number_this_tab_did_not_know(opened):
+    """이 탭은 클래스 셋만 알고 3번 필터는 데이터 점검이 서버의 목록으로 걸었다 — 클래스 목록을 다시 받지 않았으면 아무것도 빼지
+    않는다. 전에는 길이로 빼 그 필터를 잃었다(2026-12-04 8c34aa0 검증 C2)."""
+    got = opened["list_fails_unknown_class"]
+    assert got["now"] == BEFORE
     assert got["toasts"] == ["목록을 받지 못했습니다: 서버가 꺼져 있습니다"]
 
 

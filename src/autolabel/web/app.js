@@ -1876,14 +1876,15 @@ async function removeClassNow(i) {
   S.stateSeq += 1;          // 그 전에 건 상태 받기의 답(지우기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
   S.classes = res.classes;
   dropGoneClasses(old);     // 없어진 번호를 필터·받아 둔 목록의 조건·지금 고른 클래스에서 뺀다 — 다시 받기가 실패해도
+  // 새 목록은 이미 안다 — 바로 그린다. 아래 다시 받기는 수치만 맞춘다: 그 답이 버려지면(그새 건 다른 상태 받기가 이긴다 — S.stateSeq)
+  // 그리지 않고, 그 다른 받기가 실패하면 클래스 칸·필터 칸에 지운 클래스가 남았다(2026-12-04 8c34aa0 검증 C3)
+  renderClassList();
+  renderClassFilter();
   let note = res.warning ? ` — ${res.warning}` : "";      // classes.txt 를 못 썼다(서버는 지웠다)
   try {
-    await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그린다
+    await loadState({ lists: false });      // 클래스 칸의 수를 맞춘다
   } catch (err) {
-    // 지우기는 됐다 — 수치만 다시 못 받았다. 가진 목록으로 그린다(loadState 와 같게)
-    renderClassList();
-    renderClassFilter();
-    note += ` — 화면의 수치는 다시 받지 못했습니다(${err.message})`;
+    note += ` — 화면의 수치는 다시 받지 못했습니다(${err.message})`;      // 지우기는 됐다 — 수치만 다시 못 받았다
   }
   if (filtered) reloadList();
   toast(`클래스 '${name}' 을 지웠습니다${note}`, !!note);
@@ -3162,42 +3163,58 @@ function noFilters(status) {
            tagF: { inc: [], exc: [], any: false, none: false } };
 }
 
-/** 클래스 목록이 줄면 없어진 번호를 클래스 필터에서 뺀다 — 받아 둔 목록의 조건(S.listAt)에서도. S.listAt 에 남기면 reloadList 가
+/** 그 번호의 클래스가 없어졌나 — 지금 목록(S.classes) 밖이거나, 바꾸기 전 목록(old)의 같은 번호와 이름이 다르다. old 에 없던
+ *  번호(이 탭이 아직 모르던 클래스)는 지금 목록 안이면 그대로다. dropGoneClasses·liveFilters 가 이 하나를 쓴다 — 둘이 갈려 되돌린
+ *  필터가 지운 번호를 이어받은 새 클래스를 가리켰다(2026-12-04 8c34aa0 검증 C1). */
+function classGone(k, old) {
+  return k >= S.classes.length || (old != null && k < old.length && old[k] !== S.classes[k]);
+}
+
+/** 클래스 목록이 줄거나 번호의 이름이 바뀌면 그 번호를 클래스 필터에서 뺀다 — 받아 둔 목록의 조건(S.listAt)에서도. S.listAt 에 남기면 reloadList 가
  *  목록을 못 받아 칸을 S.listAt 으로 되돌릴 때 지운 번호가 필터에 되살아난다 — AND 필터라 그 뒤 목록이 늘 비고, 그 번호를 이어받은
  *  새 클래스가 골라진 채로 나온다(2026-12-04 리뷰). 지금 고른 클래스(새 박스가 받을 번호)도 목록 안으로 — 남기면 다음에 그린 박스가
  *  없어진 번호로 저장에서 400 이었다(다시 리뷰). S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)이
  *  바꾼 바로 뒤에 바꾸기 전 목록(old)을 주고 부른다.
  *  old 의 같은 번호와 이름이 다르면 그 번호도 없어진 것이다 — 지우기는 맨 끝 하나라, 다른 탭이 지운 뒤 새 클래스를 더하면 지운
  *  번호를 이어받는다. 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가 말없이 새 클래스를 가리켰다(2026-12-04 독립 검증 V7).
- *  old 에 없던 번호(이 탭이 아직 모르던 클래스 — 데이터 점검이 서버의 목록으로 건 필터)는 이름을 견줄 수 없으니 그대로 둔다.
- *  돌려주는 것: { filter: 클래스 필터에서 뺀 번호가 있나, cur: 고른 클래스가 없어졌으면 그 옛 이름(모르면 null) } */
+ *  old 에 없던 번호(이 탭이 아직 모르던 클래스 — 데이터 점검이 서버의 목록으로 건 필터)는 이름을 견줄 수 없으니 그대로 둔다
+ *  (규칙은 classGone). 이 탭에는 '지우고 새로 더함' 과 '이름 바꿈'(폴더 스캔이 설정의 이름으로 바꾼다)이 같아 보여 둘 다 뺀다.
+ *  돌려주는 것: { filter: 클래스 필터에서 뺀 번호가 있나, cur: 고른 클래스가 없어졌으면 그 옛 이름(모르면 null),
+ *  renamed: 고른 번호는 그대로이고 그 이름만 바뀌었나 } */
 function dropGoneClasses(old = null) {
   const n = S.classes.length;
-  const gone = (k) => k >= n || (old != null && k < old.length && old[k] !== S.classes[k]);
+  const gone = (k) => classGone(k, old);
   const dropped = [...S.filterClasses].filter(gone);
   dropped.forEach((k) => S.filterClasses.delete(k));
   if (S.listAt && S.listAt.classes.some(gone))
     S.listAt = { ...S.listAt, classes: S.listAt.classes.filter((k) => !gone(k)) };
-  let cur = null;
+  let cur = null, renamed = false;
   if (gone(S.curClass)) {
     cur = old?.[S.curClass] ?? null;
+    const was = S.curClass;
     S.curClass = Math.max(0, Math.min(S.curClass, n - 1));
+    renamed = S.curClass === was;
   }
-  return { filter: dropped.length > 0, cur };
+  return { filter: dropped.length > 0, cur, renamed };
 }
 
-/** 다른 곳(다른 탭·CLI)에서 지운 클래스를 상태 다시 받기·클래스 더하기가 알아챘을 때 — 알릴 글(없으면 ""). gone 은 dropGoneClasses 가
- *  돌려준 것. 클래스 필터에서 뺐으면 필터 요약도 고친다. 목록은 다시 받지 않는다 — 보던 자리를 지키고 '↻ 새로 받기' 로 받게 한다
- *  (Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고 위의 요약은 옛 필터를 보였으며
- *  아무 말이 없었다(2026-12-04 독립 검증 V7). */
+/** 다른 곳(다른 탭·CLI·폴더 스캔)에서 지우거나 이름을 바꾼 클래스를 상태 다시 받기·클래스 더하기가 알아챘을 때 — 알릴 글(없으면
+ *  ""). gone 은 dropGoneClasses 가 돌려준 것. 클래스 필터에서 뺐으면 필터 요약도 고친다. 목록은 다시 받지 않는다 — 보던 자리를
+ *  지키고 '↻ 새로 받기' 로 받게 한다(Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고
+ *  위의 요약은 옛 필터를 보였으며 아무 말이 없었다(2026-12-04 독립 검증 V7). 이름만 바뀐 것을 '지워진' 으로 말하지 않는다(같은 날
+ *  8c34aa0 검증 C4 — 박스는 그 번호 그대로다). */
 function noteGoneClasses(gone) {
   const notes = [];
   if (gone.filter) {
     renderFilterSummary();
-    notes.push("지워진 클래스를 클래스 필터에서 뺐습니다 — 지금 목록은 그 필터로 받은 것이니 '↻ 새로 받기' 로 다시 받으세요");
+    notes.push("지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다 — 지금 목록은 그 필터로 받은 것이니 '↻ 새로 받기' 로 다시 받으세요");
   }
-  if (gone.cur != null)
-    notes.push(`고른 클래스가 목록에서 없어졌습니다('${gone.cur}' → '${S.classes[S.curClass] ?? "-"}') — 새 박스의 클래스를 확인하세요`);
+  if (gone.cur != null) {
+    const now = S.classes[S.curClass] ?? "-";
+    notes.push(gone.renamed
+      ? `고른 클래스 번호의 이름이 바뀌었습니다('${gone.cur}' → '${now}' — 다른 곳에서 이름을 바꿨거나 지우고 새로 더했습니다) — 새 박스의 클래스를 확인하세요`
+      : `고른 클래스가 목록에서 없어졌습니다('${gone.cur}' → '${now}') — 새 박스의 클래스를 확인하세요`);
+  }
   return notes.join(" · ");
 }
 
@@ -3231,12 +3248,16 @@ function setFilters(f) {
   renderWorkBar();
 }
 
-/** f(filterState 의 사본)에서 그새 목록 밖이 된 클래스 번호를 뺀 사본 — 목록을 못 받아 앞 필터로 되돌릴 때(health.js hcOpenFiltered·
- *  work.js workOpen). 그 사본은 저장(→ 상태 다시 받기 → dropGoneClasses)보다 먼저 떴다 — 그대로 되돌리면 지운 클래스가 필터에
- *  되살아나 그 뒤 목록이 늘 비었다(2026-12-04 독립 검증 V7. reloadList 가 되돌리는 S.listAt 은 dropGoneClasses 가 함께 고친다).
- *  setFilters 가 빼지 않는 것은 데이터 점검이 서버의 목록으로 거는 필터 때문이다 — 이 탭이 아직 모르는 새 클래스까지 빠진다. */
-function liveFilters(f) {
-  return { ...f, classes: f.classes.filter((k) => k < S.classes.length) };
+/** f(filterState 의 사본)에서 그새 없어진 클래스 번호를 뺀 사본 — 목록을 못 받아 앞 필터로 되돌릴 때(health.js hcOpenFiltered·
+ *  work.js workOpen). old 는 그 사본을 뜰 때의 S.classes 다. 그 사본은 저장(→ 상태 다시 받기 → dropGoneClasses)보다 먼저 떴다 —
+ *  그대로 되돌리면 지운 클래스가 필터에 되살아나 그 뒤 목록이 늘 비었다(2026-12-04 독립 검증 V7. reloadList 가 되돌리는 S.listAt 은
+ *  dropGoneClasses 가 함께 고친다). 그새 목록을 다시 받았으면 dropGoneClasses 와 같은 규칙(classGone)으로 뺀다 — 길이만 보면 지운
+ *  번호를 이어받은 새 클래스가 필터에 남았다(8c34aa0 검증 C1). 다시 받지 않았으면(S.classes 가 old 그대로) 아무것도 빼지 않는다 —
+ *  데이터 점검은 서버의 목록으로 필터를 걸어 이 탭이 아직 모르는 클래스일 수 있는데, 길이로 빼 그 필터를 잃었다(8c34aa0 검증 C2).
+ *  setFilters 가 빼지 않는 것도 그 필터 때문이다. */
+function liveFilters(f, old) {
+  if (S.classes === old) return f;
+  return { ...f, classes: f.classes.filter((k) => !classGone(k, old)) };
 }
 
 /** 클래스·카메라·도메인·분할·작업 배치·태그 필터를 모두 푼다(상태·정렬은 그대로). */

@@ -24,17 +24,27 @@ const NP_NAME_MAX = 64;        // classmap.NAME_MAX
 const NP_PROJECT_RE = /^[a-z0-9][a-z0-9_-]*$/;   // projects._NAME
 const NP_PROJECT_MAX = 40;     // projects.NAME_MAX
 const NP_RESERVED = ["train", "runs", "models", "weights", "data", "export", "p", "api"];   // projects.RESERVED
+// 이름 앞뒤에서 떼는 글자 — 서버(Python)의 str.strip()(str.isspace)과 같은 모음이다. JS 의 trim() 은 U+0085·0x1C–0x1F 를 남기고
+// U+FEFF 를 떼어 화면과 서버가 갈렸다(2026-12-04 8c34aa0 검증 A3 — 끝에 U+0085 가 붙은 모델 클래스를 그대로 고르면 서버는 받는데
+// 화면은 '제어 문자' 로 막았다). tests/test_js_project.py 가 0–0xFFFF 의 모든 글자로 Python 과 견준다.
+const NP_STRIP_RE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+/** 이름 앞뒤의 빈칸을 뗀다 — 서버의 str.strip() 과 같게(NP_STRIP_RE). */
+function npStrip(s) {
+  return String(s ?? "").replace(NP_STRIP_RE, "");
+}
 
 function npNorm(s) {
-  return String(s ?? "").trim().toLowerCase();
+  return npStrip(s).toLowerCase();
 }
 
 /** 프로젝트 클래스 이름으로 못 쓰는 이유 (classmap.name_problem 과 같다 — 줄바꿈으로 읽히는 U+0085·U+2028·U+2029 도 막고 '?' 로 보인다). */
 function npNameProblem(name) {
   if (!name) return "클래스 이름이 비어 있습니다";
-  if (name.length > NP_NAME_MAX) return `클래스 이름 '${name.slice(0, 20)}…' 이 ${NP_NAME_MAX}자를 넘습니다`;
+  const cps = [...name];          // 글자 수는 코드 포인트로 — Python len 과 같게(length 는 UTF-16 단위라 이모지를 둘로 셌다, 8c34aa0 검증 A3)
+  if (cps.length > NP_NAME_MAX) return `클래스 이름 '${cps.slice(0, 20).join("")}…' 이 ${NP_NAME_MAX}자를 넘습니다`;
   const ctl = (c) => c.charCodeAt(0) < 32 || "\u0085\u2028\u2029".includes(c);
-  if ([...name].some(ctl)) return `클래스 이름 '${[...name].map((c) => (ctl(c) ? "?" : c)).join("")}' 에 줄바꿈·탭 같은 제어 문자가 있습니다`;
+  if (cps.some(ctl)) return `클래스 이름 '${cps.map((c) => (ctl(c) ? "?" : c)).join("")}' 에 줄바꿈·탭 같은 제어 문자가 있습니다`;
   if (name.startsWith("#")) return `클래스 이름 '${name}' — '#' 로 시작하면 classes.txt 에서 주석으로 읽힙니다`;
   return null;
 }
@@ -62,7 +72,7 @@ function npPlan(names, picks) {
   const first = new Map();           // norm → 처음 표기
   const target = new Map();          // 모델 번호 → 프로젝트 이름
   for (const p of picks) {
-    const name = String(p.name ?? "").trim();
+    const name = npStrip(p.name);
     const why = npNameProblem(name);
     if (why) { problems.push(why); continue; }
     const key = npNorm(name);
@@ -271,7 +281,7 @@ function npListChange(e) {
   const id = Number(row.dataset.id);
   const name = NP.names.find((n) => n.id === id)?.name ?? "";
   const as = row.querySelector(".np-as");
-  if (e.target.checked) NP.sel.set(id, as.value.trim() || name);
+  if (e.target.checked) NP.sel.set(id, npStrip(as.value) || name);
   else { NP.sel.delete(id); as.value = name; }
   as.disabled = !e.target.checked;
   row.classList.toggle("on", e.target.checked);
@@ -296,7 +306,7 @@ function npSelectVisible(on) {
 
 function npAddManual() {
   const input = $("#np-manual");
-  const name = input.value.trim();
+  const name = npStrip(input.value);
   if (!name) return;
   const why = npNameProblem(name);
   if (why) { toast(why, true); return; }
@@ -618,7 +628,7 @@ function mcListChange(e) {
   if (MC.fixed.has(id)) return;
   const name = MC.names.find((n) => n.id === id)?.name ?? "";
   const as = row.querySelector(".np-as");
-  if (e.target.checked) MC.sel.set(id, as.value.trim() || name);
+  if (e.target.checked) MC.sel.set(id, npStrip(as.value) || name);
   else { MC.sel.delete(id); as.value = name; }
   as.disabled = !e.target.checked;
   row.classList.toggle("on", e.target.checked);

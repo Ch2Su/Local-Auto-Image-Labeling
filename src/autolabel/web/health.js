@@ -496,7 +496,7 @@ async function hcOpenCell(x, y) {
 async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null, tagNone = false } = {}) {
   if (H.opening || navBusy()) return;
   H.opening = true;
-  const prev = filterState();
+  const prev = filterState(), prevClasses = S.classes;
   try {
     // 고치던 박스(라벨링에 열어 둔 장)를 먼저 저장한다 — 못 하면 필터도 목록도 건드리지 않는다(app.js reloadList 와 같다)
     if (!(await saveBeforeLeaving())) return;
@@ -509,7 +509,7 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
     try {
       await loadImageList(new Set([0]));     // 필터가 바뀌었으니 첫 묶음부터 (app.js reloadList 와 같다)
     } catch (err) {
-      setFilters(liveFilters(prev));         // 그새 지운 클래스는 빼고(저장이 다시 받은 상태로 — app.js liveFilters)
+      setFilters(liveFilters(prev, prevClasses));   // 그새 없어진 클래스는 빼고(저장이 다시 받은 상태로 — app.js liveFilters)
       syncListControls();                    // loadImageList 가 새 조건으로 맞춰 둔 칸 잠금·필터 요약을 되돌린다
       throw err;
     }

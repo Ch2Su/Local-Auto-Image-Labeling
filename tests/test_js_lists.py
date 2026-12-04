@@ -19,8 +19,8 @@ from test_js_parity import find_node, js_const, js_function
 
 # predictMenuText 는 loadState 가 메뉴 글에 쓴다(11-29), dropGoneClasses·noteGoneClasses 는 loadState 가 지운 클래스를 필터에서 뺄 때,
 # loadFilterLists 는 장수 목록 다섯을 받는 곳(2026-12-04)
-PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText", "dropGoneClasses", "noteGoneClasses",
-         "loadFilterLists")
+PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText", "dropGoneClasses", "classGone",
+         "noteGoneClasses", "loadFilterLists")
 
 
 @pytest.fixture(scope="module")

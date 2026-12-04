@@ -213,9 +213,12 @@ def test_remove_preview_counts_boxes_past_the_list_like_the_real_remove(client, 
         r = client.post(url, json={"index": last, "name": "oops", "dry_run": dry})
         assert r.status_code == 409, r.text
         assert "목록에 없는 번호" in r.json()["detail"] and "1개" in r.json()["detail"], r.text
-        # 찾을 곳 — 데이터 점검의 이름은 0 부터 센 번호(cls_N)다. 기본 범위(승인만)에서는 안 보인다(세 번째 리뷰: 전에는 1 부터 센
-        # 번호로 말하고 cls_ 이름을 찾으라고 해 한 칸 어긋났고, 범위를 말하지 않았다)
-        assert f"cls_{last + 1} 부터" in r.json()["detail"] and "'휴지통만 빼고 전부'" in r.json()["detail"], r.text
+        # 찾을 곳 — 그 박스가 든 이미지의 id 와 'id 로 열기'(상태를 가리지 않는다 — 이 이미지는 휴지통에 있다). 전에는 데이터 점검의
+        # '박스 위치' 로 보냈는데 그 보기는 휴지통에 든 이미지를 열지 않아, 이 장면의 박스는 어디에서도 못 찾았다(2026-12-04 8c34aa0 검증 B3)
+        detail = r.json()["detail"]
+        assert f"이미지 1장의 id: {i}." in detail and "'id 로 열기'" in detail and "cls_" not in detail, r.text
+    found = client.get("/api/images", params={"ids": str(i)}).json()              # 그 칸이 부르는 길 — 휴지통에 있어도 연다
+    assert [row["id"] for row in found["images"]] == [i] and found["missing"] == []
     assert store.get_classes() == [*CLASSES, "oops"]
     assert client.get("/api/state").json()["class_boxes"][last] == {"total": 0}  # 화면은 모른다 — 서버가 까닭을 알린다
     store.set_boxes(i, [])
@@ -260,13 +263,14 @@ def test_remove_preview_counts_boxes_whose_image_row_is_gone(client, store, add_
 
 def test_remove_class_names_each_kind_of_blocking_box(client, store, add_image, cfg):
     """보이는 박스·목록 밖 번호·이미지 행이 없는 박스가 함께 있으면 셋을 따로 센다 — 이미지 행이 없는 것은 앞의 둘에 넣지 않는다
-    (2026-12-04 독립 검증 V6). 목록 밖 번호는 '박스 위치' 의 클래스 칸으로 보낸다 — 클래스 표의 줄은 목록 필터라 400 이다."""
+    (2026-12-04 독립 검증 V6). 목록 밖 번호는 그 박스가 든 이미지의 id 로 'id 로 열기' 에 보낸다 — 이미지 목록의 클래스 필터는 목록
+    안 번호만 받는다(400 — 같은 날 8c34aa0 검증 B3). 데이터 점검의 '박스 위치' 에도 그 번호가 나온다(휴지통에 든 것은 빼고)."""
     import sqlite3
 
     last = len(CLASSES)
     url = "/api/classes/remove"
     assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
-    add_image("a.jpg", status="approved", boxes=[box(last), box(last), box(last + 1)])
+    a = add_image("a.jpg", status="approved", boxes=[box(last), box(last), box(last + 1)])
     gone = add_image("b.jpg", status="pending", boxes=[box(last), box(last + 3)])
     con = sqlite3.connect(cfg.db)                       # 외래 키 꺼짐 — 앱 밖의 손
     try:
@@ -279,8 +283,8 @@ def test_remove_class_names_each_kind_of_blocking_box(client, store, add_image, 
     detail = r.json()["detail"]
     assert "'oops' 박스가 2개" in detail and "목록에 없는 번호의 박스가 1개" in detail, detail
     assert "이미지 행이 없는 박스가 2개" in detail, detail
-    assert "'박스 위치' 의 클래스 칸" in detail and f"cls_{last + 1} 부터" in detail, detail
-    # 보낸 곳에 정말 있다 — 히트맵의 그 번호(범위 휴지통만 빼고 전부·가려진 박스 넣고 셈)
+    assert f"이미지 1장의 id: {a}." in detail and "'id 로 열기'" in detail, detail       # 행이 없는 이미지는 열 수 없으니 빼고
+    # 데이터 점검에도 있다 — 히트맵의 그 번호(범위 휴지통만 빼고 전부·가려진 박스 넣고 셈)
     heat = client.get("/api/health/heatmap", params={"scope": "all", "masked": "keep", "cls": last + 1}).json()
     assert heat["boxes"] == 1, heat
     assert client.get("/api/images", params={"status": "live", "cls": last + 1}).status_code == 400   # 목록 필터는 안 받는다
@@ -617,13 +621,59 @@ def test_an_updated_at_that_is_not_utf8_does_not_break_the_state(client, store, 
     assert r.json()["class_boxes"][CAR] == {"total": 0, "masked": 1}
 
 
+def test_remove_lists_at_most_twenty_image_ids(client, store, add_image):
+    """목록 밖 번호의 박스가 든 이미지가 많으면 앞 20장의 id 와 남은 장수를 말한다 — 글이 끝없이 길어지지 않게(2026-12-04 8c34aa0 검증
+    B3). 고치고 다시 누르면 남은 것을 말한다."""
+    last = len(CLASSES)
+    assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
+    ids = [add_image(f"t{k}.jpg", status="pending", boxes=[box(last + 1)]) for k in range(23)]
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert f"목록에 없는 번호의 박스가 23개" in detail and f"이미지 23장의 id: {', '.join(map(str, ids[:20]))} 외 3장(" in detail
+    assert store.images_with_boxes_from(last + 1) == (ids[:20], 23)
+    assert store.images_with_boxes_from(last + 1, limit=50) == (ids, 23)
+    assert store.images_with_boxes_from(last + 2) == ([], 0)
+    for i in ids[:20]:
+        store.set_boxes(i, [])
+    detail = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True}).json()["detail"]
+    assert f"이미지 3장의 id: {', '.join(map(str, ids[20:]))}." in detail and " 외 " not in detail, detail
+
+
+def test_same_class_list_writes_nothing_even_with_a_gap_in_the_numbers(store):
+    """번호에 빈 자리가 있는 DB(앱 밖 SQL·예전의 더하기·지우기 경합 — 0·1·3)에 같은 목록을 다시 쓰면, 앞 번호를 지우고 다시 넣다 3번의
+    이름과 겹쳐 UNIQUE 로 실패했다 — 시작 모델 바꾸기가 늘 DB 를 쓰게 된 뒤로 클래스를 더하지 않는 바꾸기까지 500(2026-12-04 8c34aa0 검증
+    A2). 같은 목록이면 아무것도 쓰지 않는다. 다른 목록은 예전처럼 쓴다(빈 자리에 이름이 겹치면 여전히 실패 — 그 DB 는 손으로 고친다)."""
+    import sqlite3
+
+    store.set_classes(["a", "b", "c"], drop_extra=True)
+    con = sqlite3.connect(store.db_path)
+    try:
+        with con:
+            con.execute("UPDATE classes SET idx = 3 WHERE idx = 2")
+    finally:
+        con.close()
+
+    def rows():
+        with store.connect() as c:
+            return [(int(r["idx"]), str(r["name"])) for r in c.execute("SELECT idx, name FROM classes ORDER BY idx")]
+
+    assert rows() == [(0, "a"), (1, "b"), (3, "c")]
+    for kw in ({}, {"refuse_rename": True}):
+        store.set_classes(["a", "b", "c"], **kw)
+        assert rows() == [(0, "a"), (1, "b"), (3, "c")], kw                # 그대로 — 아무것도 쓰지 않았다
+    store.set_classes(["a", "b", "c"], drop_extra=True)                    # 목록 바꾸기(줄이기)는 예전처럼 통째로 쓴다
+    assert rows() == [(0, "a"), (1, "b"), (2, "c")]
+
+
 # ----------------------------------------------------------------- 클래스 더하기 (2026-12-04 B1 검증)
 
 
 def test_add_class_reads_and_inserts_in_one_write(store, monkeypatch):
     """클래스 더하기가 맨 끝 번호를 읽은 뒤 넣기 전에 다른 프로세스가 맨 끝 클래스를 지우면 번호에 구멍이 났다(읽기는 자동 커밋이라
     잠금이 없었다 — 그 뒤 시작 모델 바꾸기가 늘 '그사이 바뀌었습니다' 로 막혔다, B1 검증 V1). 이제 읽기·넣기가 한 쓰기 트랜잭션이라
-    그 사이의 지우기는 잠금에 막힌다. 넣기 직전에 다른 연결이 지우기를 해 보는 대역으로 그 틈을 만든다."""
+    그 사이의 지우기는 잠금에 막힌다. 맨 끝 번호를 읽은 바로 뒤(넣기 전)에 다른 연결이 지우기를 해 보는 대역으로 그 틈을 만든다 —
+    넣기 직전에 해 보면 BEGIN IMMEDIATE 를 읽기 뒤로 옮겨도(읽기는 다시 잠금 밖) 통과했다(2026-12-04 8c34aa0 검증 D1)."""
     import contextlib
     import sqlite3
 
@@ -633,6 +683,13 @@ def test_add_class_reads_and_inserts_in_one_write(store, monkeypatch):
     tried = []
     real_connect = store_mod.Store.connect
 
+    class Fetched:                                  # 이미 읽은 한 줄을 돌려주는 커서
+        def __init__(self, row):
+            self._row = row
+
+        def fetchone(self):
+            return self._row
+
     class Spy:
         def __init__(self, con):
             self._con = con
@@ -641,18 +698,21 @@ def test_add_class_reads_and_inserts_in_one_write(store, monkeypatch):
             return getattr(self._con, k)
 
         def execute(self, sql, *a):
-            if sql.startswith("INSERT INTO classes") and not tried:
-                other = sqlite3.connect(store.db_path, timeout=0.2)        # 다른 프로세스 — 맨 끝(oops) 지우기
-                try:
-                    other.execute("BEGIN IMMEDIATE")
-                    other.execute("DELETE FROM classes WHERE idx = (SELECT MAX(idx) FROM classes)")
-                    other.commit()
-                    tried.append("removed")
-                except sqlite3.OperationalError as exc:
-                    tried.append(str(exc))
-                finally:
-                    other.close()
-            return self._con.execute(sql, *a)
+            cur = self._con.execute(sql, *a)
+            if "MAX(idx)+1" not in sql or tried:
+                return cur
+            row = cur.fetchone()                                            # 맨 끝 번호를 읽었다 — 넣기 전
+            other = sqlite3.connect(store.db_path, timeout=0.2)            # 다른 프로세스 — 맨 끝(oops) 지우기
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute("DELETE FROM classes WHERE idx = (SELECT MAX(idx) FROM classes)")
+                other.commit()
+                tried.append("removed")
+            except sqlite3.OperationalError as exc:
+                tried.append(str(exc))
+            finally:
+                other.close()
+            return Fetched(row)
 
     @contextlib.contextmanager
     def spying(self):

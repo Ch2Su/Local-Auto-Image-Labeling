@@ -91,9 +91,15 @@ def write_classes_txt(cfg: Config, names: list[str]) -> str | None:
     **못 쓰면(다른 프로그램이 파일을 쥐었다·디스크가 찼다) 그 까닭을 담은 경고 글을 돌려주고, 썼으면 None.** 부르는 쪽은 DB 의 목록을
     이미 바꿨으니 실패로 끝내지 않고 알리기만 한다(2026-12-04 코드 리뷰: 전에는 클래스를 지운 뒤·시작 모델을 바꾸며 이 쓰기가 실패하면
     화면에는 실패로 보이는데 DB 에서는 바뀌어 있었다). 다음에 목록을 바꿀 때 다시 쓴다. 서버의 클래스 더하기·지우기·목록 바꾸기와
-    시작 모델 바꾸기(`projects.change_model`)가 함께 쓴다."""
-    path = cfg.classes_txt
-    tmp = path.with_name(path.name + ".tmp")
+    시작 모델 바꾸기(`projects.change_model`)가 함께 쓴다. 설정의 `data.classes_txt` 가 경로로 읽히지 않아도(손으로 고친 숫자·참·
+    목록·'/') 경고 글로 — 전에는 그 예외가 그대로 나가 서버의 클래스 더하기·지우기가 500 이었고, 서버를 켤 때 붙이기는 붙여 놓고
+    '붙이지 못했습니다' 만 찍었다(2026-12-04 8c34aa0 검증 B2)."""
+    try:
+        path = cfg.classes_txt
+        tmp = path.with_name(path.name + ".tmp")
+    except (TypeError, ValueError) as exc:
+        return (f"클래스 목록은 바꿨지만 classes.txt 를 쓰지 못했습니다 — 설정의 data.classes_txt 를 경로로 읽지 못했습니다({exc}). "
+                "설정을 고치면 다음에 클래스를 더하거나 지울 때 다시 씁니다")
     try:
         tmp.write_text("\n".join(names) + "\n", encoding="utf-8")
         os.replace(tmp, path)

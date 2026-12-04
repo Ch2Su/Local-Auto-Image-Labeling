@@ -40,7 +40,9 @@ async function scenario(sc) {
   Object.assign($("#hc-scope"), { value: "all" });
   Object.assign($("#hc-masked"), { value: "keep" });
 
-  const S = { classes: ["person", "bicycle", "car", "truck"], filterClasses: new Set([1]), filterEmpty: false,
+  // knownClasses: 이 탭이 아는 클래스 수(데이터 점검은 서버의 목록으로 필터를 걸어 이 탭이 모르는 번호일 수 있다)
+  const S = { classes: ["person", "bicycle", "car", "truck"].slice(0, sc.knownClasses ?? 4), filterClasses: new Set([1]),
+              filterEmpty: false,
               filterCamera: "old-cam", filterDomain: "cctv", filterSplit: "train", filterWork: "7",
               tagF: { inc: [7], exc: [9], any: true, none: false }, images: [{ id: 11 }] };
   const H = { data: { list_status: "live", scope: "all" }, heat: { cells: [] }, seq: 3, heatSeq: 5, opening: false,
@@ -60,11 +62,16 @@ async function scenario(sc) {
     hcN: (n) => String(n),
     navBusy: () => false,
     // 라벨링에 열어 둔 장의 고치던 박스 — 저장을 못 하면 false. shrinkOnSave: 저장 뒤의 상태 다시 받기가 클래스 목록을 그만큼으로
-    // 줄였다(다른 탭이 지웠다 — 진짜 loadState 처럼 없어진 번호를 필터에서 뺀다)
+    // 줄였다(다른 탭이 지웠다 — 진짜 loadState 처럼 없어진 번호를 필터에서 뺀다). renameOnSave: 그 받기가 1번의 이름이 바뀐 목록을
+    // 받았다(다른 탭이 지우고 같은 번호로 더했다 — dropGoneClasses 처럼 필터에서 뺀다)
     saveBeforeLeaving: async () => {
       if (sc.shrinkOnSave != null) {
         S.classes = S.classes.slice(0, sc.shrinkOnSave);
         for (const k of [...S.filterClasses]) if (k >= sc.shrinkOnSave) S.filterClasses.delete(k);
+      }
+      if (sc.renameOnSave != null) {
+        S.classes = [S.classes[0], sc.renameOnSave, ...S.classes.slice(2)];
+        S.filterClasses.delete(1);
       }
       return !sc.saveFails;
     },

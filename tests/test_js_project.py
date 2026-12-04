@@ -18,8 +18,8 @@ from autolabel import classmap, projects
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_const_lines, js_function
 
-PARTS = ("npNorm", "npNameProblem", "npProjectNameProblem", "npPlan")
-CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED")
+PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan")
+CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_STRIP_RE")
 
 COCO = {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck", 9: "traffic light"}
 O365 = {0: "Person", 1: "Car", 2: "Traffic cone", 3: "Truck", 4: "Pickup Truck", 5: "Ambulance", 6: "Fire Truck",
@@ -44,6 +44,14 @@ CASES = [
     # 2026-12-04 B1 검증 — YAML·splitlines 가 줄바꿈으로 읽는 글자(0x20 아래가 아닌 것)도 막고 '?' 로 보인다
     (COCO, [{"name": "a\x85b", "model": None}, {"name": "c\u2028d", "model": None},
             {"name": "e\u2029f", "model": None}, {"name": "tab\there", "model": None}]),
+    # 2026-12-04 8c34aa0 검증 A3 — 앞뒤에서 떼는 글자는 서버의 str.strip() 과 같다: JS trim() 은 U+0085·0x1C–0x1F 를 남기고(끝에 U+0085 가
+    # 붙은 모델 클래스를 그대로 고르면 서버는 받는데 화면은 '제어 문자' 로 막았다) U+FEFF 를 뗐다(서버는 남긴다). 글자 수는 코드
+    # 포인트로 — length 는 이모지를 둘로 세어 40자를 80자로 막았고, 넘을 때 보이는 앞 20자도 10자였다
+    ({0: "cone\x85", 1: "car"}, [{"name": "cone\x85", "model": 0}, {"name": "car", "model": 1}]),
+    (COCO, [{"name": "\x1chelmet\x1f", "model": None}, {"name": "vest\ufeff", "model": None},
+            {"name": "\xa0hat\u3000", "model": None}]),
+    (COCO, [{"name": "\U0001F697" * 40, "model": None}]),
+    (COCO, [{"name": "\U0001F697" * 65, "model": None}]),
 ]
 PROJECT_NAMES = ["cones", "veh5", "a", "train", "Bad", "has space", "x" * 41, "-x", "ok_name-2", "", "api"]
 
@@ -93,6 +101,33 @@ def test_constants_match(got):
     assert (c["NP_NAME_MAX"], c["NP_PROJECT_MAX"]) == (classmap.NAME_MAX, projects.NAME_MAX)
     assert c["NP_PROJECT_RE"] == projects._NAME.pattern
     assert sorted(c["NP_RESERVED"]) == sorted(projects.RESERVED)
+
+
+def test_strip_takes_off_what_the_server_strips(tmp_path):
+    """npStrip 이 앞뒤에서 떼는 글자가 서버의 `str.strip()` 이 떼는 글자와 같은가 — 0–0xFFFF 의 모든 글자로(서로게이트는 빼고).
+    가운데 글자는 떼지 않는다(2026-12-04 8c34aa0 검증 A3 — JS trim() 과 Python 의 빈칸 모음은 여섯 글자가 다르다 — 0x1C–0x1F·U+0085 와 U+FEFF)."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        js_const(src, "NP_STRIP_RE"), js_function(src, "npStrip"),
+        "const ends = [], middle = [];",
+        "for (let c = 0; c < 0x10000; c++) {",
+        "  if (c >= 0xd800 && c <= 0xdfff) continue;",
+        "  const ch = String.fromCharCode(c);",
+        "  if (npStrip('a' + ch) === 'a' && npStrip(ch + 'a') === 'a' && npStrip(ch + ch) === '') ends.push(c);",
+        "  if (npStrip('a' + ch + 'a') !== 'a' + ch + 'a') middle.push(c);",
+        "}",
+        "console.log(JSON.stringify({ ends, middle, nul: npStrip(null), num: npStrip(7) }));",
+    ])
+    got = run_node(node, script, tmp_path)
+    want = [c for c in range(0x10000) if not 0xD800 <= c <= 0xDFFF
+            and ("a" + chr(c)).strip() == "a" and (chr(c) + "a").strip() == "a"]
+    assert got["ends"] == want
+    assert {0x85, 0x1C, 0x1F} <= set(want) and 0xFEFF not in want          # trim() 과 갈리던 글자
+    assert got["middle"] == []
+    assert (got["nul"], got["num"]) == ("", "7")
 
 
 def test_model_change_helpers_follow_the_server_plan(tmp_path):

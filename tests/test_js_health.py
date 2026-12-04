@@ -28,8 +28,8 @@ from test_js_parity import find_node, js_function
 HARNESS = Path(__file__).with_name("health_harness.js")
 PARTS = ("hcHeatParams", "hcHeatQuery", "hcQuery", "hcLoad", "hcLoadHeat", "hcShowHeat", "hcSaveControls",
          "hcOpenIds", "hcOpenCell", "hcOpenFiltered")
-# app.js — 필터 풀기(clearFilters)와 함께 쓰는 것, 되돌릴 때 그새 지운 클래스를 빼는 것(liveFilters — 2026-12-04)
-APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters")
+# app.js — 필터 풀기(clearFilters)와 함께 쓰는 것, 되돌릴 때 그새 지운(이름이 바뀐) 클래스를 빼는 것(liveFilters·classGone — 2026-12-04)
+APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters", "classGone")
 
 CELL = {"cell": {"x": 24, "y": 13, "n": 2, "ids": [5, 6], "more": 0}}
 HEAT = {"grid": [48, 27], "cells": [], "max": 0, "boxes": 0, "images": 0, "sample_id": None}
@@ -69,6 +69,12 @@ SCENARIOS = {
     # 저장 뒤 상태 다시 받기가 클래스 1번을 없앴다(다른 탭이 지웠다) — 되돌릴 때 되살리지 않는다(2026-12-04 독립 검증 V7)
     "filtered_list_fails_class_gone": {"shrinkOnSave": 1,
                                        "steps": [["filtered", {"camera": "cam-02"}], ["fail", "서버가 꺼져 있습니다"]]},
+    # 그 받기가 1번의 이름이 바뀐 목록을 받았다(다른 탭이 지우고 같은 번호로 더했다) — 그 번호도 되살리지 않는다(8c34aa0 검증 C1)
+    "filtered_list_fails_class_renamed": {"renameOnSave": "bike2",
+                                          "steps": [["filtered", {"camera": "cam-02"}], ["fail", "서버가 꺼져 있습니다"]]},
+    # 이 탭은 클래스를 하나만 알고 1번 필터는 데이터 점검이 서버의 목록으로 걸었다 — 다시 받지 않았으면 그대로(8c34aa0 검증 C2)
+    "filtered_list_fails_unknown_class": {"knownClasses": 1,
+                                          "steps": [["filtered", {"camera": "cam-02"}], ["fail", "서버가 꺼져 있습니다"]]},
     "filtered_left_view": [["filtered", {"split": "test"}], ["leave"], ["answer"]],
     "filtered_empty_list": [["filtered", {"tag": 12}], ["answer", []]],
     "filtered_save_fails": {"saveFails": True, "steps": [["filtered", {"camera": "cam-02"}]]},
@@ -247,6 +253,22 @@ def test_going_back_does_not_bring_back_a_class_removed_meanwhile(hc):
     되돌리면 1번이 되살아나 그 뒤 목록이 늘 비었다(AND 필터 — 2026-12-04 독립 검증 V7). 나머지는 그대로 되돌린다."""
     got = hc["filtered_list_fails_class_gone"]
     assert got["filters"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == [["목록을 받지 못했습니다: 서버가 꺼져 있습니다", True]]
+
+
+def test_going_back_drops_a_class_number_whose_name_changed_meanwhile(hc):
+    """그새 다른 탭이 1번을 지우고 같은 번호로 새 클래스를 더했다 — 번호는 남아도 다른 클래스다. 길이만 보면 되돌린 필터에 남아 새
+    클래스로 거른 목록이 됐다(2026-12-04 8c34aa0 검증 C1 — dropGoneClasses 와 같은 규칙 classGone)."""
+    got = hc["filtered_list_fails_class_renamed"]
+    assert got["filters"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == [["목록을 받지 못했습니다: 서버가 꺼져 있습니다", True]]
+
+
+def test_going_back_keeps_a_class_number_this_tab_did_not_know(hc):
+    """데이터 점검은 서버의 목록으로 필터를 건다 — 이 탭이 모르는 1번이어도 클래스 목록을 다시 받지 않았으면 그대로 되돌린다. 전에는
+    길이로 빼 그 필터를 잃었다(2026-12-04 8c34aa0 검증 C2)."""
+    got = hc["filtered_list_fails_unknown_class"]
+    assert got["filters"] == BEFORE
     assert got["toasts"] == [["목록을 받지 못했습니다: 서버가 꺼져 있습니다", True]]
 
 

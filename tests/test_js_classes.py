@@ -19,6 +19,9 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
   올린다 — 늦게 온 옛 답이 방금 더한 클래스를 빼고 고른 클래스를 앞 번호로 당겼다. 없어진 번호는 길이뿐 아니라 이름으로도 본다(다른
   탭이 지운 번호를 새 클래스가 이어받는다). 필터에서 뺐으면 요약을 고치고 알리되 목록은 다시 받지 않는다. 고른 박스가 목록 밖 번호면
   고른 클래스를 따라가지 않는다(`selectBox`).
+- 그 검증(같은 날 — 8c34aa0 검증 C3·C4): 지우기는 새 목록을 바로 그린다 — 다시 받기에 그리기를 맡기면 그 답이 그새 건 다른 받기에 밀려
+  버려지고 그 받기가 실패했을 때 지운 클래스가 칸에 남았다. 고른 번호가 그대로이고 이름만 바뀌었으면 '없어졌다' 가 아니라 '이름이
+  바뀌었다' 로 알린다(필터 글도 '지워졌거나 이름이 바뀐').
 이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS·STALE_PARTS 도 맞출 것.
 """
 
@@ -34,10 +37,10 @@ from test_js_parity import find_node, js_const, js_function
 
 CONSTS = ("maskFromXyxy", "maskToXyxy", "MASK_DROP")
 PARTS = ("ptsBox", "polyMask", "maskFromWire", "maskCover", "maskSlabs", "classRowInfo", "renderClassList", "removeClass",
-         "removeClassNow", "renderClassFilter", "dropGoneClasses")
+         "removeClassNow", "renderClassFilter", "dropGoneClasses", "classGone")
 # 받아 둔 목록의 조건(S.listAt) 장면 — 목록 칸을 되돌리는 진짜 reloadList·setListControls·setFilters 까지
-LISTAT_PARTS = ("dropGoneClasses", "filterState", "setFilters", "listControls", "setListControls", "reloadList", "removeClass",
-                "removeClassNow")
+LISTAT_PARTS = ("dropGoneClasses", "classGone", "filterState", "setFilters", "listControls", "setListControls", "reloadList",
+                "removeClass", "removeClassNow")
 
 CLASSES = ["person", "bicycle", "car", "oops"]
 CAR = 2
@@ -193,9 +196,9 @@ def build(app: str) -> str:
 
 
 # 서버의 목록이 이 탭의 것보다 짧을 때(다른 탭의 × 등) — 진짜 loadState·클래스 더하기 처리기·dropGoneClasses 로
-GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses", "noteGoneClasses", "loadFilterLists")
+GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses", "classGone", "noteGoneClasses", "loadFilterLists")
 # 늦게 온 상태 받기의 답·지운 번호를 이어받은 새 클래스·고른 박스의 목록 밖 번호 (2026-12-04 독립 검증 V7)
-STALE_PARTS = (*GONE_PARTS, "selectBox")
+STALE_PARTS = (*GONE_PARTS, "selectBox", "removeClass", "removeClassNow")
 ADD_HANDLER = '$("#btn-add-class").onclick = async () => {'
 
 
@@ -254,19 +257,24 @@ def build_gone(app: str) -> str:
 def build_stale(app: str) -> str:
     """상태 받기(진짜 loadState)의 답을 테스트가 정한 때에 준다(먼저 건 것부터 pending 에). 클래스 더하기는 진짜 처리기 — 서버 답은 ANS.
     장면: 상태 받기가 도는 사이 더하기 · 버린 답에서도 필터 칸 목록은 받기 · 다른 탭이 지운 번호를 새 클래스가 이어받음(상태 받기·
-    더하기) · 이 탭이 아직 모르던 클래스(데이터 점검이 건 필터) · 목록 밖 번호의 박스 고르기."""
+    더하기) · 이 탭이 아직 모르던 클래스(데이터 점검이 건 필터) · 목록 밖 번호의 박스 고르기 · 지우기의 다시 받기가 밀려 버려지고 그
+    다른 받기는 실패(진짜 removeClass — 그린 목록은 DRAWN)."""
     four = json.dumps(CLASSES)
+    three = json.dumps(CLASSES[:3])
     five = json.dumps([*CLASSES, "bus2"])
     renamed = json.dumps([*CLASSES[:3], "truck2"])
     return "\n".join([
-        "let S = null, calls = [], pending = [], ANS = {};",
+        "let S = null, calls = [], pending = [], fails = [], ANS = {}, DRAWN = [];",
         "const log = (...a) => calls.push(a);",
         "const EL = {};",
         "const $ = (sel) => EL[sel] || (EL[sel] = { value: '', innerHTML: '', title: '', disabled: false, textContent: '' });",
         "const api = (url) => { log('api', url);",
-        "  return url === '/api/state' ? new Promise((ok) => pending.push(ok)) : Promise.resolve(ANS[url]); };",
-        "const renderClassList = () => log('renderClassList', S.curClass);",
-        "const renderClassFilter = () => log('renderClassFilter', S.curClass, [...S.filterClasses]);",
+        "  return url === '/api/state' ? new Promise((ok, no) => { pending.push(ok); fails.push(no); }) : Promise.resolve(ANS[url]); };",
+        # 그린 목록(클래스 칸·필터 칸이 어느 S.classes 로 그려졌나)
+        "const renderClassList = () => { log('renderClassList', S.curClass); DRAWN.push(['list', [...S.classes]]); };",
+        "const renderClassFilter = () => { log('renderClassFilter', S.curClass, [...S.filterClasses]);",
+        "  DRAWN.push(['filter', [...S.classes]]); };",
+        "const saveBeforeLeaving = async () => true, confirm = () => true;",
         "const renderFilterSummary = () => log('renderFilterSummary', [...S.filterClasses]);",
         "const renderBoxList = () => {}, draw = () => {}, watchJob = () => {}, openAddRow = () => {};",
         "const toast = (m, err) => log('toast', m, !!err);",
@@ -327,6 +335,18 @@ def build_stale(app: str) -> str:
         # 6. 목록 밖 번호(7·-1)의 박스를 골라도 고른 클래스는 그대로, 목록 안이면 따라간다
         f"  S = fresh({four}, 1, []); S.boxes = [{{ cls: 7 }}, {{ cls: 2 }}, {{ cls: -1 }}, {{ cls: 4 }}];",
         "  out.pick = [0, 1, 2, 3, -1].map((i) => { selectBox(i); return S.curClass; });",
+        # 7. 'oops'(3)를 지웠다 — 지운 뒤의 상태 다시 받기가 도는 사이 자동 저장 뒤의 받기가 걸려 지우기의 답은 버려지고, 그 받기는 실패했다
+        f"  S = fresh({four}, 1, [0]); calls = []; pending = []; fails = []; DRAWN = [];",
+        f"  ANS = {{ '/api/classes/remove': {{ history: 0, classes: {three} }} }};",
+        "  const rm = removeClass(3);",
+        "  for (let i = 0; i < 50 && !pending.length; i++) await tick();",
+        "  const other = loadState({ lists: false });",
+        f"  pending[0](state({three})); await tick();",
+        "  fails[1](new Error('Failed to fetch'));",
+        "  let otherErr = null;",
+        "  try { await other; } catch (err) { otherErr = err.message; }",
+        "  await rm;",
+        "  out.removed_superseded = { ...snap(), drawn: DRAWN, otherErr };",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -470,14 +490,18 @@ def test_button_click_does_not_pick_the_class(got):
     assert click["calls"][:1] == ["save"]                                              # 지우기로 갔다
 
 
+# 지우기가 끝까지 간 때의 순서 — 새 목록을 바로 그리고(필터 칸을 그리면 syncClassFilter) 수치를 다시 받는다(2026-12-04 8c34aa0 검증 C3)
+REMOVED = ["save", "api", "confirm", "api", "syncClassFilter", "loadState", "toast"]
+
+
 def test_remove_flow(got):
     f = got["flows"]
     ok = f["ok"]
     names = [c[0] for c in ok["calls"]]
-    assert names == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert names == REMOVED
     assert ok["calls"][1][1:] == ["/api/classes/remove", "POST", {"index": 3, "name": "oops", "dry_run": True}]
     assert ok["calls"][3][1:] == ["/api/classes/remove", "POST", {"index": 3, "name": "oops"}]
-    assert ok["calls"][4][1] == {"lists": False}
+    assert ok["calls"][5][1] == {"lists": False}
     assert "변경 이력" not in ok["calls"][2][1] and "'oops' (4번)" in ok["calls"][2][1]
     assert (ok["classes"], ok["cur"]) == (CLASSES[:3], 2)                              # 지운 번호를 골라 두었으면 맨 끝으로
     assert ok["calls"][-1] == ["toast", "클래스 'oops' 을 지웠습니다", False]
@@ -500,18 +524,17 @@ def test_remove_flow(got):
 def test_remove_reports_the_server_warning(got):
     """서버는 지웠는데 classes.txt 를 못 썼다(2026-12-04 코드 리뷰 — 전에는 500 이라 지운 것을 몰랐다)."""
     w = got["flows"]["warning"]
-    assert [c[0] for c in w["calls"]] == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert [c[0] for c in w["calls"]] == REMOVED
     assert w["classes"] == CLASSES[:3]
     assert w["calls"][-1] == ["toast", "클래스 'oops' 을 지웠습니다 — classes.txt 을 쓰지 못했습니다", True]
 
 
 def test_remove_survives_a_failed_reload(got):
-    """지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — '지우지 못했다' 로 알리지 않고, 가진 목록으로 그린다."""
+    """지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — '지우지 못했다' 로 알리지 않고, 가진 목록으로 그린다(받기 전에 — C3)."""
     r = got["flows"]["reload_fails"]
     names = [c[0] for c in r["calls"]]
-    assert names[:5] == ["save", "api", "confirm", "api", "loadState"]
+    assert names[:6] == REMOVED[:6]                                                    # 필터 칸도 받기 전에 다시 그렸다
     assert names[-2:] == ["reloadList", "toast"]                                       # 필터에 있던 번호 — 목록도 다시
-    assert "syncClassFilter" in names                                                  # 필터 칸도 다시 그렸다
     msg, err = r["calls"][-1][1:]
     assert msg.startswith("클래스 'oops' 을 지웠습니다") and "Failed to fetch" in msg and err is True
     assert r["classes"] == CLASSES[:3] and r["cur"] == 2
@@ -545,6 +568,8 @@ def test_a_shorter_server_list_drops_gone_classes_on_reload(gone):
     r = gone["load4"]
     assert (r["cur"], r["filter"], r["listAt"]) == (2, [0], [0])
     assert ["renderClassList", 2] in r["calls"]                                       # 그릴 때 이미 당겼다
+    (msg,) = toasts(r)                                                                 # 번호가 없어졌다 — 이름이 바뀐 것과 갈라 알린다
+    assert "고른 클래스가 목록에서 없어졌습니다('extra' → 'car')" in msg and "이름이 바뀌었습니다" not in msg
     assert gone["load1"]["cur"] == 1                                                   # 목록 안의 번호는 그대로
     e = gone["empty"]
     assert (e["cur"], e["filter"], e["listAt"]) == (0, [], [])                         # 목록이 다 비어도 -1 이 아니다
@@ -588,7 +613,9 @@ def test_a_class_number_taken_over_by_a_new_class_counts_as_gone(stale):
     assert (r["filter"], r["listAt"], r["cur"]) == ([0], [0], 3)
     assert ["renderFilterSummary", [0]] in r["calls"]
     (msg,) = toasts(r)
-    assert "'↻ 새로 받기'" in msg and "('oops' → 'truck2')" in msg
+    assert "'↻ 새로 받기'" in msg and "지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다" in msg
+    # 고른 번호는 그대로(3) — '없어졌다' 가 아니라 이름이 바뀌었다고 알린다(2026-12-04 8c34aa0 검증 C4 — 그 번호의 박스는 그대로다)
+    assert "고른 클래스 번호의 이름이 바뀌었습니다('oops' → 'truck2'" in msg and "없어졌습니다" not in msg
     assert relisted(r) == []
     quiet = stale["renamed_unused"]                                                    # 그 번호를 안 썼으면 조용히
     assert (quiet["filter"], quiet["cur"], toasts(quiet)) == ([0], 1, [])
@@ -618,6 +645,17 @@ def test_picking_a_box_with_an_unknown_class_keeps_the_picked_class(stale):
     assert stale["pick"] == [1, 2, 2, 2, 2]
 
 
+def test_removing_draws_the_new_list_even_when_its_reload_is_dropped(stale):
+    """지운 뒤의 상태 다시 받기는 그새 건 다른 받기(자동 저장 뒤)에 밀려 버려질 수 있다 — 전에는 그 받기에 클래스 칸·필터 칸 그리기를
+    맡겨, 그 다른 받기마저 실패하면 아무도 그리지 않아 지운 클래스가 칸에 남았다(누르면 그 번호를 골라 다음 박스가 400 — 2026-12-04
+    8c34aa0 검증 C3). 이제 지우기가 새 목록을 바로 그린다. 지우기는 된 것이니 알림은 그대로다."""
+    r = stale["removed_superseded"]
+    assert r["otherErr"] == "Failed to fetch"                                          # 장면이 그대로 만들어졌다
+    assert r["classes"] == CLASSES[:3] and (r["cur"], r["filter"]) == (1, [0])
+    assert ["list", CLASSES[:3]] in r["drawn"] and ["filter", CLASSES[:3]] in r["drawn"]
+    assert toasts(r) == ["클래스 'oops' 을 지웠습니다"]
+
+
 def test_every_server_class_list_drops_gone_classes_before_drawing():
     """S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)은 그 뒤 그리기 전에 dropGoneClasses() 를 부른다 —
     클래스 더하기가 빠져 있었고 loadState 는 클래스 칸을 먼저 그렸다(2026-12-04 세 번째 리뷰). 새 길을 만들면 같이."""
@@ -639,12 +677,12 @@ def test_every_server_class_list_drops_gone_classes_before_drawing():
 
 def test_remove_ignores_a_second_press_while_running(got):
     """× 를 빨리 두 번 누르면 묻기 창이 두 번 뜨고 둘째 지우기가 서버 오류로 끝났다(2026-12-04 코드 리뷰)."""
-    assert got["double"]["calls"] == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert got["double"]["calls"] == REMOVED
     assert got["double"]["removing"] is False
-    assert got["again"] == ["save", "api", "confirm", "api", "loadState", "toast"]    # 끝난 뒤에는 다시 누를 수 있다
+    assert got["again"] == REMOVED                                                     # 끝난 뒤에는 다시 누를 수 있다
     assert got["threw"] == "저장 중 오류"
     assert got["afterThrow"]["removing"] is False                                     # 예외로 끝나도 풀린다
-    assert got["afterThrow"]["calls"] == ["save", "api", "confirm", "api", "loadState", "toast"]
+    assert got["afterThrow"]["calls"] == REMOVED
 
 
 def test_filter_counts_include_masked_boxes(got):

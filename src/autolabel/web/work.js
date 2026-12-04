@@ -197,7 +197,7 @@ async function workLeft(sessions, commit) {
 async function workOpen(id, status = null) {
   if (W.opening || navBusy()) return;
   W.opening = true;
-  const prev = filterState(), from = VIEW;
+  const prev = filterState(), prevClasses = S.classes, from = VIEW;
   try {
     if (!(await saveBeforeLeaving())) return;
     const find = () => S.works.find((x) => String(x.id) === String(id));
@@ -210,7 +210,7 @@ async function workOpen(id, status = null) {
     try {
       await loadImageList(new Set([0]));     // 필터가 바뀌었으니 첫 묶음부터
     } catch (err) {
-      setFilters(liveFilters(prev));         // 그새 지운 클래스는 빼고(저장이 다시 받은 상태로 — app.js liveFilters)
+      setFilters(liveFilters(prev, prevClasses));   // 그새 없어진 클래스는 빼고(저장이 다시 받은 상태로 — app.js liveFilters)
       syncListControls();                    // loadImageList 가 새 조건으로 맞춰 둔 칸 잠금·필터 요약을 되돌린다
       throw err;
     }
