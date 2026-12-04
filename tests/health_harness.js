@@ -40,9 +40,9 @@ async function scenario(sc) {
   Object.assign($("#hc-scope"), { value: "all" });
   Object.assign($("#hc-masked"), { value: "keep" });
 
-  const S = { filterClasses: new Set([1]), filterEmpty: false, filterCamera: "old-cam", filterDomain: "cctv",
-              filterSplit: "train", filterWork: "7", tagF: { inc: [7], exc: [9], any: true, none: false },
-              images: [{ id: 11 }] };
+  const S = { classes: ["person", "bicycle", "car", "truck"], filterClasses: new Set([1]), filterEmpty: false,
+              filterCamera: "old-cam", filterDomain: "cctv", filterSplit: "train", filterWork: "7",
+              tagF: { inc: [7], exc: [9], any: true, none: false }, images: [{ id: 11 }] };
   const H = { data: { list_status: "live", scope: "all" }, heat: { cells: [] }, seq: 3, heatSeq: 5, opening: false,
               heatQ: { scope: "approved", masked: "drop", cls: "", cam: "cam-01" }, cls: "2", cam: "", hover: -1,
               sizeReady: false, savedSize: 960 };          // 입력 크기 칸은 아직 안 채워졌고, 지난번에 960 을 남겨 두었다
@@ -59,7 +59,15 @@ async function scenario(sc) {
     VIEW: "health",
     hcN: (n) => String(n),
     navBusy: () => false,
-    saveBeforeLeaving: async () => !sc.saveFails,          // 라벨링에 열어 둔 장의 고치던 박스 — 저장을 못 하면 false
+    // 라벨링에 열어 둔 장의 고치던 박스 — 저장을 못 하면 false. shrinkOnSave: 저장 뒤의 상태 다시 받기가 클래스 목록을 그만큼으로
+    // 줄였다(다른 탭이 지웠다 — 진짜 loadState 처럼 없어진 번호를 필터에서 뺀다)
+    saveBeforeLeaving: async () => {
+      if (sc.shrinkOnSave != null) {
+        S.classes = S.classes.slice(0, sc.shrinkOnSave);
+        for (const k of [...S.filterClasses]) if (k >= sc.shrinkOnSave) S.filterClasses.delete(k);
+      }
+      return !sc.saveFails;
+    },
     toast: (msg, bad) => { log.toasts.push([String(msg), !!bad]); },
     api: (path) => { log.api.push(String(path)); return wait("api", path); },
     openIds: (ids) => { log.opened.push([...ids]); return wait("ids", ids); },

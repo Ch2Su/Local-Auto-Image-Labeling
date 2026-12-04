@@ -17,8 +17,10 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_function
 
-# predictMenuText 는 loadState 가 메뉴 글에 쓴다(11-29), dropGoneClasses 는 loadState 가 지운 클래스를 필터에서 뺄 때(2026-12-04)
-PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText", "dropGoneClasses")
+# predictMenuText 는 loadState 가 메뉴 글에 쓴다(11-29), dropGoneClasses·noteGoneClasses 는 loadState 가 지운 클래스를 필터에서 뺄 때,
+# loadFilterLists 는 장수 목록 다섯을 받는 곳(2026-12-04)
+PARTS = ("listRequest", "listStale", "loadSplits", "loadState", "predictMenuText", "dropGoneClasses", "noteGoneClasses",
+         "loadFilterLists")
 
 
 @pytest.fixture(scope="module")
@@ -30,7 +32,7 @@ def got(tmp_path_factory) -> dict:
     script = "\n".join([
         "const el = { innerHTML: '', disabled: false };",
         "const $ = () => el;",
-        "const S = { filterClasses: new Set(), filterSplit: '', jobPoll: null };",
+        "const S = { filterClasses: new Set(), filterSplit: '', jobPoll: null, stateSeq: 0 };",
         "const calls = [], pending = [], filled = [];",
         # /api/state 는 바로 답하고, 그 밖의 요청은 테스트가 풀어 줄 때까지 기다린다
         "const api = (url) => { calls.push(url);",

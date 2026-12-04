@@ -50,7 +50,7 @@ from .health import cell_images as health_cell_images
 from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
-from .ingest import append_config_classes, discover_classes
+from .ingest import discover_classes, heal_config_classes
 from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
@@ -581,18 +581,20 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 열 때 한 일 — 열을 더함(작업 배치 2026-11-23·상대경로 11-28, 직전 사본 경로)·옮긴 DB 의 이미지 경로 다시 찾기(Store.__init__)
     for line in store.open_notes():
         print(f"[{label}] {line}")
-    # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
-    # ingest.append_config_classes, 2026-12-04 세 번째 리뷰 검증). 못 해도 서버는 켠다
+    # DB 하루 사본 (<DB 폴더>/backups/, 최근 backup.keep 개) — 켤 때, 그리고 켜 둔 채 날이 바뀌면 그날 첫 변경 요청
+    # 앞에서(_DailyBackup·_BackupOnWrite, 2026-11-21). 실패해도 검수는 되어야 하므로 알리기만 한다. **켤 때 DB 에 쓰는 것(아래
+    # 클래스 맞추기)보다 앞이다** — 그날 사본이 쓰기 전 DB 여야 한다(2026-12-04 B1 검증: 전에는 맞춘 뒤에 떠서 맞추기 전 사본이 없었다)
     try:
-        appended = append_config_classes(cfg, store)
-        if appended:
-            print(f"[{label}] 설정에만 있던 클래스 {len(appended)}개를 DB 뒤에 붙였습니다: {', '.join(appended)}")
-            why = write_classes_txt_file(cfg, store.get_classes())
-            if why:
-                print(f"[{label}] [경고] {why}")
-    except Exception as exc:
-        print(f"[{label}] [경고] 설정의 클래스를 DB 에 붙이지 못했습니다({exc}) — 그 클래스의 예측은 저장되지 않습니다. "
-              "'데이터 → 폴더 스캔' 으로 맞출 수 있습니다")
+        keep = int(cfg.get("backup.keep", 14))
+    except (TypeError, ValueError) as exc:
+        print(f"[{label}] DB 백업 실패 (검수는 계속됩니다): backup.keep — {exc}")
+        keep = 0
+    daily = _DailyBackup(store, keep, label)
+    daily.run()
+    # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
+    # 앞부분이 다르면 알리기만, ingest.heal_config_classes — 2026-12-04 세 번째 리뷰 검증·B1 검증). 못 해도 서버는 켠다
+    for line in heal_config_classes(cfg, store):
+        print(f"[{label}] {line}")
     # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
     try:
         for line in alias_conflicts(cfg.class_map, store.get_classes()):
@@ -617,16 +619,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             if m is not None:
                 m.release()
 
-    # DB 하루 사본 (<DB 폴더>/backups/, 최근 backup.keep 개) — 켤 때, 그리고 켜 둔 채 날이 바뀌면 그날 첫 변경 요청
-    # 앞에서(_DailyBackup·_BackupOnWrite, 2026-11-21). 실패해도 검수는 되어야 하므로 알리기만 한다.
-    try:
-        keep = int(cfg.get("backup.keep", 14))
-    except (TypeError, ValueError) as exc:
-        print(f"[{label}] DB 백업 실패 (검수는 계속됩니다): backup.keep — {exc}")
-        keep = 0
-    daily = _DailyBackup(store, keep, label)
-    daily.run()
-    app.add_middleware(_BackupOnWrite, daily=daily)
+    app.add_middleware(_BackupOnWrite, daily=daily)     # 하루 사본(위) — 켜 둔 채 날이 바뀌면 그날 첫 변경 요청 앞에서
 
     def score_of(boxes: list[Box]) -> float:
         """박스 목록의 검수 우선순위(uncertainty). 같은 자리 일괄 수정·되돌리기도 이것으로 다시 매긴다 (2026-11-05)."""
@@ -1556,18 +1549,31 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                              "번호가 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킵니다")
                 # store.remove_last_class 와 같은 셈 — boxes 표 그대로(이미지 행이 없는 박스도), 그 번호 이상(뒤 번호는 목록 밖 —
                 # 손상된 박스). 전에는 이미지를 잇는 class_box_counts 로 세고 뒤 번호를 빼, 미리 보기는 200 인데 묻고 난 뒤의 지우기가
-                # '그새 생겼습니다' 409 였다(2026-12-04 리뷰·다시 리뷰). 화면은 목록 밖 번호를 받지 않는다
-                held = store.boxes_from_class(i)
-                used = held.get(i, 0)
+                # '그새 생겼습니다' 409 였다(2026-12-04 리뷰·다시 리뷰). 화면은 목록 밖 번호를 받지 않는다.
+                # 이미지 행이 없는 박스는 어느 화면에도 없으니 따로 센다 — 전에는 그 박스까지 '바꾸거나 지운 뒤에'·데이터 점검의 cls_N
+                # 으로 보내 따라 할 수 없었다. 목록 밖 번호는 데이터 점검의 클래스 표 줄을 눌러도 목록이 400(필터는 목록 안 번호만)이라
+                # '박스 위치' 의 클래스 칸으로 보낸다(2026-12-04 독립 검증 V6)
+                held = store.boxes_from_class_detail(i)
+                own, own_gone = held.get(i, (0, 0))
+                used = own - own_gone
+                beyond = sum(n - lost for k, (n, lost) in held.items() if k > i)
+                gone = sum(lost for _n, lost in held.values())
+                why = []
                 if used:
-                    raise HTTPException(409, f"'{name}' 박스가 {used}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 "
-                                             "바꾸거나 지운 뒤에 지울 수 있습니다")
-                beyond = sum(n for k, n in held.items() if k > i)
+                    why.append(f"'{name}' 박스가 {used}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 바꾸거나 지운 뒤에 "
+                               "지울 수 있습니다")
                 if beyond:
-                    raise HTTPException(409, f"목록에 없는 번호의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 포함). 데이터 "
-                                             "점검을 범위 '휴지통만 빼고 전부'·가려진 박스 '넣고 셈' 으로 보면 클래스 표에 "
-                                             f"cls_{i + 1} 부터의 이름으로 나옵니다(휴지통에 든 것은 나오지 않습니다). 그 박스의 "
-                                             "클래스를 먼저 고쳐야 지울 수 있습니다")
+                    why.append(f"목록에 없는 번호의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 포함). 데이터 점검을 범위 "
+                               "'휴지통만 빼고 전부'·가려진 박스 '넣고 셈' 으로 보고 '박스 위치' 의 클래스 칸에서 "
+                               f"cls_{i + 1} 부터의 이름을 고른 뒤 칸을 누르면 그 이미지가 열립니다(휴지통에 든 것은 나오지 "
+                               "않습니다). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
+                if gone:
+                    why.append(f"이미지 행이 없는 박스가 {gone}개 있습니다 — 앱 밖(sqlite3 등)에서 이미지 행을 지운 흔적이라 어느 "
+                               "화면에도 나오지 않고 앱으로는 지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 "
+                               "되돌리고, 버릴 박스면 검수 서버를 끈 뒤 sqlite3 로 'DELETE FROM boxes WHERE image_id NOT IN "
+                               "(SELECT id FROM images)' 를 돌리세요")
+                if why:
+                    raise HTTPException(409, " · ".join(why))
                 if payload.dry_run:
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)

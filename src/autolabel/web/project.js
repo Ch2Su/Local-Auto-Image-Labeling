@@ -29,11 +29,12 @@ function npNorm(s) {
   return String(s ?? "").trim().toLowerCase();
 }
 
-/** 프로젝트 클래스 이름으로 못 쓰는 이유 (classmap.name_problem 과 같다). */
+/** 프로젝트 클래스 이름으로 못 쓰는 이유 (classmap.name_problem 과 같다 — 줄바꿈으로 읽히는 U+0085·U+2028·U+2029 도 막고 '?' 로 보인다). */
 function npNameProblem(name) {
   if (!name) return "클래스 이름이 비어 있습니다";
   if (name.length > NP_NAME_MAX) return `클래스 이름 '${name.slice(0, 20)}…' 이 ${NP_NAME_MAX}자를 넘습니다`;
-  if ([...name].some((c) => c.charCodeAt(0) < 32)) return `클래스 이름 '${name}' 에 줄바꿈·탭 같은 제어 문자가 있습니다`;
+  const ctl = (c) => c.charCodeAt(0) < 32 || "\u0085\u2028\u2029".includes(c);
+  if ([...name].some(ctl)) return `클래스 이름 '${[...name].map((c) => (ctl(c) ? "?" : c)).join("")}' 에 줄바꿈·탭 같은 제어 문자가 있습니다`;
   if (name.startsWith("#")) return `클래스 이름 '${name}' — '#' 로 시작하면 classes.txt 에서 주석으로 읽힙니다`;
   return null;
 }

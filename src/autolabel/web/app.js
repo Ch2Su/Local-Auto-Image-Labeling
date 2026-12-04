@@ -52,6 +52,7 @@ const S = {
   saving: null,       // 진행 중인 저장 요청(Promise). 저장은 한 번에 하나만 돈다
   conflict: null,     // {id, rev} — 다른 탭·작업이 먼저 바꿔 저장이 409 로 막혔다. 풀 때까지 저절로 저장하지 않는다(resolveConflict)
   listSeq: 0,         // 목록 받기 번호(loadImageList) — 마지막 것만 반영한다
+  stateSeq: 0,        // 상태 받기 번호(loadState) — 마지막 것만 쓴다. 클래스 목록을 서버 응답으로 바꾸는 더하기·지우기도 올린다
   jobPoll: null,      // 작업 칸 감시 타이머 — 멈추면 늘 null 로(stopJobPoll)
   jobWatch: 0,        // 작업 칸 감시 번호(watchJob) — 늦은 tick 을 버린다
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
@@ -1268,7 +1269,9 @@ function undo() {
 function selectBox(i) {
   S.sel = i;
   S.msel = -1;
-  if (i >= 0) S.curClass = S.boxes[i].cls;
+  // 고른 박스의 클래스를 새 박스가 받는다 — 목록 밖 번호(그새 지운 클래스·도구가 쓴 손상된 번호)면 고른 클래스를 그대로 둔다.
+  // 따라가면 다음에 그린 박스가 그 번호로 저장에서 400 이었다(2026-12-04 독립 검증 V7)
+  if (i >= 0 && S.boxes[i].cls >= 0 && S.boxes[i].cls < S.classes.length) S.curClass = S.boxes[i].cls;
   renderBoxList();
   renderClassList();
   draw();
@@ -1869,8 +1872,10 @@ async function removeClassNow(i) {
     return;
   }
   const filtered = S.filterClasses.has(i);
+  const old = S.classes;
+  S.stateSeq += 1;          // 그 전에 건 상태 받기의 답(지우기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
   S.classes = res.classes;
-  dropGoneClasses();        // 없어진 번호를 필터·받아 둔 목록의 조건·지금 고른 클래스에서 뺀다 — 다시 받기가 실패해도
+  dropGoneClasses(old);     // 없어진 번호를 필터·받아 둔 목록의 조건·지금 고른 클래스에서 뺀다 — 다시 받기가 실패해도
   let note = res.warning ? ` — ${res.warning}` : "";      // classes.txt 를 못 썼다(서버는 지웠다)
   try {
     await loadState({ lists: false });      // 클래스 칸·필터 칸을 다시 그린다
@@ -3161,12 +3166,39 @@ function noFilters(status) {
  *  목록을 못 받아 칸을 S.listAt 으로 되돌릴 때 지운 번호가 필터에 되살아난다 — AND 필터라 그 뒤 목록이 늘 비고, 그 번호를 이어받은
  *  새 클래스가 골라진 채로 나온다(2026-12-04 리뷰). 지금 고른 클래스(새 박스가 받을 번호)도 목록 안으로 — 남기면 다음에 그린 박스가
  *  없어진 번호로 저장에서 400 이었다(다시 리뷰). S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)이
- *  바꾼 바로 뒤에 부른다. */
-function dropGoneClasses(n = S.classes.length) {
-  [...S.filterClasses].filter((k) => k >= n).forEach((k) => S.filterClasses.delete(k));
-  if (S.listAt && S.listAt.classes.some((k) => k >= n))
-    S.listAt = { ...S.listAt, classes: S.listAt.classes.filter((k) => k < n) };
-  if (S.curClass >= n) S.curClass = Math.max(0, n - 1);
+ *  바꾼 바로 뒤에 바꾸기 전 목록(old)을 주고 부른다.
+ *  old 의 같은 번호와 이름이 다르면 그 번호도 없어진 것이다 — 지우기는 맨 끝 하나라, 다른 탭이 지운 뒤 새 클래스를 더하면 지운
+ *  번호를 이어받는다. 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가 말없이 새 클래스를 가리켰다(2026-12-04 독립 검증 V7).
+ *  old 에 없던 번호(이 탭이 아직 모르던 클래스 — 데이터 점검이 서버의 목록으로 건 필터)는 이름을 견줄 수 없으니 그대로 둔다.
+ *  돌려주는 것: { filter: 클래스 필터에서 뺀 번호가 있나, cur: 고른 클래스가 없어졌으면 그 옛 이름(모르면 null) } */
+function dropGoneClasses(old = null) {
+  const n = S.classes.length;
+  const gone = (k) => k >= n || (old != null && k < old.length && old[k] !== S.classes[k]);
+  const dropped = [...S.filterClasses].filter(gone);
+  dropped.forEach((k) => S.filterClasses.delete(k));
+  if (S.listAt && S.listAt.classes.some(gone))
+    S.listAt = { ...S.listAt, classes: S.listAt.classes.filter((k) => !gone(k)) };
+  let cur = null;
+  if (gone(S.curClass)) {
+    cur = old?.[S.curClass] ?? null;
+    S.curClass = Math.max(0, Math.min(S.curClass, n - 1));
+  }
+  return { filter: dropped.length > 0, cur };
+}
+
+/** 다른 곳(다른 탭·CLI)에서 지운 클래스를 상태 다시 받기·클래스 더하기가 알아챘을 때 — 알릴 글(없으면 ""). gone 은 dropGoneClasses 가
+ *  돌려준 것. 클래스 필터에서 뺐으면 필터 요약도 고친다. 목록은 다시 받지 않는다 — 보던 자리를 지키고 '↻ 새로 받기' 로 받게 한다
+ *  (Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고 위의 요약은 옛 필터를 보였으며
+ *  아무 말이 없었다(2026-12-04 독립 검증 V7). */
+function noteGoneClasses(gone) {
+  const notes = [];
+  if (gone.filter) {
+    renderFilterSummary();
+    notes.push("지워진 클래스를 클래스 필터에서 뺐습니다 — 지금 목록은 그 필터로 받은 것이니 '↻ 새로 받기' 로 다시 받으세요");
+  }
+  if (gone.cur != null)
+    notes.push(`고른 클래스가 목록에서 없어졌습니다('${gone.cur}' → '${S.classes[S.curClass] ?? "-"}') — 새 박스의 클래스를 확인하세요`);
+  return notes.join(" · ");
 }
 
 /** 왼쪽 필터의 지금 값 — 상태 칸과 클래스·카메라·도메인·분할·작업 배치·태그 필터. 사본이라 setFilters 로 되돌릴 수 있다. */
@@ -3197,6 +3229,14 @@ function setFilters(f) {
   tagFilter?.render();
   syncClassFilter();
   renderWorkBar();
+}
+
+/** f(filterState 의 사본)에서 그새 목록 밖이 된 클래스 번호를 뺀 사본 — 목록을 못 받아 앞 필터로 되돌릴 때(health.js hcOpenFiltered·
+ *  work.js workOpen). 그 사본은 저장(→ 상태 다시 받기 → dropGoneClasses)보다 먼저 떴다 — 그대로 되돌리면 지운 클래스가 필터에
+ *  되살아나 그 뒤 목록이 늘 비었다(2026-12-04 독립 검증 V7. reloadList 가 되돌리는 S.listAt 은 dropGoneClasses 가 함께 고친다).
+ *  setFilters 가 빼지 않는 것은 데이터 점검이 서버의 목록으로 거는 필터 때문이다 — 이 탭이 아직 모르는 새 클래스까지 빠진다. */
+function liveFilters(f) {
+  return { ...f, classes: f.classes.filter((k) => k < S.classes.length) };
 }
 
 /** 클래스·카메라·도메인·분할·작업 배치·태그 필터를 모두 푼다(상태·정렬은 그대로). */
@@ -3972,7 +4012,16 @@ async function listStale(name, req) {
 
 /** 상단 수치·클래스 목록을 다시 받는다. `lists: false` 면 필터 칸의 장수 목록 다섯 개는 다시 받지 않는다(박스만 바뀐 저장). */
 async function loadState({ lists = true } = {}) {
+  // 마지막에 건 것의 답만 쓴다. 클래스 목록을 서버 응답으로 바꾸는 다른 곳(클래스 더하기·지우기)도 이 번호를 올린다 — 그보다 먼저
+  // 건 요청의 답은 옛 목록일 수 있다. 전에는 늦게 온 그 답이 방금 더한 클래스를 목록에서 빼고 고른 클래스를 앞 번호로 당겨, 다음에
+  // 그린 박스가 말없이 다른 클래스로 저장됐다(2026-12-04 독립 검증 V7). 필터 칸의 장수 목록은 따로 받으니 버린 때도 받는다
+  const seq = ++S.stateSeq;
   const st = await api("/api/state");
+  if (seq !== S.stateSeq) {
+    if (lists) loadFilterLists();
+    return;
+  }
+  const old = S.classes;
   S.classes = st.classes;
   S.classBoxes = st.class_boxes || [];
   // 화면에서 지울 수 없는 클래스(설정 파일·class_map — 2026-12-03). 옛 서버는 이 목록도 지우기 API 도 없다 → null(단추 없음)
@@ -3998,17 +4047,22 @@ async function loadState({ lists = true } = {}) {
   $("#btn-predict").textContent = pm.plain;
   $("#btn-predict-tiles").textContent = pm.tiles;
   // 없어진 클래스는 선택에서 뺀다(받아 둔 목록의 조건·지금 고른 클래스도) — 클래스 칸이 고른 줄을 맞게 그리도록 그리기 전에
-  dropGoneClasses();
+  const gone = dropGoneClasses(old);
   renderClassList();
   renderClassFilter();      // 클래스가 바뀌면(스캔·클래스 추가) 필터 목록도 다시 그린다
-  if (lists) {
-    loadCameras();      // 스캔으로 새 카메라가 들어올 수 있다. 실패해도 검수는 되어야 하므로 기다리지 않는다
-    loadDomains();
-    loadSplits();       // 학습·split 이 미배정을 배정하면 바뀐다
-    loadTags();
-    loadWorks();        // 작업 배치 — 넣기·스캔으로 생기고, 상태를 바꿀 때마다 장수가 바뀐다. 실패해도 검수는 되어야 한다
-  }
+  const note = noteGoneClasses(gone);     // 다른 곳에서 지운 클래스 — 필터에서 뺐거나 고른 클래스가 바뀌었으면 알린다
+  if (note) toast(note, true);
+  if (lists) loadFilterLists();
   if (st.job && st.job.status === "running" && !S.jobPoll) watchJob(st.job.id);
+}
+
+/** 필터 칸의 장수 목록 다섯 — 기다리지 않는다(실패해도 검수는 되어야 한다). loadState 가 부른다. */
+function loadFilterLists() {
+  loadCameras();      // 스캔으로 새 카메라가 들어올 수 있다
+  loadDomains();
+  loadSplits();       // 학습·split 이 미배정을 배정하면 바뀐다
+  loadTags();
+  loadWorks();        // 작업 배치 — 넣기·스캔으로 생기고, 상태를 바꿀 때마다 장수가 바뀐다
 }
 
 /** 이어서 학습할 체크포인트가 있을 때만 버튼을 보여준다.
@@ -5317,13 +5371,20 @@ $("#btn-add-class").onclick = async () => {
   if (!name) return;
   try {
     const res = await api("/api/classes", { method: "POST", body: { name } });
+    const old = S.classes;
+    S.stateSeq += 1;        // 그 전에 건 상태 받기의 답(더하기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
     S.classes = res.classes;
-    dropGoneClasses();      // 그새 다른 탭이 줄였으면 서버의 목록이 더 짧다 — 없어진 번호를 필터에서 뺀다(2026-12-04 다시 리뷰)
-    if (res.warning) toast(res.warning, true);     // 더하기는 됐고 classes.txt 만 못 썼다(2026-12-04)
+    // 그새 다른 탭이 지웠으면 서버의 목록이 더 짧거나 지운 번호를 새 클래스가 이어받았다 — 그 번호를 필터에서 뺀다
+    // (2026-12-04 다시 리뷰·독립 검증 V7). 고른 클래스는 아래에서 새 클래스로 고른다
+    const gone = dropGoneClasses(old);
+    // res.warning: 더하기는 됐고 classes.txt 만 못 썼다(2026-12-04)
+    const note = [res.warning, noteGoneClasses({ filter: gone.filter, cur: null })].filter(Boolean).join(" · ");
+    if (note) toast(note, true);
     $("#new-class").value = "";
     renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)
     setClass(res.index);
     openAddRow("class", false);
+    loadState({ lists: false }).catch(() => {});     // 위에서 버린 답 대신 — 클래스 칸의 수를 맞춘다
   } catch (err) {
     toast(err.message, true);
   }

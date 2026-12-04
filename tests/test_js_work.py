@@ -27,7 +27,7 @@ from test_js_parity import find_node, js_const, js_function
 
 APP_PARTS = ("approveTarget", "approveText", "workLabel", "workTodo", "setStatus", "setStatusNow", "nextAfter", "curRev",
              "isConflict")
-OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters")
+OPEN_APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters")   # liveFilters: 되돌릴 때 그새 지운 클래스를 뺀다
 WORK_PARTS = ("workFirstStatus", "workOpen", "upExtOk")
 
 HOLD = {"id": 7, "kind": "scan", "name": None, "hold": True}
@@ -193,6 +193,8 @@ def opened(node, tmp_path_factory) -> dict:
         "left_meanwhile": {"id": 7, "leave": True},
         "save_fails": {"id": 7, "saveOk": False},
         "list_fails": {"id": 7, "listFails": True},
+        # 저장 뒤 상태 다시 받기가 클래스 3번을 없앴다(다른 탭이 지웠다) — 되돌릴 때 되살리지 않는다(2026-12-04 독립 검증 V7)
+        "list_fails_class_gone": {"id": 7, "listFails": True, "shrink": 3},
         "empty_list": {"id": 7, "empty": True},
         "busy": {"id": 7, "navBusy": True},
         "unknown_batch": {"id": 42},
@@ -205,7 +207,12 @@ def opened(node, tmp_path_factory) -> dict:
         "const tagFilter = { render() {} }, syncClassFilter = () => {}, renderWorkBar = () => { log.bars.push(S.filterWork); };",
         "const syncListControls = () => { log.syncs++; };",
         "const navBusy = () => !!sc.navBusy;",
-        "const saveBeforeLeaving = async () => sc.saveOk !== false;",
+        # shrink: 저장 뒤의 상태 다시 받기가 클래스 목록을 그만큼으로 줄였다(진짜 loadState 처럼 없어진 번호를 필터에서 뺀다)
+        "const saveBeforeLeaving = async () => {",
+        "  if (sc.shrink != null) { S.classes = S.classes.slice(0, sc.shrink);",
+        "    for (const k of [...S.filterClasses]) if (k >= sc.shrink) S.filterClasses.delete(k); }",
+        "  return sc.saveOk !== false;",
+        "};",
         "const toast = (msg, bad) => { log.toasts.push(String(msg)); };",
         "const loadWorks = async () => { log.reloads++; };",
         "const loadImage = async (id) => { log.loaded.push(id); };",
@@ -224,7 +231,8 @@ def opened(node, tmp_path_factory) -> dict:
         "    sc = c; els = {};",
         "    log = { listed: [], loaded: [], views: [], toasts: [], bars: [], syncs: 0, reloads: 0 };",
         "    W = { opening: false }; VIEW = c.view || 'work';",
-        "    S = { works: WORKS, workNoneKey: '__none__', filterClasses: new Set([3]), filterEmpty: false, filterCamera: 'cam-01',",
+        "    S = { works: WORKS, workNoneKey: '__none__', classes: ['person', 'bicycle', 'car', 'truck'],",
+        "          filterClasses: new Set([3]), filterEmpty: false, filterCamera: 'cam-01',",
         "          filterDomain: '', filterSplit: '', filterWork: '', tagF: { inc: [], exc: [], any: false, none: false },",
         "          images: [{ id: 11 }] };",
         "    $('#filter-status').value = 'approved'; $('#filter-camera').value = 'cam-01';",
@@ -280,6 +288,14 @@ def test_filters_go_back_when_the_list_cannot_be_fetched(opened):
     assert got["now"] == BEFORE and got["select"] == ["", False] and got["bars"][-1] == ""
     assert (got["views"], got["view"], got["loaded"], got["syncs"]) == ([], "work", [], 1)
     assert got["toasts"] == ["목록을 받지 못했습니다: 서버가 꺼져 있습니다"] and got["opening"] is False
+
+
+def test_going_back_does_not_bring_back_a_class_removed_meanwhile(opened):
+    """앞 필터의 사본은 저장보다 먼저 뜬다 — 저장 뒤의 상태 다시 받기가 지운 클래스(3번)를 필터에서 뺐는데, 목록을 못 받아 그 사본으로
+    되돌리면 3번이 되살아나 그 뒤 목록이 늘 비었다(AND 필터 — 2026-12-04 독립 검증 V7, health.js hcOpenFiltered 와 같다)."""
+    got = opened["list_fails_class_gone"]
+    assert got["now"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == ["목록을 받지 못했습니다: 서버가 꺼져 있습니다"]
 
 
 def test_a_batch_that_was_just_made_is_fetched_once(opened):

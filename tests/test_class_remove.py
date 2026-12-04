@@ -242,10 +242,52 @@ def test_remove_preview_counts_boxes_whose_image_row_is_gone(client, store, add_
         con.close()
     assert store.boxes_from_class(last) == {last: 1, last + 1: 1}
     assert store.boxes_from_class(last + 2) == {}
+    assert store.boxes_from_class_detail(last) == {last: (1, 1), last + 1: (1, 1)}
     for dry in (True, False):
         r = client.post(url, json={"index": last, "name": "oops", "dry_run": dry})
         assert r.status_code == 409, r.text
-        assert "'oops' 박스가 1개" in r.json()["detail"], r.text
+        detail = r.json()["detail"]
+        # 어느 화면에도 없는 박스다 — '바꾸거나 지운 뒤에'·데이터 점검의 cls_N 으로 보내지 않고 그 박스라고 말한다(2026-12-04 독립
+        # 검증 V6: 전에는 "'oops' 박스가 1개 … 바꾸거나 지운 뒤에" 였는데 클래스 칸·목록·데이터 점검 모두 0 이었다)
+        assert "이미지 행이 없는 박스가 2개" in detail and "어느 화면에도 나오지 않" in detail, detail
+        assert "'oops' 박스가" not in detail and "목록에 없는 번호" not in detail and "cls_" not in detail, detail
+        assert "backups/" in detail and "DELETE FROM boxes WHERE image_id NOT IN (SELECT id FROM images)" in detail, detail
+    assert store.get_classes() == [*CLASSES, "oops"]
+    st = client.get("/api/state").json()
+    assert st["class_boxes"][last] == {"total": 0}                          # 화면에는 정말 없다
+    assert client.get("/api/health", params={"scope": "all", "masked": "keep"}).json()["classes"][last]["boxes"] == 0
+
+
+def test_remove_class_names_each_kind_of_blocking_box(client, store, add_image, cfg):
+    """보이는 박스·목록 밖 번호·이미지 행이 없는 박스가 함께 있으면 셋을 따로 센다 — 이미지 행이 없는 것은 앞의 둘에 넣지 않는다
+    (2026-12-04 독립 검증 V6). 목록 밖 번호는 '박스 위치' 의 클래스 칸으로 보낸다 — 클래스 표의 줄은 목록 필터라 400 이다."""
+    import sqlite3
+
+    last = len(CLASSES)
+    url = "/api/classes/remove"
+    assert client.post("/api/classes", json={"name": "oops"}).status_code == 200
+    add_image("a.jpg", status="approved", boxes=[box(last), box(last), box(last + 1)])
+    gone = add_image("b.jpg", status="pending", boxes=[box(last), box(last + 3)])
+    con = sqlite3.connect(cfg.db)                       # 외래 키 꺼짐 — 앱 밖의 손
+    try:
+        with con:
+            con.execute("DELETE FROM images WHERE id=?", (gone,))
+    finally:
+        con.close()
+    r = client.post(url, json={"index": last, "name": "oops", "dry_run": True})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert "'oops' 박스가 2개" in detail and "목록에 없는 번호의 박스가 1개" in detail, detail
+    assert "이미지 행이 없는 박스가 2개" in detail, detail
+    assert "'박스 위치' 의 클래스 칸" in detail and f"cls_{last + 1} 부터" in detail, detail
+    # 보낸 곳에 정말 있다 — 히트맵의 그 번호(범위 휴지통만 빼고 전부·가려진 박스 넣고 셈)
+    heat = client.get("/api/health/heatmap", params={"scope": "all", "masked": "keep", "cls": last + 1}).json()
+    assert heat["boxes"] == 1, heat
+    assert client.get("/api/images", params={"status": "live", "cls": last + 1}).status_code == 400   # 목록 필터는 안 받는다
+    # 클래스 표의 줄은 목록 안인지(listed)를 함께 준다 — 화면은 목록 밖 줄을 눌렀을 때 그 400 대신 박스 위치로 보낸다
+    rows = {r["idx"]: r for r in client.get("/api/health", params={"scope": "all", "masked": "keep"}).json()["classes"]}
+    assert (rows[last]["listed"], rows[last + 1]["listed"], rows[last + 1]["name"]) == (True, False, f"cls_{last + 1}")
+    assert all(rows[i]["listed"] for i in range(last + 1))
     assert store.get_classes() == [*CLASSES, "oops"]
 
 
@@ -523,3 +565,105 @@ def test_hidden_counts_measure_outside_the_lock(store, add_image, monkeypatch):
     assert "read" in what and "judge" in what               # 다시 쟀다 — 탐지가 그 길을 지났다
     assert any("FROM masks WHERE image_id IN" in w for w in what) and any("FROM boxes WHERE image_id IN" in w for w in what)
     assert [w for w, locked in seen if locked] == []
+
+
+def test_blob_mask_rows_count_like_the_label_files(client, store, add_image, capsys):
+    """앱 밖에서 BLOB 으로 쓴 영역 줄 — 학습 세트·분할(`approved_class_counts`)은 bytes 그대로 json.loads 로 읽어(BOM·UTF-16·UTF-32 를
+    알아본다) 그 박스를 라벨에서 빼는데, 클래스 칸은 bytes 를 전부 UTF-8 로 풀다 못 읽는다고 그 영역을 빼 수가 어긋났다(2026-12-04
+    B1 검증 V5). 다각형 줄의 x1 이 UTF-8 이 아닌 BLOB 이어도 다각형만 쓰니 읽힌다. 이제 TEXT 칸만 풀고 경고도 없다."""
+    import json
+
+    poly = json.dumps([[0, 0], [0.5, 0], [0.5, 1], [0, 1]])                 # 왼쪽 반 — car(x .15–.35)를 다 덮는다
+    rows = [(0, poly.encode("utf-8-sig")), (0, poly.encode("utf-16")), (0, poly.encode("utf-32")), (b"\xff\xfe", poly)]
+    ids = []
+    for k, (x1, p) in enumerate(rows):
+        i = add_image(f"p{k}.jpg", status="approved", boxes=[box(CAR, cx=0.25, w=0.2)])
+        with store.connect() as con:                                       # bytes 는 BLOB 으로 들어간다
+            con.execute("INSERT INTO masks(image_id, x1, y1, x2, y2, poly) VALUES (?, ?, 0, 0.5, 1, ?)", (i, x1, p))
+            assert con.execute("SELECT typeof(poly), typeof(x1) FROM masks WHERE image_id=?", (i,)).fetchone()[:] == (
+                ("blob", "real") if k < 3 else ("text", "blob"))
+        ids.append(i)
+    labels = {r["id"]: r["counts"] for r in store.approved_class_counts()}
+    assert all(labels[i] == {} for i in ids)                                # 라벨 파일에는 car 가 없다
+    assert store.class_box_counts()[CAR] == {"total": 0, "masked": 4}       # 클래스 칸도 같다
+    assert client.get("/api/state").json()["class_boxes"][CAR] == {"total": 0, "masked": 4}
+    assert "가릴 영역" not in capsys.readouterr().out
+
+
+def test_box_rows_that_are_not_numbers_do_not_break_the_state(client, store, add_image, capsys):
+    """영역이 있는 장의 박스 줄 좌표가 수가 아니다(앱 밖에서 씀 — UTF-8 이 아닌 TEXT·'abc') — 전에는 글자로 꺼내다 커서가, 수가 아니면
+    덮는 몫 셈이 /api/state 를 늘 500 으로 만들었다(검수 화면이 안 뜬다, 2026-12-04 B1 검증 V5 — 영역 줄만 고쳤었다). 이제 그 박스만
+    '안 가려짐' 으로 세고 장마다 한 번 알린다. 다른 박스의 판정은 그대로다."""
+    i = hidden_car_image(add_image, store)
+    with store.connect() as con:
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, ?, CAST(x'ff' AS TEXT), 0.5, 0.2, 0.2,"
+                    " 'human')", (i, CAR))
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, ?, 'abc', 0.5, 0.2, 0.2, 'human')", (i, CAR))
+    r = client.get("/api/state")
+    assert r.status_code == 200, r.text
+    assert r.json()["class_boxes"][CAR] == {"total": 2, "approved": 2, "masked": 1}   # 온전한 car 는 가려짐, 둘은 안 가려짐
+    assert client.get("/api/state").status_code == 200
+    assert capsys.readouterr().out.count(f"이미지 {i} 의 박스") == 1
+
+
+def test_an_updated_at_that_is_not_utf8_does_not_break_the_state(client, store, add_image):
+    """영역이 있는 장의 updated_at 이 UTF-8 이 아닌 TEXT 다(앱 밖에서 씀) — 가림 캐시가 그 값을 글자로 꺼내다 /api/state 가 늘 500
+    이었다(2026-12-04 B1 검증 V5). 캐시 표시로 같은지만 보니 바이트로 꺼낸다."""
+    i = hidden_car_image(add_image, store)
+    with store.connect() as con:
+        con.execute("UPDATE images SET updated_at = CAST(x'ff' AS TEXT) WHERE id=?", (i,))
+    r = client.get("/api/state")
+    assert r.status_code == 200, r.text
+    assert r.json()["class_boxes"][CAR] == {"total": 0, "masked": 1}
+
+
+# ----------------------------------------------------------------- 클래스 더하기 (2026-12-04 B1 검증)
+
+
+def test_add_class_reads_and_inserts_in_one_write(store, monkeypatch):
+    """클래스 더하기가 맨 끝 번호를 읽은 뒤 넣기 전에 다른 프로세스가 맨 끝 클래스를 지우면 번호에 구멍이 났다(읽기는 자동 커밋이라
+    잠금이 없었다 — 그 뒤 시작 모델 바꾸기가 늘 '그사이 바뀌었습니다' 로 막혔다, B1 검증 V1). 이제 읽기·넣기가 한 쓰기 트랜잭션이라
+    그 사이의 지우기는 잠금에 막힌다. 넣기 직전에 다른 연결이 지우기를 해 보는 대역으로 그 틈을 만든다."""
+    import contextlib
+    import sqlite3
+
+    import autolabel.store as store_mod
+
+    store.set_classes([*CLASSES, "oops"])
+    tried = []
+    real_connect = store_mod.Store.connect
+
+    class Spy:
+        def __init__(self, con):
+            self._con = con
+
+        def __getattr__(self, k):
+            return getattr(self._con, k)
+
+        def execute(self, sql, *a):
+            if sql.startswith("INSERT INTO classes") and not tried:
+                other = sqlite3.connect(store.db_path, timeout=0.2)        # 다른 프로세스 — 맨 끝(oops) 지우기
+                try:
+                    other.execute("BEGIN IMMEDIATE")
+                    other.execute("DELETE FROM classes WHERE idx = (SELECT MAX(idx) FROM classes)")
+                    other.commit()
+                    tried.append("removed")
+                except sqlite3.OperationalError as exc:
+                    tried.append(str(exc))
+                finally:
+                    other.close()
+            return self._con.execute(sql, *a)
+
+    @contextlib.contextmanager
+    def spying(self):
+        with real_connect(self) as con:
+            yield Spy(con)
+
+    monkeypatch.setattr(store_mod.Store, "connect", spying)
+    got = store.add_class("vest")
+    monkeypatch.setattr(store_mod.Store, "connect", real_connect)
+    assert tried == ["database is locked"]                                  # 그 사이의 지우기는 막혔다
+    with store.connect() as con:
+        idx = [int(r[0]) for r in con.execute("SELECT idx FROM classes ORDER BY idx")]
+    assert idx == list(range(len(idx)))                                    # 번호에 구멍이 없다
+    assert got == len(CLASSES) + 1 and store.get_classes() == [*CLASSES, "oops", "vest"]

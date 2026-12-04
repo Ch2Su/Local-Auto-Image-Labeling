@@ -240,7 +240,9 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
         # 이 클래스가 있는 묶음 가운데 분할이 고정된 것 {분할: 묶음 수}와 고정 없는 묶음 수 — _notes 가 '고정을 빼면 모자란가' 를 본다
         pinned = Counter(unit_pin[u] for u in st["units"] if u in unit_pin)
         class_rows.append({
-            "idx": i, "name": classes[i] if i < len(classes) else f"cls_{i}",
+            # listed: 클래스 목록 안의 번호인가 — 밖이면(손상된 박스 — cls_N) 화면은 이미지 보기 필터 대신 박스 위치로 보낸다
+            # (목록이 없는 클래스 번호를 400 으로 막는다 — 2026-12-04 독립 검증 V6)
+            "idx": i, "name": classes[i] if i < len(classes) else f"cls_{i}", "listed": i < len(classes),
             "boxes": st["boxes"], "images": len(st["images"]),
             "cameras": sum(1 for k in st["cams"] if k), "no_camera_boxes": st["cams"].get(None, 0),
             "units": len(st["units"]), "free_units": len(st["units"]) - sum(pinned.values()), "pinned_units": dict(pinned),

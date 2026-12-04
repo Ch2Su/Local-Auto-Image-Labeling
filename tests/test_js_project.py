@@ -41,6 +41,9 @@ CASES = [
     ({0: "   ", 1: "car"}, [{"name": "truck", "model": 0}, {"name": "car", "model": 1}]),
     ({0: "Car", 1: "car "}, [{"name": "auto", "model": 0}, {"name": "vehicle", "model": 1}]),
     ({0: "Car", 1: "car "}, [{"name": "auto", "model": 0}, {"name": "auto", "model": 1}]),
+    # 2026-12-04 B1 검증 — YAML·splitlines 가 줄바꿈으로 읽는 글자(0x20 아래가 아닌 것)도 막고 '?' 로 보인다
+    (COCO, [{"name": "a\x85b", "model": None}, {"name": "c\u2028d", "model": None},
+            {"name": "e\u2029f", "model": None}, {"name": "tab\there", "model": None}]),
 ]
 PROJECT_NAMES = ["cones", "veh5", "a", "train", "Bad", "has space", "x" * 41, "-x", "ok_name-2", "", "api"]
 

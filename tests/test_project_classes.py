@@ -943,14 +943,14 @@ def test_the_server_starts_when_appending_config_classes_fails(cfg, store, monke
 
     from fastapi.testclient import TestClient
 
-    from autolabel import server
+    from autolabel import ingest, server
 
     def locked(*a, **kw):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(server, "append_config_classes", locked)
+    monkeypatch.setattr(ingest, "append_config_classes", locked)      # heal_config_classes 가 부른다(서버·label 명령이 함께 씀)
     client = TestClient(server.create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
-    assert "설정의 클래스를 DB 에 붙이지 못했습니다(database is locked)" in capsys.readouterr().out
+    assert "[경고] 설정의 클래스를 DB 에 붙이지 못했습니다(database is locked)" in capsys.readouterr().out
     assert client.get("/api/state").json()["classes"] == list(cfg.get("classes"))
 
 
@@ -1228,3 +1228,372 @@ def test_merged_model_classes_are_deduplicated_and_unused_classes_are_filtered_f
     report, saved = label_with(cfg, store, Recording(names, [*same_car, [*far(4), 0.8, 2]]), i)
     assert saved == [(0, 0.9), (1, 0.8)] and report.merged == 1
     assert asked == [[0, 1, 2]]
+
+
+# ───────────────────── 시작 모델 바꾸기 — 독립 검증(B1) 뒤 (2026-12-04) ─────────────────────
+
+PICKS = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+
+
+def start_dest(cfg: Config, o365: Path) -> Path:
+    """change_model 이 o365 를 복사해 둘 자리(models/<이름>/start_<sha 앞 12자>.pt)."""
+    from autolabel import projects
+
+    return cfg.weights.parent / f"start_{projects._sha256(o365)[:12]}.pt"
+
+
+def test_change_model_writes_the_db_even_when_the_list_looked_the_same(root, template, monkeypatch, tmp_path):
+    """DB 에만 있던 맨 끝 클래스(검수 화면에서 더함)를 해시·복사하는 사이 다른 프로세스가 지웠다 — 전에는 앞에서 읽은 목록이 계획과
+    같아 DB 쓰기를 건너뛰어, 설정에는 그 클래스가 있고 DB 에는 없었다(그 뒤 시작 모델 바꾸기가 앞부분이 달라 막히고 그 번호의 예측은
+    버려졌다 — 2026-12-04 B1 검증 V1). 이제 DB 쓰기는 늘 해(같은 목록이면 같은 행) 둘이 같다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    store.add_class("zed")                                                   # DB 에만 — 설정은 [walker, car]
+    real = projects._sha256
+    gone = []
+
+    def hash_while_another_removes(path):
+        if not gone:
+            Store(cfg.db).remove_last_class(2, "zed")                         # 다른 프로세스
+            gone.append(True)
+        return real(path)
+
+    monkeypatch.setattr(projects, "_sha256", hash_while_another_removes)
+    projects.change_model(cfg, store, weights=str(o365), picks=[{"model": 0, "name": "walker"}])
+    assert gone
+    assert store.get_classes() == Config.load(cfg.path).get("classes") == ["walker", "car", "zed"]
+
+
+def test_change_model_does_not_put_back_a_config_another_program_rewrote(root, template, monkeypatch, tmp_path, capsys):
+    """설정 파일을 쓴 뒤 DB 쓰기가 막혔는데(다른 프로그램이 클래스를 더했다) 그 프로그램이 그새 설정 파일도 다시 썼다 — 전에는 옛
+    바이트로 되돌려 그 프로그램이 쓴 내용을 지웠다(B1 검증 V1). 이제 되돌리지 않고 그렇다고 말한다(409). 이번에 복사한 가중치는 지금
+    설정이 가리키지 않으니 지운다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = start_copies(cfg)
+    theirs = cfg.path.read_bytes() + "# 다른 프로그램이 다시 씀\n".encode("utf-8")
+    real = projects._write_text
+    seen = []
+
+    def write_then_another_program_writes(path, text):
+        real(path, text)
+        if Path(path) == cfg.path and not seen:
+            seen.append(True)
+            Store(cfg.db).add_class("bike")                                   # 같은 번호에 다른 이름 → ClassesChanged
+            cfg.path.write_bytes(theirs)
+
+    monkeypatch.setattr(projects, "_write_text", write_then_another_program_writes)
+    with pytest.raises(projects.ConfigChanged, match="되돌리지 않았습니다"):
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert cfg.path.read_bytes() == theirs                                    # 지우지 않았다
+    assert store.get_classes() == ["walker", "car", "bike"] and start_copies(cfg) == before
+    assert "[경고]" in capsys.readouterr().out
+
+
+def test_change_model_double_fault_after_another_program_added_a_class_says_to_fix_by_hand(root, template, monkeypatch,
+                                                                                         tmp_path):
+    """DB 쓰기가 '그사이 바뀌었습니다'(다른 프로그램이 클래스를 더함)로 막히고 설정 되돌리기도 실패 — 앞부분 이름이 달라 서버를 다시
+    켜도 맞춰지지 않는데, 전에는 '서버를 다시 켜면 붙입니다' 를 권했다(B1 검증 V4). 이제 손으로 고치라고 하고 폴더 스캔을 경고한다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    real_text, real_bytes = projects._write_text, projects._write_bytes
+    writes = []
+
+    def write_text(path, text):
+        real_text(path, text)
+        if Path(path) == cfg.path and len(writes) == 1:
+            Store(cfg.db).add_class("bike")
+
+    def write_bytes(path, data):
+        if Path(path) == cfg.path:
+            writes.append(path)
+            if len(writes) == 2:                                              # 둘째는 되돌리기
+                raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+        return real_bytes(path, data)
+
+    monkeypatch.setattr(projects, "_write_text", write_text)
+    monkeypatch.setattr(projects, "_write_bytes", write_bytes)
+    with pytest.raises(projects.ConfigWriteFailed) as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    msg = str(err.value)
+    assert "클래스 목록이 그사이 바뀌었고" in msg and "서버를 다시 켜도 맞춰지지 않으니" in msg and "손으로 고치세요" in msg, msg
+    assert "폴더 스캔" in msg and "DB 에 붙입니다" not in msg, msg
+    monkeypatch.setattr(projects, "_write_bytes", real_bytes)
+    assert store.get_classes() == ["walker", "car", "bike"]
+
+
+def test_change_model_keeps_a_start_copy_it_did_not_create(root, template, monkeypatch, tmp_path):
+    """복사할 자리에 이름과 내용이 어긋난 파일이 이미 있었다(손으로 바꿈·깨짐) — 덮어쓴 뒤 설정 쓰기가 실패하면 전에는 그 파일을
+    지웠다(설정이 그 자리를 가리켰다면 없는 파일이 된다 — B1 검증 V2). 이제 이번에 새로 만든 파일만 지운다."""
+    import os
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    dest = start_dest(cfg, o365)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(b"stale")
+    real = os.replace
+
+    def held(src, dst):
+        if Path(dst) == cfg.path:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    with pytest.raises(projects.ConfigWriteFailed, match="바꾸지 않았습니다"):
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert dest.read_bytes() == b"o365-weights"                              # 남았다(이제 이름에 맞는 내용)
+
+
+def test_change_model_keeps_a_start_copy_the_config_now_names(root, template, monkeypatch, tmp_path):
+    """설정 쓰기가 실패했는데 그새 같은 프로젝트를 띄운 다른 서버가 같은 가중치로 바꿔 디스크의 설정이 그 파일을 가리킨다 — 전에는
+    이번에 복사한 파일이라고 지워 그 설정이 없는 파일을 가리켰다(B1 검증 V2). 이제 디스크의 설정이 그 이름을 담으면 남긴다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    dest = start_dest(cfg, o365)
+    other = cfg.path.read_text(encoding="utf-8") + f"# 다른 서버: models/people/{dest.name}\n"
+    real = projects._write_text
+
+    def another_server_wrote_first(path, text):
+        if Path(path) == cfg.path:
+            real(path, other)
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+        return real(path, text)
+
+    monkeypatch.setattr(projects, "_write_text", another_server_wrote_first)
+    with pytest.raises(projects.ConfigWriteFailed):
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert dest.is_file()
+
+
+def test_a_read_only_start_weight_is_copied_writable(root, template, monkeypatch, tmp_path):
+    """읽기 전용 가중치(받은 파일·읽기 전용 드라이브)를 복사하면 사본도 읽기 전용이었다(copy2 가 속성을 옮긴다) — Windows 에서는 그
+    사본을 지우지도 바꿔 끼우지도 못해 실패한 바꾸기·만들기가 치우지 못했다(B1 검증 V2). 이제 사본(임시 파일 포함)은 쓸 수 있다.
+    새 프로젝트 만들기의 start.pt 도 같다."""
+    import os
+    import stat
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    src = tmp_path / "elsewhere" / "best.pt"
+    src.parent.mkdir()
+    src.write_bytes(b"trained-vehicles")
+    os.chmod(o365, stat.S_IREAD)
+    os.chmod(src, stat.S_IREAD)
+    try:
+        out = projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+        assert out["copied"] and os.stat(root / out["base"]).st_mode & stat.S_IWRITE
+
+        vehicles = {0: "car", 1: "bus"}
+        monkeypatch.setattr(classmap, "read_model_info", fake_reader({"best.pt": vehicles}))
+        create_project(name="veh2", title="", weights=str(src), picks=[{"name": n, "model": i} for i, n in vehicles.items()],
+                       template=template.cfg, projects=[template])
+        assert os.stat(root / "models" / "veh2" / "start.pt").st_mode & stat.S_IWRITE
+    finally:
+        os.chmod(o365, stat.S_IREAD | stat.S_IWRITE)
+        os.chmod(src, stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_a_failed_copy_of_a_read_only_start_weight_leaves_no_temp_file(root, template, monkeypatch, tmp_path):
+    """읽기 전용 가중치를 복사하다 바꿔 끼우기에서 실패하면 임시 파일도 읽기 전용이라 Windows 에서 못 지워 수백 MB 가 남았다(B1 검증
+    V2). 이제 임시 파일은 쓸 수 있게 한 뒤 바꿔 끼우고, 지우기도 읽기 전용이면 쓰기를 더해 한 번 더 한다."""
+    import os
+    import stat
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = start_copies(cfg)
+    real = os.replace
+
+    def full(a, b):
+        if Path(b).name.startswith("start_"):
+            raise OSError(28, "No space left on device")
+        return real(a, b)
+
+    os.chmod(o365, stat.S_IREAD)
+    try:
+        monkeypatch.setattr(os, "replace", full)
+        with pytest.raises(projects.ConfigWriteFailed, match="복사하지 못했습니다"):
+            projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+        monkeypatch.setattr(os, "replace", real)
+        assert start_copies(cfg) == before
+    finally:
+        os.chmod(o365, stat.S_IREAD | stat.S_IWRITE)
+
+    ro = tmp_path / "ro.bin"                                                  # 지우기 — 읽기 전용 파일
+    ro.write_bytes(b"x")
+    os.chmod(ro, stat.S_IREAD)
+    assert projects._unlink_quiet(ro) is True and not ro.exists()
+    assert projects._unlink_quiet(ro) is True                                 # 없으면 그대로
+
+
+def test_change_model_says_what_happened_when_the_start_weight_cannot_be_read(root, template, monkeypatch, tmp_path):
+    """미리 보기는 캐시한 정보로 그려 바꾸기에서 처음 가중치를 읽을 수 있다 — 못 읽으면(잠긴 파일·네트워크 드라이브) 전에는
+    PermissionError 그대로라 글 없는 500 이었다(B1 검증 V2). 이제 ConfigWriteFailed 로 말하고 아무것도 바꾸지 않는다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg))
+    real = projects._sha256
+
+    def locked(path):
+        if Path(path) == o365:
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+        return real(path)
+
+    monkeypatch.setattr(projects, "_sha256", locked)
+    with pytest.raises(projects.ConfigWriteFailed, match="읽지 못했습니다") as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert "바꾸지 않았습니다" in str(err.value)
+    assert (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+
+
+def test_change_model_survives_a_hand_edited_created_with_a_line_break(root, template, monkeypatch, tmp_path):
+    """손으로 고친 project.created 에 줄바꿈이 들었다 — 머리 주석에 그대로 넣어 그 뒤가 YAML 로 읽혀, 가중치를 복사한 뒤 글 없는 500
+    이었다(B1 검증 V3). 이제 머리 주석에는 한 줄로 넣고 값은 그대로 둔다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    raw.setdefault("project", {})["created"] = "x\n- [a: {b"
+    project.cfg.path.write_bytes(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode("utf-8"))
+    cfg = Config.load(project.cfg.path)                                      # 서버가 켤 때 읽은 것
+    out = projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    lines = cfg.path.read_text(encoding="utf-8").split("\n")
+    assert lines[0].startswith("# 검수 UI") and lines[1].startswith("#")
+    again = Config.load(cfg.path)
+    assert again.get("project.created") == "x\n- [a: {b" and again.get("model.base") == out["base"]
+    assert again.raw == cfg.raw
+
+
+def test_change_model_finishes_when_classes_txt_setting_is_not_a_path(root, template, monkeypatch, tmp_path):
+    """설정의 data.classes_txt 가 경로가 아니다(손으로 5 를 적음) — classes.txt 맞추기의 실패를 알리는 글이 그 자리 이름을 다시 읽다
+    또 실패해, 설정·DB 를 다 쓴 뒤 글 없는 500 이었다(B1 검증 V3). 이제 이름 없이도 경고로 끝난다."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    raw["data"]["classes_txt"] = 5
+    project.cfg.path.write_bytes(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode("utf-8"))
+    cfg = Config.load(project.cfg.path)
+    out = projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert out["added"] == ["cone"] and "classes.txt" in out["warning"]
+    assert store.get_classes() == ["walker", "car", "cone"] and Config.load(cfg.path).get("classes") == store.get_classes()
+
+
+def test_class_names_that_yaml_reads_as_line_breaks_are_refused(root, template, monkeypatch, tmp_path):
+    """U+0085·U+2028·U+2029 — PyYAML 은 U+0085 를 따옴표 안에 날로 써서 다시 읽으면 빈칸이 되고, classes.txt 를 되살리는 splitlines
+    는 셋 다에서 줄을 나눈다(B1 검증 V3 — DB 와 설정의 이름이 갈려 그 뒤로 시작 모델 바꾸기가 막혔다). 새 이름은 막고, DB 에 이미 그런
+    이름이 든 때는 설정을 쓰기 전에 다시 읽어 보고 아무것도 바꾸지 않는다."""
+    from autolabel import projects
+
+    for name in ("a\x85b", "a b", "a b"):
+        assert "제어 문자" in classmap.name_problem(name) and "'a?b'" in classmap.name_problem(name)
+    assert classmap.name_problem("a b") is None
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    store.add_class("a\x85b")                                                # 앱 밖(도구·SQL)에서 든 이름
+    before = (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg))
+    with pytest.raises(ValueError, match="그대로 적을 수 없는 이름"):           # 쓰기 전에 다시 읽어 본다(_read_back)
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+
+    raw = {"classes": ["walker", "a\x85b"], "model": {"base": "x.pt"}}
+    with pytest.raises(ValueError, match="그대로 적을 수 없는 이름"):
+        projects._read_back(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), raw)
+    assert projects._read_back(yaml.safe_dump({"classes": ["a b"]}, allow_unicode=True), {"classes": ["a b"]})
+
+
+def test_the_server_warns_when_config_and_db_classes_differ_in_front(cfg, store, capsys):
+    """설정의 classes 와 DB 의 목록이 앞에서부터 다르면 서버를 켤 때 알린다 — 전에는 말없이 넘어가, 화면이 권하는 폴더 스캔이 DB 의
+    이름을 설정의 이름으로 덮어 그 번호의 박스가 다른 클래스가 됐다(B1 검증 V4). 아무것도 바꾸지 않고, 시작 모델 바꾸기의 거절 글도
+    폴더 스캔만 권하지 않는다."""
+    from fastapi.testclient import TestClient
+
+    from autolabel import projects, server
+    from helpers import CLASSES
+
+    store.set_classes([CLASSES[0], "zzz", *CLASSES[2:]])
+    TestClient(server.create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    out = capsys.readouterr().out
+    assert f"[경고] 설정의 classes 와 DB 의 클래스 목록이 앞에서부터 다릅니다(설정 '{CLASSES[1]}' ↔ DB 'zzz')" in out, out
+    assert store.get_classes() == [CLASSES[0], "zzz", *CLASSES[2:]]
+    with pytest.raises(ValueError) as err:
+        projects.current_classes(cfg, store)
+    assert "DB 가 맞으면 설정 파일의 classes 를 DB 와 같게" in str(err.value) and "설정이 맞을 때만" in str(err.value)
+
+
+def test_cli_label_appends_config_only_classes_first(cfg, store, monkeypatch, capsys):
+    """`labeler.py label` 도 설정에만 있는 뒤쪽 클래스를 DB 에 먼저 붙인다 — 자동 라벨링은 DB 의 목록으로 예측을 잇는데, 전에는 서버를
+    켤 때만 붙여 그 전에 CLI 로 돌리면 그 클래스의 예측을 말없이 버렸다(B1 검증 V4)."""
+    from types import SimpleNamespace
+
+    from autolabel import cli
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = [*CLASSES, "helmet"]
+    cfg.path.write_text(yaml.safe_dump(cfg.raw, allow_unicode=True), encoding="utf-8")
+    seen = {}
+
+    class FakeLabeler:
+        def __init__(self, c, s):
+            seen["classes"] = s.get_classes()
+
+        def run(self, **kw):
+            return SimpleNamespace(summary=lambda: "가짜")
+
+    monkeypatch.setattr(cli, "AutoLabeler", FakeLabeler)
+    assert cli.main(["--config", str(cfg.path), "label"]) == 0
+    assert seen["classes"] == [*CLASSES, "helmet"]
+    assert "설정에만 있던 클래스 1개를 DB 뒤에 붙였습니다: helmet" in capsys.readouterr().out
+
+
+def test_the_daily_backup_is_taken_before_the_server_writes_classes(cfg, store):
+    """서버를 켤 때의 하루 사본은 켤 때 DB 에 쓰는 것(설정에만 있는 클래스 붙이기)보다 먼저다 — 전에는 붙인 뒤에 떠서 붙이기 전 DB 의
+    사본이 없었다(B1 검증 sweep)."""
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from autolabel import server
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = [*CLASSES, "helmet"]
+    cfg.raw["backup"] = {"keep": 3}
+    TestClient(server.create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    assert store.get_classes() == [*CLASSES, "helmet"]
+    copies = [p for p in (cfg.db.parent / "backups").glob("*.db") if "_before_" not in p.name]
+    assert len(copies) == 1, copies
+    con = sqlite3.connect(copies[0].as_uri() + "?mode=ro", uri=True)
+    try:
+        names = [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")]
+    finally:
+        con.close()
+    assert names == CLASSES                                                   # 붙이기 전

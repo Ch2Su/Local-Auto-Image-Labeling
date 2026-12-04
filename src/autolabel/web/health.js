@@ -509,7 +509,7 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
     try {
       await loadImageList(new Set([0]));     // 필터가 바뀌었으니 첫 묶음부터 (app.js reloadList 와 같다)
     } catch (err) {
-      setFilters(prev);
+      setFilters(liveFilters(prev));         // 그새 지운 클래스는 빼고(저장이 다시 받은 상태로 — app.js liveFilters)
       syncListControls();                    // loadImageList 가 새 조건으로 맞춰 둔 칸 잠금·필터 요약을 되돌린다
       throw err;
     }
@@ -523,10 +523,32 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
   }
 }
 
+/** 클래스 줄 — 그 클래스로 걸러 이미지 보기를 연다. 목록 밖 번호(손상된 박스 — 이름이 cls_N)는 이미지 목록이 받지 않으니(없는
+ *  클래스 번호 400) '박스 위치' 의 클래스 칸을 그 번호로 바꾼다 — 칸을 누르면 그 이미지들이 열린다(hcOpenCell). 전에는 클래스 지우기의
+ *  409 가 가리키는 그 줄을 눌러도 '목록을 받지 못했습니다' 로 끝났다(2026-12-04 독립 검증 V6). 목록 안인지는 서버가 준 listed —
+ *  옛 서버는 안 주니 이 탭의 클래스 수로 본다. */
+function hcOpenClass(idx) {
+  const row = H.data.classes.find((r) => r.idx === idx);
+  if (row && (row.listed ?? idx < S.classes.length)) return hcOpenFiltered({ cls: idx });
+  const name = row ? row.name : `cls_${idx}`;
+  const sel = $("#hc-heat-cls");
+  if (![...sel.options].some((o) => o.value === String(idx))) {      // 박스 위치 칸은 박스가 있는 클래스만 든다
+    toast(`'${name}' 은 클래스 목록에 없는 번호라 이미지 보기로 열 수 없고, 지금 범위·가려진 박스 설정에서는 그 박스가 없습니다 — `
+      + "범위 '휴지통만 빼고 전부'·가려진 박스 '넣고 셈' 으로 보세요", true);
+    return;
+  }
+  H.cls = String(idx);
+  sel.value = H.cls;
+  hcLoadHeat();
+  $("#hc-heat").scrollIntoView({ block: "nearest" });
+  toast(`'${name}' 은 클래스 목록에 없는 번호라 이미지 보기의 필터로는 열 수 없습니다 — 아래 '박스 위치' 를 그 번호로 바꿨습니다. `
+    + "칸을 누르면 그 이미지들이 열립니다");
+}
+
 function hcAct(act, v) {
   const d = H.data;
   if (!d) return;
-  if (act === "cls") hcOpenFiltered({ cls: Number(v) });
+  if (act === "cls") hcOpenClass(Number(v));
   else if (act === "cam") hcOpenFiltered({ camera: v });
   else if (act === "split") hcOpenFiltered({ split: v });
   else if (act === "tag") hcOpenFiltered({ tag: Number(v) });

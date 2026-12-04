@@ -15,7 +15,11 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
   칸을 그 조건으로 되돌릴 때 필터에 되살아났다(그 장면은 진짜 `reloadList`·`setListControls`·`setFilters` 로 — `build_listat`).
 - 세 번째 리뷰(같은 날): `dropGoneClasses` 는 지금 고른 클래스도 목록 안으로 당기고, `S.classes` 를 서버의 목록으로 바꾸는 세 곳
   (loadState·지우기·더하기)이 그리기 전에 부른다(진짜 loadState·더하기 처리기로 — `build_gone`).
-이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS 도 맞출 것.
+- 독립 검증 V7(같은 날 — `build_stale`): 상태 받기(`loadState`)는 마지막에 건 것의 답만 쓰고, 더하기·지우기도 그 번호(`S.stateSeq`)를
+  올린다 — 늦게 온 옛 답이 방금 더한 클래스를 빼고 고른 클래스를 앞 번호로 당겼다. 없어진 번호는 길이뿐 아니라 이름으로도 본다(다른
+  탭이 지운 번호를 새 클래스가 이어받는다). 필터에서 뺐으면 요약을 고치고 알리되 목록은 다시 받지 않는다. 고른 박스가 목록 밖 번호면
+  고른 클래스를 따라가지 않는다(`selectBox`).
+이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS·STALE_PARTS 도 맞출 것.
 """
 
 from __future__ import annotations
@@ -189,7 +193,9 @@ def build(app: str) -> str:
 
 
 # 서버의 목록이 이 탭의 것보다 짧을 때(다른 탭의 × 등) — 진짜 loadState·클래스 더하기 처리기·dropGoneClasses 로
-GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses")
+GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses", "noteGoneClasses", "loadFilterLists")
+# 늦게 온 상태 받기의 답·지운 번호를 이어받은 새 클래스·고른 박스의 목록 밖 번호 (2026-12-04 독립 검증 V7)
+STALE_PARTS = (*GONE_PARTS, "selectBox")
 ADD_HANDLER = '$("#btn-add-class").onclick = async () => {'
 
 
@@ -213,6 +219,7 @@ def build_gone(app: str) -> str:
         # 그릴 때의 고른 클래스·필터를 적는다 — 고른 줄을 맞게 그렸나
         "const renderClassList = () => log('renderClassList', S.curClass);",
         "const renderClassFilter = () => log('renderClassFilter', S.curClass, [...S.filterClasses]);",
+        "const renderFilterSummary = () => log('renderFilterSummary', [...S.filterClasses]);",
         "const watchJob = () => {};",
         "const toast = (m, err) => log('toast', m, !!err);",
         "const setClass = (i) => { log('setClass', i); S.curClass = i; };",
@@ -220,7 +227,7 @@ def build_gone(app: str) -> str:
         *(js_function(app, name) for name in GONE_PARTS),
         add_class_handler(app),
         "const fresh = (cur) => ({ classes: " + json.dumps(five) + ", curClass: cur, filterClasses: new Set([4, 0]),",
-        "                          listAt: { status: 'all', classes: [4, 0] }, jobPoll: null });",
+        "                          listAt: { status: 'all', classes: [4, 0] }, jobPoll: null, stateSeq: 0 });",
         "const snap = () => ({ cur: S.curClass, filter: [...S.filterClasses].sort(), listAt: [...S.listAt.classes].sort(),",
         "                      calls: calls.map((c) => [...c]) });",
         "const out = {};",
@@ -231,7 +238,9 @@ def build_gone(app: str) -> str:
         "    await loadState({ lists: false });",
         "    out['load' + cur] = snap();",
         "  }",
-        "  ANS = { '/api/classes': { classes: " + json.dumps([*CLASSES[:3], "new"]) + ", index: 3 } };",
+        # 더한 뒤 상태를 다시 받는다(그 전에 건 상태 받기의 답은 버린다 — build_stale)
+        "  ANS = { '/api/classes': { classes: " + json.dumps([*CLASSES[:3], "new"]) + ", index: 3 },",
+        "          '/api/state': { classes: " + json.dumps([*CLASSES[:3], "new"]) + ", counts: {}, class_boxes: [] } };",
         "  S = fresh(4); calls = []; $('#new-class').value = 'new';",
         "  await EL['#btn-add-class'].onclick();",
         "  out.add = snap();",
@@ -239,6 +248,87 @@ def build_gone(app: str) -> str:
         "  out.empty = snap();",
         "  console.log(JSON.stringify(out));",
         "})();",
+    ])
+
+
+def build_stale(app: str) -> str:
+    """상태 받기(진짜 loadState)의 답을 테스트가 정한 때에 준다(먼저 건 것부터 pending 에). 클래스 더하기는 진짜 처리기 — 서버 답은 ANS.
+    장면: 상태 받기가 도는 사이 더하기 · 버린 답에서도 필터 칸 목록은 받기 · 다른 탭이 지운 번호를 새 클래스가 이어받음(상태 받기·
+    더하기) · 이 탭이 아직 모르던 클래스(데이터 점검이 건 필터) · 목록 밖 번호의 박스 고르기."""
+    four = json.dumps(CLASSES)
+    five = json.dumps([*CLASSES, "bus2"])
+    renamed = json.dumps([*CLASSES[:3], "truck2"])
+    return "\n".join([
+        "let S = null, calls = [], pending = [], ANS = {};",
+        "const log = (...a) => calls.push(a);",
+        "const EL = {};",
+        "const $ = (sel) => EL[sel] || (EL[sel] = { value: '', innerHTML: '', title: '', disabled: false, textContent: '' });",
+        "const api = (url) => { log('api', url);",
+        "  return url === '/api/state' ? new Promise((ok) => pending.push(ok)) : Promise.resolve(ANS[url]); };",
+        "const renderClassList = () => log('renderClassList', S.curClass);",
+        "const renderClassFilter = () => log('renderClassFilter', S.curClass, [...S.filterClasses]);",
+        "const renderFilterSummary = () => log('renderFilterSummary', [...S.filterClasses]);",
+        "const renderBoxList = () => {}, draw = () => {}, watchJob = () => {}, openAddRow = () => {};",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const setClass = (i) => { log('setClass', i); S.curClass = i; };",
+        "const listed = (name) => () => log('list', name);",
+        "const loadCameras = listed('cameras'), loadDomains = listed('domains'), loadSplits = listed('splits'),",
+        "      loadTags = listed('tags'), loadWorks = listed('works');",
+        # 목록을 다시 받는 길 — 불리면 안 된다(보던 자리를 지킨다)
+        "const reloadList = () => log('reloadList'), loadImageList = () => log('loadImageList'), refreshList = () => log('refreshList');",
+        *(js_function(app, name) for name in STALE_PARTS),
+        add_class_handler(app),
+        "const state = (classes) => ({ classes, counts: {}, class_boxes: [] });",
+        "const fresh = (classes, cur, filter) => ({ classes: [...classes], curClass: cur, filterClasses: new Set(filter),",
+        "  listAt: { status: 'all', classes: [...filter] }, jobPoll: null, stateSeq: 0, boxes: [] });",
+        "const tick = () => new Promise((r) => setImmediate(r));",
+        "const snap = () => ({ classes: [...S.classes], cur: S.curClass, filter: [...S.filterClasses].sort(),",
+        "  listAt: [...S.listAt.classes].sort(), calls: calls.map((c) => [...c]) });",
+        "const out = {};",
+        "(async () => {",
+        # 1. 자동 저장 뒤의 상태 받기가 도는 사이 'bus2' 를 더해 골랐다. 옛 답(넷)이 나중에 와도 버리고, 더한 뒤 다시 받은 답만 쓴다
+        f"  S = fresh({four}, 1, []); calls = []; pending = [];",
+        "  const a = loadState({ lists: false });",
+        f"  ANS = {{ '/api/classes': {{ classes: {five}, index: 4 }} }}; $('#new-class').value = 'bus2';",
+        "  await EL['#btn-add-class'].onclick();",
+        "  out.added = { ...snap(), waiting: pending.length };",
+        f"  pending[0](state({four})); await a; await tick();",
+        "  out.stale = snap();",
+        f"  pending[1](state({five})); await tick();",
+        "  out.fresh = snap();",
+        # 2. 버린 답이어도 필터 칸의 장수 목록은 받는다(그 요청은 상태와 따로다)
+        f"  S = fresh({four}, 1, []); calls = []; pending = [];",
+        "  const b = loadState();",
+        "  S.stateSeq += 1;                                           // 그사이 클래스를 더하거나 지웠다",
+        f"  pending[0](state({four})); await b;",
+        "  out.stale_lists = { lists: calls.filter((c) => c[0] === 'list').map((c) => c[1]),",
+        "                      drawn: calls.some((c) => c[0] === 'renderClassList') };",
+        # 3. 다른 탭이 'oops'(3)를 지우고 'truck2' 를 더했다 — 같은 번호, 다른 이름. 3번으로 걸러 받았고 3번을 골라 두었다
+        f"  S = fresh({four}, 3, [3, 0]); calls = []; pending = [];",
+        "  const c = loadState({ lists: false });",
+        f"  pending[0](state({renamed})); await c;",
+        "  out.renamed = snap();",
+        # 3b. 그 번호를 쓰지 않았으면 조용히
+        f"  S = fresh({four}, 1, [0]); calls = []; pending = [];",
+        "  const c2 = loadState({ lists: false });",
+        f"  pending[0](state({renamed})); await c2;",
+        "  out.renamed_unused = snap();",
+        # 4. 다른 탭이 'oops' 를 지운 뒤 이 탭이 'truck2' 를 더했다 — 서버는 3번을 준다
+        f"  S = fresh({four}, 3, [3, 0]); calls = []; pending = [];",
+        f"  ANS = {{ '/api/classes': {{ classes: {renamed}, index: 3 }} }}; $('#new-class').value = 'truck2';",
+        "  await EL['#btn-add-class'].onclick();",
+        f"  pending[0](state({renamed})); await tick();",
+        "  out.add_renamed = snap();",
+        # 5. 이 탭은 셋만 알고, 데이터 점검이 서버의 목록으로 3번 필터를 걸었다 — 넷을 받아도 그대로
+        f"  S = fresh({json.dumps(CLASSES[:3])}, 0, [3]); calls = []; pending = [];",
+        "  const d = loadState({ lists: false });",
+        f"  pending[0](state({four})); await d;",
+        "  out.newer = snap();",
+        # 6. 목록 밖 번호(7·-1)의 박스를 골라도 고른 클래스는 그대로, 목록 안이면 따라간다
+        f"  S = fresh({four}, 1, []); S.boxes = [{{ cls: 7 }}, {{ cls: 2 }}, {{ cls: -1 }}, {{ cls: 4 }}];",
+        "  out.pick = [0, 1, 2, 3, -1].map((i) => { selectBox(i); return S.curClass; });",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
 
 
@@ -310,6 +400,20 @@ def listat(node, tmp_path_factory) -> dict:
 def gone(node, tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     return run_node(node, build_gone(app), tmp_path_factory.mktemp("gone"))
+
+
+@pytest.fixture(scope="module")
+def stale(node, tmp_path_factory) -> dict:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build_stale(app), tmp_path_factory.mktemp("stale"))
+
+
+def toasts(r: dict) -> list:
+    return [c[1] for c in r["calls"] if c[0] == "toast"]
+
+
+def relisted(r: dict) -> list:
+    return [c[0] for c in r["calls"] if c[0] in ("reloadList", "loadImageList", "refreshList")]
 
 
 def row(got, name, i):
@@ -430,7 +534,7 @@ def test_load_state_drops_gone_classes():
     다시 생기면 S.listAt 이 빠진다."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
     body = js_function(app, "loadState")
-    assert "dropGoneClasses();" in body and "S.filterClasses.delete" not in body
+    assert "dropGoneClasses(old)" in body and "S.filterClasses.delete" not in body
     assert "S.filterClasses.delete" not in js_function(app, "removeClassNow")
 
 
@@ -455,6 +559,65 @@ def test_adding_a_class_drops_classes_another_tab_removed(gone):
     assert ["setClass", 3] in r["calls"] and r["cur"] == 3
 
 
+def test_a_late_state_answer_does_not_undo_a_class_just_added(stale):
+    """자동 저장 뒤의 상태 받기가 도는 사이 클래스를 더해 골랐다 — 전에는 늦게 온 옛 답(더하기 전 목록)이 새 클래스를 목록에서 빼고
+    고른 클래스를 앞 번호로 당겼고, 다시 받은 답이 목록을 되돌려도 고른 클래스는 그대로라 다음 박스가 말없이 다른 클래스로 저장됐다
+    (2026-12-04 독립 검증 V7). 이제 더하기가 상태 받기 번호를 올려 그 전에 건 답을 버리고, 상태를 다시 받는다."""
+    bus2 = len(CLASSES)
+    added = stale["added"]
+    assert (added["classes"], added["cur"], added["waiting"]) == ([*CLASSES, "bus2"], bus2, 2)   # 옛 답 + 더한 뒤 다시 받기
+    assert stale["stale"]["classes"] == [*CLASSES, "bus2"] and stale["stale"]["cur"] == bus2
+    fresh = stale["fresh"]
+    assert (fresh["classes"], fresh["cur"]) == ([*CLASSES, "bus2"], bus2)
+    assert toasts(fresh) == []                                                         # 아무것도 없어지지 않았다
+
+
+def test_a_dropped_state_answer_still_refreshes_the_filter_lists(stale):
+    """버린 답이어도 필터 칸의 장수 목록 다섯은 받는다 — 그 요청은 상태와 따로라, 버리면 상태를 바꾼 뒤의 장수가 다음 받기까지 낡는다."""
+    r = stale["stale_lists"]
+    assert sorted(r["lists"]) == sorted(["cameras", "domains", "splits", "tags", "works"])
+    assert r["drawn"] is False                                                         # 옛 답으로 클래스 칸을 그리지 않았다
+
+
+def test_a_class_number_taken_over_by_a_new_class_counts_as_gone(stale):
+    """다른 탭이 맨 끝 클래스를 지우고 새 클래스를 더하면 같은 번호를 이어받는다 — 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가
+    말없이 새 클래스를 가리켰다(2026-12-04 독립 검증 V7). 이름이 바뀐 번호는 빼고, 필터 요약을 고치고, 알린다. 목록은 다시 받지 않는다
+    (보던 자리를 지킨다 — '↻ 새로 받기')."""
+    r = stale["renamed"]
+    assert r["classes"] == [*CLASSES[:3], "truck2"]
+    assert (r["filter"], r["listAt"], r["cur"]) == ([0], [0], 3)
+    assert ["renderFilterSummary", [0]] in r["calls"]
+    (msg,) = toasts(r)
+    assert "'↻ 새로 받기'" in msg and "('oops' → 'truck2')" in msg
+    assert relisted(r) == []
+    quiet = stale["renamed_unused"]                                                    # 그 번호를 안 썼으면 조용히
+    assert (quiet["filter"], quiet["cur"], toasts(quiet)) == ([0], 1, [])
+    assert not any(c[0] == "renderFilterSummary" for c in quiet["calls"])
+
+
+def test_adding_a_class_onto_a_number_another_tab_freed_drops_it_from_the_filter(stale):
+    """다른 탭이 지운 번호를 이 탭의 더하기가 이어받았다 — 그 번호로 걸러 둔 필터가 새 클래스(빈 클래스)를 고른 채 남았다. 빼고 알리고,
+    고른 클래스는 새 클래스로 고른다(그건 알리지 않는다)."""
+    r = stale["add_renamed"]
+    assert (r["filter"], r["listAt"], r["cur"]) == ([0], [0], 3)
+    assert ["renderFilterSummary", [0]] in r["calls"] and ["setClass", 3] in r["calls"]
+    (msg,) = toasts(r)
+    assert "'↻ 새로 받기'" in msg and "고른 클래스" not in msg
+    assert relisted(r) == []
+
+
+def test_a_class_this_tab_did_not_know_yet_stays_in_the_filter(stale):
+    """데이터 점검은 서버의 목록으로 필터를 건다 — 이 탭이 아직 모르던 번호는 이름을 견줄 수 없으니 그대로 둔다."""
+    r = stale["newer"]
+    assert (r["filter"], r["listAt"], toasts(r)) == ([3], [3], [])
+
+
+def test_picking_a_box_with_an_unknown_class_keeps_the_picked_class(stale):
+    """고른 박스의 클래스를 새 박스가 받는다 — 목록 밖 번호(그새 지운 클래스·손상된 번호)면 따라가지 않는다. 따라가면 다음 박스가
+    그 번호로 저장에서 400 이었다(2026-12-04 독립 검증 V7)."""
+    assert stale["pick"] == [1, 2, 2, 2, 2]
+
+
 def test_every_server_class_list_drops_gone_classes_before_drawing():
     """S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)은 그 뒤 그리기 전에 dropGoneClasses() 를 부른다 —
     클래스 더하기가 빠져 있었고 loadState 는 클래스 칸을 먼저 그렸다(2026-12-04 세 번째 리뷰). 새 길을 만들면 같이."""
@@ -464,9 +627,14 @@ def test_every_server_class_list_drops_gone_classes_before_drawing():
     for at in sites:
         rest = app[at:]
         span = rest[:re.search(r"^}", rest, re.M).start()]                              # 그 함수·처리기의 끝까지
-        assert "dropGoneClasses();" in span, span[:200]
-        before = span[:span.index("dropGoneClasses();")]
+        assert "dropGoneClasses(old)" in span, span[:200]                               # 바꾸기 전 목록과 이름으로도 견준다
+        before = span[:span.index("dropGoneClasses(old)")]
         assert "renderClassList();" not in before and "renderClassFilter();" not in before, before
+        # 바로 앞 줄들: 바꾸기 전 목록을 쥐고, 상태 받기 번호를 올리거나(더하기·지우기) 그 번호가 마지막 것인지 봤다(loadState) —
+        # 그래야 그 전에 건 상태 받기의 늦은 답이 이 목록을 덮지 않는다(2026-12-04 독립 검증 V7)
+        head = app[app.rfind("\n", 0, max(0, at - 400)):at]
+        assert "const old = S.classes;" in head, head
+        assert "S.stateSeq += 1;" in head or "if (seq !== S.stateSeq)" in head, head
 
 
 def test_remove_ignores_a_second_press_while_running(got):

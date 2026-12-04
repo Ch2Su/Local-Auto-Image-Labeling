@@ -35,6 +35,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -195,6 +196,33 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _make_writable(path: Path) -> None:
+    """읽기 전용 원본을 `shutil.copy2` 로 복사하면 사본도 읽기 전용이 된다(copystat) — Windows 에서는 그 사본을 지우지도 바꿔
+    끼우지도 못해, 실패한 바꾸기·만들기가 치우지 못한 수백 MB 사본이 남았다(2026-12-04 B1 검증). 쓰기를 더한다(못 하면 그대로)."""
+    try:
+        mode = os.stat(path).st_mode
+        if not mode & stat.S_IWRITE:
+            os.chmod(path, mode | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _unlink_quiet(path: Path) -> bool:
+    """지운다(없으면 그대로) — Windows 의 읽기 전용 파일은 쓰기를 더한 뒤 한 번 더. 못 지우면 거짓."""
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except PermissionError:
+        try:
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+            path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
 
 
 def _taken(projects: Iterable[Project]) -> dict[str, str]:
@@ -364,6 +392,7 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
                 models_dir.mkdir(parents=True)
                 made.append(models_dir)
                 shutil.copy2(src, models_dir / "start.pt")
+                _make_writable(models_dir / "start.pt")     # 읽기 전용이면 실패했을 때 아래 rmtree 가 못 치운다
                 base = f"models/{name}/start.pt"
             when = datetime.now().astimezone().isoformat(timespec="seconds")
             record = {"created": when, "start_weights": rel or str(src), "start_sha256": _sha256(src),
@@ -457,12 +486,15 @@ def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None)
 
 def current_classes(cfg: Config, store) -> list[str]:
     """지금 프로젝트 클래스 — DB 와 설정의 classes 중 긴 쪽(검수 UI 로 더한 클래스는 DB 에만, 손으로 더한 것은 설정에만 있을 수
-    있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다."""
+    있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다(글은 `ingest.class_front_problem` — 폴더
+    스캔은 설정이 맞을 때만 권한다)."""
+    from .ingest import class_front_problem
+
     db = [str(c) for c in store.get_classes()]
     conf = [str(c) for c in (cfg.get("classes") or [])]
-    n = min(len(db), len(conf))
-    if [c.strip() for c in db[:n]] != [c.strip() for c in conf[:n]]:
-        raise ValueError("설정의 classes 와 DB 의 클래스 목록이 앞에서부터 다릅니다 — '데이터 → 폴더 스캔' 으로 맞춘 뒤 하세요")
+    problem = class_front_problem(conf, db)
+    if problem:
+        raise ValueError(problem)
     return db if len(db) >= len(conf) else conf
 
 
@@ -540,19 +572,69 @@ def config_snippet(cfg: Config, base: str, plan: dict) -> str:
     return "\n".join(parts) + "\n"
 
 
+def _hash_is(path: Path, sha: str) -> bool:
+    """path 가 그 sha256 의 파일인가 — 못 읽으면 아니다(다시 복사해 본다)."""
+    try:
+        return path.is_file() and _sha256(path) == sha
+    except OSError:
+        return False
+
+
+def _copy_start(src: Path, dest: Path) -> None:
+    """시작 가중치를 dest 로 — 옆의 임시 파일에 복사해 쓸 수 있게 한 뒤(`_make_writable`) 바꿔 끼운다. 못 하면 반쯤 쓴 임시 파일을
+    지우고(체크포인트는 수백 MB 라 디스크가 찬 때 그대로 남았다 — 2026-12-04 세 번째 리뷰 검증) ConfigWriteFailed."""
+    tmp = dest.with_name(dest.name + ".tmp")
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, tmp)
+        _make_writable(tmp)
+        os.replace(tmp, dest)
+    except BaseException as exc:
+        _unlink_quiet(tmp)
+        if isinstance(exc, OSError):
+            raise ConfigWriteFailed(
+                f"시작 모델을 {_rel_to_root(dest.parent) or dest.parent} 에 복사하지 못했습니다({exc}) — 시작 모델·클래스는 바꾸지 "
+                "않았습니다. 디스크 남은 공간과 그 폴더에 쓸 수 있는지 본 뒤 다시 하세요") from exc
+        raise
+
+
+def _read_back(text: str, raw: dict) -> dict:
+    """설정 글을 다시 읽은 값 — 쓰려던 classes·class_map·model.base 와 다르면 ValueError(아무것도 쓰기 전에 본다). PyYAML 은
+    U+0085(NEL)를 따옴표 안에 날로 써서 다시 읽으면 빈칸이 된다 — 그대로 쓰면 DB 와 설정의 클래스 이름이 갈려 그 뒤로 시작 모델
+    바꾸기가 막혔다(2026-12-04 B1 검증. 새 이름은 `classmap.name_problem` 이 막는다 — 이것은 DB 에 이미 그런 이름이 든 때)."""
+    def key(d) -> tuple:
+        model = d.get("model")
+        return d.get("classes"), d.get("class_map"), model.get("base") if isinstance(model, dict) else None
+
+    try:
+        back = yaml.safe_load(text) or {}
+    except yaml.YAMLError as exc:
+        raise ValueError(f"설정 파일에 쓸 글을 다시 읽지 못했습니다({exc}) — 아무것도 바꾸지 않았습니다") from exc
+    if isinstance(back, dict) and key(back) == key(raw):
+        return back
+    have = back.get("classes") or [] if isinstance(back, dict) else []
+    gone = [repr(n) for n in raw.get("classes") or [] if n not in have]
+    which = f"(클래스 {', '.join(gone)})" if gone else ""
+    raise ValueError(f"설정 파일에 그대로 적을 수 없는 이름이 있습니다{which} — 다시 읽으면 줄바꿈으로 읽히는 글자(U+0085 등)가 "
+                     "빈칸으로 바뀝니다. 아무것도 바꾸지 않았습니다")
+
+
 def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_aliases: Iterable[str] = (),
                  read_info: Callable[[Path], dict] | None = None) -> dict:
     """시작 모델과 class_map 을 바꾸고(새 클래스는 뒤에 붙인다) 설정 파일을 다시 쓴다. `cfg.raw` 도 바꿔 끼워 서버가 곧바로 쓴다.
 
-    못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정·그새 바뀐 DB 클래스 → ConfigChanged, 틀린 고르기 → ValueError, 없는 파일 →
-    FileNotFoundError — 어느 것이든 아무것도 쓰지 않는다. 쓰는 순서: 가중치 복사 → **설정 파일 → DB 클래스**(뒤에 붙이기만) →
-    classes.txt. 가중치를 못 복사하거나 설정 파일을 못 쓰면 ConfigWriteFailed — DB·classes.txt 는 건드리기 전이고, 이번에 복사한
-    가중치·임시 파일도 지운다(2026-12-04 다시 리뷰: 전에는 DB 에 새 클래스를 붙인 뒤 설정 파일을 써서, 못 쓰면 500 인데 클래스만
-    붙고 시작 모델은 옛것이었다. 세 번째 리뷰 검증: 반쯤 복사한 가중치 임시 파일이 남았다). DB 쓰기는 같은 트랜잭션 안에서 바꿀 번호에
-    다른 이름이 없는지 보고(설정 파일을 쓰는 사이 다른 프로세스가 더한 클래스를 덮지 않게 — 있으면 ConfigChanged), 실패하면 설정
-    파일을 옛 바이트로 되돌린 뒤 ConfigWriteFailed. 되돌리기마저 실패하면 설정에만 새 시작 모델·클래스가 남는다 — 서버를 다시 켤 때
-    `ingest.append_config_classes` 가 그 클래스를 DB 뒤에 붙인다(프로세스가 두 쓰기 사이에 죽은 때도 같다). DB 를 쓴 뒤로는 예외로
-    끝내지 않는다 — `cfg.raw` 는 쓴 글로 바꿔 끼우고(다시 읽지 않는다), classes.txt 를 못 맞추면 돌려주는 값의 `warning`.
+    못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정·그새 바뀐 DB 클래스 → ConfigChanged, 틀린 고르기·설정 파일에 그대로 적을 수
+    없는 이름 → ValueError, 없는 파일 → FileNotFoundError — 어느 것이든 아무것도 쓰지 않는다(쓸 글은 가중치를 복사하기 전에 만들어
+    다시 읽어 본다 — `_read_back`). 쓰는 순서: 가중치 복사 → **설정 파일 → DB 클래스**(뒤에 붙이기만) → classes.txt. 가중치를 못
+    읽거나 못 복사하거나 설정 파일을 못 쓰면 ConfigWriteFailed — DB·classes.txt 는 건드리기 전이고, 이번에 새로 복사한 가중치·임시
+    파일도 지운다(2026-12-04 다시 리뷰: 전에는 DB 에 새 클래스를 붙인 뒤 설정 파일을 써서, 못 쓰면 500 인데 클래스만 붙고 시작 모델은
+    옛것이었다. 세 번째 리뷰 검증: 반쯤 복사한 가중치 임시 파일이 남았다). DB 쓰기는 늘 하고(같은 목록이면 같은 행 — 앞에서 읽은
+    목록은 해시·복사하는 동안 낡는다) 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 없는지 본다(설정 파일을 쓰는 사이 다른 프로세스가
+    더한 클래스를 덮지 않게 — 있으면 ConfigChanged). DB 쓰기가 실패하면 설정 파일을 옛 바이트로 되돌린다 — 그새 다른 프로그램이 설정
+    파일을 다시 썼으면 되돌리지 않는다(그 내용을 지우지 않게). 되돌리기마저 실패하면 설정에만 새 시작 모델·클래스가 남는다 — 서버를
+    다시 켤 때 `ingest.heal_config_classes` 가 그 클래스를 DB 뒤에 붙인다(프로세스가 두 쓰기 사이에 죽은 때도 같다. 다른 프로그램이
+    클래스를 더해 앞부분이 갈렸으면 붙이지 않고 알린다 — 손으로 고칠 것). DB 를 쓴 뒤로는 예외로 끝내지 않는다 — `cfg.raw` 는 쓴
+    글로 바꿔 끼우고(다시 읽지 않는다), classes.txt 를 못 맞추면 돌려주는 값의 `warning`.
     """
     from .store import ClassesChanged
 
@@ -578,40 +660,21 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다 — 다시 열어 고른 뒤 하세요")
 
         src = weights_path(weights)
-        sha = _sha256(src)
-        base, copied, dest = plan["base"], False, None
+        try:
+            sha = _sha256(src)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            # 미리 보기는 캐시한 정보로 그렸으니 여기서 처음 못 읽을 수 있다(네트워크 드라이브·잠긴 파일) — 전에는 글 없는 500(B1 검증)
+            raise ConfigWriteFailed(f"시작 모델({src.name})을 읽지 못했습니다({exc}) — 아무것도 바꾸지 않았습니다. 그 파일을 쥔 "
+                                    "프로그램이나 네트워크 드라이브를 본 뒤 다시 하세요") from exc
+        base, dest = plan["base"], None
         if base is None:
             dest = cfg.weights.parent / f"start_{sha[:12]}.pt"
-            if not (dest.is_file() and _sha256(dest) == sha):
-                tmp = dest.with_name(dest.name + ".tmp")
-                try:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, tmp)
-                    os.replace(tmp, dest)
-                except BaseException as exc:
-                    # 반쯤 복사한 임시 파일을 남기지 않는다 — 체크포인트는 수백 MB 라 디스크가 찬 때 그대로 남았다(2026-12-04 세 번째
-                    # 리뷰 검증). 설정·DB 는 건드리기 전이다
-                    try:
-                        tmp.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    if isinstance(exc, OSError):
-                        raise ConfigWriteFailed(
-                            f"시작 모델을 {_rel_to_root(dest.parent) or dest.parent} 에 복사하지 못했습니다({exc}) — 시작 모델·클래스는 "
-                            "바꾸지 않았습니다. 디스크 남은 공간과 그 폴더에 쓸 수 있는지 본 뒤 다시 하세요") from exc
-                    raise
-                copied = True
             base = _rel_to_root(dest) or str(dest)
 
-        def drop_copy() -> None:
-            """이번에 복사한 가중치를 지운다 — 설정 파일이 옛것 그대로일 때만 부른다(그 파일을 가리키는 설정이 없다). '바꾸지
-            않았습니다' 가 맞게, 디스크가 찬 때 그 공간도 돌려준다(2026-12-04 세 번째 리뷰 검증)."""
-            if copied and dest is not None:
-                try:
-                    dest.unlink(missing_ok=True)
-                except OSError:
-                    pass
-
+        # 쓸 글은 가중치를 복사하기 전에 만들고 다시 읽어 본다 — 전에는 복사한 뒤 만들다 실패하면(손으로 고친 project.created 의
+        # 줄바꿈이 머리 주석을 끊었다) 복사한 가중치만 남고 글 없는 500 이었다(2026-12-04 B1 검증)
         when = datetime.now().astimezone().isoformat(timespec="seconds")
         raw = copy.deepcopy(disk)
         old_base = str((raw.get("model") or {}).get("base") or "")
@@ -628,37 +691,93 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
                         "classes": plan["nc"], "added": list(plan["added"])})
         project["model_history"] = history
         raw["project"] = project
-        created = str(project.get("created") or "")[:10] or "?"
+        # 머리 주석에 넣는 글은 한 줄로 — 줄을 바꾸는 글자(손으로 고친 값)가 들면 그 뒤가 YAML 로 읽혔다(B1 검증)
+        created = "".join(c if c.isprintable() else " " for c in str(project.get("created") or "")[:10]) or "?"
         text = (_CONFIG_HEAD_CHANGED.format(created=created, when=when[:10])
                 + yaml.safe_dump(raw, allow_unicode=True, sort_keys=False))
-        new_raw = yaml.safe_load(text) or {}            # 다시 읽은 것과 같다(Config.load) — 쓰기 전에 만들어 둔다
+        new_raw = _read_back(text, raw)                 # 다시 읽은 것(Config.load 와 같다) — 쓰려던 것과 다르면 ValueError
+        written = text.encode("utf-8")                  # 줄끝은 글 그대로(\n) — _write_text 와 같은 바이트
+
+        copied = fresh = False
+        if dest is not None and not _hash_is(dest, sha):
+            existed = os.path.lexists(dest)
+            _copy_start(src, dest)                      # 못 하면 임시 파일을 지우고 ConfigWriteFailed
+            # 이번에 새로 만든 파일만 지울 수 있다(fresh) — 이름과 내용이 어긋난 채 있던 사본(손으로 바꿈·깨짐)은 설정이 그 자리를
+            # 가리킬 수 있으니, 덮어쓴 것(이제 이름에 맞는 내용)을 남긴다(B1 검증: 전에는 지워 설정이 없는 파일을 가리켰다)
+            copied, fresh = True, not existed
+
+        def drop_copy() -> None:
+            """이번에 새로 복사한 가중치를 지운다 — 설정 파일이 옛것 그대로일 때만 부른다. '바꾸지 않았습니다' 가 맞게, 디스크가 찬
+            때 그 공간도 돌려준다(2026-12-04 세 번째 리뷰 검증). 디스크의 설정이 그 파일 이름을 담고 있으면(같은 프로젝트를 띄운
+            다른 서버가 그새 같은 가중치로 바꿨다) 남기고, 못 읽어도 남긴다. 못 지우면 알린다(B1 검증 — 전에는 말없이 남았다)."""
+            if not fresh or dest is None:
+                return
+            try:
+                if dest.name in cfg.path.read_text(encoding="utf-8", errors="replace"):
+                    return
+            except OSError:
+                return
+            if not _unlink_quiet(dest):
+                print(f"[경고] 이번에 복사한 시작 모델({_rel_to_root(dest) or dest})을 지우지 못했습니다 — 설정은 그 파일을 "
+                      "가리키지 않으니 손으로 지워도 됩니다", flush=True)
+
         # 설정 파일이 먼저다 — 다른 프로그램이 쥐었거나 읽기 전용이면 여기서 멈추고 DB·classes.txt 는 그대로다(독스트링)
         try:
-            _write_text(cfg.path, text)
+            _write_text(cfg.path, text)                 # = written 의 바이트(아래 '그새 다른 프로그램이 다시 썼나' 가 견준다)
         except OSError as exc:
             drop_copy()
             raise ConfigWriteFailed(f"설정 파일({cfg.path.name})을 쓰지 못했습니다({exc}) — 시작 모델·클래스는 바꾸지 않았습니다. "
                                     "그 파일을 연 프로그램을 닫거나 읽기 전용을 풀거나 디스크 남은 공간을 본 뒤 다시 하세요") from exc
         try:
-            if now != list(classes):
-                # 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면 멈춘다 — 위의 확인 뒤 설정 파일을 쓰는 사이 다른 프로세스가
-                # 더한 클래스를 계획한 이름으로 덮어 그 박스의 뜻이 바뀌었다(2026-12-04 세 번째 리뷰 검증)
-                store.set_classes(classes, refuse_rename=True)
+            # 늘 쓴다 — 앞에서 읽은 목록(now)은 해시·복사하는 동안 낡을 수 있다: 그사이 다른 프로세스가 DB 에만 있던 맨 끝 클래스를
+            # 지웠으면 쓰지 않고 넘어가 설정과 DB 가 갈렸다(2026-12-04 B1 검증). 같은 목록이면 같은 행을 다시 넣을 뿐이다. 같은
+            # 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면 멈춘다 — 설정 파일을 쓰는 사이 다른 프로세스가 더한 클래스를 계획한
+            # 이름으로 덮어 그 박스의 뜻이 바뀌었다(세 번째 리뷰 검증)
+            store.set_classes(classes, refuse_rename=True)
         except BaseException as exc:
+            changed = isinstance(exc, ClassesChanged)
+            # 되돌리기 전에 디스크의 설정이 이번에 쓴 바이트 그대로인지 본다 — 클래스가 바뀐 것은 다른 프로그램이 함께 쓴다는 뜻이고,
+            # 그 프로그램이 그새 설정 파일을 다시 썼으면 옛 바이트로 덮어 그 바꾸기를 지웠다(B1 검증)
+            try:
+                theirs = cfg.path.read_bytes() != written
+            except OSError:
+                theirs = False                          # 못 읽으면 되돌려 본다 — 그것도 못 하면 아래 stuck
+            if theirs:
+                what = ("클래스 목록이 그사이 바뀌었습니다(다른 프로그램이 클래스를 더했습니다)" if changed
+                        else f"클래스를 DB 에 붙이지 못했습니다({exc})")
+                msg = (f"{what} — 그새 다른 프로그램이 설정 파일({cfg.path.name})도 다시 써서 되돌리지 않았습니다(그 내용을 지우지 "
+                       "않게). 이번 시작 모델·클래스는 DB 에 쓰지 않았습니다. 서버를 다시 켜 설정을 다시 읽은 뒤 확인하고 다시 하세요")
+                print(f"[경고] {msg}", flush=True)
+                drop_copy()                             # 지금 설정이 그 파일을 가리키면 남긴다(drop_copy 가 본다)
+                if changed:
+                    raise ConfigChanged(msg) from exc
+                if isinstance(exc, Exception):
+                    raise ConfigWriteFailed(msg) from exc
+                raise exc
             try:
                 _write_bytes(cfg.path, old_bytes)       # DB 는 옛 목록 그대로다 — 설정 파일도 옛 바이트로
             except OSError as rexc:
-                # 설정에만 새 시작 모델·클래스가 남았다 — 서버를 다시 켜면 앞부분이 같을 때 ingest.append_config_classes 가 붙인다
-                # (전에는 '서버를 다시 켜면 설정을 다시 읽습니다' 였는데, 다시 켜도 그 클래스는 DB 에 안 들어가 예측이 버려졌다)
-                stuck = (f"클래스를 DB 에 붙이지 못했고({exc}) 설정 파일({cfg.path.name})도 되돌리지 못했습니다({rexc}) — 설정에는 새 "
-                         "시작 모델·클래스가 적혀 있고 DB 에는 없습니다. 그 파일을 쥔 프로그램을 닫고 서버를 다시 켜면 설정에만 있는 "
-                         "뒤쪽 클래스를 DB 에 붙입니다(앞 번호의 이름이 같을 때 — 다르면 설정 파일을 손으로 고칠 것)")
+                if changed:
+                    # 앞부분 이름이 다르니 서버를 다시 켜도 붙이지 않는다(ingest.append_config_classes) — 손으로 고쳐야 한다. 폴더
+                    # 스캔은 설정의 이름으로 DB 를 덮는다(B1 검증 — 전에는 '서버를 다시 켜면 붙입니다' 를 앞세웠다)
+                    stuck = (f"클래스 목록이 그사이 바뀌었고(다른 프로그램이 클래스를 더했습니다) 설정 파일({cfg.path.name})도 "
+                             f"되돌리지 못했습니다({rexc}) — 설정에는 "
+                             "새 시작 모델과, 다른 프로그램이 클래스를 더한 번호에 이번에 고른 이름이 적혀 있습니다. 서버를 다시 켜도 "
+                             "맞춰지지 않으니 그 파일을 쥔 프로그램을 닫고 설정 파일의 classes 를 DB 의 목록(검수 화면의 클래스 칸)과 "
+                             "같게 손으로 고치세요 — '데이터 → 폴더 스캔' 은 설정의 이름으로 DB 를 덮어, 그 프로그램이 더한 클래스의 "
+                             "박스가 다른 클래스가 됩니다")
+                else:
+                    # 설정에만 새 시작 모델·클래스가 남았다 — 서버를 다시 켜면 앞부분이 같을 때 ingest.heal_config_classes 가 붙인다
+                    # (전에는 '서버를 다시 켜면 설정을 다시 읽습니다' 였는데, 다시 켜도 그 클래스는 DB 에 안 들어가 예측이 버려졌다)
+                    stuck = (f"클래스를 DB 에 붙이지 못했고({exc}) 설정 파일({cfg.path.name})도 되돌리지 못했습니다({rexc}) — 설정에는 "
+                             "새 시작 모델·클래스가 적혀 있고 DB 에는 없습니다. 그 파일을 쥔 프로그램을 닫고 서버를 다시 켜면 설정에만 "
+                             "있는 뒤쪽 클래스를 DB 에 붙입니다(앞 번호의 이름이 같을 때 — 다르면 설정 파일을 손으로 고칠 것)")
                 print(f"[경고] {stuck}", flush=True)
                 if isinstance(exc, Exception):
                     raise ConfigWriteFailed(stuck) from exc
                 raise exc           # 여기서 맨 raise 는 되돌리기의 OSError 를 낸다
             drop_copy()
-            if isinstance(exc, ClassesChanged):
+            if changed:
                 raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다(다른 프로그램이 클래스를 더했습니다) — 시작 모델·클래스는 "
                                     "바꾸지 않았습니다. 다시 열어 고른 뒤 하세요") from exc
             if isinstance(exc, Exception):
@@ -679,7 +798,11 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 못 써도 멈추지 않는다 — 응답의 warning 으로 알린다(2026-12-04 코드 리뷰: 전에는 여기서 PermissionError 가 나면 500 이었다)
             warning = None if same else _config.write_classes_txt(cfg, names)
         except Exception as exc:
-            warning = (f"시작 모델은 바꿨지만 {cfg.classes_txt.name} 을 맞추지 못했습니다({exc}) — 그 파일은 옛 목록 그대로이고, 다음에 "
+            try:
+                txt_name = cfg.classes_txt.name             # 실패한 것이 이 자리 자체면 여기서도 난다 — 그러면 이름만(B1 검증)
+            except Exception:
+                txt_name = "classes.txt"
+            warning = (f"시작 모델은 바꿨지만 {txt_name} 을 맞추지 못했습니다({exc}) — 그 파일은 옛 목록 그대로이고, 다음에 "
                        "클래스를 더하거나 지울 때 다시 씁니다")
     return {"base": base, "copied": copied, "classes": classes, "added": plan["added"], "class_map": plan["aliases"],
             "removed": plan["removed"], "kept": plan["kept"], "trained": plan["trained"], "effect": plan["effect"],

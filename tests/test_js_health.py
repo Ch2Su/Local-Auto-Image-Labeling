@@ -28,7 +28,8 @@ from test_js_parity import find_node, js_function
 HARNESS = Path(__file__).with_name("health_harness.js")
 PARTS = ("hcHeatParams", "hcHeatQuery", "hcQuery", "hcLoad", "hcLoadHeat", "hcShowHeat", "hcSaveControls",
          "hcOpenIds", "hcOpenCell", "hcOpenFiltered")
-APP_PARTS = ("noFilters", "filterState", "setFilters")      # app.js — 필터 풀기(clearFilters)와 함께 쓰는 것
+# app.js — 필터 풀기(clearFilters)와 함께 쓰는 것, 되돌릴 때 그새 지운 클래스를 빼는 것(liveFilters — 2026-12-04)
+APP_PARTS = ("noFilters", "filterState", "setFilters", "liveFilters")
 
 CELL = {"cell": {"x": 24, "y": 13, "n": 2, "ids": [5, 6], "more": 0}}
 HEAT = {"grid": [48, 27], "cells": [], "max": 0, "boxes": 0, "images": 0, "sample_id": None}
@@ -65,6 +66,9 @@ SCENARIOS = {
     "filtered_class_zero": [["filtered", {"cls": 0}], ["answer"]],
     "filtered_tag_none": [["filtered", {"tagNone": True}], ["answer"]],
     "filtered_list_fails": [["filtered", {"cls": 3}], ["fail", "서버가 꺼져 있습니다"]],
+    # 저장 뒤 상태 다시 받기가 클래스 1번을 없앴다(다른 탭이 지웠다) — 되돌릴 때 되살리지 않는다(2026-12-04 독립 검증 V7)
+    "filtered_list_fails_class_gone": {"shrinkOnSave": 1,
+                                       "steps": [["filtered", {"camera": "cam-02"}], ["fail", "서버가 꺼져 있습니다"]]},
     "filtered_left_view": [["filtered", {"split": "test"}], ["leave"], ["answer"]],
     "filtered_empty_list": [["filtered", {"tag": 12}], ["answer", []]],
     "filtered_save_fails": {"saveFails": True, "steps": [["filtered", {"camera": "cam-02"}]]},
@@ -236,6 +240,69 @@ def test_filters_go_back_when_the_list_cannot_be_fetched(hc):
     assert (got["views"], got["view"], got["loaded"]) == ([], "health", [])
     assert got["toasts"] == [["목록을 받지 못했습니다: 서버가 꺼져 있습니다", True]]
     assert got["opening"] is False
+
+
+def test_going_back_does_not_bring_back_a_class_removed_meanwhile(hc):
+    """앞 필터의 사본은 저장보다 먼저 뜬다 — 저장 뒤의 상태 다시 받기가 지운 클래스(1번)를 필터에서 뺐는데, 목록을 못 받아 그 사본으로
+    되돌리면 1번이 되살아나 그 뒤 목록이 늘 비었다(AND 필터 — 2026-12-04 독립 검증 V7). 나머지는 그대로 되돌린다."""
+    got = hc["filtered_list_fails_class_gone"]
+    assert got["filters"] == {**BEFORE, "classes": []}
+    assert got["toasts"] == [["목록을 받지 못했습니다: 서버가 꺼져 있습니다", True]]
+
+
+def test_a_class_row_outside_the_list_goes_to_the_heatmap(tmp_path):
+    """클래스 줄을 누르면 그 클래스로 걸러 이미지 보기를 연다 — 목록 밖 번호(손상된 박스 — cls_N)는 이미지 목록이 400 으로 막아
+    '목록을 받지 못했습니다' 로 끝났다(클래스 지우기의 409 가 보라고 가리키는 줄이다 — 2026-12-04 독립 검증 V6). 이제 '박스 위치' 의
+    클래스 칸을 그 번호로 바꾸고 알린다. 박스 위치 칸에 없으면(이 범위에는 박스가 없다) 알리기만. 목록 안인지는 서버의 listed, 옛
+    서버는 이 탭의 클래스 수로 본다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "health.js").read_text(encoding="utf-8")
+    rows = [{"idx": 0, "name": "person", "boxes": 3, "listed": True}, {"idx": 2, "name": "car", "boxes": 1, "listed": True},
+            {"idx": 3, "name": "cls_3", "boxes": 2, "listed": False}, {"idx": 4, "name": "cls_4", "boxes": 0, "listed": False}]
+    old_rows = [{k: v for k, v in r.items() if k != "listed"} for r in rows]
+    # 서버는 4번까지 알고(다른 탭이 더했다) 이 탭은 셋만 안다 — 서버의 listed 가 맞다
+    newer = [*rows[:2], {"idx": 3, "name": "oops", "boxes": 2, "listed": True}]
+    script = "\n".join([
+        "let log = [];",
+        "const S = { classes: ['person', 'bicycle', 'car'] };",
+        "const H = { data: null, cls: '' };",
+        "const els = {};",
+        "const $ = (sel) => els[sel] || (els[sel] = { value: '', options: [], scrollIntoView(o) { log.push(['scroll', sel, o]); } });",
+        "const hcOpenFiltered = (o) => { log.push(['filtered', o]); };",
+        "const hcOpenIds = () => log.push(['ids']);",
+        "const hcLoadHeat = () => log.push(['heat', H.cls]);",
+        "const toast = (m, bad) => log.push(['toast', m, !!bad]);",
+        js_function(src, "hcOpenClass"), js_function(src, "hcAct"),
+        "const out = {};",
+        # 박스 위치의 클래스 칸 — 박스가 있는 클래스만 든다(hcRenderHeatControls)
+        "const run = (name, rows, v) => {",
+        "  log = []; H.data = { classes: rows }; H.cls = '';",
+        "  els['#hc-heat-cls'] = { value: '', options: ['', '0', '2', '3'].map((value) => ({ value })) };",
+        "  hcAct('cls', String(v));",
+        "  out[name] = { log, cls: H.cls, sel: els['#hc-heat-cls'].value };",
+        "};",
+        f"const ROWS = {json.dumps(rows)}, OLD = {json.dumps(old_rows)}, NEWER = {json.dumps(newer)};",
+        "run('listed', ROWS, 2); run('outside', ROWS, 3); run('outside_empty', ROWS, 4);",
+        "run('old_listed', OLD, 2); run('old_outside', OLD, 3); run('newer', NEWER, 3);",
+        "console.log(JSON.stringify(out));",
+    ])
+    got = run_node(node, script, tmp_path)
+    assert got["listed"]["log"] == [["filtered", {"cls": 2}]] and got["listed"]["cls"] == ""
+    out = got["outside"]
+    assert (out["cls"], out["sel"]) == ("3", "3")
+    assert out["log"][:2] == [["heat", "3"], ["scroll", "#hc-heat", {"block": "nearest"}]]
+    (kind, msg, bad), = out["log"][2:]
+    assert kind == "toast" and "'cls_3'" in msg and "박스 위치" in msg and bad is False
+    assert not any(e[0] == "filtered" for e in out["log"])                # 400 으로 끝나는 길로 가지 않는다
+    empty = got["outside_empty"]                                          # 이 범위에는 박스가 없다 — 칸을 바꾸지 않는다
+    assert (empty["cls"], empty["sel"]) == ("", "")
+    (kind, msg, bad), = empty["log"]
+    assert kind == "toast" and bad is True and "'cls_4'" in msg and "휴지통만 빼고 전부" in msg
+    assert got["old_listed"]["log"] == [["filtered", {"cls": 2}]]         # 옛 서버 — 이 탭의 클래스 수(3)로
+    assert got["old_outside"]["cls"] == "3"
+    assert got["newer"]["log"] == [["filtered", {"cls": 3}]]              # 이 탭이 아직 모르는 클래스 — 서버가 목록 안이라 했다
 
 
 def test_nothing_changes_when_the_edits_in_hand_cannot_be_saved(hc):

@@ -990,6 +990,9 @@ class Store:
         if not name:
             raise ValueError("클래스 이름이 비어 있습니다.")
         with _write_lock, self.connect() as con:
+            # 읽기와 더하기를 한 쓰기 트랜잭션으로 — 사이에 다른 프로세스의 맨 끝 클래스 지우기가 끼면 MAX(idx)+1 이 빈 번호를
+            # 건너뛴 자리가 되어 번호에 구멍이 났다(2026-12-04 B1 검증 — 그 뒤 시작 모델 바꾸기가 늘 '그사이 바뀌었습니다' 로 막혔다)
+            con.execute("BEGIN IMMEDIATE")
             row = con.execute("SELECT idx FROM classes WHERE name=?", (name,)).fetchone()
             if row:
                 return int(row["idx"])
@@ -2385,7 +2388,9 @@ class Store:
         견주니 틀린 값이 남지 않는다. 영역 한 줄을 못 읽으면(다각형 JSON 이 깨졌다) 그 줄만 빼고 세고 알린다(같은 리뷰 — 전에는
         /api/state 가 통째로 500 이었다)."""
         imgs = con.execute(
-            "SELECT i.id, i.rev, i.updated_at, i.status FROM images i"
+            # updated_at 은 캐시 표시로 같은지만 본다 — 바이트로 읽는다(UTF-8 이 아닌 값이 든 장 하나가 /api/state 를 늘 500 으로
+            # 만들었다, 2026-12-04 B1 검증)
+            "SELECT i.id, i.rev, CAST(i.updated_at AS BLOB) AS updated_at, i.status FROM images i"
             " WHERE EXISTS (SELECT 1 FROM masks m WHERE m.image_id = i.id)").fetchall()
         mark = {int(r["id"]): (int(r["rev"]), r["updated_at"]) for r in imgs}
         with self._hidden_lock:
@@ -2396,19 +2401,32 @@ class Store:
             marks = ",".join("?" * len(part))
             rects: dict[int, list] = {}
             # 글은 bytes 로 꺼낸다 — UTF-8 이 아닌 TEXT 가 든 줄(앱 밖에서 쓴 것)을 str 로 꺼내면 커서가 OperationalError 를 내
-            # 그 줄만 빼지 못하고 /api/state 가 통째로 500 이었다(2026-12-04 다시 리뷰). 푸는 것은 _readable_mask
+            # 그 줄만 빼지 못하고 /api/state 가 통째로 500 이었다(2026-12-04 다시 리뷰). 푸는 것은 _readable_mask — 칸의 타입(typeof)도
+            # 함께 꺼내 TEXT 만 푼다(BLOB 은 학습 세트가 읽는 그대로 둔다 — B1 검증)
             con.text_factory = bytes
             try:
-                for m in con.execute(f"SELECT image_id, id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
-                                     " ORDER BY image_id, id", part):
-                    mk = self._readable_mask(int(m[0]), int(m[1]), tuple(m)[2:])
+                for m in con.execute(f"SELECT image_id, id, {_MASK_COLS}, typeof(x1), typeof(y1), typeof(x2), typeof(y2),"
+                                     f" typeof(poly) FROM masks WHERE image_id IN ({marks}) ORDER BY image_id, id", part):
+                    vals = tuple(m)
+                    mk = self._readable_mask(int(vals[0]), int(vals[1]), vals[2:7], vals[7:12])
                     if mk is not None:
-                        rects.setdefault(int(m[0]), []).append(mk)
+                        rects.setdefault(int(vals[0]), []).append(mk)
             finally:
                 con.text_factory = str
             per: dict[int, dict[int, int]] = {i: {} for i in part}
-            for b in con.execute(f"SELECT image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
-                if _masked_out(b, rects):
+            # 좌표가 수가 아닌 박스 줄(앱 밖에서 쓴 것)은 NULL 로 꺼내 그 박스만 '안 가려짐' 으로 센다 — 글자로 꺼내다 UTF-8 이 아니면
+            # 커서가, 수가 아니면 덮는 몫 셈이 /api/state 를 늘 500 으로 만들었다(2026-12-04 B1 검증 — 영역 줄만 고쳤었다)
+            num = ", ".join(f"CASE WHEN typeof({k}) IN ('integer', 'real') THEN {k} END AS {k}" for k in ("cx", "cy", "w", "h"))
+            for b in con.execute(f"SELECT id, image_id, cls, {num} FROM boxes WHERE image_id IN ({marks})", part):
+                if None in (b["cx"], b["cy"], b["w"], b["h"]):
+                    self._hidden_warn(int(b["image_id"]), f"박스(boxes 줄 {b['id']})의 좌표가 수가 아닙니다")
+                    continue
+                try:
+                    hidden = _masked_out(b, rects)
+                except (ValueError, TypeError, OverflowError, ZeroDivisionError) as exc:
+                    self._hidden_warn(int(b["image_id"]), f"박스(boxes 줄 {b['id']})를 읽지 못했습니다 — {type(exc).__name__}: {exc}")
+                    continue
+                if hidden:
                     mine = per[int(b["image_id"])]
                     mine[int(b["cls"])] = mine.get(int(b["cls"]), 0) + 1
             for i in part:
@@ -2425,12 +2443,22 @@ class Store:
                 out[(cls, r["status"])] = out.get((cls, r["status"]), 0) + n
         return out
 
-    def _readable_mask(self, image_id: int, mask_id: int, cols: tuple):
+    def _hidden_warn(self, image_id: int, what: str) -> None:
+        """클래스 칸의 '가려짐' 셈에서 박스 줄 하나를 못 읽었다 — 장마다 한 번만 알린다(`_readable_mask` 와 같은 `_hidden_bad`)."""
+        if image_id not in self._hidden_bad:
+            self._hidden_bad.add(image_id)
+            print(f"[경고] 이미지 {image_id} 의 {what} — 클래스 칸의 수에서 그 박스를 안 가려진 것으로 셌습니다", flush=True)
+
+    def _readable_mask(self, image_id: int, mask_id: int, cols: tuple, types: tuple = ()):
         """masks 한 줄(x1, y1, x2, y2, poly) → 영역, 못 읽으면 None(장마다 한 번 알린다). 클래스 칸의 수에서만 이렇게 넘긴다 —
-        학습 세트·내보내기가 영역을 읽는 길은 그대로다. 글 칸은 bytes 로 올 수 있다(`_hidden_counts`) — 여기서 UTF-8 로 푼다."""
+        학습 세트·내보내기가 영역을 읽는 길은 그대로다. 글 칸은 bytes 로 올 수 있다(`_hidden_counts`) — types(각 칸의 typeof)가
+        'text' 인 칸만 UTF-8 로 푼다. BLOB 은 bytes 그대로 둔다 — 학습 세트(text_factory str)도 BLOB 을 bytes 로 받아 `from_row`
+        에 그대로 넘기고, json.loads 는 bytes 의 BOM·UTF-16·UTF-32 를 알아본다(2026-12-04 B1 검증 — 전에는 BLOB 까지 UTF-8 로 풀어
+        BOM 이 든 다각형을 못 읽는다고 빼, 클래스 칸의 수가 학습 라벨과 어긋났다)."""
+        texts = [t in ("text", b"text") for t in types] if types else [True] * len(cols)
         try:
             # UnicodeDecodeError 는 ValueError 다 — 아래에서 그 줄만 뺀다
-            cols = tuple(c.decode("utf-8") if isinstance(c, bytes) else c for c in cols)
+            cols = tuple(c.decode("utf-8") if isinstance(c, bytes) and is_text else c for c, is_text in zip(cols, texts))
             mk = from_row(*cols)
             if (len(mk) >= 3) if is_poly(mk) else (len(mk) == 4):
                 return mk
@@ -2488,9 +2516,19 @@ class Store:
         """그 번호 이상을 쓰는 박스 수 {클래스 번호: n} — `remove_last_class` 가 막는 것과 같은 셈이다(boxes 표 그대로 — 이미지를
         잇지 않으니 이미지 행이 없는 박스도 센다). 서버의 지우기 미리 보기가 이것으로 묻기 전에 막는다(2026-12-04 다시 리뷰 — 전에는
         이미지를 잇는 `class_box_counts` 로 세어, 이미지 행이 없는 박스가 있으면 미리 보기는 통과하고 진짜 지우기만 409 였다)."""
+        return {c: n for c, (n, _lost) in self.boxes_from_class_detail(index).items()}
+
+    def boxes_from_class_detail(self, index: int) -> dict[int, tuple[int, int]]:
+        """`boxes_from_class` 와 같은 셈에 그 가운데 **이미지 행이 없는 박스** 수를 붙인 {클래스 번호: (n, 이미지 행 없음)} — 한 읽기.
+        이미지 행이 없는 박스는 앱 밖(외래 키를 끈 sqlite3 등)에서 images 행을 지운 흔적이라 어느 화면(클래스 칸·목록·데이터 점검 —
+        모두 images 를 잇는다)에도 나오지 않고 앱으로는 지울 수 없다. 서버의 지우기가 그 박스를 따로 말한다(2026-12-04 독립 검증 V6 —
+        전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다)."""
         with self.connect() as con:
-            rows = con.execute("SELECT cls, COUNT(*) AS n FROM boxes WHERE cls >= ? GROUP BY cls", (index,)).fetchall()
-        return {int(r["cls"]): int(r["n"]) for r in rows}
+            rows = con.execute(
+                "SELECT b.cls AS cls, COUNT(*) AS n, "
+                "SUM(NOT EXISTS (SELECT 1 FROM images i WHERE i.id = b.image_id)) AS lost "
+                "FROM boxes b WHERE b.cls >= ? GROUP BY b.cls", (index,)).fetchall()
+        return {int(r["cls"]): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""

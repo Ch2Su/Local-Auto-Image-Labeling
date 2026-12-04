@@ -103,14 +103,26 @@ def alias_conflicts(aliases: Mapping[str, str], classes: Iterable[str]) -> list[
     return out
 
 
+_LINE_BREAKS = "\x85\u2028\u2029"       # 0x20 아래가 아닌데 YAML·str.splitlines 가 줄바꿈으로 읽는 글자
+
+
+def _control(c: str) -> bool:
+    return ord(c) < 32 or c in _LINE_BREAKS
+
+
 def name_problem(name: str) -> str | None:
-    """프로젝트 클래스 이름으로 쓸 수 없으면 그 이유."""
+    """프로젝트 클래스 이름으로 쓸 수 없으면 그 이유. 화면 `npNameProblem`(project.js)과 같은 글이다 — 고치면 둘 다.
+
+    줄바꿈으로 읽히는 글자는 0x20 아래 말고도 막는다(U+0085·U+2028·U+2029 — 2026-12-04 B1 검증): PyYAML 은 U+0085 를 따옴표 안에 날로
+    써서 다시 읽으면 빈칸이 되고(DB 와 설정 파일의 이름이 갈려 그 뒤로 시작 모델 바꾸기가 막혔다), classes.txt 를 되살리는
+    `splitlines` 는 셋 다에서 줄을 나눈다. 글에서는 그 글자를 '?' 로 보인다."""
     if not name:
         return "클래스 이름이 비어 있습니다"
     if len(name) > NAME_MAX:
         return f"클래스 이름 '{name[:20]}…' 이 {NAME_MAX}자를 넘습니다"
-    if any(ord(c) < 32 for c in name):
-        return f"클래스 이름 {name!r} 에 줄바꿈·탭 같은 제어 문자가 있습니다"
+    if any(_control(c) for c in name):
+        shown = "".join("?" if _control(c) else c for c in name)
+        return f"클래스 이름 '{shown}' 에 줄바꿈·탭 같은 제어 문자가 있습니다"
     if name.startswith("#"):
         return f"클래스 이름 '{name}' — '#' 로 시작하면 classes.txt 에서 주석으로 읽힙니다"
     return None

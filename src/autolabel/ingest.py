@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from .coco_io import _image_dirs
-from .config import Config
+from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
 from .store import ClassesChanged, Store
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
@@ -198,6 +198,40 @@ def append_config_classes(cfg: Config, store: Store) -> list[str]:
     except ClassesChanged:
         return []
     return conf[len(db):]
+
+
+def class_front_problem(conf: list[str], db: list[str]) -> str | None:
+    """설정의 classes 와 DB 의 클래스 목록이 앞부분(짧은 쪽 길이)에서 다르면 그것을 알리는 글 — 서버를 켤 때의 경고
+    (`heal_config_classes`)와 시작 모델 바꾸기의 거절(`projects.current_classes`)이 함께 쓴다. 이름 앞뒤 빈칸은 견주지 않는다.
+    **폴더 스캔을 무턱대고 권하지 않는다** — 스캔(`discover_classes`)은 DB 의 그 번호 이름을 설정의 이름으로 덮어 그 번호의 박스가
+    다른 클래스가 된다(2026-12-04 B1 검증: 전에는 '폴더 스캔으로 맞춘 뒤' 만 권해, 다른 프로그램이 더한 클래스의 박스가 설정의
+    이름으로 바뀌었다). 어느 쪽이 맞는지는 사람이 본다."""
+    diff = [(c, d) for c, d in zip(conf, db) if str(c).strip() != str(d).strip()]
+    if not diff:
+        return None
+    shown = ", ".join(f"설정 '{c}' ↔ DB '{d}'" for c, d in diff[:3]) + (f" 외 {len(diff) - 3}곳" if len(diff) > 3 else "")
+    return (f"설정의 classes 와 DB 의 클래스 목록이 앞에서부터 다릅니다({shown}) — 박스는 DB 의 번호를 가리킵니다. 어느 쪽이 "
+            "맞는지 보고 맞추세요: DB 가 맞으면 설정 파일의 classes 를 DB 와 같게 고친 뒤 서버를 다시 켜고, 설정이 맞을 때만 "
+            "'데이터 → 폴더 스캔'(DB 의 그 번호 이름을 설정의 이름으로 바꿉니다 — 그 번호의 박스도 그 이름이 됩니다)")
+
+
+def heal_config_classes(cfg: Config, store: Store) -> list[str]:
+    """서버를 켤 때(`server.create_app`)·`labeler.py label` 앞에서 — 설정에만 있는 뒤쪽 클래스를 DB 에 붙이고(`append_config_classes`,
+    붙였으면 classes.txt 도) 찍을 줄을 돌려준다(경고는 '[경고] ' 로 시작). 앞부분이 달라 붙이지 않았으면 그것도 알린다 — 전에는 말없이
+    넘어가 앱이 권하는 폴더 스캔이 DB 의 이름을 덮었다(2026-12-04 B1 검증). CLI 자동 라벨링도 DB 의 목록으로 예측을 잇느라 설정에만
+    있는 클래스의 예측을 말없이 버렸다(같은 검증 — 전에는 서버만 붙였다). 실패해도 예외를 내지 않는다(서버는 켜고 라벨링은 돈다)."""
+    try:
+        appended = append_config_classes(cfg, store)
+        if appended:
+            lines = [f"설정에만 있던 클래스 {len(appended)}개를 DB 뒤에 붙였습니다: {', '.join(appended)}"]
+            why = write_classes_txt(cfg, store.get_classes())
+            return lines + ([f"[경고] {why}"] if why else [])
+        problem = class_front_problem([str(c) for c in (cfg.get("classes") or [])],
+                                      [str(c) for c in store.get_classes()])
+    except Exception as exc:
+        return [f"[경고] 설정의 클래스를 DB 에 붙이지 못했습니다({exc}) — 그 클래스의 예측은 저장되지 않습니다. 다음에 서버를 켤 때 "
+                "다시 해 봅니다"]
+    return [f"[경고] {problem}"] if problem else []
 
 
 _BATCH = 500

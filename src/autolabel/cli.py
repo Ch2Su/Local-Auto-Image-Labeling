@@ -22,7 +22,7 @@ import sys
 
 from .config import Config, resolve
 from .export import export_yolo
-from .ingest import discover_classes
+from .ingest import discover_classes, heal_config_classes
 from .predictor import AutoLabeler
 from .split import ensure_splits, leak_report
 from .stopper import StopSignal
@@ -114,6 +114,10 @@ def cmd_resume(args) -> int:
 
 def cmd_label(args) -> int:
     cfg, store = _setup(args)
+    # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다(서버를 켤 때와 같다) — 자동 라벨링은 DB 의 목록으로 예측을 이어, 안 붙이면 그 클래스의
+    # 예측을 말없이 버렸다(2026-12-04 B1 검증 — 시작 모델 바꾸기가 두 쓰기 사이에 끊긴 뒤 서버를 켜기 전에 돌리면)
+    for line in heal_config_classes(cfg, store):
+        print(line)
     labeler = AutoLabeler(cfg, store)
 
     def progress(n: int, total: int, name: str) -> None:
