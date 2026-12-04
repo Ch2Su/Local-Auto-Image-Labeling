@@ -572,6 +572,16 @@ class ClassInUse(RuntimeError):
         self.n = n
 
 
+class ClassesChanged(RuntimeError):
+    """set_classes(refuse_rename) — 쓰기 트랜잭션 안에서 보니 바꿀 번호에 다른 이름이 들어 있다(부르는 쪽이 목록을 읽은 뒤 다른
+    프로세스가 클래스를 더했다). 덮으면 그 번호를 쓰는 박스의 뜻이 바뀌므로 아무것도 바꾸지 않았다(2026-12-04 세 번째 리뷰 검증 —
+    시작 모델 바꾸기가 설정 파일을 쓰는 사이 다른 프로세스가 더한 클래스를 계획한 이름으로 덮었다). indexes 는 이름이 다른 번호들."""
+
+    def __init__(self, indexes: list[int]):
+        super().__init__(f"클래스 목록이 그사이 바뀌었습니다(번호 {', '.join(map(str, indexes))})")
+        self.indexes = indexes
+
+
 class UnknownClass(ValueError):
     """박스를 쓰려는 트랜잭션 안에서 보니 그 클래스 번호가 클래스 목록에 없다 — 아무것도 쓰지 않았다(set_boxes_rev 의
     check_classes·set_class_bulk). 서버는 요청을 받을 때 번호를 보지만, 그 확인과 쓰기 사이에 다른 요청이 맨 끝 클래스를 지우면
@@ -939,7 +949,8 @@ class Store:
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
         return [r["name"] for r in rows]
 
-    def set_classes(self, names: list[str], *, drop_extra: bool = False, refuse_used: bool = False) -> None:
+    def set_classes(self, names: list[str], *, drop_extra: bool = False, refuse_used: bool = False,
+                    refuse_rename: bool = False) -> None:
         """클래스 목록을 앞에서부터 교체한다. 인덱스는 목록 순서를 그대로 따른다.
 
         기본값은 **목록보다 뒤에 있는 클래스를 지우지 않는다.** 검수 UI 의 '클래스 추가'는
@@ -948,9 +959,18 @@ class Store:
         (2026-09-20 실제로 겪음). 목록을 진짜로 줄이려면 `drop_extra=True`.
         refuse_used 면(drop_extra 와 함께) 같은 쓰기 트랜잭션 안에서 새 목록 밖의 번호를 쓰는 박스를 세어, 있으면 아무것도 바꾸지
         않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게(2026-12-04 코드 리뷰).
+        refuse_rename 면 같은 트랜잭션 안에서 바꿀 번호(목록 길이 안)에 이미 다른 이름이 있는지 보고, 있으면 아무것도 바꾸지 않고
+        `ClassesChanged` — 뒤에 붙이기만 하는 쓰기(시작 모델 바꾸기·설정의 클래스 맞추기)가 읽은 뒤 다른 프로세스가 더한 클래스를
+        덮지 않게(2026-12-04 세 번째 리뷰 검증). 목록보다 뒤의 클래스는 그대로라 보지 않는다.
         """
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 연결이 끼지 않게
+            if refuse_rename:
+                held = {int(r["idx"]): str(r["name"])
+                        for r in con.execute("SELECT idx, name FROM classes WHERE idx < ?", (len(names),))}
+                renamed = [i for i, n in enumerate(names) if i in held and held[i] != str(n)]
+                if renamed:
+                    raise ClassesChanged(renamed)
             if drop_extra and refuse_used:
                 n = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (len(names),)).fetchone()[0])
                 if n:

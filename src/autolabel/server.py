@@ -50,7 +50,7 @@ from .health import cell_images as health_cell_images
 from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
-from .ingest import discover_classes
+from .ingest import append_config_classes, discover_classes
 from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
@@ -581,6 +581,18 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 열 때 한 일 — 열을 더함(작업 배치 2026-11-23·상대경로 11-28, 직전 사본 경로)·옮긴 DB 의 이미지 경로 다시 찾기(Store.__init__)
     for line in store.open_notes():
         print(f"[{label}] {line}")
+    # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
+    # ingest.append_config_classes, 2026-12-04 세 번째 리뷰 검증). 못 해도 서버는 켠다
+    try:
+        appended = append_config_classes(cfg, store)
+        if appended:
+            print(f"[{label}] 설정에만 있던 클래스 {len(appended)}개를 DB 뒤에 붙였습니다: {', '.join(appended)}")
+            why = write_classes_txt_file(cfg, store.get_classes())
+            if why:
+                print(f"[{label}] [경고] {why}")
+    except Exception as exc:
+        print(f"[{label}] [경고] 설정의 클래스를 DB 에 붙이지 못했습니다({exc}) — 그 클래스의 예측은 저장되지 않습니다. "
+              "'데이터 → 폴더 스캔' 으로 맞출 수 있습니다")
     # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
     try:
         for line in alias_conflicts(cfg.class_map, store.get_classes()):

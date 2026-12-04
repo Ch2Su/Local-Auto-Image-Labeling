@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from .coco_io import _image_dirs
 from .config import Config
 from .provenance import Camera, camera_key, capture_time, load_cameras
-from .store import Store
+from .store import ClassesChanged, Store
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
 
 
@@ -180,6 +180,24 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
         cfg.classes_txt.parent.mkdir(parents=True, exist_ok=True)
         cfg.classes_txt.write_text("\n".join(names) + "\n", encoding="utf-8")
     return names
+
+
+def append_config_classes(cfg: Config, store: Store) -> list[str]:
+    """설정의 classes 가 DB 의 클래스 목록을 앞부분으로 품고 더 길면 그 뒤를 DB 에 붙이고 붙인 이름을 돌려준다 — 서버를 켤 때
+    (`server.create_app`). 시작 모델 바꾸기(`projects.change_model`)가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊겼거나(DB 쓰기·설정
+    되돌리기가 둘 다 실패) 설정에 손으로 클래스를 더한 때다 — 그대로 두면 자동 라벨링이 DB 의 목록으로 잇느라 그 클래스의 예측을
+    말없이 버린다(2026-12-04 세 번째 리뷰 검증). discover_classes 와 달리 **덮지 않는다**: DB 가 비었으면(첫 스캔 전 — 첫 스캔이
+    넣는다)·앞부분이 다르면(어느 번호가 맞는지 모른다 — 시작 모델 바꾸기의 `current_classes` 가 알린다) 그대로 두고, 붙이는 쓰기도 한
+    트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(그새 다른 프로세스가 더했다) 멈춘다(`set_classes(refuse_rename=True)`)."""
+    db = [str(c) for c in store.get_classes()]
+    conf = [str(c) for c in (cfg.get("classes") or [])]
+    if not db or len(conf) <= len(db) or conf[:len(db)] != db:
+        return []
+    try:
+        store.set_classes(conf, refuse_rename=True)
+    except ClassesChanged:
+        return []
+    return conf[len(db):]
 
 
 _BATCH = 500

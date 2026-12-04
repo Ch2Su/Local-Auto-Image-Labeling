@@ -50,7 +50,8 @@
   경로가 `exists()` 인지로 가른다). macOS 길은 Windows 에서도 흉내로 돈다 — `os.path.normcase` 를 글자 그대로 두는 함수로, `Path.resolve`
   를 `os.path.abspath` 로 갈기(`test_refiner.py`·`test_export_guards.py` 끝).
 - **새 프로젝트·설정 파일을 만드는 테스트는 `autolabel.config.ROOT` 를 임시 폴더로 갈 것**(`tests/test_project_classes.py` 의 픽스처
-  `root`) — 만든 설정의 상대경로가 거기로 풀린다. 안 갈면 저장소의 `data/` 에 쓴다.
+  `root`) — 만든 설정의 상대경로가 거기로 풀린다. 안 갈면 저장소의 `data/` 에 쓴다. **그런 테스트에서 중간에 `monkeypatch.undo()` 를
+  부르지 말 것** — 픽스처가 건 ROOT 까지 풀려 그 뒤의 코드가 저장소의 `data/`·`models/` 에 쓴다. 갈아 끼운 것만 `setattr` 로 되돌린다.
 - **경합은 틈을 넓혀 정해진 순서로 만든다** — 무작위 반복으로 잡지 말 것. 느린 가짜(`time.sleep` 하는 `ultralytics` 대역을
   `sys.modules` 에, pop 이 느린 사전 `SlowDict`)와 스레드 둘, `join(timeout=…)` 뒤 '멈췄다' 단언. 서버 경합은 대역이 Event 로 멈춰 있는
   사이 둘째 요청을 보낸다 — **서버는 제 Store 를 따로 여니 대역은 인스턴스가 아니라 클래스에 걸고**, 스레드는 daemon 으로 두고

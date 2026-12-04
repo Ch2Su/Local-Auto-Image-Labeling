@@ -28,6 +28,12 @@
     `classmap.read_model_info` 로만 읽는다(pickle 코드를 돌리지 않는다).
   - 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이다(config.yaml 은 주석이 지워진다 — `config_snippet` 으로 적을 내용만). 쓴 뒤
     **`cfg.raw` 를 통째로 바꿔 끼운다** — 서버의 모든 곳(작업·예측 비교·`alias_key_block`)이 같은 `Config` 를 쥔다.
+  - **시작 모델 바꾸기는 가중치 복사 → 설정 파일 → DB 클래스 → classes.txt 순서로 쓴다**(실패마다 남는 것은 `change_model` docstring).
+    DB 쓰기는 `set_classes(refuse_rename=True)` — 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(설정 파일을 쓰는 사이 다른
+    프로세스가 더했다) 아무것도 안 쓰고 `ClassesChanged` → 설정 파일을 되돌리고 409. 설정 파일이 옛것인 채 실패하면 이번에 복사한
+    가중치도 지운다. DB 를 쓴 뒤로는 예외로 끝내지 않는다(`cfg.raw` 는 쓴 글로 — 다시 읽지 않는다, classes.txt 는 경고). DB 쓰기와 설정
+    되돌리기가 둘 다 실패하면(두 쓰기 사이에 프로세스가 죽어도) **서버를 켤 때 `ingest.append_config_classes` 가 설정에만 있는 뒤쪽
+    클래스를 DB 에 붙인다** — DB 가 비었거나 앞부분이 다르면 그대로 둔다(덮지 않는다). `tests/test_project_classes.py`.
   - 상대경로 가중치는 `resolve` 로 본다 — `Path(cfg.base_weights)` 그대로 보면 서버를 켠 폴더 기준이 된다.
   - 학습한 뒤 다른 모델로 자동 라벨링하는 길은 일부러 없다 — 운영 가중치 자리를 바꾸면 학습이 끝날 때 그 파일을 덮는다
     (`trainer.promote_if_finished`).
@@ -306,7 +312,8 @@
   - **서버가 클래스 번호를 쓰는 저장은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 본다**(2026-12-04 코드 리뷰 — 서버가 먼저 본 뒤
     쓰기 전에 지우기가 끼면 없는 번호의 박스가 남았다): 박스 저장·변경 내역 되돌리기·같은 자리 일괄 수정(받는 클래스 — 바꿀 클래스는 안
     본다)은 `set_boxes_rev(check_classes=True)`·`set_class_bulk`(→ `UnknownClass`, 400), 클래스 목록 줄이기(`PUT /api/classes`)는
-    `set_classes(refuse_used=True)`(→ `ClassInUse`), 자동 라벨링의 쓰기(`store.apply_prediction`)는 그 장을 쓰지 않고 '바뀐 장' 으로
+    `set_classes(refuse_used=True)`(→ `ClassInUse`), 시작 모델 바꾸기·서버를 켤 때의 클래스 맞추기(뒤에 붙이기만)는
+    `set_classes(refuse_rename=True)`(→ `ClassesChanged`), 자동 라벨링의 쓰기(`store.apply_prediction`)는 그 장을 쓰지 않고 '바뀐 장' 으로
     넘긴다(시작할 때 읽은 목록이 줄었다 — 다른 프로세스의 지우기). 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle()` 안에서 돌아 작업과
     겹치지 않는다(`jobs`·`class_lock` 은 이 프로세스 안의 잠금이다). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다.** **서버에 클래스
     번호를 쓰는 새 길도 트랜잭션 안에서 볼 것.** 다른 탭이 지운 뒤 같은 번호로 새 클래스까지 더했으면 옛 목록을 든 탭의 저장은 막지
