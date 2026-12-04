@@ -3488,12 +3488,20 @@ async function restoreEntry(h) {
 /* ───────────────────────── 대화상자 ───────────────────────── */
 
 const modalOpen = () => !$("#modal").classList.contains("hidden");
+// 대화상자를 열 때마다 하나씩 올린다 — 요청을 낸 창을 기억해 두었다가, 답이 늦게 와도 그새 닫고 다시 연 창(같은 대화상자여도)은
+// 닫거나 글을 넣지 않게(modalIs, 2026-12-04 독립 검증 V7[4])
+const MODAL = { seq: 0 };
 
+/** 대화상자를 연다 — 돌려주는 표(token)로 그 창이 아직 열려 있는지 본다(modalIs). */
 function openModal(title, html) {
   $("#modal-title").textContent = title;
   $("#modal-body").innerHTML = html;
   $("#modal").classList.remove("hidden");
+  return ++MODAL.seq;
 }
+
+/** token(openModal 이 돌려준 표)의 창이 아직 열려 있는가 — 그새 닫았거나 다른 창(같은 대화상자를 다시 연 것도)을 열었으면 거짓. */
+const modalIs = (token) => modalOpen() && token === MODAL.seq;
 
 function closeModal() {
   $("#modal").classList.add("hidden");
@@ -3699,17 +3707,18 @@ async function openSamePlace() {
     openIds(ids).catch((err) => toast(`목록으로 열지 못했습니다: ${err.message}`, true));
   };
   $("#sp-apply").onclick = async () => {
+    const dlg = MODAL.seq;      // 이 창 — 적용하는 동안 닫고 다른 창을 열었으면 그 창은 닫지 않는다(modalIs, V7[4] 와 같은 까닭)
     $("#sp-apply").disabled = true;
     try {
       const r = await api(`/api/images/${st.imageId}/same-place/apply`,
         { method: "POST", body: { ...body(), expected: st.preview.to_change } });
-      closeModal();
+      if (modalIs(dlg)) closeModal();
       toast(`${r.changed.toLocaleString()}장을 바꿨습니다 — 되돌리려면 '변경 기록' → 일괄 수정 묶음`);
       loadState().catch(() => {});
       loadImageList().catch(() => {});
     } catch (err) {
       toast(err.message, true);
-      preview();                 // 대상이 바뀌었으면 새로 보여 준다
+      if (modalIs(dlg)) preview();     // 대상이 바뀌었으면 새로 보여 준다(이 창이 그대로 열려 있을 때만 — 다시 연 창에 옛 대상을 그리지 않게)
     }
   };
   preview();

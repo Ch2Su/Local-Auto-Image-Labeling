@@ -18,7 +18,8 @@ const NP = {
   manual: [],           // 모델에 없는 손 라벨 클래스
   weights: "",          // 클래스를 읽은 가중치 경로(사람이 적은 그대로)
   readSeq: 0,           // 마지막 읽기 요청 — 늦게 온 옛 응답은 버린다
-  busy: false,
+  busy: false,          // 만들기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 만들지 않게, V7[4])
+  dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
 const NP_NAME_MAX = 64;        // classmap.NAME_MAX
 const NP_PROJECT_RE = /^[a-z0-9][a-z0-9_-]*$/;   // projects._NAME
@@ -144,8 +145,8 @@ async function rootApi(path, opts = {}) {
 const npMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)}MB`;
 
 async function openNewProject() {
-  NP.names = []; NP.sel = new Map(); NP.manual = []; NP.weights = ""; NP.busy = false; NP.readSeq++;
-  openModal("새 프로젝트 — 시작 모델에서 클래스 가져오기", `
+  NP.names = []; NP.sel = new Map(); NP.manual = []; NP.weights = ""; NP.readSeq++;   // busy 는 그대로(위 NP)
+  NP.dlg = openModal("새 프로젝트 — 시작 모델에서 클래스 가져오기", `
     <div class="np">
       <div class="np-grid">
         <label for="np-name">이름</label>
@@ -366,18 +367,21 @@ async function npCreate() {
     (renamed.length ? `\n이름 바꿔 가져옴: ${renamed.join(", ")}` : "") +
     `\n\n데이터는 data/${name}/ 에 따로 만들어지고 지금 프로젝트는 그대로입니다.`;
   if (!confirm(msg)) return;
+  // 이 요청을 낸 창 — 만드는 동안 닫고 다시 열면(같은 대화상자여도) 그 창은 닫거나 서버 글을 넣지 않는다. busy 는 창을 다시 열어도
+  // 그대로라 다시 연 창에서 두 번째 만들기를 보내지 못한다(2026-12-04 독립 검증 V7[4] — mcApply 와 같다)
+  const dlg = NP.dlg;
   NP.busy = true;
   npRender();
   try {
     const r = await rootApi("/api/projects", { method: "POST", body: { name, title, weights: NP.weights, classes: picks } });
     toast(`'${r.title}' 프로젝트를 만들었습니다 — 그 탭으로 갑니다`);
-    closeModal();
+    if (modalIs(dlg)) closeModal();
     setTimeout(() => { location.href = r.base_url; }, 400);
   } catch (err) {
     NP.busy = false;
     toast(`만들지 못했습니다: ${err.message}`, true);
-    npRender();
-    if ($("#np-problems")) $("#np-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
+    npRender();                 // 열린 새 프로젝트 창(다시 연 것이어도)의 단추를 다시 켠다 — 그 창이 없으면 아무것도 안 한다
+    if (modalIs(dlg) && $("#np-problems")) $("#np-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
   }
 }
 
@@ -406,7 +410,8 @@ const MC = {
   seq: 0,               // 마지막 미리 보기 요청
   pending: false,       // 고친 뒤 아직 미리 보기를 못 받았다
   timer: 0,
-  busy: false,
+  busy: false,          // 바꾸기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 바꾸지 않게, V7[4])
+  dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
 
 /** 서버에 보낼 고른 것 — 고정(이름이 같은 것)은 뺀다(서버가 저절로 잇는다). */
@@ -429,10 +434,10 @@ function mcGroups(classes, nOld, rows) {
 
 async function openModelChange() {
   Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "",
-                      plan: null, pending: false, busy: false });
+                      plan: null, pending: false });       // busy 는 그대로(위 MC)
   MC.seq++;
   clearTimeout(MC.timer);
-  openModal("시작 모델 바꾸기", `
+  MC.dlg = openModal("시작 모델 바꾸기", `
     <div class="np mc">
       <div id="mc-cur" class="dim np-info">지금 설정을 받는 중…</div>
       <div class="np-grid">
@@ -684,7 +689,7 @@ function mcRenderFoot() {
   }
   $("#mc-note").textContent = note;
   btn.disabled = MC.busy || MC.pending || !p || !p.editable || (p.problems || []).length > 0;
-  btn.textContent = p && !p.editable ? "설정 파일에 직접 적으세요" : "바꾸기";
+  btn.textContent = MC.busy ? "바꾸는 중…" : p && !p.editable ? "설정 파일에 직접 적으세요" : "바꾸기";
 }
 
 async function mcApply() {
@@ -696,22 +701,30 @@ async function mcApply() {
     (renamed.length ? `class_map: ${renamed.join(", ")}\n` : "class_map: 없음\n") +
     `\n지금 클래스 번호와 박스는 그대로입니다. ${p.effect}.`;
   if (!confirm(msg)) return;
+  // 이 요청을 낸 창 — 바꾸는 동안(해시·복사로 몇 초) 닫고 다시 열면 그 창은 이 답으로 닫거나 서버 글을 넣지 않는다. busy 는 창을 다시
+  // 열어도 그대로라 다시 연 창에서 두 번째 바꾸기를 보내지 못한다(2026-12-04 독립 검증 V7[4] — 전에는 다시 연 창의 단추가 켜져 두 번째
+  // PUT 을 보낼 수 있었고, 첫 답이 다시 연 창을 닫아 고르던 것을 버리거나 그 창에 서버 글을 넣었다)
+  const dlg = MC.dlg;
   MC.busy = true;
   mcRenderFoot();
+  let r;
   try {
-    const r = await api("/api/model", { method: "PUT",
+    r = await api("/api/model", { method: "PUT",
       body: { weights: MC.weights, picks: mcPicks(MC.names, MC.sel, MC.fixed), drop_aliases: [...MC.drop] } });
-    // warning — classes.txt 를 못 썼다(바꾸기는 됐다 — 서버 config.write_classes_txt)
-    toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`
-      + (r.warning ? ` — ${r.warning}` : ""), !!r.warning);
-    closeModal();
-    loadState();
   } catch (err) {
     MC.busy = false;
     toast(`바꾸지 못했습니다: ${err.message}`, true);
-    mcRenderFoot();
-    if ($("#mc-problems")) $("#mc-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
+    mcRenderFoot();             // 열린 시작 모델 창(다시 연 것이어도)의 단추를 다시 켠다 — 그 창이 없으면 아무것도 안 한다
+    if (modalIs(dlg) && $("#mc-problems")) $("#mc-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
+    return;
   }
+  MC.busy = false;
+  // warning — classes.txt 를 못 썼다(바꾸기는 됐다 — 서버 config.write_classes_txt)
+  toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`
+    + (r.warning ? ` — ${r.warning}` : ""), !!r.warning);
+  if (modalIs(dlg)) closeModal();
+  else if (modalIs(MC.dlg)) openModelChange();      // 바꾸는 동안 다시 연 창은 바꾸기 전 설정으로 그렸다 — 새 설정으로 다시 연다
+  loadState();
 }
 
 $("#btn-model-change")?.addEventListener("click", () => { closeMenus(); openModelChange(); });

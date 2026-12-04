@@ -727,3 +727,363 @@ def test_add_class_reads_and_inserts_in_one_write(store, monkeypatch):
         idx = [int(r[0]) for r in con.execute("SELECT idx FROM classes ORDER BY idx")]
     assert idx == list(range(len(idx)))                                    # 번호에 구멍이 없다
     assert got == len(CLASSES) + 1 and store.get_classes() == [*CLASSES, "oops", "vest"]
+
+
+# ----------------------------------------------------------------- 독립 검증의 옛 결함 (2026-12-04 — V1[2]·V5[3]·V6[2]·V6[3])
+
+
+def outside_sql(db, sql, params=()):
+    """앱 밖의 손(sqlite3 셸 — 외래 키 꺼짐, recursive_triggers 꺼짐: INSERT OR REPLACE 가 지우는 줄의 DELETE 트리거를 부르지 않는다)."""
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute(sql, params)
+    finally:
+        con.close()
+
+
+def test_remove_reads_the_config_file_on_disk_again(client, cfg, store):
+    """같은 프로젝트를 띄운 다른 서버의 시작 모델 바꾸기가 DB 에만 있던 클래스를 설정 파일에 적었으면 이 서버도 그 클래스를 지우지
+    않는다 — 이 서버는 켤 때 읽은 `cfg.raw` 만 봐서 지웠고, 설정에는 있고 DB 에는 없는 클래스가 남았다(2026-12-04 독립 검증 V1[2]).
+    설정 파일을 못 읽으면(깨진 YAML·'이름: 값' 꼴이 아님·UTF-8 아님) 지우지 않는다. 파일이 없거나 비었거나 켤 때와 같으면 전과 같다."""
+    import yaml
+
+    last = len(CLASSES)
+    url = "/api/classes/remove"
+    body = {"index": last, "name": "oops"}
+    store.set_classes([*CLASSES, "oops"])
+    assert not cfg.path.exists()
+    assert client.post(url, json={**body, "dry_run": True}).status_code == 200      # 파일 없음 — 켤 때 읽은 설정만 본다
+
+    def write(raw):
+        cfg.path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+
+    write({**cfg.raw, "classes": [*CLASSES, "oops"]})                       # 다른 서버가 설정의 classes 에 적었다
+    for dry in (True, False):
+        r = client.post(url, json={**body, "dry_run": dry})
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert "classes 에 적힌 클래스" in detail and "이 서버를 켠 뒤 설정 파일이 바뀌었습니다" in detail, detail
+    write({**cfg.raw, "class_map": {"Traffic Light": "oops"}})              # class_map 이 받아 오게 적었다
+    r = client.post(url, json=body)
+    assert r.status_code == 409 and "class_map" in r.json()["detail"], r.text
+    for bad, why in (("classes: [car\n", "YAML 로 읽히지 않아"), ("- car\n- oops\n", "'이름: 값' 꼴이 아니라")):
+        cfg.path.write_text(bad, encoding="utf-8")
+        r = client.post(url, json=body)
+        assert r.status_code == 409 and why in r.json()["detail"], r.text
+    cfg.path.write_bytes(b"classes: [\xff]\n")
+    r = client.post(url, json=body)
+    assert r.status_code == 409 and "읽지 못해" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+    cfg.path.write_text("", encoding="utf-8")                               # 빈 파일 — 적힌 것이 없다(Config.load 처럼 {})
+    assert client.post(url, json={**body, "dry_run": True}).status_code == 200
+    write(cfg.raw)                                                          # 켤 때와 같다 — 지운다
+    assert client.post(url, json=body).status_code == 200
+    assert store.get_classes() == CLASSES
+
+
+def test_a_gap_in_the_class_numbers_is_named_before_adding_or_removing(client, cfg, store):
+    """classes 표의 번호(idx)에 빈 자리가 있으면 — 앱은 목록의 자리를 번호로 쓰는데 지우기·뒤에 붙이기의 확인은 idx 를 본다 — 지우기
+    미리 보기는 통과하고 묻고 난 뒤의 진짜 지우기만 '목록이 바뀌었습니다'(새로 고쳐도 같다)였고, 더하기는 빈 자리 뒤에 붙여 더
+    어긋났다(2026-12-04 독립 검증 V6[2]). 이제 미리 보기·지우기·더하기가 모두 그 까닭(빈 번호·고치는 길)으로 409 이고 아무것도 안
+    바꾼다. 빈 번호에 이름을 넣어 고치면 다시 된다."""
+    from autolabel.store import ClassNumbering
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))      # 'oops' 줄을 앱 밖에서 지웠다
+    assert store.get_classes() == [*CLASSES, "vest"]                       # vest 는 목록의 자리 10, idx 11
+    url = "/api/classes/remove"
+    for dry in (True, False):
+        r = client.post(url, json={"index": last, "name": "vest", "dry_run": dry})
+        assert r.status_code == 409, r.text
+        detail = r.json()["detail"]
+        assert f"빈 번호 {last}" in detail and f"VALUES ({last}, '이름')" in detail, detail
+        assert f"'vest': idx {last + 1}, 목록의 자리 {last}" in detail and "backups/" in detail, detail
+    r = client.post("/api/classes", json={"name": "helmet"})
+    assert r.status_code == 409 and f"빈 번호 {last}" in r.json()["detail"], r.text
+    with pytest.raises(ClassNumbering):
+        store.remove_last_class(last, "vest", dry_run=True)
+    with pytest.raises(ClassNumbering):
+        store.set_classes([*CLASSES, "vest", "helmet"], refuse_rename=True)
+    with store.connect() as con:
+        rows = [(int(r[0]), r[1]) for r in con.execute("SELECT idx, name FROM classes WHERE idx >= ?", (last,))]
+    assert rows == [(last + 1, "vest")]                                     # 아무것도 안 바꿨다
+    outside_sql(cfg.db, "INSERT INTO classes(idx, name) VALUES (?, 'oops')", (last,))     # 고친다
+    assert store.class_numbering_problem() is None
+    assert client.post(url, json={"index": last + 1, "name": "vest"}).status_code == 200
+    assert client.post("/api/classes", json={"name": "helmet"}).json()["classes"] == [*CLASSES, "oops", "helmet"]
+
+
+def test_a_gap_is_named_before_the_boxes_past_the_list(client, cfg, store, add_image):
+    """빈 자리 때문에 목록 밖으로 밀린 번호의 박스(빈 자리가 생기기 전에 저장한 것)가 있어도 서버는 빈 번호를 먼저 말한다 — 서버의
+    번호 확인이 없으면 store 의 확인까지 가지 않고 '목록에 없는 번호의 박스가 있습니다' 로 엉뚱한 것을 고치게 했다(2026-12-04 독립
+    검증 V6[2])."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    add_image("v.jpg", boxes=[box(last + 1)])                              # vest 박스 — 'oops' 줄이 지워지기 전에 저장했다
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    for dry in (True, False):
+        r = client.post("/api/classes/remove", json={"index": last, "name": "vest", "dry_run": dry})
+        assert r.status_code == 409 and f"빈 번호 {last}" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "vest"]
+
+
+def test_a_gap_made_during_the_removal_is_named_too(client, cfg, store, monkeypatch):
+    """서버가 번호를 본 바로 뒤에 앱 밖에서 빈 자리가 생기면 store 의 확인(같은 쓰기 트랜잭션)이 잡고 서버는 그 까닭으로 409 를 낸다 —
+    500 이 아니다(2026-12-04 독립 검증 V6[2]). 미리 보기·진짜 지우기 둘 다."""
+    from autolabel.store import Store
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    real = Store.boxes_from_class_detail
+    fired = []
+
+    def then_a_gap(self, index):
+        out = real(self, index)
+        if not fired:
+            fired.append(True)
+            outside_sql(cfg.db, "DELETE FROM classes WHERE idx = 0")       # 서버가 번호를 본 뒤 — 앱 밖에서 0번 줄을 지웠다
+        return out
+
+    monkeypatch.setattr(Store, "boxes_from_class_detail", then_a_gap)
+    for dry in (True, False):
+        fired.clear()
+        r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": dry})
+        assert fired and r.status_code == 409 and "빈 번호 0" in r.json()["detail"], r.text
+        outside_sql(cfg.db, "INSERT INTO classes(idx, name) VALUES (0, ?)", (CLASSES[0],))     # 되돌린다
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_numbering_problem_names_gaps_and_numbers_below_zero():
+    from autolabel.store import _numbering_problem
+
+    assert _numbering_problem([]) is None and _numbering_problem([(0, "a"), (1, "b")]) is None
+    gap = _numbering_problem([(0, "a"), (2, "c"), (5, "f")])
+    assert "빈 번호 1, 3, 4" in gap and "('c': idx 2, 목록의 자리 1)" in gap and "VALUES (1, '이름')" in gap, gap
+    assert "빈 번호 1, 2, 3, 4, 5 외 3개" in _numbering_problem([(0, "a"), (9, "j")])
+    low = _numbering_problem([(-1, "x"), (0, "a")])
+    assert "0 보다 작은 번호 -1('x')" in low and "idx 를 0 부터 이어지게" in low and "빈 번호" not in low, low
+
+
+def test_remove_last_class_dry_run_checks_without_deleting(store, add_image):
+    """미리 보기(dry_run)는 진짜 지우기와 같은 트랜잭션의 확인을 거치고 지우지 않는다(2026-12-04 독립 검증 V6[2])."""
+    from autolabel.store import ClassChanged, ClassInUse
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    store.remove_last_class(last, "oops", dry_run=True)
+    assert store.get_classes() == [*CLASSES, "oops"]
+    with pytest.raises(ClassChanged):
+        store.remove_last_class(last, "other", dry_run=True)
+    i = add_image("t.jpg", status="trashed", boxes=[box(last)])
+    with pytest.raises(ClassInUse):
+        store.remove_last_class(last, "oops", dry_run=True)
+    store.set_boxes(i, [])
+    store.remove_last_class(last, "oops")
+    assert store.get_classes() == CLASSES
+
+
+def test_remove_preview_goes_through_the_real_check(client, store, add_image, monkeypatch):
+    """서버의 미리 보기도 store 의 지우기 확인(dry_run)을 거친다 — 서버가 박스를 센 바로 뒤에 다른 프로세스가 그 클래스의 박스를
+    저장했으면 미리 보기부터 409 다. 전에는 미리 보기가 서버의 셈만 보고 200 이라, 서버의 셈과 store 의 확인이 갈릴 때(V6[2] 의 번호
+    빈 자리처럼) 묻고 난 뒤의 지우기만 막혔다(2026-12-04 독립 검증 V6[2])."""
+    from autolabel.store import Store
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("t.jpg", status="pending")
+    real = Store.boxes_from_class_detail
+    fired = []
+
+    def then_a_box(self, index):
+        out = real(self, index)
+        if not fired:
+            fired.append(True)
+            store.set_boxes(i, [box(last)])                                 # 다른 Store(다른 프로세스와 같다)
+        return out
+
+    monkeypatch.setattr(Store, "boxes_from_class_detail", then_a_box)
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True})
+    assert fired and r.status_code == 409 and "그새" in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_hidden_cache_follows_a_replace_that_moves_a_box_to_another_image(cfg, store, add_image):
+    """앱 밖의 INSERT OR REPLACE 로 가려진 박스 줄을 다른 이미지로 옮기면 옛 이미지의 줄은 DELETE 트리거 없이 지워져 그 장의 편집
+    버전이 그대로다 — 캐시가 낡아, 그 클래스·상태의 박스가 더는 없으면 /api/state 가 KeyError 로 늘 500 이었다(2026-12-04 독립 검증
+    V5[3]). 캐시 표시가 박스·영역 줄 수도 본다 — 새로 연 Store 와 같은 수를 낸다."""
+    from autolabel.store import Store
+
+    a = hidden_car_image(add_image, store)                                  # 승인 — car 가 가려졌다
+    b = add_image("b.jpg", status="pending", boxes=[box(PERSON)])
+    assert store.class_box_counts()[CAR] == {"total": 0, "masked": 1}      # 캐시가 a 를 기억한다
+    with store.connect() as con:
+        row = con.execute("SELECT id FROM boxes WHERE image_id = ? AND cls = ?", (a, CAR)).fetchone()[0]
+    outside_sql(cfg.db, "INSERT OR REPLACE INTO boxes(id, image_id, cls, cx, cy, w, h, conf, origin)"
+                        " VALUES (?, ?, ?, 0.5, 0.5, 0.2, 0.2, NULL, 'human')", (row, b, BICYCLE))
+    got = store.class_box_counts()
+    assert got == Store(cfg.db).class_box_counts()
+    assert CAR not in got and got[BICYCLE] == {"total": 2, "approved": 1, "pending": 1}
+
+
+def test_hidden_cache_follows_a_replace_whose_stale_count_still_fits(cfg, store, add_image):
+    """가려진 car 둘 가운데 하나를 앱 밖의 INSERT OR REPLACE 로 영역이 없는 다른 승인 이미지로 옮기면 낡은 캐시의 '가려진 car 2' 가
+    승인 car 2 안에 그대로 들어, 다시 재기(`_hidden_fits`)에 걸리지 않는다 — 캐시 표시의 박스 줄 수가 잡는다(2026-12-04 독립 검증
+    V5[3]). 없으면 car 가 전부 가려졌다고 셌다."""
+    from autolabel.store import Store
+
+    a = add_image("a.jpg", boxes=[box(CAR, cx=0.15, w=0.1), box(CAR, cx=0.35, w=0.1)])
+    store.set_masks(a, [LEFT])                                              # 둘 다 덮는다
+    b = add_image("b.jpg", boxes=[box(PERSON, cx=0.75, w=0.2)])             # 영역이 없는 승인 이미지
+    assert store.class_box_counts()[CAR] == {"total": 0, "masked": 2}      # 캐시가 a 를 기억한다
+    with store.connect() as con:
+        row = con.execute("SELECT id FROM boxes WHERE image_id = ? AND cls = ? ORDER BY id LIMIT 1", (a, CAR)).fetchone()[0]
+    outside_sql(cfg.db, "INSERT OR REPLACE INTO boxes(id, image_id, cls, cx, cy, w, h, conf, origin)"
+                        " VALUES (?, ?, ?, 0.25, 0.5, 0.2, 0.2, NULL, 'human')", (row, b, CAR))
+    got = store.class_box_counts()
+    assert got == Store(cfg.db).class_box_counts()
+    assert got[CAR] == {"total": 1, "approved": 1, "masked": 1}            # a 에 가려진 car 하나, b 에 보이는 car 하나
+
+
+def test_hidden_cache_follows_a_replace_that_moves_a_mask(cfg, store, add_image):
+    """가릴 영역 줄을 앱 밖의 INSERT OR REPLACE 로 다른 이미지로 옮기면(옛 이미지에 영역이 하나 더 남아) 옛 이미지의 car 가 다시
+    보이는데 캐시는 가려졌다고 기억해, 클래스 칸의 수가 서버를 다시 켤 때까지 틀렸다(2026-12-04 독립 검증 V5[3])."""
+    from autolabel.store import Store
+
+    a = hidden_car_image(add_image, store)
+    store.set_masks(a, [LEFT, (0.9, 0.9, 1.0, 1.0)])                       # 아무 박스도 안 덮는 영역 하나가 더 있다
+    add_image("b.jpg", boxes=[box(CAR, cx=0.25, w=0.2)])                  # 같은 자리의 car — 아직 영역이 없다
+    assert store.class_box_counts()[CAR] == {"total": 1, "approved": 1, "masked": 1}
+    with store.connect() as con:
+        row = con.execute("SELECT id FROM masks WHERE image_id = ? AND x2 = 0.5", (a,)).fetchone()[0]
+        b = con.execute("SELECT id FROM images WHERE name = 'b.jpg'").fetchone()[0]
+    outside_sql(cfg.db, "INSERT OR REPLACE INTO masks(id, image_id, x1, y1, x2, y2, poly) VALUES (?, ?, 0, 0, 0.5, 1, NULL)",
+                (row, b))
+    got = store.class_box_counts()
+    assert got == Store(cfg.db).class_box_counts()
+    assert got[CAR] == {"total": 1, "approved": 1, "masked": 1}            # 이제 b 의 car 가 가려지고 a 의 car 가 보인다
+
+
+def test_a_rev_that_is_not_a_number_does_not_break_the_counts(cfg, store, add_image):
+    """앱 밖에서 편집 버전(rev)에 수가 아닌 값을 넣어도 클래스 칸의 수가 멈추지 않는다 — 전에는 캐시 표시를 만드는 int() 가 /api/state
+    를 늘 500 으로 만들었다(2026-12-04 독립 검증 V5[3] — 표시는 같은지만 본다)."""
+    from autolabel.store import Store
+
+    a = hidden_car_image(add_image, store)
+    outside_sql(cfg.db, "UPDATE images SET rev = 'x' WHERE id = ?", (a,))
+    assert store.class_box_counts() == Store(cfg.db).class_box_counts()
+    assert store.class_box_counts()[CAR] == {"total": 0, "masked": 1}
+
+
+def test_a_cache_entry_that_does_not_fit_is_measured_again(store, add_image):
+    """캐시의 가려진 수가 같은 읽기의 박스 수에 안 들면(표시까지 비켜 간 바꾸기) 캐시를 비우고 같은 읽기 시점으로 다시 잰다 — 전에는
+    out[cls] 의 KeyError 로 500, 들더라도 틀린 수였다(2026-12-04 독립 검증 V5[3])."""
+    a = hidden_car_image(add_image, store)
+    want = store.class_box_counts()
+    mark, _per = store._hidden_cache[a]
+    store._hidden_cache[a] = (mark, {CAR: 5, 99: 1})                       # 표시는 그대로인데 값이 틀렸다
+    assert store.class_box_counts() == want
+    assert store._hidden_cache[a][1] == {CAR: 1}
+
+
+def test_counts_never_go_negative_when_the_hidden_counts_still_do_not_fit(store, add_image, monkeypatch):
+    """다시 재도 안 들면(그럴 일은 없어야 한다) 든 만큼만 뺀다 — 500 도, 음수도 없다(2026-12-04 독립 검증 V5[3])."""
+    from autolabel.store import Store
+
+    hidden_car_image(add_image, store)
+    monkeypatch.setattr(Store, "_hidden_counts",
+                        lambda self, con: {(CAR, "approved"): 3, (99, "pending"): 1, (PERSON, "trashed"): 1})
+    got = store.class_box_counts()
+    assert got[CAR] == {"total": 0, "masked": 1}
+    assert 99 not in got and got[PERSON] == {"total": 1, "approved": 1}
+    assert all(v >= 0 for counts in got.values() for v in counts.values())
+
+
+def test_ingest_batch_checks_the_class_numbers_inside_the_write(store, tmp_path):
+    """`ingest_batch(check_classes=True)`(시드 COCO 넣기)는 쓰는 트랜잭션 안에서 박스의 번호가 목록에 있는지 보고, 없으면 한 장도 안
+    넣는다(2026-12-04 독립 검증 V6[3]). 그 밖의 넣기는 전처럼 보지 않는다(YOLO 시드는 넣은 뒤 목록을 늘린다)."""
+    from autolabel.store import UnknownClass
+
+    def item(name, cls):
+        return {"path": str(tmp_path / name), "source": "seed", "width": 10, "height": 10, "status": "approved",
+                "boxes": [box(cls)], "uncertainty": 0.0, "model_version": "seed-coco"}
+
+    def counts():
+        with store.connect() as con:
+            return tuple(con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("images", "boxes"))
+
+    last = len(CLASSES)
+    with pytest.raises(UnknownClass) as err:
+        store.ingest_batch([item("a.jpg", CAR), item("b.jpg", last)], check_classes=True)
+    assert err.value.missing == [last] and counts() == (0, 0)
+    assert store.ingest_batch([item("a.jpg", CAR)], check_classes=True) == 1 and counts() == (1, 1)
+    assert store.ingest_batch([item("b.jpg", last)]) == 1 and counts() == (2, 2)          # 보지 않는 길은 그대로
+
+
+def test_capture_and_upload_ingest_hold_the_class_lock(cfg, store, add_image, monkeypatch):
+    """영상 캡처·이미지 넣기의 스캔은 class_lock 을 쥔다 — 작업 큐 밖이라 jobs.idle 이 막지 못해, 스캔이 시드 COCO 의 카테고리를 읽어 둔
+    목록의 번호로 잇는 사이 클래스 지우기가 끼면 그 번호의 박스가 목록 밖에 남았다(2026-12-04 독립 검증 V6[3]). 넣기가 대역 안에서 멈춰
+    있는 동안 지우기는 기다리고, 넣기가 그 클래스의 박스를 넣고 끝나면 지우기는 그 박스를 보고 409 다."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    import autolabel.server as srv
+
+    got = {}
+
+    class CaptureSpy(srv.CaptureManager):
+        def __init__(self, *a, **kw):
+            got["capture"] = kw["ingest"]
+            super().__init__(*a, **kw)
+
+    class UploadSpy(srv.UploadManager):
+        def __init__(self, *a, **kw):
+            got["upload"] = kw["ingest"]
+            super().__init__(*a, **kw)
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    img = add_image("a.jpg", status="pending")
+    inside, go = threading.Event(), threading.Event()
+
+    class Report:
+        def summary(self):
+            return "가짜 스캔"
+
+    def slow_scan(cfg_, store_, kind, **kw):
+        inside.set()
+        go.wait(10)
+        store.set_boxes(img, [box(last)])                                   # 스캔이 넣은 시드 박스 — 지우려는 클래스의 번호
+        return Report()
+
+    monkeypatch.setattr(srv, "CaptureManager", CaptureSpy)
+    monkeypatch.setattr(srv, "UploadManager", UploadSpy)
+    monkeypatch.setattr(srv, "ingest_as_batch", slow_scan)
+    app = srv.create_app(cfg, label="시험", bind_host="127.0.0.1")
+    with TestClient(app, base_url=ORIGIN) as client:
+        for kind in ("capture", "upload"):
+            store.set_boxes(img, [])
+            inside.clear()
+            go.clear()
+            answer = {}
+            scan = threading.Thread(target=got[kind], daemon=True)
+            remove = threading.Thread(daemon=True, target=lambda: answer.update(
+                r=client.post("/api/classes/remove", json={"index": last, "name": "oops"})))
+            try:
+                scan.start()
+                assert inside.wait(10), kind
+                remove.start()
+                remove.join(0.5)
+                assert remove.is_alive(), f"{kind}: 넣는 동안 지우기가 기다리지 않았다 — {answer}"
+            finally:
+                go.set()
+            scan.join(10)
+            remove.join(10)
+            assert not remove.is_alive(), kind
+            r = answer["r"]
+            assert r.status_code == 409 and "'oops' 박스가 1개" in r.json()["detail"], (kind, r.text)
+            assert store.get_classes() == [*CLASSES, "oops"], kind

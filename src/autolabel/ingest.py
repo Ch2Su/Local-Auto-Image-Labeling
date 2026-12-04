@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
-from .store import ClassesChanged, Store
+from .store import ClassesChanged, Store, UnknownClass
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
 
 
@@ -232,12 +232,20 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
     있는 클래스의 예측을 말없이 버렸다(같은 검증 — 전에는 서버만 붙였다). 실패해도 예외를 내지 않는다(서버는 켜고 라벨링은 돈다).
     '붙이지 못했습니다' 는 붙이기가 실패한 때만 — 붙인 뒤의 classes.txt 쓰기·다시 읽기가 실패하면 붙였다는 줄에 그 경고를 더한다
     (8c34aa0 검증 B2: 전에는 한 try 로 묶여, 붙여 놓고 '붙이지 못했습니다 — 그 클래스의 예측은 저장되지 않습니다' 만 찍었다). 설정의
-    classes 에 같은 이름이 두 번 있으면 다시 해도 안 되니 그것을 말한다(같은 검증 — 전에는 켤 때마다 UNIQUE 실패를 '다음에 다시')."""
+    classes 에 같은 이름이 두 번 있으면 다시 해도 안 되니 그것을 말한다(같은 검증 — 전에는 켤 때마다 UNIQUE 실패를 '다음에 다시').
+    DB 의 클래스 번호(idx)에 빈 자리가 있으면 붙이지 않고 그것을 말한다(2026-12-04 독립 검증 V6[2] — 전에는 붙이기가 '그새 다른 이름'
+    으로 멈추고 아무 말이 없었다. 빈 자리면 화면·지우기·시작 모델 바꾸기가 다 어긋난다 — `store.class_numbering_problem`)."""
     conf = [str(c) for c in (cfg.get("classes") or [])]
     twice = [n for n, k in Counter(conf).items() if k > 1]
     if twice:
         return [f"[경고] 설정의 classes 에 같은 이름이 두 번 이상 있습니다({', '.join(map(repr, twice))}) — 클래스 이름은 하나씩이어야 "
                 "합니다. 설정 파일을 고치세요(그때까지 설정에만 있는 클래스는 DB 에 붙이지 않습니다)"]
+    try:
+        numbering = store.class_numbering_problem()
+    except Exception as exc:
+        return [f"[경고] DB 의 클래스 목록을 읽지 못해 설정과 맞추지 못했습니다({exc})"]
+    if numbering:
+        return [f"[경고] {numbering}"]
     try:
         appended = append_config_classes(cfg, store)
     except Exception as exc:
@@ -317,14 +325,27 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
         store.ingest_batch(pending)
         pending.clear()
 
+    def flush_coco() -> None:
+        """시드 COCO 는 쓰는 트랜잭션 안에서 박스의 클래스 번호가 아직 목록에 있는지 본다(`ingest_batch(check_classes=True)`) —
+        카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이 다른 프로세스가 맨 끝 클래스를 지우면 그 박스가 목록 밖 번호로 남아
+        다음에 더한 클래스가 가져갔다(2026-12-04 독립 검증 V6[3] — 같은 서버 안의 넣기는 class_lock 이 막는다)."""
+        try:
+            store.ingest_batch(pending, check_classes=True)
+        except UnknownClass as exc:
+            raise RuntimeError(
+                f"시드 COCO 를 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {', '.join(map(str, exc.missing))} 이(가) 목록에 없습니다"
+                f"(다른 탭·프로그램이 그 클래스를 지웠습니다). 이번 묶음의 시드 {len(pending)}장은 넣지 않았습니다 — 다시 스캔하면 "
+                "지금 목록으로 넣습니다") from exc
+        pending.clear()
+
     def rest() -> IngestReport:
         return _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard,
                                  unlabeled, cameras, work)
 
     # --- 시드: 사람이 만든 정답이므로 곧바로 approved ---
     if cfg.seed_coco:
-        _ingest_coco(cfg, store, known, pending, report, flush, guard)
-        flush()
+        _ingest_coco(cfg, store, known, pending, report, flush_coco, guard)
+        flush_coco()
         return rest()
 
     for img in iter_images(cfg.seed_images):
@@ -437,6 +458,11 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard) -> None:
     # UI 에서 추가한 클래스는 config 목록 뒤에 남아 있다. 그 이름이 COCO 카테고리에
     # 있으면 같은 인덱스로 받아야 하므로 합친 목록으로 매핑한다.
     classes = store.get_classes()
+    # 목록의 자리를 번호로 잇는다 — DB 의 번호(idx)에 빈 자리가 있으면 그 뒤 클래스의 박스가 다른 번호로 들어간다(2026-12-04 독립
+    # 검증 V6[2]·[3]). 넣지 않고 멈춘다 — 시드는 검수 없이 승인으로 들어간다
+    numbering = store.class_numbering_problem()
+    if numbering:
+        raise RuntimeError(f"시드 COCO 를 넣지 않았습니다 — {numbering}")
     index = {n.strip().lower(): i for i, n in enumerate(classes)}
     records, creport = read_coco(cfg.seed_coco, index)
     report.coco = creport

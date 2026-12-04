@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -38,7 +39,7 @@ from .camera_rename import RenameBlocked, RenameStuck, apply_rename, plan_rename
 from .capture import MAX_EVERY, MAX_FRAMES, MIN_EVERY, CaptureError, CaptureManager
 from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
-from .classmap import alias_conflicts, name_problem
+from .classmap import alias_conflicts, check_class_map, name_problem
 from .classmap import norm as norm_class
 from .config import ROOT, Config, resolve
 from .config import write_classes_txt as write_classes_txt_file
@@ -61,7 +62,7 @@ from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassChanged,
-                    ClassInUse, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
+                    ClassInUse, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -594,6 +595,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
     # 앞부분이 다르면 알리기만, ingest.heal_config_classes — 2026-12-04 세 번째 리뷰 검증·B1 검증). 못 해도 서버는 켠다
     for line in heal_config_classes(cfg, store):
+        print(f"[{label}] {line}")
+    # 시작 모델 바꾸기의 복사가 끊겨(창 닫기·정전) 남은 수백 MB 임시 파일 — 같은 가중치를 다시 고를 때만 덮였다(2026-12-04 독립 검증
+    # V2[5], projects.sweep_stale_copies). 한 시간 넘게 안 바뀐 것만 — 다른 서버가 지금 복사하는 것은 건드리지 않는다
+    from .projects import sweep_stale_copies
+
+    for line in sweep_stale_copies(cfg.weights.parent):
         print(f"[{label}] {line}")
     # 이름을 바꿔 가져온 클래스(class_map, 2026-11-29)가 어긋났으면 알린다 — 그 모델 클래스의 예측은 버려진다
     try:
@@ -1499,6 +1506,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         name = payload.name.strip()
         # 검사·더하기·classes.txt 까지 한 잠금 — 시작 모델 바꾸기(class_map 을 바꾼다)와 겹치지 않게(Gemini 리뷰 #11·묶음 10)
         with class_lock:
+            numbering = store.class_numbering_problem()     # 빈 자리 뒤에 더하면 목록의 자리와 번호가 더 어긋난다(V6[2])
+            if numbering:
+                raise HTTPException(409, numbering)
             class_name_block([name], store.get_classes())
             alias_key_block([name])
             try:
@@ -1509,21 +1519,48 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             warn = write_classes_txt(classes)
         return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
 
-    def class_locked(classes: list[str]) -> dict[int, str]:
+    def class_locked(classes: list[str], raw: dict | None = None) -> dict[int, str]:
         """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
         `discover_classes` 로 되살린다)과 class_map 이 모델 클래스를 받아 오는 것(지우면 그 별칭이 갈 곳을 잃는다). class_map 이
-        틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다)."""
-        n_cfg = len(cfg.get("classes") or [])
+        틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다). raw 는 볼 설정 — 기본은 서버를 켤 때 읽은 `cfg.raw`, 지우기는 디스크의
+        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2])."""
+        raw = cfg.raw if raw is None else raw
+        n_cfg = len(raw.get("classes") or [])
         out = {i: f"설정 파일({cfg.path.name})의 classes 에 적힌 클래스라 화면에서 지울 수 없습니다 — 다음 폴더 스캔이 되살립니다"
                for i in range(min(n_cfg, len(classes)))}
         try:
-            aliases = cfg.class_map
+            aliases = check_class_map(raw.get("class_map"))         # = cfg.class_map (raw 가 cfg.raw 일 때)
         except ValueError as exc:
             return {**{i: f"설정의 class_map 이 틀린 모양이라 지울 수 없습니다: {exc}" for i in range(len(classes))}, **out}
         for key, target in aliases.items():
             if target in classes and classes.index(target) not in out:
                 out[classes.index(target)] = (f"설정의 class_map 이 모델의 '{key}' 를 이 클래스로 받아 와서 지울 수 없습니다")
         return out
+
+    def disk_config() -> dict | None:
+        """설정 파일을 지금 디스크에서 다시 읽은 것(`Config.load` 와 같은 읽기) — 파일이 없으면 None(파일 없이 만든 설정 — 켤 때 읽은
+        것만 본다). 못 읽으면 409 — 무엇이 적혀 있는지 모르면 지우지 않는다. 클래스 지우기가 부른다: 같은 프로젝트를 띄운 다른 서버의
+        시작 모델 바꾸기가 DB 에만 있던 클래스를 설정 파일에 적었는데, 이 서버는 켤 때 읽은 `cfg.raw` 만 봐서 그 클래스를 지워 설정과
+        DB 가 갈렸다(2026-12-04 독립 검증 V1[2])."""
+        name = cfg.path.name
+        try:
+            text = cfg.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:            # ValueError — UTF-8 로 안 읽힌다
+            raise HTTPException(409, f"설정 파일({name})을 읽지 못해 클래스를 지우지 않았습니다({exc}) — 설정 파일을 본 뒤 다시 "
+                                     "하세요") from exc
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            raise HTTPException(409, f"설정 파일({name})이 YAML 로 읽히지 않아 클래스를 지우지 않았습니다({exc}) — 설정 파일을 "
+                                     "고친 뒤 다시 하세요") from exc
+        if data is None:
+            return {}
+        if not isinstance(data, dict):
+            raise HTTPException(409, f"설정 파일({name})이 '이름: 값' 꼴이 아니라 클래스를 지우지 않았습니다 — 설정 파일을 고친 뒤 "
+                                     "다시 하세요")
+        return data
 
     @app.post("/api/classes/remove")
     def remove_class(payload: ClassRemoveIn) -> dict:
@@ -1535,6 +1572,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         warn = None
         try:
             with jobs.idle(), class_lock:
+                # 번호(idx)에 빈 자리가 있으면 아래의 자리 검사와 store 의 번호 검사가 갈린다 — 미리 보기는 통과하고 진짜 지우기만
+                # '목록이 바뀌었습니다' 였다(새로 고쳐도 같았다, 2026-12-04 독립 검증 V6[2])
+                numbering = store.class_numbering_problem()
+                if numbering:
+                    raise HTTPException(409, numbering)
                 classes = store.get_classes()
                 if not 0 <= i < len(classes):
                     raise HTTPException(404, f"클래스 {i + 1}번이 없습니다 — 화면을 새로 고치세요")
@@ -1542,6 +1584,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     raise HTTPException(409, f"{i + 1}번 클래스가 '{name}' 이 아니라 '{classes[i]}' 입니다 — 다른 탭에서 목록이 "
                                              "바뀌었습니다. 화면을 새로 고치세요")
                 why = class_locked(classes).get(i)
+                if not why:
+                    # 디스크의 설정 파일도 본다 — 같은 프로젝트를 띄운 다른 서버(또는 사람)가 그새 이 클래스를 적었을 수 있다(V1[2])
+                    disk = disk_config()
+                    if disk is not None and disk != cfg.raw:
+                        why = class_locked(classes, disk).get(i)
+                        if why:
+                            why += (" (이 서버를 켠 뒤 설정 파일이 바뀌었습니다 — 다른 서버·프로그램이 고쳤습니다. 서버를 다시 켜면 화면도 "
+                                    "그 설정을 따릅니다)")
                 if why:
                     raise HTTPException(409, why)
                 if i != len(classes) - 1:
@@ -1578,6 +1628,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if why:
                     raise HTTPException(409, " · ".join(why))
                 if payload.dry_run:
+                    # 진짜 지우기와 같은 트랜잭션의 확인을 거친다 — 미리 보기는 통과하는데 묻고 난 뒤의 지우기만 막히는 일이 위의 검사를
+                    # 바꿔도 다시 생기지 않게(2026-12-04 독립 검증 V6[2])
+                    store.remove_last_class(i, name, dry_run=True)
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)
                 classes = store.get_classes()
@@ -1585,6 +1638,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 클래스를 지우지 않습니다 — 끝난 뒤에 하세요") from exc
+        except ClassNumbering as exc:
+            raise HTTPException(409, exc.problem) from exc
         except ClassChanged as exc:
             raise HTTPException(409, "클래스 목록이 바뀌었습니다 — 화면을 새로 고치세요") from exc
         except ClassInUse as exc:
@@ -1920,9 +1975,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # ------------------------------------------------------------------ 영상 캡처 (2026-11-10, capture.py)
     # 영상을 올려 몇 초마다 한 장 뽑고, 고른 것만 unlabeled/<카메라>/ 에 넣는다. 작업 큐(jobs)를 쓰지 않는다 — 학습이
     # 도는 몇 시간 동안에도 캡처할 수 있게. 넣기의 스캔만 '폴더 스캔' 과 같은 잠금(ingest_lock)을 쥔다.
+    # 넣기는 class_lock 도 쥔다(2026-12-04 독립 검증 V6[3]) — 작업 큐 밖이라 jobs.idle 이 막지 못해, 스캔이 시드 COCO 의 카테고리를
+    # 읽어 둔 목록의 번호로 잇는 사이 맨 끝 클래스를 지우면 그 시드 박스가 목록 밖 번호로 남았다(다음에 더한 클래스가 가져갔다). 잠금
+    # 순서는 capman.commit_lock → ingest_lock → class_lock — class_lock 을 쥔 길(클래스 더하기·지우기·목록·시작 모델 바꾸기)은 앞의
+    # 둘을 쥐지 않는다. 다른 프로세스(CLI 스캔)와는 store.ingest_batch(check_classes) 가 쓰는 순간 본다. '폴더 스캔' 작업은 쥐지
+    # 않는다 — 작업 큐에서 돌아 클래스 지우기·목록 바꾸기·시작 모델 바꾸기(jobs.idle)와 겹치지 않고, 몇 분 걸리는 스캔 동안 클래스
+    # 더하기를 세우지 않게(더하기는 뒤에 붙이기만 해 스캔의 번호를 바꾸지 않는다).
 
     def _capture_ingest(mine=None, note: str | None = None):
-        with ingest_lock:
+        with ingest_lock, class_lock:
             # 이번에 옮긴 프레임(mine)은 이 영상의 작업 배치로, 함께 걸린 다른 새 파일은 '폴더 스캔' 배치로 (workbatch.py)
             report = ingest_as_batch(cfg, store, "capture", mine=mine or (), note=note)
         print(f"[{label}] 영상 캡처 넣기 — 스캔:\n{report.summary()}")
@@ -2329,7 +2390,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 영상 캡처처럼 작업 큐를 쓰지 않고, 넣기는 같은 두 잠금(capman.commit_lock → ingest_lock)을 같은 순서로 쥔다.
 
     def _upload_ingest(mine=None, note: str | None = None, name: str | None = None):
-        with ingest_lock:
+        with ingest_lock, class_lock:                   # 영상 캡처의 넣기와 같은 까닭·순서(위 _capture_ingest, V6[3])
             report = ingest_as_batch(cfg, store, "upload", mine=mine or (), note=note, name=name)
         print(f"[{label}] 이미지 넣기 — 스캔:\n{report.summary()}")
         return report

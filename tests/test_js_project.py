@@ -195,6 +195,7 @@ def test_model_change_reports_the_server_warning(tmp_path):
         "};",
         "const toast = (m, err) => log('toast', m, !!err);",
         "const closeModal = () => log('closeModal');",
+        "const modalIs = () => true;            // 그 창이 그대로 열려 있다(다시 연 창·다른 창은 test_js_modal)",
         "const loadState = () => log('loadState');",
         "const PROBLEMS = { insertAdjacentHTML: (where, html) => log('problems', html) };",
         "const $ = (sel) => ({ '#mc-problems': PROBLEMS, '#mc-apply': BTN, '#mc-note': NOTE }[sel] ?? null);",

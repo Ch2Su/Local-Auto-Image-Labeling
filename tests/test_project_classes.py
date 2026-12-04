@@ -1899,3 +1899,127 @@ def test_the_daily_backup_is_taken_before_the_server_writes_classes(cfg, store):
     finally:
         con.close()
     assert names == CLASSES                                                   # 붙이기 전
+
+
+# ----------------------------------------------------------------- 독립 검증의 옛 결함 (2026-12-04 — V2[5]·V6[2])
+
+
+def test_sweep_removes_only_old_interrupted_copies(tmp_path, monkeypatch):
+    """끊긴 시작 모델 복사가 남긴 `start_<sha 앞 12자>.pt.tmp` 가운데 한 시간 넘게 안 바뀐 일반 파일만 지운다 — 다른 서버가 지금 복사하는
+    것(새 시각)·이름이 그 꼴이 아닌 것·폴더는 그대로. 못 지우면 '[경고]' 줄로 알린다(2026-12-04 독립 검증 V2[5])."""
+    import os
+    import time
+
+    from autolabel import projects
+
+    folder = tmp_path / "models" / "p"
+    folder.mkdir(parents=True)
+    old = time.time() - 2 * projects.STALE_COPY_AGE
+    # 대소문자만 다른 이름은 넣지 않는다 — Windows·macOS 디스크는 같은 파일로 본다(tests/CLAUDE.md '세 OS')
+    keep = ["start_ba9876543210.pt.tmp",                                     # 새것 — 다른 서버가 복사하는 중
+            "start_0123456789ab.pt", "start_xyz.pt.tmp", "start_0123456789abc.pt.tmp", "start_0123456789ag.pt.tmp",
+            "old_start_0123456789ab.pt.tmp", "start_0123456789ab.pt.tmp.bak",  # 이름 전체가 그 꼴이어야 한다(앞뒤에 붙은 것)
+            "other.tmp"]
+    for name in ["start_0123456789ab.pt.tmp", *keep]:
+        (folder / name).write_bytes(b"half")
+        if name != keep[0]:
+            os.utime(folder / name, (old, old))
+    (folder / "start_aaaaaaaaaaaa.pt.tmp").mkdir()                          # 폴더 — 이름은 맞지만 파일이 아니다
+    os.utime(folder / "start_aaaaaaaaaaaa.pt.tmp", (old, old))
+    lines = projects.sweep_stale_copies(folder)
+    assert sorted(p.name for p in folder.iterdir()) == sorted([*keep, "start_aaaaaaaaaaaa.pt.tmp"])
+    assert len(lines) == 1 and "start_0123456789ab.pt.tmp" in lines[0] and not lines[0].startswith("[경고]"), lines
+    assert projects.sweep_stale_copies(folder) == []
+    assert projects.sweep_stale_copies(tmp_path / "nowhere") == []
+    later = time.time() + 2 * projects.STALE_COPY_AGE                       # 한 시간이 더 지나면 그것도 끊긴 것이다
+    real = projects._unlink_quiet
+    monkeypatch.setattr(projects, "_unlink_quiet", lambda p: False)
+    (line,) = projects.sweep_stale_copies(folder, now=later)
+    assert line.startswith("[경고]") and keep[0] in line and (folder / keep[0]).exists(), line
+    monkeypatch.setattr(projects, "_unlink_quiet", real)                    # undo() 는 쓰지 않는다(tests/CLAUDE.md)
+    (line,) = projects.sweep_stale_copies(folder, now=later)
+    assert keep[0] in line and not (folder / keep[0]).exists()
+
+
+def test_change_model_and_server_start_sweep_old_copies(root, template, monkeypatch, tmp_path, capsys):
+    """시작 모델 바꾸기(`_change_lock` 안)와 서버를 켤 때 끊긴 복사의 임시 파일을 치운다 — 전에는 같은 가중치를 다시 고를 때만 덮였고
+    가중치 목록(*.pt)에도 안 보여 수백 MB 가 쌓였다(2026-12-04 독립 검증 V2[5]). 지금 복사하는 것(새 시각)은 남긴다."""
+    import os
+    import time
+
+    from autolabel import projects
+    from autolabel.server import create_app
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    folder = cfg.weights.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    old = time.time() - 2 * projects.STALE_COPY_AGE
+    stale, busy = folder / "start_0123456789ab.pt.tmp", folder / "start_ba9876543210.pt.tmp"
+
+    def strand():
+        stale.write_bytes(b"half")
+        os.utime(stale, (old, old))
+
+    strand()
+    busy.write_bytes(b"busy")
+    capsys.readouterr()
+    projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert not stale.exists() and busy.exists()
+    assert "끊긴 시작 모델 복사가 남긴 임시 파일을 지웠습니다" in capsys.readouterr().out
+    strand()
+    create_app(cfg, label="시험", bind_host="127.0.0.1")
+    assert not stale.exists() and busy.exists()
+    assert "[시험] 끊긴 시작 모델 복사가 남긴 임시 파일을 지웠습니다" in capsys.readouterr().out
+
+
+def test_change_model_that_adds_classes_on_a_db_with_a_gap_says_why_first(root, template, monkeypatch, tmp_path):
+    """번호에 빈 자리가 있는 DB 에서 클래스를 붙이는 바꾸기는 미리 보기에서부터 그 까닭을 말하고(화면의 바꾸기 단추가 꺼진다) 바꾸기는
+    무엇이든 쓰기 전에 멈춘다 — 전에는 미리 보기가 통과하고 가중치를 복사·설정 파일을 쓴 뒤 DB 쓰기만 '그사이 다른 프로그램이 클래스를
+    더했다'(409)로 막혔다(2026-12-04 독립 검증 V6[2]). 붙이지 않는 바꾸기는 그대로 된다(위 — 8c34aa0 검증 A2)."""
+    import sqlite3
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = cfg.path.read_bytes()
+    con = sqlite3.connect(cfg.db)
+    try:
+        with con:
+            con.execute("UPDATE classes SET idx = 2 WHERE idx = 1")
+    finally:
+        con.close()
+    plan = projects.plan_change(cfg, store, weights=str(o365), picks=PICKS)
+    assert plan["added"] == ["cone"]
+    assert [p for p in plan["problems"] if "빈 번호 1" in p and "'car': idx 2, 목록의 자리 1" in p], plan["problems"]
+    with pytest.raises(ValueError, match="빈 번호 1"):
+        projects.change_model(cfg, store, weights=str(o365), picks=PICKS)
+    assert cfg.path.read_bytes() == before and start_copies(cfg) == []     # 아무것도 쓰지 않았다
+    with store.connect() as c:
+        assert [(int(r[0]), r[1]) for r in c.execute("SELECT idx, name FROM classes ORDER BY idx")] == [(0, "walker"), (2, "car")]
+    assert projects.plan_change(cfg, store, weights=str(o365), picks=[{"model": 0, "name": "walker"}])["problems"] == []
+
+
+def test_heal_names_a_gap_in_the_class_numbers(cfg, store):
+    """서버를 켤 때(와 `labeler.py label` 앞)의 맞추기가 번호에 빈 자리가 있는 DB 에서는 붙이지 않고 그 까닭을 말한다 — 전에는 붙이기가
+    '그새 다른 이름' 으로 멈추고 아무 말이 없어, 설정에만 있는 클래스의 예측이 말없이 버려졌다(2026-12-04 독립 검증 V6[2])."""
+    import sqlite3
+
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    con = sqlite3.connect(cfg.db)
+    try:
+        with con:
+            con.execute("DELETE FROM classes WHERE idx = ?", (last,))
+    finally:
+        con.close()
+    cfg.raw["classes"] = [*CLASSES, "vest", "helmet"]                        # 설정에만 있는 helmet
+    (line,) = ingest.heal_config_classes(cfg, store)
+    assert line.startswith("[경고] DB 의 클래스 번호(classes 표의 idx)") and f"빈 번호 {last}" in line, line
+    assert store.get_classes() == [*CLASSES, "vest"]

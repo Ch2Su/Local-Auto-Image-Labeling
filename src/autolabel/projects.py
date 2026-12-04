@@ -37,6 +37,7 @@ import re
 import shutil
 import stat
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -552,6 +553,14 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         "base": base, "copy_to": copy_to, "same": same, "trained": trained, "effect": effect,
         "editable": why is None, "why": why,
     }
+    # DB 의 클래스 번호(idx)에 빈 자리가 있으면 클래스를 붙이는 바꾸기(새 클래스·설정에만 있던 클래스)는 쓰는 트랜잭션이 막는다
+    # (store.set_classes 의 ClassNumbering) — 미리 보기에서부터 그 까닭을 말해 바꾸기 단추가 꺼지고, change_model 은 무엇이든 쓰기
+    # 전에 멈춘다(2026-12-04 독립 검증 V6[2]: 전에는 미리 보기가 통과하고 바꾸기만 '그사이 다른 프로그램이 클래스를 더했다' 409 였다).
+    # 붙이는 것이 없으면 그대로 된다 — 같은 목록은 쓰지 않는다(8c34aa0 검증 A2)
+    if [str(c) for c in out["classes"]] != [str(c) for c in store.get_classes()]:
+        numbering = store.class_numbering_problem()
+        if numbering:
+            out["problems"] = [*out["problems"], numbering]
     if why:
         out["snippet"] = config_snippet(cfg, base or rel or str(src), plan)
     return out
@@ -598,6 +607,41 @@ def _copy_start(src: Path, dest: Path) -> None:
         if left:
             print(f"[경고]{left}", flush=True)
         raise
+
+
+_STALE_COPY = re.compile(r"start_[0-9a-f]{12}\.pt\.tmp")
+STALE_COPY_AGE = 3600.0                                 # 초 — 이보다 오래 안 바뀐 임시 파일만 끊긴 복사로 본다
+
+
+def sweep_stale_copies(folder: Path, *, older_than: float = STALE_COPY_AGE, now: float | None = None) -> list[str]:
+    """끊긴 시작 모델 복사가 남긴 임시 파일(`start_<sha 앞 12자>.pt.tmp` — `_copy_start`)을 지우고 찍을 줄을 돌려준다(2026-12-04
+    독립 검증 V2[5]). `_copy_start` 는 실패하면 임시 파일을 지우지만 복사 도중 프로세스가 죽으면(창 닫기·정전) 수백 MB 가 남았고,
+    같은 가중치를 다시 고를 때만 덮였다 — 가중치 목록(`weight_candidates`)은 *.pt 만 보여 화면에서도 안 보였다. 서버를 켤 때와
+    시작 모델 바꾸기 앞에서(`_change_lock` 안) 부른다. 수정 시각이 older_than 초보다 오래된 일반 파일만 — 같은 프로젝트를 띄운 다른
+    서버가 지금 복사하는 임시 파일은 쓰는 동안 시각이 바뀐다. 이름이 그 꼴이 아닌 파일·링크는 건드리지 않는다. 못 지우면 그 줄에
+    알린다(경고는 '[경고] ' 로 시작)."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return []                                       # 폴더가 없다(아직 복사한 적 없음)·못 읽는다
+    now = time.time() if now is None else now
+    out: list[str] = []
+    for p in sorted(entries):
+        if not _STALE_COPY.fullmatch(p.name):
+            continue
+        try:
+            st = p.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or now - st.st_mtime < older_than:
+            continue
+        where = _rel_to_root(p) or str(p)
+        if _unlink_quiet(p):
+            out.append(f"끊긴 시작 모델 복사가 남긴 임시 파일을 지웠습니다: {where} ({st.st_size / 1048576:.0f}MB)")
+        else:
+            out.append(f"[경고] 끊긴 시작 모델 복사가 남긴 임시 파일({where})을 지우지 못했습니다 — 그 파일을 쥔 프로그램을 닫고 "
+                       "손으로 지우세요")
+    return out
 
 
 def _read_back(text: str, raw: dict) -> dict:
@@ -649,6 +693,8 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
     from .store import ClassesChanged
 
     with _change_lock:
+        for line in sweep_stale_copies(cfg.weights.parent):    # 전에 끊긴 복사의 임시 파일 — 서버를 켠 채 쌓이지 않게(V2[5])
+            print(line, flush=True)
         why = editable_problem(cfg)
         if why:
             raise NotEditable(why)
