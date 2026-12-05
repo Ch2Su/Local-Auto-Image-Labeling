@@ -171,7 +171,7 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
 
     stop_at 을 주면 그 epoch 을 마친 뒤 같은 방식으로 멈춘다. 설정끼리 짧게 비교할 때
     쓴다 — epochs=60 으로 주면 cos_lr 이 60 epoch 만에 바닥까지 내려가 본 학습의 1~60
-    구간과 다른 학습이 된다(tools/probe_scale.py 와 같은 이유).
+    구간과 다른 학습이 된다(뺀 tools/probe_scale.py 도 같은 이유였다).
     """
     if stop_at:
         def _stop_at(trainer) -> None:

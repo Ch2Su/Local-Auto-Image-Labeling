@@ -60,14 +60,56 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, pretrained_path, resolve
-from autolabel.grouping import group_images
+from autolabel.grouping import base_name, group_images
 from autolabel.yolo_io import plain_image_open
-from legacy_groups import embeddings, family, font   # 같은 폴더의 도구 — 임베딩 캐시도 같이 쓴다
+
+
+# 아래 셋은 tools/legacy_groups.py(2026-12-06 에 뺐다)에 있던 것을 옮겨 왔다 — 임베딩 캐시 파일의 꼴(ids·emb)과 자리
+# (`--emb-cache` 의 기본 data/visible/legacy_groups)는 그대로라 전에 잰 캐시를 그대로 읽는다.
+def family(path: str) -> str:
+    """이름 계열 — 꼬리표를 떼고 숫자를 # 로."""
+    return re.sub(r"\d+", "#", base_name(path))[:40]
+
+
+def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.ndarray:
+    """(n, d) 임베딩 — 정규화 → 전체 평균을 빼고 → 다시 정규화. 캐시에 있는 id 는 다시 재지 않는다."""
+    have: dict[int, np.ndarray] = {}
+    if cache.exists():
+        z = np.load(cache)
+        have = dict(zip(z["ids"].tolist(), z["emb"]))
+    todo = [r for r in rows if r["id"] not in have]
+    if todo:
+        from ultralytics import YOLO
+        model = YOLO(str(weights))
+        step = 32
+        for i in range(0, len(todo), step):
+            chunk = todo[i:i + step]
+            out = model.embed([r["path"] for r in chunk], imgsz=imgsz, verbose=False)
+            for r, e in zip(chunk, out):
+                have[r["id"]] = e.detach().float().cpu().numpy().ravel()
+            print(f"\r  임베딩 {min(i + step, len(todo))}/{len(todo)}", end="", flush=True)
+        print()
+        ids = np.array(sorted(have))
+        np.savez(cache, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
+    emb = np.stack([have[r["id"]] for r in rows]).astype(np.float32)
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-8)
+    emb -= emb.mean(0)
+    return emb / np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-8)
+
+
+def font(size: int):
+    for name in ("malgun.ttf", "C:/Windows/Fonts/malgun.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
 
 DOMS = ("cctv", "noncctv", "drone")
 DN = {"cctv": "CCTV", "noncctv": "비CCTV", "drone": "드론", None: "미분류"}

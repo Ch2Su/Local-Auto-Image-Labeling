@@ -323,9 +323,8 @@ def test_label_qa_reads_a_db_whose_path_has_a_hash(tmp_path):
 
 
 def test_other_tools_read_a_db_whose_path_has_a_hash(tmp_path):
-    """test_baseline·legacy_groups 도 경로의 '#' 에서 읽기 전용이 풀리지 않는다 (2026-12-01) — `file:{as_posix()}` 로 이어 붙이던 때는 '#'
+    """test_baseline 도 경로의 '#' 에서 읽기 전용이 풀리지 않는다 (2026-12-01) — `file:{as_posix()}` 로 이어 붙이던 때는 '#'
     뒤가 URI 조각으로 잘려 `mode=ro` 가 빠지고, 잘린 이름(`a`)의 빈 DB 를 새로 만들어 열었다(embed_overlap 에서 찾은 것과 같은 버그)."""
-    import legacy_groups
     import test_baseline
 
     from autolabel.config import Config
@@ -336,7 +335,6 @@ def test_other_tools_read_a_db_whose_path_has_a_hash(tmp_path):
     raw = db.read_bytes()
     cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
     assert test_baseline.class_names(cfg) == ["car", "bus"]
-    assert legacy_groups.load_rows(cfg, "1=1") == []
     assert not (tmp_path / "a").exists() and db.read_bytes() == raw
 
 

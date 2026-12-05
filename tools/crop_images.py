@@ -15,7 +15,7 @@
   표시가 없다 — 돌려 놓은 그림 그대로다.
 - 정리된 이미지(`labeled/images/`)를 자르면 그 옆 `labeled/labels/` 의 옛 라벨 파일도 옛 그림과 함께 보관 폴더로 옮기고,
   새 이름의 라벨 파일을 새 박스로 쓴다(전에는 옛 좌표의 .txt 가 짝 없는 채 남았다).
-- 박스는 영역으로 자르고, 원래 넓이의 30% 미만만 남거나 1px 이하면 버린다(`import_virat.crop_gt` 와 같은 규칙).
+- 박스는 영역으로 자르고, 원래 넓이의 30% 미만만 남거나 1px 이하면 버린다(지금은 뺀 `import_virat.crop_gt` 와 같은 규칙).
   사람이 그린 박스도 좌표만 옮긴다(다시 라벨링하지 않는다). 출처·신뢰도는 그대로다. 가릴 영역(`src/autolabel/masks.py`)도
   같은 영역 좌표로 옮기고(다각형은 남길 영역으로 잘라서), 영역 밖으로 다 나간 것은 버린다.
 - 새 파일은 같은 폴더에 이름 끝 `_c<x1>-<y1>-<x2>-<y2>`(처음 통째 화면 기준 — 이미 잘린 이미지를 또 자르면 꼬리표를
@@ -169,7 +169,7 @@ def main() -> int:
     ap.add_argument("--camera", required=True, help="고른 이미지가 모두 이 카메라여야 한다(다른 게 섞이면 멈춘다)")
     ap.add_argument("--ids", required=True, help="이미지 id — 7996-8031,8040 처럼")
     ap.add_argument("--box", required=True, help="남길 영역 x1,y1,x2,y2 (지금 이미지 픽셀)")
-    ap.add_argument("--quality", type=int, default=95, help="새 JPEG 품질 (import_roadplus 와 같은 95)")
+    ap.add_argument("--quality", type=int, default=95, help="새 JPEG 품질 (프레임 뽑기와 같은 95)")
     ap.add_argument("--apply", action="store_true", help="실제로 바꾼다(아니면 보기만)")
     a = ap.parse_args()
 

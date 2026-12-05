@@ -13,7 +13,7 @@
   `tools/extract_frames.py` 와 같은 방식 — 처음부터 차례로 grab, 시각은 `CAP_PROP_POS_MSEC`, 0·N·2N초 격자 — 으로 뽑는다.
   사본 이름은 ASCII 라, 한글 경로를 OpenCV 가 못 여는 문제도 없다. 1080p H.264 는 이 PC 의 CPU 로 초당 약 640프레임을
   푼다(VIRAT_S_000001, 11-10) — 1시간짜리 30fps 영상이면 약 3분.
-- **이름·변화량 계산은 이 모듈 한 곳에 둔다**(`frame_name`·`parse_start`·`changed_pct` — extract_frames·import_roadplus 도
+- **이름·변화량 계산은 이 모듈 한 곳에 둔다**(`frame_name`·`parse_start`·`changed_pct` — extract_frames 도
   여기서 가져간다). 이름의 시각을 scan 이 `captured_at` 으로 읽는다(provenance.py). 시작 시각은 영상 이름에 있으면 그것,
   없으면 사람이 적는다. 파일 수정 시각 − 길이는 화면이 버튼으로 제안만 한다(OBS 녹화처럼 끝날 때 닫힌 파일에서만 맞고,
   복사한 파일이면 틀린다 — provenance.py 머리말).
@@ -68,7 +68,7 @@ _START_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%
                   "%Y%m%d_%H%M%S")
 
 
-# ───────────────────────────── 이름·시각·변화량 (extract_frames·import_roadplus 와 함께 쓴다) ─────────────────────────────
+# ───────────────────────────── 이름·시각·변화량 (extract_frames 와 함께 쓴다) ─────────────────────────────
 
 def frame_name(camera: str, t: datetime) -> str:
     """`<카메라>_<YYYYMMDD_HHMMSS>_<밀리초>.jpg` — scan 이 이 시각을 `captured_at` 으로 읽는다(provenance._COMPACT)."""

@@ -3,7 +3,7 @@
 키는 세 곳에 있다. 셋을 함께 바꾼다:
 - `cameras.yaml` 의 키 줄 (provenance.edit_camera — 부르는 쪽이 `edit_yaml` 로 넘긴다)
 - 카메라 폴더 `unlabeled/<키>/`·`labeled/images/<키>/`·`labeled/labels/<키>/` 와 그 안 파일 이름의 앞머리 `<키>_`
-  (capture.frame_name·notime_name, extract_frames, import_roadplus 가 그렇게 짓는다. 앞머리가 다른 이름은 그대로 옮기기만 한다)
+  (capture.frame_name·notime_name, extract_frames 가 그렇게 짓는다 — 지금은 뺀 import_roadplus 도 그랬다. 앞머리가 다른 이름은 그대로 옮기기만 한다)
 - DB `images.camera`·`path`·`name`, `mask_templates.camera`
 
 순서 — 중간에 꺼져도 **DB 행이 없는 파일을 가리키는 때가 없게** 한다(그러면 정리(tidy) 뒤의 prune 이 그 행을 라벨째 지운다):

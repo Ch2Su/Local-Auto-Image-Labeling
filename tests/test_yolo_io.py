@@ -175,20 +175,19 @@ def test_the_tools_that_load_a_model_open_images_the_same_way():
     괄호까지 쓰면 걸린다). `wsl/eval_test.py` 는 프로젝트 코드를 import 하지 않아 자동 설치 끄기도 제 손으로 둔다."""
     from helpers import ROOT
 
-    loaders = [ROOT / "tools" / n for n in ("import_aihub_pm.py", "label_qa.py", "import_virat.py", "legacy_groups.py",
+    loaders = [ROOT / "tools" / n for n in ("import_aihub_pm.py", "label_qa.py", "domain_review.py",
                                              "train_refiner.py", "eval_refiner.py", "embed_overlap.py",
                                              "track_eval.py")]
     loaders.append(ROOT / "wsl" / "eval_test.py")
     for p in loaders:
         text = p.read_text(encoding="utf-8")
         assert "YOLO" in text, p.name                                   # 목록이 낡지 않았는지
-    # 모델을 올리는 도구의 함수를 가져다 쓰는 도구도 같다 (2026-11-27, 묶음 8 — domain_review 는 YOLO 를 직접 적지 않지만
-    # legacy_groups.embeddings 가 올린다. 글자로는 못 찾으니 가져오는 줄로 찾는다)
+    # 모델을 올리는 도구의 함수를 가져다 쓰는 도구도 같다 (2026-11-27, 묶음 8 — YOLO 를 직접 적지 않아도 가져온 함수가 올린다.
+    # 글자로는 못 찾으니 가져오는 줄로 찾는다. 그렇게 쓰던 domain_review 는 2026-12-06 에 그 함수를 제 파일로 옮겼다)
     names = {p.stem for p in loaders}
     borrowers = [p for p in sorted((ROOT / "tools").glob("*.py")) if p not in loaders and any(
         line.startswith(tuple(f"{kind} {n}" for n in names for kind in ("from", "import")))
         for line in p.read_text(encoding="utf-8").splitlines())]
-    assert "domain_review.py" in [p.name for p in borrowers]
     loaders = loaders[:-1] + borrowers + loaders[-1:]
     for p in loaders:
         text = p.read_text(encoding="utf-8")
