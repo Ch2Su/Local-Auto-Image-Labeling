@@ -210,16 +210,21 @@
 `integrity.py` — 설계는 docs/db-integrity-design.md(사용자 결정: 손상이 있으면 열지 않고 알린다 · 범위 D1·D3·D5). **DB 트리거가 앱 밖
 sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 store·health·split·export·trainer·도구는 그런 줄이 없다고 보고 쓴다.
 - 막는 것: 정수가 아닌 클래스 번호·숫자가 아닌 박스 좌표(D1), 이미지 행이 없는 박스·영역(D3 — 외래 키를 끈 연결이 images 를 지워도
-  `gone_images` 가 함께 지운다), 못 읽는 가릴 영역(D5 — 좌표·`poly` JSON). 클래스 번호의 빈 자리(D2)·목록 밖 번호(D4)는 여기서 보지 않는다
-  (위 '클래스 목록').
+  `gone_images` 가 함께 지운다. id 바꾸기는 `SET rowid=…` 도 막는다 — 트리거에 열 목록을 달지 말 것), 못 읽는 가릴 영역(D5 — 좌표·`poly`
+  JSON, 꼭짓점은 float 범위의 유한한 수 — 400자리 정수·1e999 는 json_type 을 지나도 `masks.from_row` 의 float() 가 멈춘다. 앱 밖에서 쓴
+  BLOB·빈 글자 poly 는 from_row 가 읽더라도 손상으로 센다). 두 가지에 걸린 줄은 앞의 키에만 센다. 클래스 번호의 빈 자리(D2)·목록 밖
+  번호(D4)는 여기서 보지 않는다(위 '클래스 목록').
 - 손상이 있으면 `Store` 는 아무것도 쓰기 전에 `integrity.DamagedDB`(무엇이 몇 개·이미지 id·고치는 명령). **sqlite3 로 DB 를 직접 읽는
   도구는 `integrity.open_readonly` 로 열 것**(같은 검사 — 읽기 전용 사본은 스키마를 올릴 수 없다). 도구는 `DamagedDB` 를 잡아 글만 찍고
-  멈춘다(traceback 없이).
+  멈춘다(traceback 없이 — `tests/test_tools_edges.py` 의 `TOOL_RUNS`, 새 도구는 거기에 더할 것). 사본에서 셈하는 도구는 **사본을 뜨기 전에
+  원본을** 볼 것 — 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다. 여러 프로젝트를 띄우는 서버(`create_multi_app`)는 손상된 프로젝트만
+  빼고 `[경고]` 를 찍는다(모두 손상이면 멈춘다).
 - 고치기는 `labeler.py repair`(보기만, `--apply` 면 `backups/<이름>_before_repair_<시각>.db` 사본과 지운 줄의 `.txt` 를 남기고 지운다 —
   변경 이력을 거치지 않는다).
 - **지키지 않는 것**: 앱이 켜져 있는 동안 밖에서 트리거까지 지운 뒤의 쓰기, images 를 `INSERT OR REPLACE` 로 바꾼 것(DELETE 트리거가 안
   돈다) — 둘 다 다음에 열 때 잡힌다. 박스 좌표의 inf 는 숫자라 막지 않는다(NaN 은 SQLite 가 NULL 로 넣어 NOT NULL 에 걸린다).
-- 트리거를 바꾸면 `integrity.TRIGGER_NAMES` 와 `store.needs_integrity_migration`, 스키마 번호(`SCHEMA_VERSION`)를 함께 볼 것
+- 트리거 정의는 `integrity._TRIGGER_DEFS` 한 곳이다 — `Store` 가 열 때마다 `integrity.install` 로 없는 것은 만들고 **정의가 다른 것은 바꿔
+  단다**(행은 그대로라 사본·스키마 번호가 필요 없다). 트리거를 더하거나 빼면 `store.needs_integrity_migration`·`SCHEMA_VERSION` 도 볼 것
   (`tests/test_integrity.py`·`tests/test_schema_version.py`).
 
 ## 화면 공통
