@@ -199,6 +199,30 @@
   그 단추를 대신해 안 보였다: 0장을 되돌리는 경우를 더함), 누를 때 `AUDIT.reverting` 을 안 보기(ma1f — 꺼진 단추가 이미 클릭을 막아 같은
   동작이다). `settle` 을 되돌린 ma6 은 돌리개가 실패 줄만 세어 살아남은 것으로 찍었지만 손으로 돌리면 20개가 모두 오류다(잡힌 것). 둘에
   테스트를 더한 뒤 40개를 잡고 하나(ma1f)는 같은 동작이다. 전체 1,562 passed · 건너뜀 0.
+- **`5935117` 독립 재검증 25건 — seed-1–5·store-1–6·modal-project-1–6·modal-app-1–5·D1–D3, 그리고 정수가 아닌 클래스 번호(x-1)** —
+  재검증 에이전트 9개가 찾은 것을 사용자 '다 고치기' 로 모두 고쳤다(옛 결함 포함). 영역 다섯을 따로 만든 사본에서 고친 뒤 합쳤다(겹침 없이
+  적용). 코드: 설정 classes 의 같은 이름(대소문자·앞뒤 빈칸만 다른 것도)을 이름 목록이 아닌 것으로(`ingest.class_list_problem` — seed-3·4,
+  지우기 잠금의 글도 같은 함수 — store-5), `store.set_classes` 가 UNIQUE 에 걸릴 쓰기를 `ClassNameClash` 로(seed-3 — 부르는 곳 넷이 잡음),
+  `config_snippet` 의 YAML 따옴표(seed-5), 서버의 클래스 더하기·늘리기가 새 번호를 이미 쓰는 박스를 409 `adopt` 로 묻기(store-6 —
+  `ClassAdopts`, 화면 `addClass`), 줄이지 않는 요청의 막는 글(store-3), 시작 모델 창의 `MC.filled`(코드가 채운 지금 시작 모델을 다시
+  읽어도 고른 것이 아님 — mp-1)·실패 안내에 파일 이름과 버린 수(mp-2), 되돌리는 중인 묶음을 지금 이미지를 다시 읽은 뒤에 빼기(ma-1),
+  정수가 아닌 클래스 번호의 박스(읽는 셈은 빼고 수를 말하고, 라벨 파일을 쓰는 쪽은 쓰기 전에 멈춤 — `yolo_io.refuse_odd_classes`, x-1).
+  합칠 때 하나를 더 고쳤다: 새 `write_yolo_txt` 막(ValueError)을 `tools/crop_images.py` 가 `except OSError` 로만 받아, 그런 박스가 든 정리된
+  장에서 그림·라벨을 보관 폴더로 옮긴 뒤 멈췄다(뒤 장·manifest 없음) — 그 장의 라벨만 건너뛰게 했다(`test_crop_images` 의 새 테스트, 옛
+  코드에서는 '2.5 …' 줄을 써 실패). 테스트만: seed-1·2·store-1·2·4·mp-3–6·ma-2–5(하네스 `SETTLE_LOG`·`LEFT_REVERTING` 포함). 문서: D1(줄이기가
+  `max_class_id` 로 본다는 옛 문장)·D2(README — 넣기가 멈추는 것은 COCO 시드뿐)·D3(tests/README 의 test_js_modal 옛 괄호).
+  옛 코드(`c999df2`)에 새·고친 테스트를 얹은 사본(영역마다 따로 — 새 이름만 대역: store 의 `ClassNameClash`·`ClassAdopts`·adopt 인자,
+  화면의 `addClass` 감싸기)에서: seed 30경우 중 19 실패(설정 중복·가운데 지운 목록·COCO 중복은 IntegrityError, 대소문자만 다른 이름은 DB 에
+  붙음, 잠금 글, snippet 은 ScannerError)·11 통과(test-gap seed-1·2 와 경합 가드 2 — 옛 코드도 같은 결과), store 넷 파일 6 실패(store-3 의
+  '줄일' 글, store-6 의 말없는 넘김 넷, `addClass` 로 뺀 연결 하나는 고친 모양 탓)·182 통과(test-gap store-1·2·4 포함), 시작 모델 세 파일
+  3 실패(mp-1 둘·mp-2 하나)·78 통과(test-gap mp-3–6 포함), 되돌리기 2 실패(ma-1 두 흐름 — 옛 코드는 같은 묶음을 또 보내 '되돌림 0장 · 그 뒤 고쳐서 건너뜀' 을 띄움)·23 통과, x-1 51경우 중 49
+  실패(TypeError·ValueError·OverflowError 로 멈춤, '2.5 …'·'inf …'·'True …' 줄을 씀, 지난 내보내기·test 폴더를 비움, 셈이 어긋남)·2 통과
+  (앱 밖의 5.0·'5' 와 numpy 정수 — 두 판 모두 맞아야 하는 가드). 돌연변이(영역마다 고침을 하나씩 되돌림): seed 17/17, store 22/22,
+  시작 모델 13/13, x-1 28/28, 되돌리기 22/24 — 살아남은 둘(클릭 처리기의 `AUDIT.reverting.has`·`here = MODAL.seq`)은 앞 회차의 것으로
+  지금 코드에서 같은 동작이다(되돌리는 중인 묶음의 단추는 늘 꺼진 채 그려지고, 단추는 지금 열린 일괄 수정 보기에서만 눌린다). 합친 트리에서
+  영역마다 핵심 고침을 하나씩 되돌린 돌연변이 12개(같은 이름 검사·norm 중복·adopt 무시·엔드포인트 adopt 기본값·'줄일' 글·crop 의 except·
+  `refuse_odd_classes`·데이터 점검의 odd·되돌리는 중 빼는 때·`MC.filled`·실패 안내·`addClass` 의 묻기)는 모두 잡힌다. 전체 1,660 passed ·
+  건너뜀 0.
 
 ## 세 OS 의 CI (2026-11-28)
 

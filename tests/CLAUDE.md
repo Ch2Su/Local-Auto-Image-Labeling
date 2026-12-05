@@ -7,6 +7,10 @@
   (`tests/test_js_*.py`·`*_harness.js` 가 다 이 방식이다). 이름·선언 모양(처리기는 그 뒤 줄의 `addEventListener` 까지)을 바꾸거나 화면
   함수를 새로 떼면 그 테스트 파일의 `PARTS`·`CONSTS`·`APP_PARTS`·`OLD`·`PAN_LINE`·`RECT_BODY` 같은 목록과 하네스의 대역도 맞춘다.
   화면과 서버에 두 번 쓴 식('고치면 둘 다' — `maskCover` 등)이 새로 생기면 `tests/test_js_parity.py` 에 짝을 더할 것.
+- **`test_js_modal.py` 의 하네스는 시나리오가 삼킨 실패도 센다**(2026-12-05 5935117 독립 검증 ma-5): `settle` 은 받은 error·hung 을 모두
+  `SETTLE_LOG` 에 적고 테스트가 비었는지 본다 — 일부러 던지거나 멈추는 하네스 자체 시험은 그 스냅숏 **뒤에** 둘 것(`settleSelf` 처럼).
+  되돌리기 시나리오는 끝날 때 모든 답(되돌리기·다시 읽기·기록)을 줄 것 — `reset` 이 `AUDIT.reverting` 에 남은 묶음을 `LEFT_REVERTING` 에
+  적어 실패로 친다.
 - **다각형이 없는 박스의 덮는 몫이 그대로인지**는 `tests/test_masks.py` 의 `old_rect_cover`(다각형 전의 식을 옮겨 둔 것)로 본다 —
   사각형 식을 고치면 그 함수도 함께 고칠 것(그대로 두면 '옛 값과 같다' 가 틀린 기준이 된다).
 - **좌표가 '같은 자리' 인지는 반올림한 값을 견주지 말고 `masks.same_rect`(화면 `sameRect`)로 본다** — 네 좌표의 차가 모두
