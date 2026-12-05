@@ -256,6 +256,18 @@
   닿지 않는 길, `apply_mask_template` 의 정수가 아닌 번호(재지 않음), `merge_class` 가 그 검사 전에 Store 를 여는 것, `build_subset_dataset`
   의 mkdir 이 반쯤 실패한 때, 시작 모델 창의 늦은 GET·macOS 대소문자 경합, 조각의 드문 꼴(뿌리가 흐름 매핑·classes 키 둘), 가운데를 지운
   설정에서 영상 캡처·이미지 넣기가 말없이 넣는 것.
+- **`ef1a63c` 재검증 13건 — sn-1·A·D·B·C·smd-1·aa-1·aa-2·aa-3·smd-2·docs 둘(`bacf7e4`)** — 재검증 에이전트(원래 25건은 모두 고쳐짐 확인)가 새로 찾은
+  것을 사용자 '다 고친 다음 코드 줄이기 조사로' 로 혼자(effort high, 여러 에이전트 없이) 고쳤다. 회귀 둘: 조각이 classes 항목의 앵커(`- &p person`)를
+  통째로 바꿀 줄에서 지워 다른 키의 별칭 `*p` 가 설정 전체를 못 읽게 하던 것 → 앵커가 있으면 끝에 더할 이름만 알린다(`_file_classes` 의 넷째
+  값 — sn-1), crop_images 요약의 장 수가 건너뛴 장까지 세던 것(A). 옛 결함: 같은 초에 두 번 --apply 하면 둘째가 첫 실행 전 DB 사본을 덮던 것
+  → `store.free_backup_path`(crop·mask·merge·import_proposals, crop 은 보관 폴더를 사본보다 먼저 배타적으로 — D), merge_class 가 이미지 행이 없는
+  합칠 박스에 사본을 뜬 뒤 멈추던 것 → 보기 `[경고]`·--apply 는 뜨기 전에(B), -1 을 맨 끝 클래스로 세던 merge_class·build_subset 의 보기(C),
+  경로 칸에 친 뒤 목록에서 지금 시작 모델을 고르면 다시 연 창이 옛 경로를 사람 글로 넘겨받던 것(`MC.typed = false` — smd-1), 손으로 쓰는
+  config.yaml 의 조각이 새 번호를 이미 쓰는 박스를 말하지 않던 것(`projects.adopt_note` — aa-1). 테스트 빈틈 둘은 돌연변이로 확인했다(aa-2 범위
+  끝을 'DB 길이 + 새로 붙는 수' 로·aa-3 첫 번호만 싣기 — 새 테스트가 둘 다 잡는다). 문서: README 의 시드 멈춤은 설정 파일의 classes 일 때만(classes.txt
+  는 멈추지 않는다), 기본 파일도 없을 때의 '(없음)', tests/README 의 sm-2·sm-4. 새 테스트(`bacf7e4`)는 그 전 HEAD(`1252d7f`) worktree 에서 17개가 실패하고(aa-2·aa-3
+  은 빈틈이라 통과) 지금 트리에서 통과한다. 전체 1,774 passed · 건너뜀 0. 고치지 않은 것(tools/CLAUDE.md): 사본 이름을 초 단위 시각으로만 짓는
+  넣기 도구 다섯(import_aihub_pm·mv·o365·virat·prune_seed_json).
 
 ## 세 OS 의 CI (2026-11-28)
 
