@@ -145,7 +145,7 @@
 
 ## 클래스 목록 — 더하기·지우기·번호
 
-규칙과 까닭은 `store.py` 의 `remove_last_class`·`class_numbering_problem`·`boxes_from_class_detail`·`adopt_info`·`_adopt_check`, `ingest.py` 의
+규칙과 까닭은 `store.py` 의 `remove_last_class`·`class_numbering_problem`·`boxes_from_class`·`adopt_info`·`_adopt_check`, `ingest.py` 의
 `_count_coco`·`_seed_count_index` docstring. 지킬 것:
 - **클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
   밀린다). 설정의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`) — **켤 때 읽은 `cfg.raw` 와 디스크를 다시 읽은
@@ -160,18 +160,15 @@
 - 시드 COCO 넣기는 **넣을 새 시드가 있을 때만**(넣는 길과 같이 거른다), 목록을 쓰기 **전에** 멈춘다 — 그 스캔이 통째로(영상 캡처·이미지
   넣기의 미라벨도). 없거나 다 넣은 스캔은 멈추지 않고 시드 보고를 채운다(`_count_coco`). 받을 카테고리는 쓸 목록의 **어림**이고
   (`_seed_count_index`) 목록 밖 카테고리는 좌표를 읽기 전에 버린다.
-- **박스 셈** — 그 번호와 그 뒤 번호(목록 밖의 손상된 번호도), 미리 보기도 진짜 지우기(`cls >= 번호`)와 같은 셈이다(`store.boxes_from_class`
-  — boxes 표 그대로, 이미지 행이 없는 박스도). 정수가 아닌 번호는 칸의 수와 같이(`_NUMERIC_CLS` — 글자·BLOB 은 안 세고, 그 번호 이상의
-  실수는 `boxes_from_class_detail` 의 None 키로 따로 → `images_with_boxes_from(odd=True)`). 정수만 보는 `max_class_id` 는 첫 스캔의 임시
-  이름(`discover_classes` 의 `class_N`)에만.
-- 목록 줄이기를 막을 때는 쓰기 트랜잭션과 같은 셈으로 말한다(`shrink_why` → `boxes_from_class_detail`, 글 `odd_boxes_why`·`lost_boxes_why`
-  는 지우기와 함께 쓴다, 머리는 줄이는 요청과 그 밖이 다르다 — `list_change_words`). **막는 글이 가리키는 자리에서 그 박스가 실제로 보여야
-  한다** — 이미지 행 없는 박스는 따로 세고(어느 화면에도 없다), 목록 밖 번호는 이미지 id 로 말한다(`store.images_with_boxes_from` — 앞
-  20장과 남은 장수, 'id 로 열기' 는 휴지통도 연다). 데이터 점검의 클래스 줄은 서버의 `listed` 로 가린다(`hcOpenClass`).
+- **박스 셈** — 그 번호와 그 뒤 번호(목록 밖 번호도), 미리 보기도 진짜 지우기(`cls >= 번호`)와 같은 셈이다(`store.boxes_from_class`
+  — boxes 표 그대로). `max_class_id` 는 첫 스캔의 임시 이름(`discover_classes` 의 `class_N`)에만.
+- 목록 줄이기를 막을 때는 쓰기 트랜잭션과 같은 셈으로 말한다(`shrink_why` → `boxes_from_class`, 머리는 줄이는 요청과 그 밖이 다르다 —
+  `list_change_words`). **막는 글이 가리키는 자리에서 그 박스가 실제로 보여야 한다** — 목록 밖 번호는 이미지 id 로 말한다
+  (`store.images_with_boxes_from` — 앞 20장과 남은 장수, 'id 로 열기' 는 휴지통도 연다). 데이터 점검의 클래스 줄은 서버의 `listed` 로 가린다(`hcOpenClass`).
 - 클래스 더하기(`store.add_class`)는 MAX(idx)+1 읽기와 넣기를 한 `BEGIN IMMEDIATE` 에서 한다.
 - **새 번호를 이미 쓰는 박스는 묻지 않고 새 클래스에 넘기지 않는다** — 클래스 더하기(`POST /api/classes`)·목록 늘리기(`PUT`)는 같은 쓰기
-  트랜잭션에서 그 번호의 박스(목록 밖 정수 번호 — 휴지통·이미지 행 없는 것 포함, 실수는 안 센다)가 있으면 아무것도 바꾸지 않고 409 +
-  `adopt`({total, images, ids, lost, boxes:[{index, name, n}]} — `server.adopt_reply`·`store.adopt_info`, `store.ClassAdopts` — `add_class`·
+  트랜잭션에서 그 번호의 박스(목록 밖 번호 — 휴지통 포함)가 있으면 아무것도 바꾸지 않고 409 +
+  `adopt`({total, images, ids, boxes:[{index, name, n}]} — `server.adopt_reply`·`store.adopt_info`, `store.ClassAdopts` — `add_class`·
   `set_classes` 의 `adopt=False`). 요청에 번호별 수 `adopt: {"<번호>": n}` 을 실으면 센 수가 꼭 같을 때만 더하고, 다르면 지금 수로 다시
   409(글 앞에 '확인한 뒤 그새 박스가 바뀌어 더하(바꾸)지 않았습니다(확인한 수: …) — '). `adopt: true` 는 422 다(`store._adopt_check`).
   - 화면(`addClass`)은 수를 들어 confirm 하고 그 수를 실어 다시 보내며, 다시 409 면 새 수로 다시 묻는다. 끝날 때까지 다시 누른 것은
@@ -205,27 +202,25 @@
 - **클래스 칸의 수(`store.class_box_counts`)는 가릴 영역이 반 이상 덮은 박스를 빼고 `masked` 로 따로 센다**(`/api/state` 의 `class_boxes`
   를 읽는 `tools/auto_capture.py` 의 가중도 그 뜻 — 전부가 필요하면 `drop_masked=False`). 판정은 이미지별 (rev, updated_at, 박스·영역 줄
   수)로 캐시한다(`_hidden_counts`·`_hidden_fits` — 앱 밖의 `INSERT OR REPLACE` 를 견딘다) — **rev 를 올리지 않고 박스·영역을 바꾸는 길을
-  만들지 말 것.** 다시 재는 SQL·덮는 몫은 잠금 **밖에서**, 열의 형(`typeof`)대로 읽어 앱 밖에서 쓴 줄(BLOB·글자 좌표·UTF-8 아닌
-  `updated_at`)에도 멈추지 않는다. 못 읽는 영역 줄은 그 영역만 뺀다(`_readable_mask`). 화면 '현재' 는 `classRowInfo` 가 같은 판정
+  만들지 말 것.** 다시 재는 SQL·덮는 몫은 잠금 **밖에서** 한다. 화면 '현재' 는 `classRowInfo` 가 같은 판정
   (`maskCover ≥ MASK_DROP`) — 고치면 둘 다. 왼쪽 필터 칸의 수(`renderClassFilter`)는 `total + masked`.
 
-## 정수가 아닌 클래스 번호
+## 앱 밖에서 쓴 줄 — DB 무결성(스키마 4)
 
-store 는 Box 를 `int()` 없이 만든다 — 앱 밖에서 쓴 'car'·2.5·BLOB 번호의 박스가 올 수 있다. **그런 박스를 세거나 라벨 파일에 쓰는 곳은
-모두 같은 규칙이다**:
-- 읽기만 하는 셈(클래스 칸의 수·가려짐, 데이터 점검 `odd_cls`·'눈여겨볼 것', 분할 `SplitReport.odd_cls`·`approved_class_counts` 의 `odd`,
-  희소도·'드문 클래스 먼저', label_qa·label_qa_claude·build_subset 의 보기·merge_class 의 수)은 빼고 몇 개인지 말한다.
-- 라벨 파일을 쓰는 쪽(`build_dataset` — 분할 배정·캐시 지우기보다 앞, 내보내기 — 지난번 것을 비우기 전, `tools/test_baseline.py`·
-  `build_subset_dataset.py`)은 덮인 박스까지 세어 **아무것도 쓰기 전에** 멈춘다(`yolo_io.refuse_odd_classes`·`ODD_CLASS_SQL`).
-  `write_yolo_txt` 는 마지막 막이라 정리(`tidy`)는 그 장의 라벨만 건너뛴다.
-- 그림·박스·영역을 바꾸는 도구(`tools/crop_images.py`·`tools/mask_images.py`·`tools/import_proposals.py apply`)는 그런 이미지를 계획에서
-  건너뛴다 — 보기부터 `[경고]`, `--apply` 는 1, 모두 건너뛰면 DB 를 뜨지 않는다. `tools/merge_class.py --apply` 는 DB 를 뜨기 전에 멈추고
-  `BEGIN IMMEDIATE` 안에서 한 번 더 본다(`_box_key` 에서 멈추는 길이 아니다). `tools/build_subset_dataset.py` 는 `<out>` 을 만들기 전에
-  멈추고, 그 뒤에 멈추면 이 호출이 만든 것만 지운다.
-- 정수 판정은 `yolo_io.is_class_number`(numpy 정수는 되고 bool 은 안 된다), SQL 은 `typeof(cls) = 'integer'`. **클래스별로 세거나 라벨
-  파일을 쓰는 새 코드도 이것을 쓸 것.**
-- 고치지 않은 길: 한 장씩 고치는 길(화면 저장의 `_box_key` int()·같은 자리 '모든 클래스'·이력 되돌리기)은 그 박스에서 아직 500 이 날 수
-  있다. 가릴 영역 템플릿(`store.apply_mask_template`)은 돌려 보지 않았다.
+`integrity.py` — 설계는 docs/db-integrity-design.md(사용자 결정: 손상이 있으면 열지 않고 알린다 · 범위 D1·D3·D5). **DB 트리거가 앱 밖
+sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 store·health·split·export·trainer·도구는 그런 줄이 없다고 보고 쓴다.
+- 막는 것: 정수가 아닌 클래스 번호·숫자가 아닌 박스 좌표(D1), 이미지 행이 없는 박스·영역(D3 — 외래 키를 끈 연결이 images 를 지워도
+  `gone_images` 가 함께 지운다), 못 읽는 가릴 영역(D5 — 좌표·`poly` JSON). 클래스 번호의 빈 자리(D2)·목록 밖 번호(D4)는 여기서 보지 않는다
+  (위 '클래스 목록').
+- 손상이 있으면 `Store` 는 아무것도 쓰기 전에 `integrity.DamagedDB`(무엇이 몇 개·이미지 id·고치는 명령). **sqlite3 로 DB 를 직접 읽는
+  도구는 `integrity.open_readonly` 로 열 것**(같은 검사 — 읽기 전용 사본은 스키마를 올릴 수 없다). 도구는 `DamagedDB` 를 잡아 글만 찍고
+  멈춘다(traceback 없이).
+- 고치기는 `labeler.py repair`(보기만, `--apply` 면 `backups/<이름>_before_repair_<시각>.db` 사본과 지운 줄의 `.txt` 를 남기고 지운다 —
+  변경 이력을 거치지 않는다).
+- **지키지 않는 것**: 앱이 켜져 있는 동안 밖에서 트리거까지 지운 뒤의 쓰기, images 를 `INSERT OR REPLACE` 로 바꾼 것(DELETE 트리거가 안
+  돈다) — 둘 다 다음에 열 때 잡힌다. 박스 좌표의 inf 는 숫자라 막지 않는다(NaN 은 SQLite 가 NULL 로 넣어 NOT NULL 에 걸린다).
+- 트리거를 바꾸면 `integrity.TRIGGER_NAMES` 와 `store.needs_integrity_migration`, 스키마 번호(`SCHEMA_VERSION`)를 함께 볼 것
+  (`tests/test_integrity.py`·`tests/test_schema_version.py`).
 
 ## 화면 공통
 

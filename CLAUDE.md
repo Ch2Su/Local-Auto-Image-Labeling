@@ -301,9 +301,13 @@ docs/label-rules.md). 사용자가 다시 꺼내기 전에는 권하지 말 것.
 - `dataset/` — 학습할 때마다 DB 로 새로 만든다(Windows 학습은 `.npy` 디스크 캐시 약 14GB 를 더 얹는다). **test 는 이 폴더 말고
   `tools/test_baseline.py` 로 잴 것.** 이어하기는 없으면 다시 만든다(`ensure_resume_dataset`).
 - `labeling.db` — **작업물 그 자체**(함정 5). 옆의 `backups/` 에 검수 서버가 하루 한 번 사본을 남긴다(최근 14개 — 켤 때, 켜 둔 채 날이
-  바뀌면 그날 첫 변경 요청 앞에서). **스키마 버전은 SQLite 의 `PRAGMA user_version` 이다(지금 `store.SCHEMA_VERSION` 3: 열 `images.rel`(2)·편집
-  버전 `images.rev`(3 — 두 탭의 저장 충돌·자동 라벨링 확인, 트리거가 올린다))** — 새 코드가 `Store` 를 처음 열 때 열을 더하고(이미지가 든
-  DB 는 그 전에 `backups/labeling_before_relpath_<시각>.db`, 2 인 DB 는 `…_before_rev_…`) 번호를 적으며, 더 새 번호의 DB 는 열지 않는다.
+  바뀌면 그날 첫 변경 요청 앞에서). **스키마 버전은 SQLite 의 `PRAGMA user_version` 이다(지금 `store.SCHEMA_VERSION` 4: 열 `images.rel`(2)·편집
+  버전 `images.rev`(3 — 두 탭의 저장 충돌·자동 라벨링 확인, 트리거가 올린다)·앱 밖에서 쓴 줄을 막는 무결성 트리거(4 — `integrity.py`))** — 새
+  코드가 `Store` 를 처음 열 때 열·트리거를 더하고(이미지가 든 DB 는 그 전에 `backups/labeling_before_relpath_<시각>.db`, 2 인 DB 는
+  `…_before_rev_…`, 3 인 DB 는 `…_before_integrity_…`) 번호를 적으며, 더 새 번호의 DB 는 열지 않는다. **트리거를 지우고 쓴 손상(정수가 아닌
+  클래스 번호·숫자가 아닌 좌표·이미지 행이 없는 박스·영역·읽을 수 없는 영역)이 있으면 서버·명령·도구가 아무것도 쓰지 않고 열기를 거절한다** —
+  고치기는 서버를 끈 뒤 `labeler.py repair`(보기만) → `repair --apply`(사본·지운 줄 기록을 `backups/` 에 남기고 지운다). 실제 DB 에
+  `repair --apply` 를 돌리기 전에는 사용자에게 물을 것.
   `classes.txt` 는 DB 옆이다. `thumbs/` 는 이미지 보기 썸네일 캐시 — 지워도 되고 백업하지 않는다. `capture/` 는 영상 캡처 탭의 임시
   세션(올린 영상 사본·뽑은 프레임 — 넣거나 닫으면 서버가 지운다)이라 백업하지 않는다(수 GB 일 수 있다). `autocapture/` 는
   `tools/auto_capture.py` 의 처리 기록 `videos.jsonl`(지우면 처리한 영상을 다시 올린다)·후보 프레임별 기록 `frames/`·대조 시트 `sheets/`
