@@ -355,13 +355,13 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
     app = (WEB / "app.js").read_text(encoding="utf-8")
     base = {"editable": True, "problems": [], "aliases": {}, "added": ["cone"], "classes": ["car", "cone"],
             "base": "weights/x.pt", "effect": "다음 학습부터 이 모델에서 시작합니다"}
-    adopt = {"total": 3, "images": 22, "ids": list(range(1, 21)), "lost": 1, "boxes": [{"index": 1, "name": "cone", "n": 3}]}
+    adopt = {"total": 3, "images": 22, "ids": list(range(1, 21)), "boxes": [{"index": 1, "name": "cone", "n": 3}]}
     done = {"base": "weights/x.pt", "added": ["cone"]}
     changed = {"status": 409, "detail": "확인한 뒤 그새 박스가 바뀌어 바꾸지 않았습니다(확인한 수: 번호 1 3개)",
                "data": {"adopt": {**adopt, "total": 4, "boxes": [{"index": 1, "name": "cone", "n": 4}]}}}
     busy_text = "학습 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요"       # 서버 JobBusy — adopt 가 없는 409
     busy = {"status": 409, "detail": busy_text, "data": {"detail": busy_text}}
-    two = {"total": 3, "images": 2, "ids": [4, 5], "lost": 0,          # 두 번호 — 번호마다 싣는다(ef1a63c 재검증 aa-3)
+    two = {"total": 3, "images": 2, "ids": [4, 5],          # 두 번호 — 번호마다 싣는다(ef1a63c 재검증 aa-3)
            "boxes": [{"index": 1, "name": "cone", "n": 2}, {"index": 2, "name": "bus", "n": 1}]}
     scenes = {
         "adopt": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": done},
@@ -417,7 +417,7 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
     ask = next(c[1] for c in a if c[0] == "confirm")
     assert ("새 클래스 번호를 이미 쓰는 박스가 3개 있습니다(번호 1 → 'cone' 3개 — 휴지통·가려진 박스 포함" in ask
             and "그 박스가 든 이미지 22장의 id: " + ", ".join(map(str, range(1, 21))) + " 외 2장" in ask
-            and "그 가운데 1개는 이미지 행이 없는 박스입니다" in ask and "바꾸면 그 박스가 새 클래스 박스가 됩니다" in ask), ask
+            and "이미지 행이 없는" not in ask and "바꾸면 그 박스가 새 클래스 박스가 됩니다" in ask), ask
     assert "지금 클래스 번호는 그대로입니다." in ask and "번호와 박스는 그대로" not in ask, ask
     assert ["api", "/api/model", "PUT", {**body, "adopt": {"1": 3}}] in a, a              # 본 수를 번호별로 싣는다
     assert a[-2:] == [["closeModal"], ["loadState"]]

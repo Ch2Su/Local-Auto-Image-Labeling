@@ -37,7 +37,6 @@ from .config import Config
 from .grouping import close_pairs, dhash, group_images
 from .provenance import load_cameras
 from .store import Store
-from .yolo_io import ODD_CLASS_SQL
 
 SPLITS = ("train", "val", "test")
 
@@ -59,7 +58,6 @@ class SplitReport:
     pin_kept: dict[str, dict[str, int]] = field(default_factory=dict)
     reset: bool = False
     cleared: int = 0         # reset 때 분할·묶음을 비운 승인 아닌 이미지
-    odd_cls: int = 0         # 클래스 번호가 정수가 아닌 박스 — 클래스 비중에 넣지 않았다(store.approved_class_counts, x-1)
     ratios: dict[str, float] = field(default_factory=dict)
     shares: dict[str, dict[str, float]] = field(default_factory=dict)  # split -> 클래스 -> 비중
 
@@ -78,11 +76,6 @@ class SplitReport:
                  f"  묶음 {self.groups}개 (가장 큰 묶음 {self.biggest_group}장)"]
         if self.hashed:
             lines.append(f"  dHash 새로 계산 {self.hashed}장")
-        if self.odd_cls:
-            # 2026-12-05 5935117 독립 검증 x-1 — 전에는 글자 번호에서 ValueError 로 멈추고, 2.5 는 말없이 클래스 2 로 셌다
-            lines.append(f"  [경고] 클래스 번호가 정수가 아닌 박스 {self.odd_cls}개는 클래스 비중에 넣지 않았습니다 — 앱 밖(sqlite3 등)에서 "
-                         "쓴 줄이라 학습 세트·내보내기는 고칠 때까지 멈춥니다. 검수 서버를 끈 뒤 sqlite3 로 "
-                         f"\"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지우세요")
         if self.reset:
             lines.append("  **전체 재배정** — 이전 학습과 점수 비교는 끊깁니다")
         else:
@@ -314,8 +307,7 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     """
     ratios = _ratios(cfg)
     items = store.approved_class_counts()
-    report = SplitReport(total=len(items), ratios=ratios, reset=reset,
-                         odd_cls=sum(it.get("odd", 0) for it in items))     # 클래스 비중에서 뺀 박스(x-1)
+    report = SplitReport(total=len(items), ratios=ratios, reset=reset)
     if not items:
         return {}, report
     # 이미 배정된 분할이 지금 비율 설정에 없으면 **아무것도 쓰기 전에** 멈춘다. test_ratio 를 0 으로

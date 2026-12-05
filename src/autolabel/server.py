@@ -1606,23 +1606,6 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                      "다시 하세요")
         return data
 
-    def odd_boxes_why(index: int, n: int, then: str) -> str:
-        """클래스 번호가 정수가 아닌 박스 n 개(index 이상의 실수 — `store.boxes_from_class_detail` 의 None 키 가운데 이미지 행이 있는
-        것)를 고칠 곳으로 말하는 글. 클래스 칸의 수·필터에 안 나오니 그 박스가 든 이미지의 id 와 찾는 SQL 을 말한다 — 지우기와 목록
-        바꾸기가 함께 쓴다(목록 바꾸기는 그 박스를 '클래스 10 번 이상을 쓰는 박스' 라고 해 클래스
-        칸으로 찾게 했다). then 은 고친 뒤 할 수 있는 일."""
-        ids, n_img = store.images_with_boxes_from(index, odd=True)
-        more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
-        return (f"클래스 번호가 정수가 아닌 박스가 {n}개 있습니다({index} 이상의 실수 번호 — 앱 밖에서 쓴 줄이라 클래스 칸의 수·필터에는 "
-                f"나오지 않습니다) — 그 박스가 든 이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 검수 서버를 끈 뒤 sqlite3 로 "
-                f"\"SELECT id, image_id, cls FROM boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 정수 번호로 고치거나 지운 뒤에 {then}")
-
-    def lost_boxes_why(n: int) -> str:
-        """이미지 행이 없는 박스 n 개를 말하는 글 — 지우기와 목록 바꾸기가 함께 쓴다."""
-        return (f"이미지 행이 없는 박스가 {n}개 있습니다 — 앱 밖(sqlite3 등)에서 이미지 행을 지운 흔적이라 어느 화면에도 나오지 않고 앱으로는 "
-                "지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, 버릴 박스면 검수 서버를 끈 뒤 sqlite3 로 "
-                "'DELETE FROM boxes WHERE image_id NOT IN (SELECT id FROM images)' 를 돌리세요")
-
     def list_change_words(n_names: int, n_now: int) -> tuple[str, str]:
         """목록 바꾸기(`PUT /api/classes`)를 막는 글의 머리와 고친 뒤에 할 수 있는 일 — **줄이는 요청(n_names < 지금 길이 n_now)만**
         '줄일' 이라 하고, 같은 길이·늘리기·이름만 바꾸기는 '이 목록(N개)으로 바꿀' 이라 한다(전에는
@@ -1632,28 +1615,17 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return f"이 목록({n_names}개)으로 바꿀 수 없습니다", "바꿀 수 있습니다"
 
     def shrink_why(n_names: int, n_now: int) -> str | None:
-        """목록을 n_names 개로 바꾸면 목록 밖이 될 박스(그 번호 이상 — 정수와 실수, 이미지 행이 없는 것도: `set_classes(refuse_used=True)`
-        와 같은 셈)를 고칠 곳으로 말하는 글, 없으면 None — `PUT /api/classes` 가 쓴다. 전에는 정수 번호만 보는 `max_class_id` 로 먼저 보고,
-        실수 번호의 박스는 쓰기 트랜잭션이 막은 뒤 '클래스 10 번 이상을 쓰는 박스' 라고 해 어디에서도 찾을 수 없었다. 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다). n_now 는 같은 잠금
+        """목록을 n_names 개로 바꾸면 목록 밖이 될 박스(그 번호 이상 — `set_classes(refuse_used=True)` 와 같은 셈)를 고칠 곳으로 말하는
+        글, 없으면 None — `PUT /api/classes` 가 쓴다. 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다). n_now 는 같은 잠금
         안에서 읽은 지금 목록의 길이 — 줄이는 요청인지로 글을 고른다(`list_change_words`)."""
-        held = store.boxes_from_class_detail(n_names)
+        held = store.boxes_from_class(n_names)
         if not held:
             return None
         head, then = list_change_words(n_names, n_now)
-        ints = {k: n - lost for k, (n, lost) in held.items() if k is not None and n > lost}
-        odd_n, odd_lost = held.get(None, (0, 0))
-        lost = sum(gone for _n, gone in held.values())
-        why = []
-        if ints:
-            ids, n_img = store.images_with_boxes_from(n_names)
-            more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
-            why.append(f"클래스 {min(ints)} 번 이상을 쓰는 박스가 {sum(ints.values())}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 "
-                       f"이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 다른 클래스로 바꾸거나 지운 뒤에 {then}")
-        if odd_n > odd_lost:
-            why.append(odd_boxes_why(n_names, odd_n - odd_lost, then))
-        if lost:
-            why.append(lost_boxes_why(lost))
-        return f"{head} — " + " · ".join(why)
+        ids, n_img = store.images_with_boxes_from(n_names)
+        more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
+        return (f"{head} — 클래스 {min(held)} 번 이상을 쓰는 박스가 {sum(held.values())}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 "
+                f"이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 다른 클래스로 바꾸거나 지운 뒤에 {then}")
 
     def adopt_reply(new: dict[int, str], held: dict[int, int], act: str = "더하",
                     confirmed: dict[int, int] | None = None) -> JSONResponse:
@@ -1665,11 +1637,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         이제 없어도 그대로 — 넘길 박스가 없으니 묻지 않는다. 그래서 held 는 늘 비어 있지 않다) — confirmed 는 요청이
         실어 온 수이고, 있으면(센 수와 달랐다) 확인한 뒤 박스가 바뀌었다고 앞에 말한다(전에는 adopt:
         true 하나라 확인한 뒤 그새 생긴 박스까지 넘겼다). 그 박스가 든 이미지는 지우기의 '목록에 없는 번호' 와 같이 id 로 말하고(앞
-        20장 — 'id 로 열기'), 이미지 행이 없는 박스는 따로 센다(어느 화면에도 없다 — `store.adopt_info`, 새 번호 범위만). act 는 요청의
+        20장 — 'id 로 열기', `store.adopt_info`). act 는 요청의
         말(더하기 '더하' · 목록 바꾸기·시작 모델 바꾸기 '바꾸')."""
         lo, hi = min(held), max(held) + 1
         info = store.adopt_info(lo, hi)
-        ids, n_img, gone = info["ids"], info["images"], info["lost"]
+        ids, n_img = info["ids"], info["images"]
         total = sum(held.values())
         each = " · ".join(f"번호 {k} → '{new[k]}' {n}개" for k, n in sorted(held.items()))
         what = f"'{new[lo]}' 박스" if len(held) == 1 else "새 클래스 박스"
@@ -1683,14 +1655,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
             msg += (f". 그 박스가 든 이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more} — 왼쪽 목록 위 'id 로 열기' 칸에 넣고 Enter 를 "
                     "누르면 열립니다(휴지통에 든 것도)")
-        if gone:
-            msg += f". 그 가운데 {gone}개는 이미지 행이 없는 박스입니다(앱 밖에서 이미지 행을 지운 흔적 — 어느 화면에도 나오지 않습니다)"
         want = "{" + ", ".join(f'"{k}": {n}' for k, n in sorted(held.items())) + "}"
         msg += (f". 그대로 둘 것이면 확인한 뒤 다시 {act}고(요청의 adopt 에 이 번호별 수 {want} 를 그대로 — 그 뒤 박스가 또 바뀌면 다시 "
                 "묻습니다), 아니면 그 박스의 클래스를 먼저 고치세요")
         return JSONResponse(status_code=409, content={
             "detail": msg,
-            "adopt": {"total": total, "images": n_img, "ids": ids, "lost": gone,
+            "adopt": {"total": total, "images": n_img, "ids": ids,
                       "boxes": [{"index": k, "name": new[k], "n": n} for k, n in sorted(held.items())]}})
 
     @app.post("/api/classes/remove")
@@ -1728,23 +1698,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if i != len(classes) - 1:
                     raise HTTPException(409, f"맨 끝 클래스('{classes[-1]}')만 지울 수 있습니다 — 가운데 클래스를 빼면 뒤 클래스의 "
                                              "번호가 밀려 박스·변경 이력·학습한 가중치가 다른 클래스를 가리킵니다")
-                # store.remove_last_class 와 같은 셈 — boxes 표 그대로(이미지 행이 없는 박스도), 그 번호 이상(뒤 번호는 목록 밖 —
-                # 손상된 박스). 전에는 이미지를 잇는 class_box_counts 로 세고 뒤 번호를 빼, 미리 보기는 200 인데 묻고 난 뒤의 지우기가
-                # '그새 생겼습니다' 409 였다(2026-12-04 리뷰·다시 리뷰). 화면은 목록 밖 번호를 받지 않는다.
-                # 이미지 행이 없는 박스는 어느 화면에도 없으니 따로 센다 — 전에는 그 박스까지 '바꾸거나 지운 뒤에'·데이터 점검의 cls_N
-                # 으로 보내 따라 할 수 없었다. 목록 밖 번호는 이미지 목록의 필터가 받지 않으니(400) 그 박스가
-                # 든 이미지의 id 를 말한다 — 'id 로 열기' 는 상태를 가리지 않는다. 전에는 데이터 점검의 '박스 위치' 로 보내 휴지통에 든
-                # 이미지의 박스는 어디에도 안 나왔다(8c34aa0 검증 B3)
-                # 클래스 번호가 정수가 아닌 실수 박스(앱 밖에서 쓴 10.5 등 — 키 None)도 따로 센다: 클래스 칸의 수와 필터에는 안 나오니
-                # '이 클래스 박스' 라고 하면 따라 할 수 없다. 글자·BLOB 번호는 어느 번호도
-                # 가리키지 않아 세지 않는다(store.boxes_from_class_detail)
-                held = store.boxes_from_class_detail(i)
-                own, own_gone = held.get(i, (0, 0))
-                used = own - own_gone
-                beyond = sum(n - lost for k, (n, lost) in held.items() if k is not None and k > i)
-                odd_n, odd_gone = held.get(None, (0, 0))
-                odd = odd_n - odd_gone
-                gone = sum(lost for _n, lost in held.values())
+                # store.remove_last_class 와 같은 셈 — boxes 표 그대로(휴지통 포함), 그 번호 이상(뒤 번호는 목록 밖). 전에는 이미지를 잇는
+                # class_box_counts 로 세고 뒤 번호를 빼, 미리 보기는 200 인데 묻고 난 뒤의 지우기가 '그새 생겼습니다' 409 였다. 목록 밖
+                # 번호는 이미지 목록의 필터가 받지 않으니(400) 그 박스가 든 이미지의 id 를 말한다 — 'id 로 열기' 는 상태를 가리지 않는다
+                held = store.boxes_from_class(i)
+                used = held.get(i, 0)
+                beyond = sum(n for k, n in held.items() if k > i)
                 why = []
                 if used:
                     why.append(f"'{name}' 박스가 {used}개 있습니다(휴지통·가려진 박스 포함) — 다른 클래스로 바꾸거나 지운 뒤에 "
@@ -1756,10 +1715,6 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     why.append(f"목록에 없는 번호의 박스가 {beyond}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 이미지 "
                                f"{n_img}장의 id: {', '.join(map(str, ids))}{more}. 왼쪽 목록 위 'id 로 열기' 칸에 이 id 를 "
                                "넣고 Enter 를 누르면 열립니다(휴지통에 든 것도). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
-                if odd:
-                    why.append(odd_boxes_why(i, odd, "지울 수 있습니다"))
-                if gone:
-                    why.append(lost_boxes_why(gone))
                 if why:
                     raise HTTPException(409, " · ".join(why))
                 if payload.dry_run:

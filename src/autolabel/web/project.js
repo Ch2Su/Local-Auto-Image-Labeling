@@ -928,7 +928,6 @@ async function mcApply() {
   const adLine = !ad ? "" : `\n새 클래스 번호를 이미 쓰는 박스가 ${Number(ad.total).toLocaleString()}개 있습니다(`
     + (ad.boxes || []).map((b) => `번호 ${b.index} → '${b.name}' ${Number(b.n).toLocaleString()}개`).join(" · ")
     + ` — 휴지통·가려진 박스 포함, 목록에 없는 번호라 클래스 칸·필터에는 나오지 않습니다)${adWhere}`
-    + (ad.lost ? ` — 그 가운데 ${Number(ad.lost).toLocaleString()}개는 이미지 행이 없는 박스입니다` : "")
     + `. 바꾸면 그 박스가 새 클래스 박스가 됩니다.\n`;
   const msg = `시작 모델을 바꿉니다.\n\n모델: ${MC.weights}\n` +
     (p.added.length ? `뒤에 붙는 새 클래스: ${p.added.map((a, i) => `${p.classes.length - p.added.length + i} ${a}`).join(", ")}\n` : "") +

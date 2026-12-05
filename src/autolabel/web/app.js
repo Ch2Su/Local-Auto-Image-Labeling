@@ -5490,7 +5490,7 @@ async function addClass() {
     S.stateSeq += 1;        // 그 전에 건 상태 받기의 답(더하기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
     S.classes = res.classes;
     // 그새 다른 탭이 지웠으면 서버의 목록이 더 짧거나 지운 번호를 새 클래스가 이어받았다 — 그 번호를 필터에서 뺀다
-    //. 고른 클래스는 아래에서 새 클래스로 고른다
+    // — 고른 클래스는 아래에서 새 클래스로 고른다
     const gone = dropGoneClasses(old);
     // res.warning: 더하기는 됐고 classes.txt 만 못 썼다
     const note = [res.warning, noteGoneClasses({ filter: gone.filter, cur: null })].filter(Boolean).join(" · ");

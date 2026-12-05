@@ -107,57 +107,6 @@ def test_tidy_puts_the_file_back_when_the_database_cannot_be_updated(cfg, store,
     assert not list((cfg.labeled / "images").rglob("*.jpg"))
 
 
-def put_odd_box(store, image_id: int, literal: str) -> None:
-    """앱 밖(sqlite3 등)에서 클래스 번호에 정수가 아닌 값(SQL 글자 그대로)을 쓴 박스 — store 는 그 값을 Box 에 그대로 담는다."""
-    with store.connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')",
-                    (image_id,))
-
-
-@pytest.mark.parametrize("literal", ["2.5", "'car'"])
-def test_tidy_writes_no_label_file_for_a_box_whose_class_number_is_not_an_integer(cfg, store, put, literal):
-    """정리는 승인 이미지를 옮기며 DB 박스의 사본(라벨 .txt)을 쓴다 — 앱 밖에서 쓴 정수가 아닌 번호의 박스가 있으면 전에는 2.5 를
-    '2.5 …' 줄로 그대로 쓰고, 글자는 TypeError 로 정리 전체가 그 장에서 멈췄다(뒤이은 prune 도 돌지 않는다, 2026-12-05 5935117
-    독립 검증 x-1). 이제 그 장의 라벨 파일만 쓰지 않고 id 와 함께 알린 뒤 이어 간다 — 그림은 옮겼고 박스는 DB 에 그대로다."""
-    a, b, c = (put(f"{k}.jpg", "approved") for k in "abc")
-    put_odd_box(store, b, literal)
-    report = tidy_approved(cfg, store)
-    moved = cfg.labeled / "images" / "cam-1"
-    assert sorted(p.name for p in moved.iterdir()) == ["a.jpg", "b.jpg", "c.jpg"] and report.moved == 3
-    assert sorted(p.name for p in (cfg.labeled / "labels" / "cam-1").iterdir()) == ["a.txt", "c.txt"]
-    assert len(report.errors) == 1 and f"b.jpg (id {b}): 라벨 파일을 쓰지 않았습니다" in report.errors[0], report.errors
-    assert "typeof(cls) <> 'integer'" in report.errors[0]
-    assert Path(store.get_image(b)["path"]) == (moved / "b.jpg").resolve() and len(store.get_boxes(b)) == 2
-
-
-@pytest.mark.parametrize("literal", ["2.5", "'car'"])
-def test_tidy_still_names_the_row_to_fix_when_a_box_class_number_is_not_an_integer(cfg, store, put, monkeypatch, literal):
-    """DB 경로도 못 고치고 파일도 못 되돌리면 정리는 라벨을 파일 옆에 남기고 'DB 경로(id …)를 고칠 것' 으로 멈춘다 — 그 장에 정수가
-    아닌 번호의 박스가 있으면 전에는 2.5 를 그 라벨에 '2.5 …' 줄로 남기고, 글자는 라벨 쓰기의 TypeError 가 그 알림을 덮었다(x-1).
-    이제 라벨은 쓰지 않고(박스는 DB 에 있다) 알림은 그대로 낸다."""
-    import shutil
-
-    a = put("a.jpg", "approved")
-    put_odd_box(store, a, literal)
-    before = Path(store.get_image(a)["path"])
-    real_move = shutil.move
-
-    def move(src, dst):
-        if Path(dst) == before:                                 # 되돌리기만 막는다
-            raise PermissionError("다른 프로그램이 쓰는 중")
-        return real_move(src, dst)
-
-    def broken():
-        raise RuntimeError("disk full")
-
-    monkeypatch.setattr("autolabel.store._now", broken)       # move_row 가 파일을 옮긴 뒤 경로를 고칠 때 부른다
-    monkeypatch.setattr(shutil, "move", move)
-    with pytest.raises(RuntimeError, match=rf"DB 경로\(id {a}\)를 고칠 것"):
-        tidy_approved(cfg, store)
-    assert (cfg.labeled / "images" / "cam-1" / "a.jpg").exists() and store.get_image(a)["path"] == str(before)
-    assert not list((cfg.labeled / "labels").rglob("*.txt"))   # 정수가 아닌 번호를 라벨 파일에 쓰지 않았다
-
-
 def test_prune_deletes_only_rows_still_at_the_path_it_saw(cfg, store, put):
     a, b = put("a.jpg", "approved"), put("b.jpg", "pending")
     for i in (a, b):

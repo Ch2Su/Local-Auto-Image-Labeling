@@ -196,32 +196,6 @@ def test_boxes_under_a_masking_region_do_not_steer_the_split(cfg, store, add_ima
     assert report.shares["train"]["car"] == report.shares["val"]["car"] == 0.5
 
 
-@pytest.mark.parametrize("literal", ["2.5", "'car'", "x'01'"])
-def test_boxes_whose_class_number_is_not_an_integer_do_not_steer_the_split(cfg, store, add_image, literal):
-    """앱 밖에서 박스의 클래스 번호에 정수가 아닌 값을 쓰면 분할의 클래스 셈이 — 2.5 는 int() 로 클래스 2 로 세어 계층화가 그 박스로
-    비중을 맞추고, 글자·BLOB 은 int() 의 ValueError 로 분할(과 학습)을 멈췄다(2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 어느
-    클래스로도 세지 않고, 보고가 몇 개인지와 찾는 SQL 을 말한다(학습 세트·내보내기는 고칠 때까지 멈춘다 — test_health_dataset).
-    자리는 위의 가릴 영역 시험과 같다 — decoy 의 정수가 아닌 번호 박스 20개를 차로 세면 one·two 가 한쪽에 함께 간다."""
-    cfg.raw["train"].update(val_ratio=0.5, test_ratio=0)
-    hashes = far_hashes(4, seed=5)
-    decoy = add_image(plain_name(0), dhash=hashes[0])
-    add_image(plain_name(1), dhash=hashes[1], boxes=[box(cls=0)])
-    one = add_image(plain_name(2), dhash=hashes[2], boxes=[box(cls=2)])
-    two = add_image(plain_name(3), dhash=hashes[3], boxes=[box(cls=2)])
-    with store.connect() as con:
-        for k in range(20):
-            con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, ?, 0.5, 0.04, 0.04, 'human')",
-                        (decoy, 0.05 + 0.045 * k))
-
-    assign, report = ensure_splits(cfg, store)
-    assert sorted(report.counts.values()) == [2, 2]
-    assert assign[one] != assign[two]                       # 차는 두 분할에 하나씩
-    assert report.shares["train"]["car"] == report.shares["val"]["car"] == 0.5
-    assert report.odd_cls == 20
-    text = report.summary()
-    assert "[경고] 클래스 번호가 정수가 아닌 박스 20개는 클래스 비중에 넣지 않았습니다" in text and "typeof(cls) <> 'integer'" in text
-
-
 # ----------------------------------------------------------------- 카메라
 
 def test_a_camera_goes_whole_and_pins_are_obeyed(cfg, store, add_image, singles):

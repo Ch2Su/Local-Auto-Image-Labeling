@@ -336,61 +336,6 @@ def test_a_box_of_a_class_the_list_does_not_know_still_gets_a_row(store, add_ima
     assert len(rows) == len(CLASSES) + 2 and rows[-1]["name"] == f"cls_{len(CLASSES) + 1}" and rows[-1]["boxes"] == 1
 
 
-# 클래스 번호가 정수가 아닌 박스 (2026-12-05 5935117 독립 검증 x-1) — SQL 글자 그대로: 실수·목록 밖 실수·무한대·글자·BLOB
-ODD_CLASSES = ["2.5", "12.5", "1e400", "'car'", "x'01'"]
-
-
-def put_odd_box(store, image_id: int, literal: str, *, cx: float = 0.5, cy: float = 0.5) -> None:
-    """앱 밖(sqlite3 등)에서 클래스 번호에 정수가 아닌 값을 쓴 박스 — INTEGER 친화성이 정수로 못 바꾼 값은 그 타입 그대로 남는다."""
-    with store.connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, ?, ?, 0.2, 0.2, 'human')",
-                    (image_id, cx, cy))
-
-
-@pytest.mark.parametrize("literal", ODD_CLASSES)
-def test_boxes_whose_class_number_is_not_an_integer_are_counted_apart(store, add_image, literal):
-    """앱 밖에서 박스의 클래스 번호에 정수가 아닌 값을 쓰면 데이터 점검이 클래스 줄을 만들다(`cls[2.5]`·`'car' + 1`) TypeError 로
-    통째로 500 이었다(2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 어느 수치에도 넣지 않고, 몇 개인지(`odd_cls`)와 그 이미지
-    id·찾는 SQL 을 '눈여겨볼 것' 맨 앞에 알린다 — 그 장이 승인돼 있으면 학습 세트·내보내기가 멈추기 때문이다."""
-    add_image("ok.jpg", camera="cam-01", boxes=[box(CAR)])
-    odd = add_image("odd.jpg", camera="cam-01", boxes=[box(CAR)])
-    waiting = add_image("w.jpg", camera="cam-01", status="pending")
-    put_odd_box(store, odd, literal)
-    put_odd_box(store, odd, literal, cx=0.1)
-    put_odd_box(store, waiting, literal)
-    r = rep(store)
-    assert (r["images"], r["boxes"], r["per_image"]["max"]) == (2, 2, 1)
-    assert len(r["classes"]) == len(CLASSES) and by_name(r["classes"])["car"]["boxes"] == 2   # 'cls_12.5' 같은 줄도 없다
-    assert r["odd_cls"] == {"boxes": 2, "images": 1}
-    first = r["notes"][0]
-    assert first["level"] == "warn" and f"클래스 번호가 정수가 아닌 박스 2개(이미지 1장 — id {odd})" in first["text"], first
-    assert "typeof(cls) <> 'integer'" in first["text"]
-    every = rep(store, scope="all")                                         # 검수 대기의 것까지
-    assert every["odd_cls"] == {"boxes": 3, "images": 2} and every["boxes"] == 2
-    assert f"이미지 2장 — id {odd}, {waiting})" in every["notes"][0]["text"]
-
-
-def test_the_heatmap_and_its_cells_leave_out_boxes_whose_class_number_is_not_an_integer(client, store, add_image):
-    """히트맵·칸 누르기도 같은 박스를 뺀다 — 수치와 그림이 다른 박스를 세면 안 된다(x-1: 전에는 /api/health 가 500 이었고, 거르지 않은
-    히트맵만 그 박스를 셌다)."""
-    gw, gh = health.GRID
-    i = add_image("a.jpg", camera="cam-01", boxes=[box(CAR)])
-    put_odd_box(store, i, "2.5", cx=0.1, cy=0.1)
-    put_odd_box(store, i, "'car'", cx=0.1, cy=0.1)
-    corner = (int(0.1 * gw), int(0.1 * gh))
-    snap = store.health_snapshot()
-    h = health.heatmap(snap)
-    assert (h["boxes"], h["cells"][corner[1] * gw + corner[0]]) == (1, 0)
-    assert health.cell_images(snap, corner)["n"] == 0
-    assert health.heatmap(snap, camera="cam-01")["boxes"] == 1
-    r = client.get("/api/health", params={"heat": 1})
-    assert r.status_code == 200, r.text
-    d = r.json()
-    assert (d["boxes"], d["odd_cls"], d["heatmap"]["boxes"]) == (1, {"boxes": 2, "images": 1}, 1)
-    cell = client.get("/api/health/heatmap", params={"cell": f"{corner[0]},{corner[1]}"})
-    assert cell.status_code == 200 and cell.json()["cell"]["n"] == 0
-
-
 def test_an_empty_database_gives_zeros_not_errors(store):
     r = rep(store)
     assert (r["images"], r["boxes"], r["empty"], r["per_image"]["max_id"]) == (0, 0, 0, None)

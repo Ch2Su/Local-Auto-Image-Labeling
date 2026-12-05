@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 
+from . import integrity
 from .masks import MAX_MASKS, as_mask, drops, from_row, is_poly, row_values, same_rects, to_wire
 from .masks import clean as clean_masks
 from .masks import merge as merge_masks
@@ -527,9 +528,13 @@ def free_backup_path(db: Path, tag: str) -> Path:
 #       UPDATE · 그 이미지의 boxes·masks 행이 바뀔 때) 트리거가 1씩 올린다(`_REV_TRIGGERS`). updated_at 은 초 단위라 같은 초의
 #       두 수정을 못 가렸다 — 두 탭의 자동 저장(`set_boxes_rev` 의 expect_rev → 409)과 자동 라벨링의 '시작 때 본 그대로인가'
 #       (`apply_prediction`)가 이것을 견준다. 값의 크기에는 뜻이 없고 같은지만 본다. 더하기 전에 사본(`<이름>_before_rev_<시각>.db`).
+#   4 — 2026-12-06 (사용자 결정, docs/db-integrity-design.md): 무결성 트리거(`integrity.TRIGGERS`) — 앱 밖 sqlite3 의 쓰기도
+#       정수가 아닌 클래스 번호·숫자가 아닌 좌표·이미지 행이 없는 박스와 영역·읽을 수 없는 영역을 넣지 못한다. 값은 바꾸지
+#       않지만 이미지가 든 DB 는 더하기 전에 사본(`<이름>_before_integrity_<시각>.db`). 열 때 그런 줄이 이미 있으면
+#       아무것도 쓰기 전에 `integrity.DamagedDB` 로 열지 않는다(고치기는 `labeler.py repair`).
 # 버전을 올리는 새 마이그레이션은 `Store.__init__` 에서 '지금 번호 < N 이면' 으로 가르고, 값을 바꾸기 전에 `copy_db` 로 사본을 뜬다.
 # **이 프로그램보다 새 버전의 DB 는 열지 않는다** — 옛 코드가 모르는 꼴의 값을 덮을 수 있다(그 전 코드는 이 번호를 안 본다).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # 편집 버전(images.rev, 스키마 3)을 올리는 트리거 — 열이 생긴 뒤에 만든다(Store.__init__). updated_at 을 SET 에 넣은 UPDATE 는 값이
 # 같아도 걸린다(SQLite 의 `UPDATE OF`) — 같은 초의 두 저장도 갈린다. 안의 UPDATE 는 rev 만 바꿔 다시 걸리지 않는다. 라벨이 아닌 것
@@ -633,19 +638,12 @@ class ClassNameClash(RuntimeError):
 class UnknownClass(ValueError):
     """박스를 쓰려는 트랜잭션 안에서 보니 그 클래스 번호가 클래스 목록에 없다 — 아무것도 쓰지 않았다(set_boxes_rev 의
     check_classes·set_class_bulk). 서버는 요청을 받을 때 번호를 보지만, 그 확인과 쓰기 사이에 다른 요청이 맨 끝 클래스를 지우면
-    (`remove_last_class`) 목록에 없는 번호의 박스가 남아, 나중에 더한 클래스가 그 번호를 이어받아 그 박스를 말없이 가져갔다
-   . missing 은 없는 번호들."""
+    (`remove_last_class`) 목록에 없는 번호의 박스가 남아, 나중에 더한 클래스가 그 번호를 이어받아 그 박스를 말없이 가져갔다. missing 은 없는 번호들."""
 
     def __init__(self, missing: list[int]):
         super().__init__(f"클래스 목록에 없는 번호입니다: {', '.join(map(str, missing))}")
         self.missing = missing
 
-
-# 클래스 번호로 견줄 박스 — 정수와 실수(앱 밖에서 쓴 10.5 등)만. SQLite 는 글자·BLOB 을 어느 수보다도 크게 정렬해서 `cls >= ?` 가 그
-# 줄을 늘 세었다 — 글자('car')·BLOB 번호는 어느 클래스 번호도 가리키지 않으니 맨 끝 클래스를 지우거나 목록을 줄여도 뜻이 바뀌지 않는데,
-# 그 박스 하나가 모든 지우기를 막았다. 실수는 정수처럼 자리로 견준다(10.5 는 10 번을 지우면 목록
-# 밖이 된다 — INTEGER 친화성이 10.0·'5' 는 정수로 넣으니 남은 실수는 늘 정수가 아니다). 클래스 칸의 수(`class_box_counts`)는 정수만 센다
-_NUMERIC_CLS = "typeof(cls) IN ('integer', 'real')"
 
 
 def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
@@ -659,13 +657,11 @@ def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
 
 def _adopted(con: sqlite3.Connection, lo: int, hi: int) -> dict[int, int]:
     """번호 lo 이상 hi 미만(이 쓰기가 새로 만들 클래스 번호)을 이미 쓰는 박스 수 {번호: n} — 쓰기 트랜잭션 안에서 부른다(`ClassAdopts`).
-    boxes 표 그대로 센다(휴지통·이미지 행이 없는 박스도 — `remove_last_class` 와 같다). **정수 번호만**: 실수(앱 밖에서 쓴 10.5)는 어느
-    클래스 번호와도 같지 않아 새 클래스 박스가 되지 않는다 — 클래스 칸의 수·필터는 정수만 보고(`class_box_counts`), Ultralytics(8.4.212
-    `verify_image_label`)는 정수가 아닌 클래스 줄이 든 이미지의 라벨을 통째로 버린다. 글자·BLOB 도 어느 번호와도 같지 않다."""
+    boxes 표 그대로 센다(휴지통에 든 이미지의 박스도 — `remove_last_class` 와 같다)."""
     if hi <= lo:
         return {}
     return {int(r[0]): int(r[1]) for r in con.execute(
-        "SELECT cls, COUNT(*) FROM boxes WHERE typeof(cls) = 'integer' AND cls >= ? AND cls < ? GROUP BY cls", (lo, hi))}
+        "SELECT cls, COUNT(*) FROM boxes WHERE cls >= ? AND cls < ? GROUP BY cls", (lo, hi))}
 
 
 def _adopt_check(con: sqlite3.Connection, lo: int, hi: int, adopt: bool | Mapping[int, int] | None) -> None:
@@ -879,6 +875,53 @@ def needs_rel_migration(db_path: Path) -> bool:
     return _lacks_column(db_path, "rel")
 
 
+def needs_integrity_migration(db_path: Path) -> bool:
+    """이미지가 든 DB 인데 무결성 트리거(스키마 4 — `integrity.TRIGGERS`)가 아직 없는가 — 읽기 전용으로만 본다. 새 DB 는 False."""
+    db_path = Path(db_path)
+    try:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            return False
+    except OSError:
+        return False
+
+    def look(con: sqlite3.Connection) -> bool:
+        try:
+            have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+            if set(integrity.TRIGGER_NAMES) <= have:
+                return False
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            return "images" in tables and con.execute("SELECT 1 FROM images LIMIT 1").fetchone() is not None
+        finally:
+            con.close()
+
+    try:
+        return look(sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0))
+    except sqlite3.OperationalError:
+        return look(sqlite3.connect(db_path, timeout=30.0))
+
+
+def refuse_damaged_db(db_path: Path) -> None:
+    """DB 파일에 D1·D3·D5 손상(`integrity.check`)이 있으면 `integrity.DamagedDB` — 읽기만 한다. 파일이 없거나 비었으면 지나간다."""
+    db_path = Path(db_path)
+    try:
+        if not db_path.is_file() or db_path.stat().st_size == 0:
+            return
+    except OSError:
+        return
+
+    def look(con: sqlite3.Connection) -> None:
+        try:
+            integrity.refuse_damaged(con, db_path)
+        finally:
+            con.close()
+
+    try:
+        con = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+    except sqlite3.OperationalError:
+        con = sqlite3.connect(db_path, timeout=30.0)
+    look(con)
+
+
 def _lacks_column(db_path: Path, column: str) -> bool:
     """이미지가 든 DB 의 images 표에 column 이 없는가(읽기 전용). DB 파일이 없거나 비었거나 images 가 없으면 False."""
     db_path = Path(db_path)
@@ -917,8 +960,6 @@ class Store:
         # (줄 수는 12-04 독립 검증 V5[3] — `_hidden_counts`)
         self._hidden_cache: dict[int, tuple[tuple, dict[int, int]]] = {}
         self._hidden_lock = threading.Lock()
-        self._hidden_bad: set[int] = set()     # 영역 줄을 못 읽었다고 이미 알린 이미지 — _readable_mask
-        self._bad_cls_warned = False            # 정수가 아닌 클래스 번호의 박스를 이미 알렸다 — class_box_counts
         self.relocated: dict | None = None     # 열 때 다시 찾은 이미지 경로 — _relocate
         # 작업 배치 (사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
         # images.work_batch 를 더하기 **전에** DB 를 통째로 떠 둔다(`<DB 폴더>/backups/<이름>_before_workbatch_<시각>.db` —
@@ -930,16 +971,20 @@ class Store:
             raise RuntimeError(
                 f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {SCHEMA_VERSION}) — 열지 않았습니다. "
                 f"프로그램을 새 것으로 바꾸세요: {self.db_path}")
+        # 앱 밖에서 쓴 꼴의 줄(D1·D3·D5 — integrity.py)이 있으면 아무것도 쓰기 전에 열지 않는다(사용자 결정 — 고치기는 labeler.py repair)
+        refuse_damaged_db(self.db_path)
         # 상대경로 열(images.rel, 스키마 2 — 2026-11-28)도 같은 규칙: 이미지가 든 DB 에 더하기 전에 사본. 둘 다 없는 옛 DB 는 한 번만 뜬다.
         # 편집 버전 열(images.rev, 스키마 3 — 2026-11-29)도: 셋 중 무엇이든 없으면 한 번만 뜬다(이름은 가장 옛 것을 따른다).
         need_wb = needs_work_batch_migration(self.db_path)
         need_rel = need_wb or needs_rel_migration(self.db_path)
         need_rev = need_rel or needs_rev_migration(self.db_path)
-        if need_rev:
+        need_int = need_rev or needs_integrity_migration(self.db_path)       # 무결성 트리거(스키마 4)
+        if need_int:
             what, tag = (("작업 배치(표 work_batches · 열 images.work_batch)와 상대경로 열(images.rel)·편집 버전 열(images.rev)",
                           "workbatch") if need_wb
                          else ("이미지 상대경로 열(images.rel)·편집 버전 열(images.rev)", "relpath") if need_rel
-                         else ("편집 버전 열(images.rev)", "rev"))
+                         else ("편집 버전 열(images.rev)", "rev") if need_rev
+                         else ("무결성 트리거", "integrity"))
             dst = self._before_copy(tag)
             try:
                 self.migrated_from = copy_db(self.db_path, dst)
@@ -980,11 +1025,12 @@ class Store:
             if "rev" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
             con.executescript(_REV_TRIGGERS)
+            con.executescript(integrity.TRIGGERS)           # 스키마 4 — 열이 다 생긴 뒤에(트리거가 열을 가리킨다)
         # 폴더를 옮긴 DB 면 이미지 경로를 다시 찾는다(바꿀 것이 있으면 그 전에 사본) → rel 을 지금 경로에 맞춘다 → 번호.
         self._relocate()
         with _write_lock, self.connect() as con:
             self._refresh_rel(con)
-            # 스키마 버전 (위 SCHEMA_VERSION). 열 맞추기·트리거와 rel 채우기가 끝난 지금의 꼴이 3 이다.
+            # 스키마 버전 (위 SCHEMA_VERSION). 열 맞추기·트리거와 rel 채우기가 끝난 지금의 꼴이 4 다.
             if int(con.execute("PRAGMA user_version").fetchone()[0]) < SCHEMA_VERSION:
                 con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -1218,7 +1264,7 @@ class Store:
                 if renamed:
                     raise ClassesChanged(renamed)
             if drop_extra and refuse_used:
-                n = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (len(names),)).fetchone()[0])
+                n = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (len(names),)).fetchone()[0])
                 if n:
                     raise ClassInUse(len(names), n)
             _adopt_check(con, len(rows), len(names), adopt)     # 새 번호를 이미 쓰는 박스(store-6, 확인한 수는 ce-2)
@@ -1466,8 +1512,6 @@ class Store:
         아직 승인 박스가 없는 클래스는 1 로 둔다. 묶음이 없는 이미지는 한 장을 한 묶음으로 센다.
         **가릴 영역이 반 이상 덮은 박스는 세지 않는다** — 라벨 파일에 없는 박스다(`approved_class_counts`
         와 같은 판정 `masks.drops`). 넣고 세면 대부분이 영역 아래에 있는 클래스가 실제보다 흔해 보인다.
-        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 세지 않는다(전에는 int() 가
-        'car' 에서 ValueError 로 '드문 클래스 먼저' 목록을 통째로 500 으로 만들고, 2.5 는 클래스 2 의 묶음으로 셌다).
         """
         with self.connect() as con:
             con.execute("BEGIN")                # 박스와 영역을 같은 시점으로 읽는다
@@ -1475,7 +1519,6 @@ class Store:
                 "SELECT b.image_id AS image_id, b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h,"
                 " COALESCE(i.grp, 'id' || i.id) AS g"
                 " FROM boxes b JOIN images i ON i.id = b.image_id WHERE i.status='approved'"
-                " AND typeof(b.cls) = 'integer'"
             ).fetchall()
             rects = _approved_masks(con)
             n_classes = con.execute("SELECT COUNT(*) FROM classes").fetchone()[0]
@@ -1502,7 +1545,6 @@ class Store:
         **가릴 영역이 반 이상 덮은 박스는 점수에 넣지 않는다** — 라벨 파일에 없을 박스다
         (희소도 `class_rarity` 와 같은 판정). 넣고 매기면 템플릿으로 덮어 둔 자리의 헛 박스 하나로 그 이미지가 맨 앞에 온다.
         이미지·박스·영역은 한 시점으로 읽는다(희소도는 그 앞에 따로 읽는다 — 가중치일 뿐이라 어긋나도 순서만 조금 다르다).
-        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 점수에 넣지 않는다 — 어느 클래스도 아니다(전에는 그 박스 하나로 그 장이 희소도 1 로 맨 앞에 오고 `rare_cls` 로 2.5·'car' 가 화면에 갔다).
         """
         rarity = self.class_rarity()
         where, args = _list_where(status, classes, empty, camera, domain, split, tag, work)
@@ -1512,7 +1554,7 @@ class Store:
             found = con.execute(
                 "SELECT bx.image_id AS image_id, bx.cls AS cls, bx.conf AS conf,"
                 " bx.cx AS cx, bx.cy AS cy, bx.w AS w, bx.h AS h FROM boxes bx"
-                f" WHERE typeof(bx.cls) = 'integer' AND bx.image_id IN (SELECT i.id FROM images i{where})", args,
+                f" WHERE bx.image_id IN (SELECT i.id FROM images i{where})", args,
             ).fetchall()
             rects = _masks_where(con, where, args)
         boxes = [(r["image_id"], r["cls"], r["conf"]) for r in found if not _masked_out(r, rects)]
@@ -2137,7 +2179,7 @@ class Store:
             cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
             if cur is None:
                 # 그새 지워졌다(휴지통 비우기·prune) — 전에는 박스가 있으면 FOREIGN KEY 오류(500), 없으면 거짓 성공이었다
-                #. 부르는 쪽(서버)이 404 로
+                # — 부르는 쪽(서버)이 404 로
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
@@ -2622,18 +2664,12 @@ class Store:
         with self.connect() as con:
             con.execute("BEGIN")                # 박스·영역·상태를 같은 시점으로 읽는다
             rows = con.execute(
-                # 클래스 번호가 정수가 아닌 줄(앱 밖에서 쓴 'car'·2.5·BLOB)은 NULL 로 꺼내 빼고 알린다 — int() 로 바꾸다 /api/state 가
-                # 늘 500 이었다(좌표·rev·updated_at·영역 줄은 이미 그렇게 읽는다)
-                "SELECT CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls, i.status AS status, COUNT(*) AS n"
+                "SELECT b.cls AS cls, i.status AS status, COUNT(*) AS n"
                 " FROM boxes b JOIN images i ON i.id = b.image_id"
                 " GROUP BY b.cls, i.status"
             ).fetchall()
             out: dict[int, dict[str, int]] = {}
-            bad = 0
             for r in rows:
-                if r["cls"] is None:
-                    bad += int(r["n"])
-                    continue
                 cls = int(r["cls"])
                 bucket = out.setdefault(cls, {"total": 0})
                 bucket[r["status"]] = bucket.get(r["status"], 0) + int(r["n"])
@@ -2647,11 +2683,6 @@ class Store:
                 with self._hidden_lock:
                     self._hidden_cache.clear()
                 hidden = self._hidden_counts(con)
-        if bad and not self._bad_cls_warned:
-            self._bad_cls_warned = True
-            print(f"[경고] boxes 표에 클래스 번호가 정수가 아닌 박스가 {bad}개 있습니다(앱 밖에서 쓴 줄) — 클래스 칸의 수에서 뺐습니다. "
-                  "검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id, cls FROM boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 "
-                  "고치세요", flush=True)
         for (cls, status), n in hidden.items():
             bucket = out.get(cls)
             take = min(n, bucket.get(status, 0)) if bucket else 0      # 다시 재면 늘 든다 — 그래도 어긋나면 든 만큼만 뺀다(음수·500 대신)
@@ -2674,8 +2705,7 @@ class Store:
         **잠금(`_hidden_lock`) 안에서는 캐시를 보고 바꾸기만 하고, 다시 재는 SQL·판정은 잠금 밖에서 한다**(전에는
         다시 재는 동안 다른 /api/state 가 모두 줄을 섰다). 답은 이 읽기 시점에 맞는 값(`have`)으로만 만든다 — 그사이 다른 요청이 캐시에
         더 새 값을 넣어도 섞이지 않는다. 두 요청이 같은 장을 함께 다시 재거나 서로의 값을 덮어도 다음 요청이 (rev, updated_at) 을 다시
-        견주니 틀린 값이 남지 않는다(표시 전체 — rev·updated_at·줄 수). 영역 한 줄을 못 읽으면(다각형 JSON 이 깨졌다) 그 줄만 빼고 세고 알린다(같은 리뷰 — 전에는
-        /api/state 가 통째로 500 이었다)."""
+        견주니 틀린 값이 남지 않는다(표시 전체 — rev·updated_at·줄 수). 박스·영역 줄은 늘 읽을 수 있다(integrity.py — DB 가 막는다)."""
         imgs = con.execute(
             # updated_at 은 캐시 표시로 같은지만 본다 — 바이트로 읽는다(UTF-8 이 아닌 값이 든 장 하나가 /api/state 를 늘 500 으로
             # 만들었다, 2026-12-04 B1 검증). rev 도 같은지만 본다 — 앱 밖에서 수가 아닌 값을 넣으면 int() 가 /api/state 를 늘 500 으로
@@ -2692,36 +2722,12 @@ class Store:
             part = stale[k:k + 500]
             marks = ",".join("?" * len(part))
             rects: dict[int, list] = {}
-            # 글은 bytes 로 꺼낸다 — UTF-8 이 아닌 TEXT 가 든 줄(앱 밖에서 쓴 것)을 str 로 꺼내면 커서가 OperationalError 를 내
-            # 그 줄만 빼지 못하고 /api/state 가 통째로 500 이었다(2026-12-04 다시 리뷰). 푸는 것은 _readable_mask — 칸의 타입(typeof)도
-            # 함께 꺼내 TEXT 만 푼다(BLOB 은 학습 세트가 읽는 그대로 둔다 — B1 검증)
-            con.text_factory = bytes
-            try:
-                for m in con.execute(f"SELECT image_id, id, {_MASK_COLS}, typeof(x1), typeof(y1), typeof(x2), typeof(y2),"
-                                     f" typeof(poly) FROM masks WHERE image_id IN ({marks}) ORDER BY image_id, id", part):
-                    vals = tuple(m)
-                    mk = self._readable_mask(int(vals[0]), int(vals[1]), vals[2:7], vals[7:12])
-                    if mk is not None:
-                        rects.setdefault(int(vals[0]), []).append(mk)
-            finally:
-                con.text_factory = str
+            for m in con.execute(f"SELECT image_id, {_MASK_COLS} FROM masks WHERE image_id IN ({marks})"
+                                 " ORDER BY image_id, id", part):
+                rects.setdefault(int(m["image_id"]), []).append(from_row(m["x1"], m["y1"], m["x2"], m["y2"], m["poly"]))
             per: dict[int, dict[int, int]] = {i: {} for i in part}
-            # 좌표가 수가 아닌 박스 줄(앱 밖에서 쓴 것)은 NULL 로 꺼내 그 박스만 '안 가려짐' 으로 센다 — 글자로 꺼내다 UTF-8 이 아니면
-            # 커서가, 수가 아니면 덮는 몫 셈이 /api/state 를 늘 500 으로 만들었다(2026-12-04 B1 검증 — 영역 줄만 고쳤었다)
-            num = ", ".join(f"CASE WHEN typeof({k}) IN ('integer', 'real') THEN {k} END AS {k}" for k in ("cx", "cy", "w", "h"))
-            for b in con.execute(f"SELECT id, image_id, CASE WHEN typeof(cls) = 'integer' THEN cls END AS cls, {num}"
-                                 f" FROM boxes WHERE image_id IN ({marks})", part):
-                if b["cls"] is None:            # 정수가 아닌 클래스 번호 — class_box_counts 도 뺀다(B7)
-                    continue
-                if None in (b["cx"], b["cy"], b["w"], b["h"]):
-                    self._hidden_warn(int(b["image_id"]), f"박스(boxes 줄 {b['id']})의 좌표가 수가 아닙니다")
-                    continue
-                try:
-                    hidden = _masked_out(b, rects)
-                except (ValueError, TypeError, OverflowError, ZeroDivisionError) as exc:
-                    self._hidden_warn(int(b["image_id"]), f"박스(boxes 줄 {b['id']})를 읽지 못했습니다 — {type(exc).__name__}: {exc}")
-                    continue
-                if hidden:
+            for b in con.execute(f"SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id IN ({marks})", part):
+                if _masked_out(b, rects):
                     mine = per[int(b["image_id"])]
                     mine[int(b["cls"])] = mine.get(int(b["cls"]), 0) + 1
             for i in part:
@@ -2737,36 +2743,6 @@ class Store:
             for cls, n in have[int(r["id"])][1].items():
                 out[(cls, r["status"])] = out.get((cls, r["status"]), 0) + n
         return out
-
-    def _hidden_warn(self, image_id: int, what: str) -> None:
-        """클래스 칸의 '가려짐' 셈에서 박스 줄 하나를 못 읽었다 — 장마다 한 번만 알린다(`_readable_mask` 와 같은 `_hidden_bad`)."""
-        if image_id not in self._hidden_bad:
-            self._hidden_bad.add(image_id)
-            print(f"[경고] 이미지 {image_id} 의 {what} — 클래스 칸의 수에서 그 박스를 안 가려진 것으로 셌습니다", flush=True)
-
-    def _readable_mask(self, image_id: int, mask_id: int, cols: tuple, types: tuple = ()):
-        """masks 한 줄(x1, y1, x2, y2, poly) → 영역, 못 읽으면 None(장마다 한 번 알린다). 클래스 칸의 수에서만 이렇게 넘긴다 —
-        학습 세트·내보내기가 영역을 읽는 길은 그대로다. 글 칸은 bytes 로 올 수 있다(`_hidden_counts`) — types(각 칸의 typeof)가
-        'text' 인 칸만 UTF-8 로 푼다. BLOB 은 bytes 그대로 둔다 — 학습 세트(text_factory str)도 BLOB 을 bytes 로 받아 `from_row`
-        에 그대로 넘기고, json.loads 는 bytes 의 BOM·UTF-16·UTF-32 를 알아본다(2026-12-04 B1 검증 — 전에는 BLOB 까지 UTF-8 로 풀어
-        BOM 이 든 다각형을 못 읽는다고 빼, 클래스 칸의 수가 학습 라벨과 어긋났다)."""
-        texts = [t in ("text", b"text") for t in types] if types else [True] * len(cols)
-        try:
-            # UnicodeDecodeError 는 ValueError 다 — 아래에서 그 줄만 뺀다
-            cols = tuple(c.decode("utf-8") if isinstance(c, bytes) and is_text else c for c, is_text in zip(cols, texts))
-            mk = from_row(*cols)
-            if (len(mk) >= 3) if is_poly(mk) else (len(mk) == 4):
-                return mk
-            why = f"꼭짓점·좌표 수가 맞지 않습니다({len(mk)})"
-        except (ValueError, TypeError, IndexError, KeyError, OverflowError, RecursionError) as exc:
-            # OverflowError — 309자리가 넘는 정수 좌표(float 로 못 바꾼다), RecursionError — 아주 깊이 겹친 배열(json.loads) — 둘 다
-            # 2026-12-04 리뷰(빠져 있어 /api/state 가 여전히 500 이었다)
-            why = f"{type(exc).__name__}: {exc}"
-        if image_id not in self._hidden_bad:
-            self._hidden_bad.add(image_id)
-            print(f"[경고] 이미지 {image_id} 의 가릴 영역(masks 줄 {mask_id})을 읽지 못해 클래스 칸의 수에서 그 영역을 뺐습니다 — {why}",
-                  flush=True)
-        return None
 
     def class_history_refs(self, cls: int) -> int:
         """변경 이력 줄 가운데 박스 목록(전·후)에 이 클래스 번호의 박스가 든 줄 수 — 클래스를 지우기 전에 알린다.
@@ -2807,70 +2783,47 @@ class Store:
                 raise ClassNumbering(problem)
             if not rows or int(rows[-1]["idx"]) != index or rows[-1]["name"] != name or index != len(rows) - 1:
                 raise ClassChanged(index, name)
-            used = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (index,)).fetchone()[0])
+            used = int(con.execute("SELECT COUNT(*) FROM boxes WHERE cls >= ?", (index,)).fetchone()[0])
             if used:
                 raise ClassInUse(index, used)
             if dry_run:
                 return                          # 미리 보기 — 확인만(빈 트랜잭션은 connect 가 닫는다)
             con.execute("DELETE FROM classes WHERE idx = ?", (index,))
 
-    def boxes_from_class(self, index: int) -> dict[int | None, int]:
-        """그 번호 이상을 쓰는 박스 수 {클래스 번호: n} — `remove_last_class` 가 막는 것과 같은 셈이다(boxes 표 그대로 — 이미지를
-        잇지 않으니 이미지 행이 없는 박스도 센다). 서버의 지우기 미리 보기가 이것으로 묻기 전에 막는다(2026-12-04 다시 리뷰 — 전에는
-        이미지를 잇는 `class_box_counts` 로 세어, 이미지 행이 없는 박스가 있으면 미리 보기는 통과하고 진짜 지우기만 409 였다).
-        정수가 아닌 실수 번호의 박스는 None 키에 모은다(`boxes_from_class_detail`)."""
-        return {c: n for c, (n, _lost) in self.boxes_from_class_detail(index).items()}
-
-    def boxes_from_class_detail(self, index: int) -> dict[int | None, tuple[int, int]]:
-        """`boxes_from_class` 와 같은 셈에 그 가운데 **이미지 행이 없는 박스** 수를 붙인 {클래스 번호: (n, 이미지 행 없음)} — 한 읽기.
-        이미지 행이 없는 박스는 앱 밖(외래 키를 끈 sqlite3 등)에서 images 행을 지운 흔적이라 어느 화면(클래스 칸·목록·데이터 점검 —
-        모두 images 를 잇는다)에도 나오지 않고 앱으로는 지울 수 없다. 서버의 지우기가 그 박스를 따로 말한다(전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다).
-        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄 — `class_box_counts` 가 칸의 수에서 빼는 것)는 `remove_last_class` 와 같이
-        견준다(`_NUMERIC_CLS`): 그 번호 이상의 실수(10.5 등)는 None 키 하나에 모으고(클래스 칸·필터에 안 나오니 서버가 따로 말한다),
-        글자·BLOB 은 세지 않는다(전에는 int() 로 바꾸다 'car' 에서 지우기가 500 이었고, 10.5 는
-        10 번 클래스의 박스로 세어 칸의 수(0)와 '이 클래스 박스가 1개' 가 어긋났다)."""
+    def boxes_from_class(self, index: int) -> dict[int, int]:
+        """그 번호 이상을 쓰는 박스 수 {클래스 번호: n} — `remove_last_class` 가 막는 것과 같은 셈이다(boxes 표 그대로, 휴지통 포함).
+        서버의 지우기 미리 보기가 이것으로 묻기 전에 막는다."""
         with self.connect() as con:
-            rows = con.execute(
-                "SELECT CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls, COUNT(*) AS n, "
-                "SUM(NOT EXISTS (SELECT 1 FROM images i WHERE i.id = b.image_id)) AS lost "
-                f"FROM boxes b WHERE b.cls >= ? AND {_NUMERIC_CLS} GROUP BY 1", (index,)).fetchall()
-        return {(None if r["cls"] is None else int(r["cls"])): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
+            rows = con.execute("SELECT cls, COUNT(*) AS n FROM boxes WHERE cls >= ? GROUP BY cls", (index,)).fetchall()
+        return {int(r["cls"]): int(r["n"]) for r in rows}
 
-    def images_with_boxes_from(self, index: int, limit: int = 20, *, odd: bool = False,
-                               below: int | None = None) -> tuple[list[int], int]:
-        """그 번호 이상을 쓰는 박스가 든 이미지(행이 있는 것 — 휴지통에 든 것도)의 id 를 작은 번호부터 limit 개와, 그런 이미지가
-        모두 몇 장인지. 서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고
-        연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다).
-        정수 번호의 박스만 본다 — odd 면 그 번호 이상의 실수 번호(정수가 아닌 — `boxes_from_class_detail` 의 None 키)의 박스만.
+    def images_with_boxes_from(self, index: int, limit: int = 20, *, below: int | None = None) -> tuple[list[int], int]:
+        """그 번호 이상을 쓰는 박스가 든 이미지(휴지통에 든 것도)의 id 를 작은 번호부터 limit 개와, 그런 이미지가 모두 몇 장인지.
+        서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고 연다.
         below 를 주면 그 번호 미만만 — 클래스 더하기·목록 늘리기가 새 번호를 이미 쓰는 박스를 말할 때(그 뒤 번호의 박스는 새 클래스가 가져가지 않는다)."""
         with self.connect() as con:
             rows = con.execute(
-                "SELECT DISTINCT b.image_id AS id FROM boxes b JOIN images i ON i.id = b.image_id "
-                "WHERE b.cls >= ? AND typeof(b.cls) = ? AND (? IS NULL OR b.cls < ?) ORDER BY b.image_id",
-                (index, "real" if odd else "integer", below, below)).fetchall()
+                "SELECT DISTINCT image_id AS id FROM boxes WHERE cls >= ? AND (? IS NULL OR cls < ?) ORDER BY image_id",
+                (index, below, below)).fetchall()
         ids = [int(r["id"]) for r in rows]
         return ids[:limit], len(ids)
 
     def adopt_info(self, lo: int, hi: int, limit: int = 20) -> dict:
         """번호 lo 이상 hi 미만(새로 만들 클래스 번호)을 이미 쓰는 박스를 한데 모은 것 — 클래스 더하기·목록 늘리기의 409
-        (`server.adopt_reply`)와 시작 모델 바꾸기의 미리 보기(`projects.plan_change`)·바꾸기 전 확인이 같은 셈으로 말하게(전에는 시작 모델 바꾸기만 이 박스를 보지 않고 새 클래스에 넘겼다). 읽기만 한다.
-        {"boxes": {번호: n} — `_adopted` 와 같은 셈(휴지통·이미지 행이 없는 박스 포함, 정수 번호만), "total": 그 합, "ids": 그 박스가 든
-        이미지(행이 있는 것) id 를 작은 것부터 limit 개, "images": 그런 이미지 수, "lost": 그 가운데 이미지 행이 없는 박스 수}.
-        lost 는 이 범위의 정수 번호만 센다 — 범위 밖 번호(hi 이상)·실수 번호의 박스는 새 클래스가 가져가지 않는다(전에는 이것을 지키는 테스트가 없어, 그런 박스의 이미지 행 없는 수까지 세는 돌연변이가 살아남았다)."""
+        (`server.adopt_reply`)와 시작 모델 바꾸기의 미리 보기(`projects.plan_change`)·바꾸기 전 확인이 같은 셈으로 말하게. 읽기만 한다.
+        {"boxes": {번호: n} — `_adopted` 와 같은 셈(휴지통 포함), "total": 그 합, "ids": 그 박스가 든 이미지 id 를 작은 것부터 limit 개,
+        "images": 그런 이미지 수}."""
         with self.connect() as con:
             boxes = _adopted(con, lo, hi)
         if not boxes:
-            return {"boxes": {}, "total": 0, "ids": [], "images": 0, "lost": 0}
+            return {"boxes": {}, "total": 0, "ids": [], "images": 0}
         ids, n_img = self.images_with_boxes_from(lo, limit, below=hi)
-        lost = sum(gone for k, (_n, gone) in self.boxes_from_class_detail(lo).items() if k is not None and k < hi)
-        return {"boxes": boxes, "total": sum(boxes.values()), "ids": ids, "images": n_img, "lost": lost}
+        return {"boxes": boxes, "total": sum(boxes.values()), "ids": ids, "images": n_img}
 
     def max_class_id(self) -> int:
-        """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1. 정수 번호만 본다 — 앱 밖에서 쓴 정수가 아닌 번호는 클래스 칸의 수처럼
-        보지 않는다(전에는 MAX 가 글자 'car' 를 골라 int() 로 바꾸다 목록 바꾸기가 500 이었다.
-        실수 번호는 목록을 줄이는 쓰기 트랜잭션이 센다 — `set_classes(refuse_used=True)`)."""
+        """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1."""
         with self.connect() as con:
-            row = con.execute("SELECT COALESCE(MAX(cls), -1) AS m FROM boxes WHERE typeof(cls) = 'integer'").fetchone()
+            row = con.execute("SELECT COALESCE(MAX(cls), -1) AS m FROM boxes").fetchone()
         return int(row["m"])
 
     def count_updated_since(self, when: datetime, *, status: str | None = None) -> int:
@@ -3034,18 +2987,13 @@ class Store:
         그대로 세어 계층화가 라벨에 없는 박스로 클래스 비중을 맞췄다 — 그날 DB 는 승인 박스 3,186개 가운데 1,630개가 그런
         박스였고, 사본의 첫 분할에서 val 에 bicycle·scooter 라벨이 하나도 없었다(docs/experiments.md). 영역만 있고 남는
         박스가 없는 이미지는 배경 이미지처럼 counts 가 빈다. drop_masked=False 면 DB 의 박스 전부.
-
-        **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 counts 에 넣지 않고 `odd` 로 센다**(가려졌든 아니든 — 전에는 int() 가 'car' 에서 분할·학습을 ValueError 로 멈추고, 2.5 는 클래스 2 로 셌다).
-        분할 보고가 그 수를 알린다(`split.SplitReport.odd_cls`) — 학습 세트·내보내기는 그 박스가 있으면 쓰기 전에 멈춘다.
         """
         with self.connect() as con:
             con.execute("BEGIN")                # 박스와 영역을 같은 시점으로 읽는다
             rows = con.execute(
                 "SELECT i.id AS id, i.path AS path, i.width AS width, i.height AS height,"
                 " i.split AS split, i.grp AS grp, i.camera AS camera, i.dhash AS dhash,"
-                " CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls,"
-                " b.id IS NOT NULL AND typeof(b.cls) <> 'integer' AS odd,"
-                " b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h"
+                " b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h"
                 " FROM images i LEFT JOIN boxes b ON b.image_id = i.id"
                 " WHERE i.status='approved' ORDER BY i.id, b.id"
             ).fetchall()
@@ -3056,11 +3004,9 @@ class Store:
                 int(r["id"]),
                 {"id": int(r["id"]), "path": r["path"], "width": r["width"],
                  "height": r["height"], "split": r["split"],
-                 "grp": r["grp"], "dhash": r["dhash"], "camera": r["camera"], "counts": {}, "odd": 0},
+                 "grp": r["grp"], "dhash": r["dhash"], "camera": r["camera"], "counts": {}},
             )
-            if r["odd"]:
-                it["odd"] += 1
-            elif r["cls"] is not None and not _masked_out(r, rects, key="id"):
+            if r["cls"] is not None and not _masked_out(r, rects, key="id"):
                 it["counts"][int(r["cls"])] = it["counts"].get(int(r["cls"]), 0) + 1
         return list(out.values())
 

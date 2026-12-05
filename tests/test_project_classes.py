@@ -807,7 +807,7 @@ def test_change_model_asks_before_a_new_class_takes_boxes_past_the_list(root, te
     store.set_boxes(b, [Box(3, 0.5, 0.5, 0.2, 0.2, None, "human")])         # 그 뒤 번호 — 이 바꾸기가 만들지 않는다
     picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
     plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
-    assert plan["adopt"] == {"total": 2, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 2, "name": "cone", "n": 2}]}
+    assert plan["adopt"] == {"total": 2, "images": 1, "ids": [a], "boxes": [{"index": 2, "name": "cone", "n": 2}]}
     assert projects.plan_change(cfg, store, weights=str(o365), picks=picks[:1])["adopt"] == {}   # 붙이는 것이 없으면 없다
     before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg))
     wrote = []                                          # 가중치 복사·설정 파일 쓰기 — 막을 때는 하나도 부르지 않는다(쓰기 전에 본다)
@@ -871,7 +871,7 @@ def test_change_model_counts_boxes_on_a_config_only_class_it_attaches(root, temp
     picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
     plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
     assert plan["classes"] == ["walker", "car", "bus", "cone"] and plan["added"] == ["cone"], plan
-    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 2, "name": "bus", "n": 1}]}
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "boxes": [{"index": 2, "name": "bus", "n": 1}]}
     before = (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg))
     wrote = []                                          # 가중치 복사·설정 파일 쓰기 — 막을 때는 하나도 부르지 않는다(쓰기 전에 본다)
     real_copy, real_write = projects._copy_start, projects._write_text
@@ -1446,7 +1446,7 @@ def test_server_asks_before_the_start_model_change_hands_boxes_to_a_new_class(mu
     store.set_boxes(img, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human")])        # car 가 받을 번호 2 — 이름을 잃은 박스
     good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
     plan = multi.post("/p/cones/api/model/plan", json=good).json()
-    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [img], "lost": 0, "boxes": [{"index": 2, "name": "car", "n": 1}]}
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [img], "boxes": [{"index": 2, "name": "car", "n": 1}]}
     r = multi.put("/p/cones/api/model", json=good)
     assert r.status_code == 409 and r.json()["adopt"]["boxes"] == plan["adopt"]["boxes"], r.text
     assert "바꾸면 그 박스가 'car' 박스가 됩니다" in r.json()["detail"] and '{"2": 1}' in r.json()["detail"], r.text
@@ -2930,7 +2930,7 @@ def test_change_model_counts_boxes_on_the_model_class_after_a_config_only_class(
     picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
     plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
     assert plan["classes"] == ["walker", "car", "bus", "cone"] and plan["added"] == ["cone"], plan
-    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 3, "name": "cone", "n": 1}]}
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "boxes": [{"index": 3, "name": "cone", "n": 1}]}
     with pytest.raises(projects.ModelAdopts) as err:
         projects.change_model(cfg, store, weights=str(o365), picks=picks)
     assert err.value.held == {3: 1}

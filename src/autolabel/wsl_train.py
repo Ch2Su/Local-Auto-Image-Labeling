@@ -460,7 +460,7 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
             s.stop_file.write_text("stop", encoding="utf-8")
         except OSError as exc:
             # \\wsl.localhost 가 잠깐 안 보일 때 — 여기서 예외가 나가면 지켜보기가 끝나 GPU 자리를 내줬는데 WSL 학습은 계속 돌았다
-            #. keep_stop 이 0.5초마다 다시 만든다
+            # — keep_stop 이 0.5초마다 다시 만든다
             print(f"[중단] STOP 파일을 아직 못 만들었습니다({exc}) — 곧 다시 시도합니다.", flush=True)
 
     def keep_stop() -> None:

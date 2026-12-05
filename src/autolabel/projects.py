@@ -623,7 +623,7 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
     # 확인(_adopted)과 같은 셈이다. 화면이 묻고 확인한 수를 바꾸기(adopt)에 싣는다. 없으면 빈 사전(전에는 이 박스를 보지 않아, 확인 창은 '지금 클래스 번호와 박스는 그대로입니다' 라고 하고 그 박스를 말없이 새 클래스에 넘겼다)
     held = store.adopt_info(len(db_classes), len(out["classes"]))
     out["adopt"] = {} if not held["boxes"] else {
-        "total": held["total"], "images": held["images"], "ids": held["ids"], "lost": held["lost"],
+        "total": held["total"], "images": held["images"], "ids": held["ids"],
         "boxes": [{"index": k, "name": str(out["classes"][k]), "n": n} for k, n in sorted(held["boxes"].items())]}
     if why:
         out["snippet"] = config_snippet(cfg, base or rel or str(src), plan) + adopt_note(out["adopt"])
@@ -644,8 +644,6 @@ def adopt_note(adopt: dict) -> str:
         more = adopt["images"] - len(ids)
         lines.append(f"# 그 박스가 든 이미지 {adopt['images']}장의 id: {', '.join(str(i) for i in ids)}"
                      + (f" 외 {more}장" if more > 0 else ""))
-    if adopt.get("lost"):
-        lines.append(f"# 그 가운데 {adopt['lost']}개는 이미지 행이 없는 박스입니다(어느 화면에도 보이지 않습니다)")
     return "\n".join(lines) + "\n"
 
 

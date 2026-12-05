@@ -26,9 +26,8 @@ DB 에 적힌 그대로, train·val 의 가릴 영역은 회색으로 칠하고 
 기본은 보기만 한다. `--apply` 때 `<out>/`(없거나 비어 있어야 한다)에 `labeling.db`·`dataset/`·`subset_info.json` 을 쓰고,
 `--tar` 면 `dataset.tar`(Runpod 로 올릴 묶음, 압축 없음)도 만든다.
 
-**멈추면 `<out>` 에 아무것도 남기지 않는다**. 고른 이미지의 박스에 클래스 번호가 정수가 아닌
-것(앱 밖에서 쓴 2.5·'car'·BLOB)이 있으면 `--apply` 는 `build()` 를 부르기 전에, `build()` 는 원본 DB 를 읽기만 하고 `<out>` 을 만들기
-전에 멈춘다. 그 뒤 단계에서 멈춰도(파일이 없는 이미지·분할 미배정·`dataset.tar` 를 쓰다 디스크가 참·Ctrl+C 등) 이 호출이 만든 것만
+**멈추면 `<out>` 에 아무것도 남기지 않는다**. 원본 DB 에 앱 밖(sqlite3 등)에서 쓴 꼴의 줄(정수가 아닌 클래스 번호·이미지
+행이 없는 박스·못 읽는 가릴 영역 — `autolabel/integrity.py`)이 있으면 열지 않고 멈춘다(고치기는 `labeler.py repair`). 그 뒤 단계에서 멈춰도(파일이 없는 이미지·분할 미배정·`dataset.tar` 를 쓰다 디스크가 참·Ctrl+C 등) 이 호출이 만든 것만
 지운다(세트 사본의 읽기 전용 속성도 풀고) — 전에는 `<out>/labeling.db`(사본)를 뜬 뒤에야 멈춰, 원본을 고치고 같은 명령을 다시 돌리면
 '이미 파일이 있습니다' 로 막혔다. 그래도 못 지우면(다른 프로그램이 잡은 파일 등) 멈춘 예외에 `[경고]` 를 덧붙인다 — 그때는 같은
 `--out` 으로 다시 돌리기 전에 그 폴더를 지울 것.
@@ -50,7 +49,6 @@ import sys
 import tarfile
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 
 import yaml
 
@@ -58,16 +56,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
+from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import open_readonly as open_checked  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import build_dataset  # noqa: E402
-from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number, odd_class_why, refuse_odd_classes, write_yolo_txt  # noqa: E402
+from autolabel.yolo_io import write_yolo_txt  # noqa: E402
 
 SPLITS = ("train", "val", "test")
 
 
 def open_readonly(db: Path) -> sqlite3.Connection:
-    con = sqlite3.connect("file:" + quote(str(db).replace("\\", "/")) + "?mode=ro", uri=True)
+    """원본 DB 를 읽기 전용으로 — 앱 밖에서 쓴 꼴의 줄이 있으면 `DamagedDB`(integrity.py). 줄은 이름으로 읽는다."""
+    con = open_checked(db)
     con.row_factory = sqlite3.Row
     return con
 
@@ -119,19 +120,10 @@ def map_path(path: str, path_map: list[tuple[str, str]]) -> str:
     return path
 
 
-def odd_class_boxes(con: sqlite3.Connection, ids) -> dict[int, int]:
-    """고른 이미지(ids) 가운데 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 든 것 — {이미지 id: 그 박스 수}(읽기만).
-    조건은 사람에게 알리는 `ODD_CLASS_SQL` 과 같다(`typeof(cls) <> 'integer'`). 보기(survey)와 `build()` 의 쓰기 전 확인이 함께 쓴다
-   ."""
-    chosen = set(ids)
-    return {int(r[0]): int(r[1]) for r in con.execute(
-        "SELECT image_id, COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer' GROUP BY image_id") if r[0] in chosen}
-
-
 def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: list[tuple[str, str]]) -> dict:
     """고른 이미지의 분할·클래스별 박스·가릴 영역·없는 파일을 센다(읽기만)."""
     out = {"images": len(ids), "splits": collections.Counter(), "boxes": collections.Counter(),
-           "masked": 0, "missing": [], "no_group": 0, "odd": 0, "odd_ids": []}
+           "masked": 0, "missing": [], "no_group": 0}
     chosen = set(ids)
     for r in con.execute("SELECT id, path, split, grp FROM images"):
         if r["id"] in chosen:
@@ -140,12 +132,9 @@ def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: 
             if not Path(map_path(r["path"], path_map)).exists():
                 out["missing"].append(r["path"])
     for r in con.execute("SELECT image_id, cls FROM boxes"):
-        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 클래스로 세지 않고 아래에서 따로 센다(--apply 는 멈춘다). 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
-        if r["image_id"] in chosen and is_class_number(r["cls"]):
+        if r["image_id"] in chosen:
             # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다 — 목록 안의 번호만 이름으로
             out["boxes"][names[r["cls"]] if 0 <= r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
-    odd = odd_class_boxes(con, ids)          # 그 박스가 든 이미지 id 도 — --apply 가 멈출 때 고칠 곳으로 말한다
-    out["odd"], out["odd_ids"] = sum(odd.values()), sorted(odd)
     out["masked"] = len({r[0] for r in con.execute("SELECT DISTINCT image_id FROM masks")} & chosen)
     return out
 
@@ -158,9 +147,6 @@ def describe(info: dict) -> str:
              f"가릴 영역이 있는 이미지 {info['masked']}장"]
     if info["missing"]:
         lines.append(f"[경고] 파일이 없는 이미지 {len(info['missing'])}장 (예: {info['missing'][0]}) — --path-map 을 볼 것")
-    if info.get("odd"):
-        lines.append(f"[경고] 클래스 번호가 정수가 아닌 박스 {info['odd']}개는 위의 박스 수에 넣지 않았습니다 — 앱 밖(sqlite3 등)에서 쓴 "
-                     f"줄이라 --apply 는 멈춥니다. 원본 DB 에서 \"{ODD_CLASS_SQL}\" 로 찾아 고칠 것")
     return "\n".join(lines)
 
 
@@ -171,9 +157,6 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
     names = store.get_classes()
     masks = store.masks_by_image()
     records = store.approved_with_boxes()
-    # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 쓰기 전에 멈춘다 — 평소 세트(trainer.build_dataset)와 같은 글
-    # (전에는 2.5 를 라벨에 '2.5 …' 줄로 쓰고, 'car' 는 도중에 TypeError 였다)
-    refuse_odd_classes(records, "평가 세트를 만들지 않고")
     n = boxes_n = masked = dropped_n = 0
     for row, boxes in records:
         src = Path(row["path"])
@@ -206,7 +189,7 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
           config: Path | None = None) -> dict:
     """사본을 떠 고르고 `<out>/dataset` 을 쓴다. 쓴 것의 요약(dict)을 돌려준다 — `<out>/subset_info.json` 과 같다.
 
-    멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말): 인자·`<out>`·클래스 번호 확인은 `<out>` 을
+    멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말): 인자·`<out>`·원본 DB 손상 확인은 `<out>` 을
     만들기 전에(원본 DB 는 읽기만) 하고, 그 뒤에 멈추면 이 호출이 만든 것만 지운다(`_undo_out` — 못 지우면 예외에 경고를 덧붙인다) —
     원본을 고친 뒤 같은 `<out>` 으로 다시 돌릴 수 있게."""
     source_db, out = Path(source_db).resolve(), Path(out).resolve()
@@ -222,19 +205,8 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
         raise RuntimeError(f"{out} 에 이미 파일이 있습니다 — 없는 폴더나 빈 폴더를 줄 것(덮어쓰지 않는다)")
     if out == source_db.parent or source_db.parent in out.parents:
         raise RuntimeError("원본 DB 가 있는 폴더 안에는 쓰지 않습니다 — 다른 자리를 줄 것")
-    # 고를 이미지의 박스에 클래스 번호가 정수가 아닌 것이 있으면 사본을 뜨기 전에 멈춘다 — 원본 DB 를 읽기만 하고, 사본에서 고르는 것과
-    # 같은 기준(split_classes·select_ids)으로 본다. 그 뒤의 거절(write_test_only·trainer.build_dataset 의 refuse_odd_classes)은 그새 쓴
-    # 줄을 막는 다음 막이다. 전에는 그 거절까지 가서야 멈춰 <out>/labeling.db 가 남았다
-    src = open_readonly(source_db)
-    try:
-        _keep, drop_idx = split_classes(class_names(src), drop_classes)
-        odd = odd_class_boxes(src, select_ids(src, domain=domain, drop_cls=drop_idx, tags=tags, not_tags=not_tags))
-    finally:
-        src.close()
-    if odd:
-        what = "평가 세트를 만들지 않고" if force_split else "학습 세트를 만들지 않고"
-        raise RuntimeError(f"{odd_class_why(sum(odd.values()), sorted(odd), what)} (원본 DB: {source_db} — {out} 에는 "
-                           "아무것도 쓰지 않았습니다)")
+    # 원본 DB 가 앱 밖에서 쓴 꼴의 줄을 들었으면 <out> 을 만들기 전에 멈춘다(open_readonly → DamagedDB)
+    open_readonly(source_db).close()
     made = [p for p in (out, *out.parents) if not p.exists()]    # 이 호출이 만드는 폴더(깊은 것부터) — 멈추면 이것만 지운다
     out.mkdir(parents=True, exist_ok=True)
     try:
@@ -384,7 +356,11 @@ def main() -> int:
             ap.error(f"--path-map 은 '옛=새' 꼴로: {item}")
         path_map.append((old, new))
 
-    con = open_readonly(args.source_db)
+    try:
+        con = open_readonly(args.source_db)
+    except DamagedDB as exc:
+        print(f"[중단] {exc}")
+        return 1
     try:
         names = class_names(con)
         keep_names, drop_idx = split_classes(names, args.drop_classes)
@@ -405,11 +381,6 @@ def main() -> int:
         return 0
     if info["missing"]:
         print("\n파일이 없는 이미지가 있어 만들지 않았습니다.")
-        return 1
-    if info["odd"]:
-        # 쓸 박스에 클래스 번호가 정수가 아닌 것이 있으면 build() 를 부르지 않는다 — --out 은 만들지도 않는다. 전에는 미리 보기가 '--apply 는 멈춥니다' 라고 하고도 build() 가 <out>/labeling.db 를 뜬 뒤에야 멈췄다
-        what = "평가 세트를 만들지 않고" if args.force_split else "학습 세트를 만들지 않고"
-        print(f"\n{odd_class_why(info['odd'], info['odd_ids'], what)} (--out 에는 아무것도 쓰지 않았습니다)")
         return 1
     made = build(args.source_db, args.out, domain=args.domain, drop_classes=args.drop_classes, tags=args.tag,
                  not_tags=args.not_tag, path_map=path_map, force_split=args.force_split,

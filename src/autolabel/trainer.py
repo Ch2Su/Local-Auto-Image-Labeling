@@ -28,7 +28,7 @@ from .eta import EpochClock
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SplitReport, ensure_splits
 from .store import Store
-from .yolo_io import refuse_odd_classes, write_yolo_txt
+from .yolo_io import write_yolo_txt
 
 
 @dataclass
@@ -184,10 +184,6 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
             "승인된 라벨이 하나도 없습니다. 시드 데이터를 넣고 'scan'을 실행하거나 "
             "검수 UI에서 이미지를 승인하세요."
         )
-    # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄)가 있으면 아무것도 쓰기 전에 멈춘다 — 분할 배정·옛 세트의 캐시 지우기보다도 앞
-    # (전에는 분할을 배정한 뒤, 2.5 는 라벨에 '2.5 …' 줄을 쓰다 클래스 이름 셈의 TypeError 로 멈추고,
-    # 12.5 처럼 목록 밖 실수는 끝까지 가 라벨에 '12.5 …' 줄을 남겼다. 글자 'car' 는 분할 셈(approved_class_counts)의 ValueError 로 멈췄다)
-    refuse_odd_classes(records, "학습 세트를 만들지 않고")
 
     work = _beside(root, "building")
     if work.exists():
@@ -215,8 +211,6 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
     # 고친 이미지가 옛 박스 + 새 영역으로 들어갔다. 분할은 그 시점의 행에 적힌 것(없으면 방금 배정한 것), 둘 다 없으면 그사이 승인된
     # 것이라 이번 세트에서 뺀다(다음 학습이 넣는다).
     records, masks = store.approved_snapshot()
-    # build_dataset 이 본 뒤 그새 앱 밖에서 쓴 정수가 아닌 클래스 번호 — 세트를 쓰기 전에 멈춘다(옛 세트는 그대로다, x-1)
-    refuse_odd_classes(records, "학습 세트를 만들지 않고")
     root.mkdir(parents=True, exist_ok=True)
 
     for row, boxes in records:
@@ -657,8 +651,7 @@ def promote_weights(best: Path, cfg: Config) -> Path | None:
 
 def _copy_atomic(src: Path, dst: Path) -> None:
     """dst 옆 임시 파일에 다 복사한 뒤 바꿔 끼운다(`os.replace`) — 운영 가중치를 그 자리에 바로 덮으면(\\\\wsl.localhost 로
-    수십 MB) 도중에 끊길 때 반쯤 쓴 best.pt 가 남고, 그 사이 예측 비교(P)가 수정 시각이 바뀐 것을 보고 반쯤 쓴 파일을 읽었다
-   . 실패하면 임시 파일을 지우고 dst 는 그대로다."""
+    수십 MB) 도중에 끊길 때 반쯤 쓴 best.pt 가 남고, 그 사이 예측 비교(P)가 수정 시각이 바뀐 것을 보고 반쯤 쓴 파일을 읽었다. 실패하면 임시 파일을 지우고 dst 는 그대로다."""
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
     try:
         shutil.copy2(src, tmp)

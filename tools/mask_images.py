@@ -18,12 +18,9 @@
   덮이는 박스는 그만큼 칠해진 채로 배운다 — 조금은 괜찮고, 크게 덮이면 영역을 좁히거나 그림 가장자리면 자른다
   (`tools/crop_images.py`, 판정은 docs/label-rules.md) — 보기에서 '일부 가림'.
 - DB 는 `store.set_masks(..., source='mask')` — 영역 전후가 변경 이력('가릴 영역')에 남고 updated_at 이 바뀐다.
-- 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 든 이미지는 건너뛴다(영역·박스 그대로) —
-  보기에서부터 그 장을 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고 다른 장은 넣는다. 그런 장이 있으면 `--apply` 는 1 로 끝나고, 모두
-  건너뛰면 DB 를 뜨지도 않는다(2026-12-05 0937f1a 독립 검증 고침 리뷰 N1 — 전에는 `set_masks` 가 그 장의 박스를 다시 견주는
-  `_box_key` 의 int() 에서 글자·BLOB 이 DB 를 뜬 뒤 ValueError traceback 으로 멈춰, 앞 장만 넣고 뒤 장은 그대로 남았다. 2.5 는 멈추지
-  않았지만 그 박스도 어느 클래스도 가리키지 않아 — 승인 이미지면 학습 세트·내보내기가 멈춘다 — 같은 규칙으로 건너뛴다). 확인한 뒤에
-  그런 줄을 쓰면 편집 버전(rev)이 올라 '도는 사이 바뀐 것' 으로 건너뛴다.
+- 앱 밖(sqlite3 등)에서 쓴 꼴의 줄(정수가 아닌 클래스 번호·이미지 행이 없는 박스·못 읽는 가릴 영역 — `autolabel/integrity.py`)이
+  있는 DB 는 열지 않고 멈춘다(고치기는 `labeler.py repair`). 확인한 뒤에 그 장을 고치면 편집 버전(rev)이 올라 '도는 사이 바뀐 것' 으로
+  건너뛴다.
 
 **순서.** 기본은 보기만 한다. `--preview <jpg>` 는 영역 둘레를 칠하기 전·후로 나란히 그린 대조 그림(박스: 학습에서 빠짐
 빨강, 일부 가림 노랑). `--apply` 면 DB 를 `labeling.db.bak_mask_<시각>` 으로 떠 두고 쓴다. 도는 사이 검수 화면에서 바뀐
@@ -46,9 +43,9 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autolabel.config import Config  # noqa: E402
+from autolabel.integrity import DamagedDB  # noqa: E402
 from autolabel.masks import DROP, MAX_MASKS, bbox, clean, covered, paint_array  # noqa: E402
 from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
-from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number  # noqa: E402
 
 Rect = tuple[int, int, int, int]
 
@@ -153,7 +150,10 @@ def main() -> int:
         raise SystemExit("--mask 나 --ids(+--rect)로 이미지를 하나 이상 고르세요")
 
     cfg = Config.load(a.config)
-    store = Store(cfg.db)
+    try:
+        store = Store(cfg.db)
+    except DamagedDB as exc:
+        raise SystemExit(str(exc))
     ids = sorted(wanted)
     with store.connect() as con:
         q = ",".join("?" * len(ids))
@@ -165,16 +165,8 @@ def main() -> int:
 
     plan, shown = [], []
     tally: collections.Counter = collections.Counter()
-    odd_skip: dict[int, int] = {}            # 클래스 번호가 정수가 아닌 박스가 든 이미지 {id: 그 박스 수} — 바꾸지 않는다
     for r in rows:
         boxes = store.get_boxes(r["id"])
-        odd = [b.cls for b in boxes if not is_class_number(b.cls)]
-        if odd:
-            # 앱 밖에서 쓴 2.5·'car'·BLOB — set_masks 가 그 장의 박스를 다시 견주다(_box_key 의 int()) 글자·BLOB 에서 멈추니 그 장은 넣지
-            # 않고 다른 장으로(머리말). 2026-12-05 0937f1a 독립 검증 고침 리뷰 N1 — 전에는 DB 를 뜬 뒤 그 장에서 traceback 으로 멈췄다
-            odd_skip[r["id"]] = len(odd)
-            print(f"  {r['id']} {r['status']:8s} 건너뜀 — 클래스 번호가 정수가 아닌 박스 {len(odd)}개({', '.join(map(repr, odd[:3]))})")
-            continue
         img = cv2.imdecode(np.fromfile(r["path"], np.uint8), cv2.IMREAD_COLOR)   # EXIF 회전을 적용해 연다(화면과 같다)
         if img is None:
             raise SystemExit(f"{r['id']}: 파일을 못 읽는다 — {r['path']}")
@@ -199,16 +191,10 @@ def main() -> int:
               + (f" · 일부 가림(클래스:몫) {part}" if part else ""))
     print(f"\n{len(plan)}장 — 학습 라벨에서 빠지는 박스 {tally['out']} · 일부 가려지는 박스 {tally['part']}"
           " (DB 박스는 그대로)")
-    if odd_skip:
-        skip_ids = sorted(odd_skip)
-        more = f" 외 {len(skip_ids) - 20}장" if len(skip_ids) > 20 else ""
-        print(f"\n[경고] 클래스 번호가 정수가 아닌 박스(앱 밖(sqlite3 등)에서 쓴 줄 — {sum(odd_skip.values())}개)가 든 이미지 "
-              f"{len(skip_ids)}장은 바꾸지 않고 건너뜁니다(영역·박스 그대로) — id: {', '.join(map(str, skip_ids[:20]))}{more}. "
-              f"검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지운 뒤 그 장만 다시 돌릴 것")
     if a.preview:
         if shown:
             preview(a.preview, shown)
-        else:                                 # 모두 건너뛰었다 — 그릴 장이 없다(빈 목록으로 그리면 max() 에서 멈춘다)
+        else:                                 # 그릴 장이 없다(빈 목록으로 그리면 max() 에서 멈춘다)
             print(f"대조 그림: 넣을 이미지가 없어 그리지 않았다 — {a.preview}")
     if not a.apply:
         print("\n(보기만 했다 — 넣으려면 --apply. DB 를 떠 둔다)")
@@ -226,9 +212,8 @@ def main() -> int:
         else:
             changed.append(r["id"])
     print(f"넣음 {done}장" + (f" · 도는 사이 바뀌어 건너뛴 것 {changed}" if changed else "")
-          + (f" · 클래스 번호가 정수가 아니라 건너뛴 것 {sorted(odd_skip)}" if odd_skip else "")
           + " — 그 이미지를 열어 둔 검수 화면은 새로 고칠 것")
-    return 0 if not odd_skip else 1
+    return 0
 
 
 if __name__ == "__main__":

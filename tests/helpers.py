@@ -17,6 +17,14 @@ def box(cls: int = 2, cx: float = 0.5, cy: float = 0.5, w: float = 0.25, h: floa
     return Box(cls, cx, cy, w, h, conf, origin)
 
 
+def as_old_db(con) -> None:
+    """무결성 트리거(스키마 4 — integrity.py)를 지운다: 그 전의 옛 DB 를 흉내 낼 때(열을 지우기 전에 — 트리거가 열을 가리킨다)."""
+    from autolabel.integrity import TRIGGER_NAMES
+
+    for name in TRIGGER_NAMES:
+        con.execute(f"DROP TRIGGER IF EXISTS {name}")
+
+
 def keys(boxes) -> list[tuple]:
     """박스 목록을 견주기 쉬운 값으로 — Box 든 이력의 dict 든."""
     get = lambda b, k: b[k] if isinstance(b, dict) else getattr(b, k)

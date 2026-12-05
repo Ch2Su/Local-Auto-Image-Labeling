@@ -709,7 +709,7 @@ class CaptureManager:
             tag = self.video_tag(s) if t0 is None or camera is None else None
             with s.lock:
                 # 지문을 세는 사이 다시 뽑기가 시작해 **끝났을** 수도 있다 — 상태만 보면 지나가 새 프레임에 앞 뽑기의 시각을 붙였다
-                #. 뽑기 번호(run)가 그대로인지도 본다
+                # — 뽑기 번호(run)가 그대로인지도 본다
                 if (s.deleted or s.run != run0 or s.state in RUNNING
                         or s.state in ("uploading", "committing")):
                     raise CaptureError(409, "그사이 다시 뽑기를 시작했거나 닫았습니다 — 화면을 새로 고치세요.")

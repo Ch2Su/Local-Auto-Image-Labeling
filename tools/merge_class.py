@@ -14,13 +14,8 @@
 살려야 하면, 검수 UI '클래스 추가' 로 그 이름을 맨 끝에 다시 넣고 '변경 기록' 에서 그 묶음을 되돌린다
 (그 뒤 다시 고친 이미지는 건너뛴다).
 
-**클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 합칠 이미지에 있으면 멈춘다**. 합치기는 옮길 박스가 든 이미지(상태 무관)의 박스를 모두 다시 쓰는데(`Store._replace_boxes`), 그 번호는 바르게 다시 쓰지
-못한다 — 전에는 글자·BLOB 이 DB 를 뜬 뒤 `_box_key` 의 int() 에서 ValueError traceback 으로 죽어 합치기 전체가 되돌려졌고(사본만 남았다),
-2.5 는 int() 로 2 로 견주며 그대로 다시 썼다. 이제 보기는 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고, `--apply` 는 DB 를 뜨기
-전에 합치지 않고(박스·클래스 그대로) 멈춘다. 쓰기 트랜잭션 안에서도 한 번 더 본다(그새 쓴 줄 — 그때는 떠 둔 사본이 남고 박스·
-클래스는 그대로). **다른 이미지의 그런 박스는 막지 않는다** — 합치기가 다시 쓰지 않고, 데이터 점검('눈여겨볼 것')이 따로 알린다.
-(서버의 맨 끝 클래스 지우기는 글자·BLOB 번호로는 막지 않고 지우는 번호 이상의 실수 번호로는 막는다 — store `_NUMERIC_CLS`. 이
-도구는 전처럼 그 확인을 하지 않는다 — 목록 밖 정수 번호도 같다.)
+앱 밖(sqlite3 등)에서 쓴 꼴의 줄(정수가 아닌 클래스 번호·이미지 행이 없는 박스 — `autolabel/integrity.py`)이 있는 DB 는 `Store` 가
+열지 않으니 이 도구도 아무것도 바꾸지 않고 멈춘다(고치기는 `labeler.py repair`).
 
 검수 서버는 끄고 돌릴 것 — 열려 있던 화면은 새로 고쳐야 새 클래스 목록을 받는다.
 
@@ -41,30 +36,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
+from autolabel.integrity import DamagedDB  # noqa: E402
 from autolabel.store import Store, _iou_xywh, _now, _write_lock, copy_db, free_backup_path  # noqa: E402
-from autolabel.yolo_io import ODD_CLASS_SQL, Box, is_class_number  # noqa: E402
+from autolabel.yolo_io import Box  # noqa: E402
 
 OVERLAP = 0.85   # 합친 뒤 같은 자리에 겹치는 박스 — label_qa 의 duplicate 와 같은 기준
-
-
-def odd_boxes(con: sqlite3.Connection, images) -> dict[int, int]:
-    """images(합치기가 박스를 다시 쓸 이미지) 가운데 클래스 번호가 정수가 아닌 박스가 든 것 — {이미지 id: 그 박스 수}. 조건은
-    `ODD_CLASS_SQL` 과 같다(`typeof(cls) <> 'integer'`). 2026-12-05 0937f1a 독립 검증 rv-docs-1(머리말)."""
-    chosen = set(images)
-    return {int(r[0]): int(r[1]) for r in con.execute(
-        "SELECT image_id, COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer' GROUP BY image_id") if r[0] in chosen}
-
-
-def odd_why(odd: dict[int, int], then: str) -> str:
-    """odd(`odd_boxes`) 때문에 합치지 않는다는 글 — 박스 수·이미지 id(앞의 20장, 넘으면 '외 N장')·찾는 SQL(`yolo_io.odd_class_why` 와
-    같은 꼴)."""
-    ids = sorted(odd)
-    more = f" 외 {len(ids) - 20}장" if len(ids) > 20 else ""
-    return (f"합칠 이미지에 클래스 번호가 정수가 아닌 박스가 {sum(odd.values())}개 있어 합치지 않습니다 — 앱 밖(sqlite3 등)에서 쓴 줄"
-            f"(정수가 아닌 실수·글자·BLOB)인데, 합치기는 그 이미지의 박스를 모두 다시 쓰고 이런 번호는 바르게 다시 쓰지 못합니다(합치면 "
-            f"글자·BLOB 은 쓰다가 멈추고, 실수는 옮길 박스로 보지 않은 채 그대로 남습니다). 그 박스가 든 이미지 {len(ids)}장의 id: "
-            f"{', '.join(map(str, ids[:20]))}{more}. 검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지운 "
-            f"뒤에 {then}")
 
 
 def approved_counts(store: Store, names: list[str]) -> dict[str, int]:
@@ -73,10 +49,8 @@ def approved_counts(store: Store, names: list[str]) -> dict[str, int]:
                            " WHERE i.status = 'approved' GROUP BY b.cls ORDER BY b.cls").fetchall()
     out: dict[str, int] = {}
     for c, n in rows:
-        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 한 칸에 모은다 — 전에는
-        # names[2.5]·'car' < 정수 의 TypeError 로 보기만 하는 것부터 멈췄다
         # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다 — 목록 안의 번호만 이름으로
-        key = (names[c] if 0 <= c < len(names) else f"cls_{c}") if is_class_number(c) else "정수가 아닌 번호"
+        key = names[c] if 0 <= c < len(names) else f"cls_{c}"
         out[key] = out.get(key, 0) + n
     return out
 
@@ -90,6 +64,13 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = Config.load(args.config)
+    try:
+        return run(args, cfg)
+    except DamagedDB as exc:
+        sys.exit(str(exc))
+
+
+def run(args, cfg: Config) -> int:
     if args.apply:
         store = Store(cfg.db)
     else:
@@ -127,11 +108,6 @@ def main() -> int:
             " JOIN images i ON i.id = b.image_id WHERE b.cls IN (?, ?)", (si, di)).fetchall()
         moving = [r for r in rows if r["cls"] == si]
         images = sorted({r["image_id"] for r in moving})
-        odd = odd_boxes(con, images)        # 합치기가 다시 쓸 박스에 정수가 아닌 번호 — 보기·--apply 둘 다 알린다(머리말)
-        # 이미지 행이 없는 src 박스 — 합치기는 이미지째 다시 써서 못 옮기니, 전에는 사본을 뜬 뒤 '남아 되돌렸습니다' 로 멈췄다
-        #. 보기·--apply 둘 다 알리고 --apply 는 뜨기 전에 멈춘다
-        orphans = [r[0] for r in con.execute("SELECT id FROM boxes WHERE cls=? AND image_id NOT IN (SELECT id FROM images)"
-                                             " ORDER BY id", (si,))]
     # 합친 뒤 같은 자리에 dst 가 둘이 되는 곳 — 원래 src 박스와 dst 박스가 크게 겹친 것
     staying: dict[int, list] = {}
     for r in rows:
@@ -148,26 +124,9 @@ def main() -> int:
     print("  origin 별 박스:", dict(Counter(r["origin"] for r in moving)))
     print(f"  합치면 같은 자리에 {args.dst} 가 둘이 되는 곳 (IoU ≥ {OVERLAP}): {len(dups)}곳", sorted(dups))
     print("  승인 박스 수:", approved_counts(store, names))
-    orphan_why = ""
-    if orphans:
-        more = f" 외 {len(orphans) - 20}개" if len(orphans) > 20 else ""
-        orphan_why = (f"이미지 행이 없는 {args.src} 박스 {len(orphans)}개(박스 id {', '.join(map(str, orphans[:20]))}{more} — 앱 밖에서 "
-                      f"이미지 행을 지운 흔적)는 합치기가 옮기지 못합니다. 검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id FROM boxes "
-                      f"WHERE cls={si} AND image_id NOT IN (SELECT id FROM images)\" 로 찾아 지운 뒤")
     if not args.apply:
-        if odd:
-            print(f"\n[경고] {odd_why(odd, '--apply 하세요')} (지금 --apply 하면 DB 를 뜨기 전에 멈춥니다)")
-        if orphans:
-            print(f"\n[경고] {orphan_why} --apply 하세요 (지금 --apply 하면 DB 를 뜨기 전에 멈춥니다)")
         print("\n보기만 했습니다. 바꾸려면 --apply")
         return 0
-    if odd:
-        # DB 를 뜨기 전에, 아무것도 바꾸지 않고 멈춘다 — 전에는 사본을 뜬 뒤 트랜잭션 안의 _box_key 에서 ValueError traceback 이었다
-        #
-        sys.exit(f"{odd_why(odd, '다시 돌리세요')} (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
-    if orphans:
-        sys.exit(f"{orphan_why} 다시 돌리세요 (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
-
     bak = copy_db(cfg.db, free_backup_path(cfg.db, "merge"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다
     stamp = bak.name.split(".bak_merge_", 1)[1]
     print(f"\nDB 를 떠 두었습니다: {bak}")
@@ -176,10 +135,6 @@ def main() -> int:
     now = _now()
     with _write_lock, store.connect() as con:
         con.execute("BEGIN IMMEDIATE")      # 아래 확인과 쓰기 사이에 다른 연결이 끼지 않게 처음부터 쓰기 잠금
-        late = odd_boxes(con, images)       # 그새(뜨는 사이) 앱 밖에서 쓴 줄 — 아무것도 쓰기 전에 되돌린다(떠 둔 사본은 남는다)
-        if late:
-            raise RuntimeError(f"{odd_why(late, '다시 돌리세요')} (DB 를 뜬 뒤 그새 생겼습니다 — 합치지 않았고 박스·클래스는 그대로, "
-                               f"떠 둔 사본 {bak} 이 남았습니다)")
         for image_id in images:
             old = con.execute("SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id",
                               (image_id,)).fetchall()

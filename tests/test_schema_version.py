@@ -7,6 +7,8 @@
     상대경로를 쓰는 규칙(옮긴 DB 의 경로 다시 찾기)은 `tests/test_image_relpath.py`.
   2 → 3 (2026-11-29) 열 `images.rev`(편집 버전 — 트리거가 올린다)를 더한다 — 더하기 전에 사본, 기존 행은 0 에서.
     버전을 견주는 규칙(두 탭의 저장·자동 라벨링)은 `tests/test_edit_version.py`.
+  3 → 4 (2026-12-06) 무결성 트리거(`integrity.TRIGGERS`)를 더한다 — 이미지가 든 DB 는 더하기 전에 사본, 값은 그대로.
+    트리거가 막는 쓰기·열 때 검사는 `tests/test_integrity.py`.
 """
 
 from __future__ import annotations
@@ -15,7 +17,9 @@ import sqlite3
 
 import pytest
 
-from autolabel.store import SCHEMA_VERSION, Store, copy_db, needs_rel_migration, needs_rev_migration, schema_version
+from autolabel import integrity
+from autolabel.store import (SCHEMA_VERSION, Store, copy_db, needs_integrity_migration, needs_rel_migration, needs_rev_migration,
+                             schema_version)
 from helpers import box
 from test_workbatch import old_db
 
@@ -32,9 +36,9 @@ def test_a_new_db_gets_the_current_version(tmp_path):
     db = tmp_path / "new.db"
     assert schema_version(db) == 0                      # 없는 파일
     Store(db)
-    assert SCHEMA_VERSION == 3 and schema_version(db) == 3
+    assert SCHEMA_VERSION == 4 and schema_version(db) == 4
     Store(db)                                           # 다시 열어도 그대로
-    assert schema_version(db) == 3
+    assert schema_version(db) == 4
 
 
 def test_an_old_db_only_gets_the_number(tmp_path, store, add_image):
@@ -117,7 +121,7 @@ def test_a_version_2_db_gets_the_edit_version_column_and_triggers(tmp_path):
     before = counts(db)
     assert needs_rev_migration(db) is True
     s = Store(db)
-    assert schema_version(db) == 3 and counts(db) == before and not needs_rev_migration(db)
+    assert schema_version(db) == SCHEMA_VERSION and counts(db) == before and not needs_rev_migration(db)
     assert s.migrated_from.name.startswith("v2_before_rev_") and schema_version(s.migrated_from) == 2
     assert any("편집 버전 열" in line for line in s.open_notes())
     (i,) = [r["id"] for r in s.list_images(status="all")]
@@ -133,3 +137,44 @@ def test_a_version_2_db_gets_the_edit_version_column_and_triggers(tmp_path):
     s.set_work_batch([i], b)
     assert s.get_image(i)["rev"] == seen[-1]
     assert Store(db).migrated_from is None                  # 다시 열면 뜨지 않는다
+
+
+
+def test_a_version_3_db_gets_the_integrity_triggers(tmp_path):
+    """스키마 3 DB(무결성 트리거 없음) — 더하기 전에 사본(`_before_integrity_`), 이미지·박스·이력은 그대로, 그 뒤로는 앱 밖의
+    정수가 아닌 클래스 번호를 막는다. 다시 열면 사본을 뜨지 않는다."""
+    db = tmp_path / "v3.db"
+    s = Store(db)
+    s.set_classes(["car"])
+    s.ingest_batch([{"path": str(tmp_path / "a.jpg"), "source": "collected", "width": 64, "height": 36,
+                     "status": "pending", "boxes": [box(cls=0)]}])
+    with sqlite3.connect(db) as con:
+        for name in integrity.TRIGGER_NAMES:
+            con.execute(f"DROP TRIGGER {name}")
+        con.execute("PRAGMA user_version = 3")
+        con.execute("INSERT INTO boxes (image_id, cls, cx, cy, w, h) SELECT id, 2.5, 0.5, 0.5, 0.1, 0.1 FROM images")
+        con.execute("DELETE FROM boxes WHERE cls = 2.5")       # 트리거가 없는 동안은 쓸 수 있었다
+    before = counts(db)
+    assert needs_integrity_migration(db) is True and not needs_rev_migration(db)
+    s = Store(db)
+    assert schema_version(db) == SCHEMA_VERSION and counts(db) == before and not needs_integrity_migration(db)
+    assert s.migrated_from.name.startswith("v3_before_integrity_") and schema_version(s.migrated_from) == 3
+    assert any("무결성 트리거" in line for line in s.open_notes())
+    with sqlite3.connect(db) as con, pytest.raises(sqlite3.DatabaseError):
+        con.execute("INSERT INTO boxes (image_id, cls, cx, cy, w, h) SELECT id, 2.5, 0.5, 0.5, 0.1, 0.1 FROM images")
+    assert Store(db).migrated_from is None
+
+
+def test_an_empty_version_3_db_gets_the_triggers_without_a_copy(tmp_path):
+    db = tmp_path / "empty.db"
+    Store(db)
+    with sqlite3.connect(db) as con:
+        for name in integrity.TRIGGER_NAMES:
+            con.execute(f"DROP TRIGGER {name}")
+        con.execute("PRAGMA user_version = 3")
+    assert needs_integrity_migration(db) is False                # 이미지가 없으면 사본을 뜰 것이 없다
+    s = Store(db)
+    assert s.migrated_from is None and schema_version(db) == SCHEMA_VERSION
+    with sqlite3.connect(db) as con:
+        have = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    assert set(integrity.TRIGGER_NAMES) <= have

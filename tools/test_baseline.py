@@ -55,9 +55,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve
+from autolabel.integrity import DamagedDB, open_readonly
 from autolabel.masks import IGNORE_DIR, from_row, split_boxes, write_ignore
 from autolabel.provenance import load_cameras
-from autolabel.yolo_io import Box, refuse_odd_classes, write_yolo_txt
+from autolabel.yolo_io import Box, write_yolo_txt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
@@ -181,7 +182,10 @@ def build_split(cfg: Config, split: str, out: Path,
     (머리말 — 그림은 칠하지 않는다).
     도메인별 목록은 이걸 걸러 txt 로 만든다 — 이미지를 도메인마다 다시 복사하지 않는다.
     """
-    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        con = open_readonly(cfg.db)  # 앱 밖에서 쓴 꼴의 줄이 있으면 폴더를 비우거나 쓰기 전에 멈춘다(integrity.py)
+    except DamagedDB as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
     con.row_factory = sqlite3.Row
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     cam_sql = "camera" if "camera" in cols else "NULL AS camera"   # 출처 열이 생기기 전 DB 도 읽는다
@@ -211,13 +215,6 @@ def build_split(cfg: Config, split: str, out: Path,
     except sqlite3.OperationalError:
         pass
     con.close()
-    # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 폴더를 비우거나 쓰기 전에 멈춘다 — 학습 세트·내보내기와 같은
-    # 글(전에는 폴더를 비운 뒤 2.5 는 test 라벨에 '2.5 …' 줄로 그대로 쓰고, 'car' 는 도중에 TypeError
-    # 였다). 글은 만드는 분할 그대로 — --split val 이면 'val 세트'(2026-12-05 0937f1a 독립 재검증을 고친 뒤의 리뷰: 늘 'test 세트' 였다)
-    try:
-        refuse_odd_classes([(r, boxes.get(r["id"], [])) for r in rows], f"{split} 세트를 만들지 않고")
-    except RuntimeError as exc:
-        raise SystemExit(f"[중단] {exc}") from exc
 
     img_dir, lab_dir = out / "images" / split, out / "labels" / split
     clear_out(out)

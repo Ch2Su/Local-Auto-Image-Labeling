@@ -204,19 +204,6 @@ def test_build_items_leaves_local_only_images_out(cfg, data, qa, capsys):
     assert "3장의 후보 3건" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("literal", ["2.5", "'car'"])
-def test_build_items_skips_boxes_whose_class_number_is_not_an_integer(cfg, store, data, qa, capsys, literal):
-    """앱 밖에서 라벨의 클래스 번호에 정수가 아닌 값을 쓰면 전에는 클래스 이름 찾기(names[2.5]·names['car'])의 KeyError 로 후보를
-    만들다 멈췄다(2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 라벨로 그리지 않고 몇 개인지 알린다."""
-    with store.connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.1, 0.1, 'human')",
-                    (data.n1,))
-    items, images, gt, held = lqc.build_items(cfg, qa, 2, 0)
-    assert [name for name, _ in gt[data.n1]] == ["car", "car"]
-    assert Counter(it["group"] for it in items) == {"candidate": 2, "control_pos": 2, "control_neg": 2}
-    assert "[경고] 클래스 번호가 정수가 아닌 박스 1개는 라벨로 그리지 않습니다" in capsys.readouterr().out
-
-
 def test_nothing_from_a_local_only_image_is_sent(cfg, monkeypatch, data, qa, api, capsys):
     out = run(cfg, monkeypatch, qa)
     # 요청에 실린 그림부터 본다 — 이 도구가 지켜야 하는 것 그 자체다

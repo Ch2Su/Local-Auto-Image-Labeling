@@ -7,6 +7,7 @@
     python labeler.py review     # 검수 웹 UI 실행
     python labeler.py tidy       # 검수 완료 이미지를 data/labeled 로 정리
     python labeler.py check      # DB 와 실제 이미지가 맞는지 확인 (편집 후 점검)
+    python labeler.py repair     # 앱 밖에서 쓴 꼴의 줄 보기 (--apply 면 사본을 뜬 뒤 지운다)
     python labeler.py split      # train/val/test 배정 확인 (--reset 으로 전체 재배정)
     python labeler.py dupcheck   # 내용이 같은 이미지 찾기 (--folder 로 넣기 전 폴더 검사)
     python labeler.py prune      # 원본이 사라진 DB 항목 삭제
@@ -194,6 +195,28 @@ def cmd_check(args) -> int:
     return 1 if unresolved else 0
 
 
+def cmd_repair(args) -> int:
+    """앱 밖에서 쓴 꼴의 줄(integrity.py — 정수가 아닌 클래스 번호·숫자가 아닌 좌표·이미지 행이 없는 박스와 영역·읽을 수 없는 영역)을
+    보거나(기본) 지운다(--apply — 먼저 DB 사본). 그런 줄이 있는 DB 는 Store 가 열지 않으니 Store 를 거치지 않는다."""
+    from .integrity import _CHECKS, repair
+
+    cfg = Config.load(args.config)
+    result = repair(cfg.db, apply=args.apply)
+    counts = result["counts"]
+    if not counts:
+        print(f"고칠 줄이 없습니다: {cfg.db}")
+        return 0
+    for key, what, _sql in _CHECKS:
+        if counts.get(key):
+            print(f"  {what}: {counts[key]}개")
+    if not args.apply:
+        print("지우려면 검수 서버를 끈 뒤 --apply 를 붙여 다시 실행하세요(지우기 전에 DB 사본을 뜹니다).")
+        return 1
+    print(f"지웠습니다. 지우기 전의 DB 사본: {result['backup']}")
+    print(f"지운 줄의 값: {result['log']}")
+    return 0
+
+
 def cmd_split(args) -> int:
     """train/val/test 배정을 보여준다. --reset 이면 전부 다시 나눈다."""
     cfg, store = _setup(args)
@@ -333,6 +356,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="픽셀 크기가 달라진 항목을 실제 파일에 맞춰 DB 를 갱신한다",
     )
     sp.set_defaults(func=cmd_check)
+
+    sp = sub.add_parser(
+        "repair", help="앱 밖에서 쓴 꼴의 줄(정수가 아닌 클래스 번호 등) 보기, --apply 면 지우기 (DB 가 열리지 않을 때)")
+    sp.add_argument("--apply", action="store_true", help="DB 사본을 뜬 뒤 그 줄을 지운다 (검수 서버를 끈 뒤에)")
+    sp.set_defaults(func=cmd_repair)
 
     sp = sub.add_parser(
         "split", help="train/val/test 배정 확인 (--reset 으로 전체 재배정)")

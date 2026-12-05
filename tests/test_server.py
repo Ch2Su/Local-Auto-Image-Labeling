@@ -60,19 +60,19 @@ def test_class_names_that_break_classes_txt_or_differ_only_in_case_are_refused(c
 def test_class_checks_and_writes_run_under_one_lock(client, store, monkeypatch):
     """목록 바꾸기의 검사(박스가 쓰는 번호)부터 쓰기까지가 클래스 더하기와 한 잠금이다 (2026-12-01, Gemini 리뷰 묶음 10) — 전에는
     검사·classes.txt 가 잠금 밖이라 둘이 엇갈릴 수 있었다. 목록 바꾸기가 검사에서 멈춰 있는 동안 더하기가 끝나지 않아야 한다.
-    검사는 줄일 번호 이상을 쓰는 박스 세기(`Store.boxes_from_class_detail` — 2026-12-05 3988424 독립 검증 store-1 부터 `shrink_why` 가
+    검사는 줄일 번호 이상을 쓰는 박스 세기(`Store.boxes_from_class` — 2026-12-05 3988424 독립 검증 store-1 부터 `shrink_why` 가
     부른다. 그 전에는 `max_class_id`)다 — 그 셈에 대역을 건다."""
     from autolabel.store import Store
 
     inside, release = threading.Event(), threading.Event()
-    real = Store.boxes_from_class_detail
+    real = Store.boxes_from_class
 
     def slow(self, index):                                                # 서버는 제 Store 를 따로 연다 — 클래스에 건다
         inside.set()
         release.wait(5)
         return real(self, index)
 
-    monkeypatch.setattr(Store, "boxes_from_class_detail", slow)
+    monkeypatch.setattr(Store, "boxes_from_class", slow)
     out = {}
     put = threading.Thread(daemon=True,
                            target=lambda: out.setdefault("put", client.put("/api/classes", json={"names": [*CLASSES, "vest"]})))

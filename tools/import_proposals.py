@@ -34,11 +34,8 @@ batch='OWLv2 후보 <월-일 시:분>')` 로 바꾼다 — 그래서 검수 UI '
 이미지 id 를 찍고, `--apply` 는 그 수를 `--adopt-boxes 8=3,9=1` 처럼 그대로 붙였을 때만 붙인다 — 없거나 다르면 DB 를 뜨기 전에
 멈춘다(전에는 묻지 않고 그 박스를 새 클래스에 넘겼다). DB 에 붙일 클래스와 대소문자·앞뒤
 빈칸만 다른 이름(화면에서 더한 'Cone')이 있으면 붙이지 않고 멈춘다 — 같은 이름으로 읽힌다(`store.add_class` 도 막는다).
-바꿀 이미지에 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 있으면 그 장은 건너뛴다(박스·
-상태 그대로) — 보기에서부터 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고 다른 장은 넣는다. 그런 장이 있으면 `--apply` 는 1 로 끝나고,
-모두 건너뛰면 DB 를 뜨지도 않는다(`tools/crop_images.py`·`tools/mask_images.py` 와 같은 규칙. 2026-12-05 0937f1a 독립 검증 고침
-리뷰 N1 — 전에는 DB 를 뜬 뒤 그 장의 박스 저장(`Box.is_valid` 의 `cls >= 0`)이 글자·BLOB 에서 TypeError 로 멈춰 앞 장만 넣고 뒤 장은
-그대로 남았고, 2.5 는 어느 클래스도 가리키지 않는 채 그대로 붙였다).
+앱 밖(sqlite3 등)에서 쓴 꼴의 줄(정수가 아닌 클래스 번호·이미지 행이 없는 박스·못 읽는 가릴 영역 — `autolabel/integrity.py`)이
+있는 DB 는 열지 않고 멈춘다(고치기는 `labeler.py repair`).
 
 **주의.** `labeler.py label --all` 은 검수 대기 이미지를 운영 모델 예측으로 덮어써 여기서 넣은 박스를 지운다 — 쓰지 말 것.
 """
@@ -56,10 +53,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.classmap import norm  # noqa: E402
 from autolabel.config import Config  # noqa: E402
+from autolabel.integrity import DamagedDB  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
 from autolabel.store import ClassAdopts, ClassNameClash, Store, copy_db, free_backup_path  # noqa: E402
-from autolabel.yolo_io import ODD_CLASS_SQL, Box, is_class_number  # noqa: E402
+from autolabel.yolo_io import Box  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
             "traffic cone": "cone"}
@@ -202,14 +200,12 @@ def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | 
         need = ""                       # 보기만의 끝 줄이 --apply 와 함께 붙이라고 할 것(확인한 수가 없거나 다를 때)
         if held:
             each = " · ".join(f"번호 {k} → '{missing[k - lo]}' {n}개" for k, n in sorted(held.items()))
-            print(f"[알림] 붙일 클래스의 번호를 이미 쓰는 박스가 {info['total']}개 있다({each} — 휴지통·이미지 행이 없는 박스 포함, "
+            print(f"[알림] 붙일 클래스의 번호를 이미 쓰는 박스가 {info['total']}개 있다({each} — 휴지통 포함, "
                   "목록에 없는 번호라 검수 화면의 클래스 칸·필터에 안 나온다) — 붙이면 그 박스가 새 클래스 박스가 된다")
             if info["images"]:
                 more = f" 외 {info['images'] - len(info['ids'])}장" if info["images"] > len(info["ids"]) else ""
                 print(f"  그 박스가 든 이미지 {info['images']}장의 id: {', '.join(map(str, info['ids']))}{more}"
                       " (검수 화면 'id 로 열기')")
-            if info["lost"]:
-                print(f"  그 가운데 {info['lost']}개는 이미지 행이 없는 박스다(앱 밖에서 이미지 행을 지운 흔적 — 어느 화면에도 없다)")
             flag = ",".join(f"{k}={n}" for k, n in sorted(held.items()))
             if held == adopt:
                 print(f"  --adopt-boxes {flag} — 그 박스를 새 클래스 박스로 두고 붙인다")
@@ -263,7 +259,6 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
     recs = [json.loads(line) for line in a.proposals.read_text(encoding="utf-8").splitlines() if line.strip()]
     todo, tally, skipped = [], collections.Counter(), collections.Counter()
     by_status = collections.Counter()
-    odd_skip: dict[int, int] = {}           # 클래스 번호가 정수가 아닌 박스가 든, 바뀔 이미지 {id: 그 박스 수} — 바꾸지 않는다
     for rec in recs:
         if rec.get("error"):
             skipped["읽기 오류"] += 1
@@ -279,15 +274,6 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
         after, did = plan(before, rec, idx, mins)
         if not did:
             continue
-        odd = [b.cls for b in before if not is_class_number(b.cls)]
-        if odd:
-            # 앱 밖에서 쓴 2.5·'car'·BLOB — 박스 저장(Box.is_valid 의 cls >= 0)이 글자·BLOB 에서 멈추고 2.5 는 어느 클래스도 가리키지 않으니
-            # 그 장은 넣지 않고 다른 장으로(머리말 — crop_images·mask_images 와 같다). 2026-12-05 0937f1a 독립 검증 고침 리뷰 N1 — 전에는
-            # DB 를 뜬 뒤 그 장에서 TypeError 로 멈춰 앞 장만 넣고 뒤 장은 그대로 남았다
-            odd_skip[img["id"]] = len(odd)
-            print(f"  id {img['id']:>6} {img['status']:8} 건너뜀 — 클래스 번호가 정수가 아닌 박스 {len(odd)}개"
-                  f"({', '.join(map(repr, odd[:3]))})")
-            continue
         todo.append((img, before, after, did))
         tally.update(did)
         by_status[img["status"]] += 1
@@ -296,19 +282,10 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
     print(f"  문턱: responder ≥ {a.min_responder} · cone ≥ {a.min_cone}")
     for img, before, after, did in todo[: a.show]:
         print(f"  id {img['id']:>6} {img['status']:8} {len(before)}→{len(after)}개 {dict(did)}  {Path(img['path']).name}")
-    if odd_skip:
-        skip_ids = sorted(odd_skip)
-        more = f" 외 {len(skip_ids) - 20}장" if len(skip_ids) > 20 else ""
-        print(f"\n[경고] 클래스 번호가 정수가 아닌 박스(앱 밖(sqlite3 등)에서 쓴 줄 — {sum(odd_skip.values())}개)가 든 이미지 "
-              f"{len(skip_ids)}장은 바꾸지 않고 건너뜁니다(박스·상태 그대로) — id: {', '.join(map(str, skip_ids[:20]))}{more}. "
-              f"검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지운 뒤 다시 돌릴 것")
     if not a.apply:
         print("\n(보기만 했다 — 넣으려면 --apply. 승인 이미지는 검수 대기로 간다)")
         return 0
     if not todo:
-        if odd_skip:
-            print("\n넣을 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
-            return 1
         return 0
     bak = backup(cfg)
     stamp = bak.name.split(".bak_owl_", 1)[1]
@@ -336,9 +313,8 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
             f.write(f"{img['id']}\t{img['status']}\t{len(before)}\t{len(after)}\t{json.dumps(dict(did))}\t"
                     f"{json.dumps([b.to_dict() for b in before])}\n")
             done += 1
-    print(f"넣었다: {done:,}장(그중 승인 → 검수 대기 {changed_status:,}장) · 그 사이 바뀌어 건너뜀 {moved} · 묶음 '{batch}' · 목록 {log}"
-          + (f" · 클래스 번호가 정수가 아니라 건너뛴 것 {sorted(odd_skip)}" if odd_skip else ""))
-    return 0 if not odd_skip else 1
+    print(f"넣었다: {done:,}장(그중 승인 → 검수 대기 {changed_status:,}장) · 그 사이 바뀌어 건너뜀 {moved} · 묶음 '{batch}' · 목록 {log}")
+    return 0
 
 
 def cmd_restore(cfg: Config, store: Store, a) -> int:
@@ -391,7 +367,10 @@ def main() -> int:
     a = ap.parse_args()
     sys.stdout.reconfigure(errors="replace")
     cfg = Config.load(a.config)
-    store = Store(cfg.db)
+    try:
+        store = Store(cfg.db)
+    except DamagedDB as exc:
+        raise SystemExit(str(exc))
     return {"list": cmd_list, "apply": cmd_apply, "restore": cmd_restore}[a.cmd](cfg, store, a)
 
 

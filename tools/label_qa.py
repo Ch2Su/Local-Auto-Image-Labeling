@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config, resolve
 from autolabel.masks import drops, from_row
 from autolabel.predictor import build_class_map
-from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number
+from autolabel.integrity import DamagedDB, open_readonly
 
 _Box = namedtuple("_Box", "cx cy w h")      # masks.drops 가 읽는 꼴(정규화)
 
@@ -87,24 +87,16 @@ def parse_args():
 
 
 def load_db(db: Path):
-    con = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩
+    con = open_readonly(db)          # 읽기 전용 — 앱 밖에서 쓴 꼴의 줄이 있으면 DamagedDB(integrity.py)
     con.row_factory = sqlite3.Row
     classes = [r["name"] for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
     images = [dict(r) for r in con.execute(
         "SELECT id, path, name, width, height, split FROM images WHERE status='approved' ORDER BY id")]
     gt = defaultdict(list)
-    odd = 0
     for r in con.execute(
             "SELECT b.image_id, b.cls, b.cx, b.cy, b.w, b.h FROM boxes b "
             "JOIN images i ON i.id = b.image_id WHERE i.status='approved'"):
-        if not is_class_number(r["cls"]):
-            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 어느 클래스도 아니라 견주지 않는다(전에는 2.5 를 np.array(dtype=int) 가 클래스 2 로 잘라 견줬고, 'car' 는 ValueError 로 분석이 멈췄다)
-            odd += 1
-            continue
         gt[r["image_id"]].append((r["cls"], r["cx"], r["cy"], r["w"], r["h"]))
-    if odd:
-        print(f"  [경고] 클래스 번호가 정수가 아닌 박스 {odd}개는 견주지 않습니다 — 앱 밖(sqlite3 등)에서 쓴 줄입니다. "
-              f"\"{ODD_CLASS_SQL}\" 로 찾아 고칠 것")
     masks = defaultdict(list)
     try:
         # 다각형 꼭짓점 열(poly, 2026-11-19)이 생기기 전의 DB 는 읽기 전용이라 열을 더하지 않고 NULL(사각형)로 읽는다
@@ -209,7 +201,7 @@ def analyze_image(gt_rows, rec, high, min_side, known=None):
     p_matched = np.zeros(len(p), bool)
     for i in range(len(p)):
         # 같은 클래스 라벨을 먼저 — 모르는 클래스 라벨이 더 많이 겹친다고 같은 클래스 짝을 가로채면 정상 라벨이 '못 봄' 으로 떴다
-        #. 같은 클래스 짝이 없을 때만 모르는 클래스 라벨과 짝짓는다
+        # — 같은 클래스 짝이 없을 때만 모르는 클래스 라벨과 짝짓는다
         cand = []
         if len(g):
             cand = np.where((gc == pc[i]) & ~g_matched & (ious[i] >= MATCH_IOU))[0]
@@ -355,9 +347,11 @@ def main():
     weights = str(resolve(args.weights)) if args.weights else cfg.active_weights()
     tag = "dup" if args.dup_only else Path(weights).stem
     out = resolve(args.out) if args.out else resolve(f"runs/label_qa/{date.today():%Y%m%d}_{tag}")
+    try:
+        classes, images, gt, masks = load_db(cfg.db)     # 결과 폴더를 만들기 전에 — 손상된 DB 면 아무것도 남기지 않고 멈춘다
+    except DamagedDB as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
     out.mkdir(parents=True, exist_ok=True)
-
-    classes, images, gt, masks = load_db(cfg.db)
     images_by_id = {im["id"]: im for im in images}
     if not args.reuse and not args.dup_only:
         predict_all(cfg, weights, images, classes, args, out)       # 예측은 그대로 다 남긴다 — 거르는 것은 분석할 때

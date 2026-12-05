@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw
 from autolabel.ingest import ingest
 from autolabel.provenance import load_cameras
 
-from helpers import CLASSES, ROOT
+from helpers import CLASSES, ROOT, as_old_db
 
 sys.path.insert(0, str(ROOT / "tools"))
 import import_aihub_pm as ah  # noqa: E402
@@ -725,6 +725,7 @@ def test_runs_that_only_look_leave_an_old_database_as_it_is(cfg, store, stock, p
 
     cfg.path.write_text(yaml.safe_dump(cfg.raw, allow_unicode=True), encoding="utf-8")
     con = sqlite3.connect(cfg.db)
+    as_old_db(con)
     con.execute("ALTER TABLE masks DROP COLUMN poly")
     con.commit()
     con.close()

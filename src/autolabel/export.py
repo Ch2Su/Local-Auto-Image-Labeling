@@ -33,7 +33,7 @@ from .paths import APP
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SPLITS
 from .store import Store
-from .yolo_io import refuse_odd_classes, write_yolo_txt
+from .yolo_io import write_yolo_txt
 
 MARKER = "export_info.json"
 
@@ -183,11 +183,8 @@ def export_yolo(
 
     out_dir = Path(out_dir) if out_dir else default_export_dir(cfg)
     # 행·박스·가릴 영역은 한 읽기로 같은 시점을 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는 그 사이 고친
-    # 이미지가 옛 박스 + 새 영역으로 나갔다). 지난번 내보내기를 비우기 **전에** 읽어, 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄)가
-    # 있으면 아무것도 비우거나 쓰지 않고 멈춘다(전에는 비운 뒤 2.5 는 라벨에 '2.5 …' 줄로 그대로
-    # 내보내고, 글자 'car' 는 TypeError 로 도중에 멈춰 반쯤 쓴 폴더가 남았다)
+    # 이미지가 옛 박스 + 새 영역으로 나갔다).
     records, masks = store.approved_snapshot(tuple(statuses))
-    refuse_odd_classes(records, "내보내지 않고")
     cleared = _prepare(out_dir, cfg)
     labels_dir = out_dir / "labels"
     images_dir = out_dir / "images"

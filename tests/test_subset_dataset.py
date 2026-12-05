@@ -222,151 +222,76 @@ def test_test_only_set_can_paint_masks(source, tmp_path, monkeypatch):
 
 
 def no_copy(*a, **k):
-    """`bsd.Store` 자리에 갈아 끼우는 대역 — 도구가 사본 DB 를 Store 로 열면 실패한다('사본을 뜨기 전에 멈췄다' 를 본다,
-    0937f1a 독립 검증 F1)."""
+    """`bsd.Store` 자리에 갈아 끼우는 대역 — 도구가 사본 DB 를 Store 로 열면 실패한다('사본을 뜨기 전에 멈췄다' 를 본다)."""
     pytest.fail("사본을 떠 Store 로 열었다 — 그 전에 멈춰야 한다")
 
 
-@pytest.mark.parametrize("literal", ["2.5", "'car'"])
-def test_boxes_whose_class_number_is_not_an_integer_are_counted_apart_and_stop_the_set(source, tmp_path, monkeypatch, literal):
-    """앱 밖에서 박스의 클래스 번호에 정수가 아닌 값을 쓰면 보기(survey)부터 names[2.5]·'car' < 정수 의 TypeError 로 멈췄고, 평가
-    세트는 2.5 를 라벨에 '2.5 …' 줄로 썼다(2026-12-05 5935117 독립 검증 x-1). 이제 보기는 그 박스를 클래스로 세지 않고 따로 알리며,
-    세트는 쓰기 전에 그 이미지 id 와 함께 멈춘다(평소 세트는 trainer.build_dataset 이 같은 글로 멈춘다 — test_health_dataset).
-    2026-12-05 0937f1a 독립 검증 F1: 그 멈춤이 사본(<out>/labeling.db)을 뜬 뒤라, 원본을 고치고 같은 <out> 으로 다시 돌리면 '이미
-    파일이 있습니다' 로 막혔다. 이제 원본을 읽기만 하고 사본을 뜨기 전에 멈추고(없던 <out> 은 만들지도, 비어 있던 <out> 에 쓰지도
-    않는다), 고친 뒤 같은 <out> 으로 다시 만들어진다."""
-    ids = source["ids"]
-    with source["store"].connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')",
-                    (ids["b"],))
-    con = bsd.open_readonly(source["db"])
-    try:
-        info = bsd.survey(con, bsd.select_ids(con), bsd.class_names(con), [])
-    finally:
-        con.close()
-    assert dict(info["boxes"]) == {"car": 3, "person": 3, "responder": 1} and info["odd"] == 1
-    assert "[경고] 클래스 번호가 정수가 아닌 박스 1개는 위의 박스 수에 넣지 않았습니다" in bsd.describe(info)
-
-    with source["store"].connect() as con:
-        con.execute("UPDATE images SET split=NULL, grp=NULL")           # 아직 나눈 적 없는 새 데이터 — 평가 전용 세트로
-    out = tmp_path / "exp"
-    with monkeypatch.context() as m:
-        m.setattr(bsd, "Store", no_copy)
-        with pytest.raises(RuntimeError, match=rf"정수가 아닌 박스가 1개 있어 평가 세트를 만들지 않고 멈췄습니다.*id: {ids['b']}\."
-                                               r".*에는 아무것도 쓰지 않았습니다"):
-            bsd.build(source["db"], out, force_split="test")
-        assert not out.exists()
-        out.mkdir()                                                     # 비어 있던 <out> 도 빈 채로 둔다
-        with pytest.raises(RuntimeError, match="정수가 아닌 박스가 1개 있어"):
-            bsd.build(source["db"], out, force_split="test")
-        assert list(out.iterdir()) == []
-    with source["store"].connect() as con:                              # 원본을 고치면 같은 <out> 으로 다시 만들어진다
-        con.execute("DELETE FROM boxes WHERE typeof(cls) <> 'integer'")
-    assert bsd.build(source["db"], out, force_split="test")["test"] == 4
-    assert (out / "labeling.db").is_file() and (out / "dataset" / "data.yaml").is_file()
-
-
 @pytest.mark.parametrize("force", [False, True])
-@pytest.mark.parametrize("literal", ["2.5", "'car'", "x'01'"])
-def test_apply_stops_before_touching_the_out_folder_and_reruns_once_the_source_is_fixed(source, tmp_path, monkeypatch,
-                                                                                       capsys, literal, force):
-    """`--apply` 는 미리 보기가 센 그런 박스(고를 이미지의 것)가 있으면 build() 를 부르지 않고 1 로 끝난다 — 그 박스·이미지 id·찾는 SQL
-    을 말하고 --out 은 만들지도 않는다. 원본을 고친 뒤 같은 명령은 그대로 만든다. 2026-12-05 0937f1a 독립 검증 F1 — 전에는 미리 보기가
-    '--apply 는 멈춥니다' 라고 하고도 build() 가 사본(<out>/labeling.db)을 뜬 뒤에야 멈춰, 다시 돌린 같은 명령이 '이미 파일' 로 막혔다."""
+def test_a_damaged_source_stops_before_the_out_folder_and_builds_once_repaired(source, tmp_path, monkeypatch, capsys, force):
+    """원본 DB 에 앱 밖에서 쓴 꼴의 줄(무결성 트리거를 지우고 쓴 것 — integrity.py)이 있으면 보기도 `--apply` 도 `build()` 도
+    사본을 뜨기 전에 멈춘다 — 무엇이 몇 개인지와 고치는 명령을 말하고, 없던 <out> 은 만들지도, 비어 있던 <out> 에 쓰지도 않는다.
+    `labeler.py repair --apply` 로 고친 뒤 같은 <out> 으로 다시 만들어진다."""
+    from helpers import as_old_db
+
+    from autolabel.integrity import DamagedDB, repair
     ids = source["ids"]
     with source["store"].connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')",
-                    (ids["b"],))
         if force:
-            con.execute("UPDATE images SET split=NULL, grp=NULL")
+            con.execute("UPDATE images SET split=NULL, grp=NULL")           # 아직 나눈 적 없는 새 데이터 — 평가 전용 세트로
+        as_old_db(con)
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, 2.5, 0.5, 0.5, 0.2, 0.2, 'human')",
+                    (ids["b"],))
+    split = "test" if force else None
     out = tmp_path / "runs" / "exp"
-    argv = ["build_subset_dataset.py", "--source-db", str(source["db"]), "--out", str(out), "--apply"]
-    monkeypatch.setattr(sys, "argv", argv + (["--force-split", "test"] if force else []))
-    assert bsd.main() == 1
-    said = capsys.readouterr().out
-    what = "평가 세트" if force else "학습 세트"
-    assert f"정수가 아닌 박스가 1개 있어 {what}를 만들지 않고 멈췄습니다" in said and f"id: {ids['b']}." in said, said
-    assert bsd.ODD_CLASS_SQL in said
-    assert not (tmp_path / "runs").exists()
-    with source["store"].connect() as con:
-        con.execute("DELETE FROM boxes WHERE typeof(cls) <> 'integer'")
-    assert bsd.main() == 0
-    assert (out / "labeling.db").is_file() and (out / "subset_info.json").is_file()
-
-
-def test_an_odd_box_in_an_image_that_is_not_picked_does_not_stop_the_set(source, tmp_path, monkeypatch, capsys):
-    """멈추는 것은 쓸 박스(고른 이미지의 것)만이다 — 미리 보기가 세는 것과 같다. 검수 대기·다른 도메인·뺄 클래스가 든 이미지, `--tag` 가
-    고르지 않거나 `--not-tag` 가 뺀 이미지의 그런 박스는 세트에 들어가지 않으니 `build()` 도 `--apply` 도 막지 않는다(0937f1a 독립 검증
-    F1. 리뷰 T1 — 미리 보기의 셈이 `--apply` 를 막게 된 뒤로, 그 셈과 build() 의 확인이 고른 이미지·태그만 보는지 지키는 테스트가 없었다)."""
-    ids = source["ids"]
-
-    def odd(name):
-        with source["store"].connect() as con:
-            con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, 'car', 0.5, 0.5, 0.2, 0.2, 'human')",
-                        (ids[name],))
-
-    def apply(out, *extra):
+    monkeypatch.setattr(bsd, "Store", no_copy)
+    for apply in ([], ["--apply"]):
         monkeypatch.setattr(sys, "argv", ["build_subset_dataset.py", "--source-db", str(source["db"]), "--out", str(out),
-                                          "--apply", *extra])
-        code = bsd.main()
-        return code, capsys.readouterr().out
-
-    for name in ("pending", "not_cctv", "has_responder"):
-        odd(name)
-    info = bsd.build(source["db"], tmp_path / "exp")
-    assert (info["train"], info["val"], info["test"]) == (2, 1, 1)
-    code, said = apply(tmp_path / "exp_main")
-    assert code == 0 and "정수가 아닌" not in said, said
-    odd("a")                                                              # 태그가 없는 장 — --tag plaza 는 고르지 않는다
-    assert bsd.build(source["db"], tmp_path / "exp_tag", tags=["plaza"], force_split="test")["test"] == 1
-    code, said = apply(tmp_path / "exp_tag_main", "--tag", "plaza", "--force-split", "test")
-    assert code == 0 and "정수가 아닌" not in said, said
-    with source["store"].connect() as con:                                # 그 박스를 태그가 붙은 장으로 — --not-tag plaza 가 뺀다
-        con.execute("UPDATE boxes SET image_id = ? WHERE image_id = ? AND typeof(cls) <> 'integer'", (ids["plaza"], ids["a"]))
-    info = bsd.build(source["db"], tmp_path / "exp_not_tag", not_tags=["plaza"])
-    assert (info["train"], info["val"], info["test"]) == (1, 1, 1)
-    code, said = apply(tmp_path / "exp_not_tag_main", "--not-tag", "plaza")
-    assert code == 0 and "정수가 아닌" not in said, said
+                                          *apply] + (["--force-split", "test"] if force else []))
+        assert bsd.main() == 1
+        said = capsys.readouterr().out
+        assert "[중단]" in said and "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스 1개" in said and "repair" in said, said
+    with pytest.raises(DamagedDB, match=rf"이미지 id {ids['b']}"):
+        bsd.build(source["db"], out, force_split=split)
+    assert not (tmp_path / "runs").exists()
+    out.mkdir(parents=True)                                                 # 비어 있던 <out> 도 빈 채로 둔다
+    with pytest.raises(DamagedDB):
+        bsd.build(source["db"], out, force_split=split)
+    assert list(out.iterdir()) == []
+    monkeypatch.setattr(bsd, "Store", Store)
+    assert repair(source["db"], apply=True)["counts"] == {"odd_boxes": 1}
+    assert bsd.build(source["db"], out, force_split=split)["test"] == (4 if force else 1)
+    assert (out / "labeling.db").is_file() and (out / "dataset" / "data.yaml").is_file()
 
 
 @pytest.mark.parametrize("force", [None, "test"])
 def test_a_stop_after_the_copy_leaves_nothing_behind(source, tmp_path, monkeypatch, force):
-    """사본을 뜬 뒤에 멈춰도(여기서는 확인과 사본 뜨기 사이에 앱 밖에서 쓴 줄 — 세트를 쓰기 전의 거절이 막는다) 이 호출이 만든 것만
-    지운다: 없던 <out> 은 그 위에 만든 폴더까지, 비어 있던 <out> 은 빈 채로. 그래야 같은 <out> 으로 다시 돌릴 수 있다(0937f1a 독립 검증
-    F1 — 전에는 <out>/labeling.db 가 남아 '이미 파일' 로 막혔다)."""
+    """사본을 뜬 뒤에 멈춰도(여기서는 세트를 쓰는 단계가 던진다) 이 호출이 만든 것만 지운다: 없던 <out> 은 그 위에 만든 폴더까지,
+    비어 있던 <out> 은 빈 채로. 그래야 같은 <out> 으로 다시 돌릴 수 있다(전에는 <out>/labeling.db 가 남아 '이미 파일' 로 막혔다)."""
     if force:
         with source["store"].connect() as con:
             con.execute("UPDATE images SET split=NULL, grp=NULL")
     real_write, real_build = bsd.write_test_only, bsd.build_dataset
 
-    def odd_in_the_copy(store):
-        with store.connect() as con:                                    # 사본(<out>/labeling.db)에 쓴다 — 원본은 그대로
-            con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) SELECT id, 2.5, 0.5, 0.5, 0.2, 0.2, 'human'"
-                        " FROM images ORDER BY id LIMIT 1")
+    def stop(*a, **k):
+        (store,) = [x for x in a if isinstance(x, Store)]
+        assert store.db_path.is_file() and store.db_path.parent != source["root"]   # 사본(<out>/labeling.db)을 뜬 뒤다
+        raise RuntimeError("세트를 쓰다 멈춤")
 
-    def late_write(store, root, **kw):
-        odd_in_the_copy(store)
-        return real_write(store, root, **kw)
-
-    def late_build(cfg, store):
-        odd_in_the_copy(store)
-        return real_build(cfg, store)
-
-    monkeypatch.setattr(bsd, "write_test_only", late_write)
-    monkeypatch.setattr(bsd, "build_dataset", late_build)
+    monkeypatch.setattr(bsd, "write_test_only", stop)
+    monkeypatch.setattr(bsd, "build_dataset", stop)
     out = tmp_path / "new" / "deeper" / "exp"
-    with pytest.raises(RuntimeError, match="정수가 아닌 박스가 1개 있어") as caught:
+    with pytest.raises(RuntimeError, match="세트를 쓰다 멈춤") as caught:
         bsd.build(source["db"], out, force_split=force)
     assert not (tmp_path / "new").exists()                              # 이 호출이 만든 위 폴더까지
     assert not getattr(caught.value, "__notes__", None)                 # 다 지웠으니 덧붙일 말이 없다
     empty = tmp_path / "empty"
     empty.mkdir()
-    with pytest.raises(RuntimeError, match="정수가 아닌 박스가 1개 있어"):
+    with pytest.raises(RuntimeError, match="세트를 쓰다 멈춤"):
         bsd.build(source["db"], empty, force_split=force)
     assert empty.is_dir() and list(empty.iterdir()) == []
     monkeypatch.setattr(bsd, "write_test_only", real_write)
     monkeypatch.setattr(bsd, "build_dataset", real_build)
-    for again in (out, empty):                                          # 원본은 그대로라(쓴 것은 사본) 같은 자리로 다시 만든다
+    for again in (out, empty):                                          # 같은 자리로 다시 만든다
         assert bsd.build(source["db"], again, force_split=force)["test"] == (4 if force else 1)
 
 

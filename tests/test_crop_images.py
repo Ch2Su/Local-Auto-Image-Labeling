@@ -99,56 +99,6 @@ def test_a_tidied_image_keeps_its_label_file_in_step(cfg, store, run):
     assert sorted(p.name for p in kept.iterdir()) == ["manifest.tsv", "t.jpg", "t.txt"]
 
 
-@pytest.mark.parametrize("where", ["kept", "away"])
-@pytest.mark.parametrize("literal", ["2.5", "'car'", "x'01'"])
-def test_an_image_with_an_odd_class_box_is_skipped_and_the_run_goes_on(cfg, store, run, literal, where):
-    """클래스 번호가 정수가 아닌 박스(앱 밖에서 sqlite3 로 쓴 2.5·'car'·BLOB)가 든 이미지는 자르지 않고 건너뛴다 — 보기부터 그 장을
-    `[경고]`(이미지 id·찾는 SQL)로 알리고, `--apply` 는 다른 장을 자르고 1 로 끝난다. 건너뛴 장의 그림·박스·라벨 파일은 그대로다.
-    2026-12-05 0937f1a 독립 검증 F2 — 전에는 글자·BLOB 은 계획의 `is_valid`(cls >= 0), 영역 밖으로 잘려 나가는 박스(away)는 잃는
-    클래스 셈(names[2.5]·'car' < 정수)에서 TypeError 로 보기부터 통째로 멈췄고, 남는 2.5(kept)는 그 장을 자른 뒤 새 라벨 파일만
-    건너뛰었다. (그 앞 2026-12-05: `write_yolo_txt` 가 그런 박스를 막게 되자 `except OSError` 만 보던 이 도구가 첫 장에서 멈췄다 —
-    그 except 는 마지막 막으로 남았다.)"""
-    labels = cfg.labeled / "labels" / "cam-1"
-    labels.mkdir(parents=True)
-    ids = []
-    for stem in ("a", "b"):
-        ids.append(put(store, cfg.labeled / "images" / "cam-1" / f"{stem}.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)]))
-        (labels / f"{stem}.txt").write_text("2 0.250000 0.500000 0.200000 0.500000\n", encoding="utf-8")
-    cx = 0.25 if where == "kept" else 0.85                       # 남길 영역(x 0~50) 안 · 영역 밖으로 잘려 나간다(x 75~95)
-    with store.connect() as con:
-        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, ?, 0.5, 0.2, 0.5, 'human')",
-                    (ids[0], cx))
-    a_boxes = keys(store.get_boxes(ids[0]))
-
-    code, out = run("--ids", f"{ids[0]},{ids[1]}", "--box", "0,0,50,60")                 # 보기만
-    assert code == 0 and f"{ids[0]} approved a.jpg: 건너뜀 — 클래스 번호가 정수가 아닌 박스 1개" in out, out
-    assert f"{ids[1]} approved b.jpg: 박스 1 → 1" in out, out
-    assert "[경고] 클래스 번호가 정수가 아닌 박스" in out and f"id: {ids[0]}." in out and ci.ODD_CLASS_SQL in out, out
-
-    code, out = run("--ids", f"{ids[0]},{ids[1]}", "--box", "0,0,50,60", "--apply")
-    assert code == 1 and "잘라 바꿈 1장" in out and f"자르지 않은 것 [{ids[0]}]" in out, out
-    assert "\n1장 · 100×60 → 50×60" in out, out             # 요약은 자를 장만(2026-12-06 ef1a63c 재검증 A — 전에는 건너뛴 장까지 2장)
-    assert [Path(store.get_image(i)["path"]).name for i in ids] == ["a.jpg", "b_c0-0-50-60.jpg"]
-    assert keys(store.get_boxes(ids[0])) == a_boxes and (cfg.labeled / "images" / "cam-1" / "a.jpg").is_file()
-    assert sorted(p.name for p in labels.iterdir()) == ["a.txt", "b_c0-0-50-60.txt"]
-    assert (labels / "a.txt").read_text(encoding="utf-8") == "2 0.250000 0.500000 0.200000 0.500000\n"
-    assert (labels / "b_c0-0-50-60.txt").read_text(encoding="utf-8") == "2 0.500000 0.500000 0.400000 0.500000\n"
-    kept = next((cfg.db.parent / "backups").glob("crop_*"))
-    assert sorted(p.name for p in kept.iterdir()) == ["b.jpg", "b.txt", "manifest.tsv"]
-
-
-def test_when_every_image_is_skipped_nothing_is_backed_up(cfg, store, run):
-    """고른 장이 모두 그런 박스로 건너뛰어지면 `--apply` 는 DB 사본·보관 폴더를 만들지 않고 1 로 끝난다(0937f1a 독립 검증 F2 —
-    전에는 계획의 TypeError 로 멈췄다)."""
-    i = put(store, cfg.unlabeled / "cam-1" / "u.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
-    with store.connect() as con:
-        con.execute("UPDATE boxes SET cls = 'car' WHERE image_id = ?", (i,))
-    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
-    assert code == 1 and "자를 이미지가 없다" in out and f"id: {i}." in out, out
-    assert not list(cfg.db.parent.glob("labeling.db.bak_crop_*")) and not list((cfg.db.parent / "backups").glob("crop_*"))
-    assert Path(store.get_image(i)["path"]).name == "u.jpg"
-
-
 def test_a_lost_box_with_a_negative_class_number_is_not_named_as_the_last_class(cfg, store, run):
     """잃는 박스의 클래스 이름은 목록 안의 번호만 — 앱 밖에서 쓴 -1 을 names[-1] 로 읽어 맨 끝 클래스(cone)로 셌다(0937f1a 독립 검증 F2
     에서 고친 같은 줄)."""
