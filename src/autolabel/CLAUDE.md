@@ -67,6 +67,21 @@
     `ConfigChanged`(409). 2026-12-05 5935117 독립 검증 seed-3 — 전에는 `sqlite3.IntegrityError` 가 잡히지 않아 폴더 스캔·영상 캡처·이미지
     넣기가 미라벨까지 한 장도 못 넣었다. **`set_classes` 를 부르는 새 길도 이것을 잡을 것.** `config_snippet` 이 내주는 classes 줄은 YAML 로
     적는다(`yaml.safe_dump` — 'no'·'1' 은 따옴표, seed-5: 전에는 따옴표 없이 적어 안내대로 붙이면 이름 목록이 아니게 됐다).
+    이름은 `classmap.norm` 으로 견준다 — 대소문자·앞뒤 빈칸만 다른 것도 겹침이다(2026-12-05 0937f1a 독립 재검증 cc-2 — 모델 예측·시드
+    COCO 가 이름을 그렇게 잇는다). 목록 안 번호의 대소문자·빈칸만 바꾸는 쓰기는 그 줄의 이름 바꾸기다. 이 쓰기가 만들지 않는 겹침(두 줄
+    다 DB 의 그 번호에 그 이름 그대로 — 예전 판·앱 밖이 남긴 'car'·'Car')은 막지 않는다 — 막으면 그런 DB 에서는 폴더 스캔(DB 를 옮겨 적은
+    classes.txt 끝에 더한 클래스)·클래스를 붙이는 시작 모델 바꾸기·`tools/build_subset_dataset.py` 의 사본이 늘 막힌다. `drop_extra` 는
+    목록보다 뒤의 줄을 지우니 그 줄은 견주지 않는다(같은 재검증 cc-2 의 리뷰 R1 — 첫 고침은 견줄 DB 줄을 하나도 주지 않아 그런 원본의
+    사본에서 멈췄다). `store.add_class` 도 같은 견주기로 `ClassNameClash` 를 낸다(서버 409·`tools/import_proposals.py` 가 잡는다 — 그
+    도구는 서버의 `class_name_block` 을 거치지 않는다). 서버를 켤 때의 맞추기는 이 면제에 닿지 않는다(겹친 두 줄을 다 품은 설정은
+    `class_list_problem` 이 먼저 거른다 — 리뷰 R6). 시작 모델 바꾸기가 그런 DB 의 목록을 설정 파일에 적으면 다음에 켤 때 그 설정의
+    classes 를 받지 않는다(예전 판부터 — 고치지 않았다). 같은 이름 글의 고칠 것은 `store.SAME_NAME_FIX` 한 곳이다(설정의 같은 이름 글
+    `ingest.class_list_problem` 과 같다 — 줄을 지우라고 하지 않는다, cc-1). 설정의 classes 와 시드 COCO 카테고리(`_ingest_coco` — 설정·DB
+    클래스가 없을 때)는 DB 를 모르는 같은 규칙(`ingest._same_names`)으로 먼저 거르고, classes.txt 는 마지막 관문(`_name_clash`)만 거친다
+    (앱이 DB 를 옮겨 적는 파일이라 DB 의 겹침을 담는다 — 리뷰 R2). `_write_listed(store, names, source)` 의 경고는 목록을 읽은 곳을
+    말한다(cc-3). `config_snippet` 의 classes 는 그 파일의 꼴을 따른다(`_classes_snippet`·`_file_classes` — `yaml.compose` 의
+    `SequenceNode.flow_style`. 앞부분이 같은 블록 목록이면 같은 칸의 `#   - 이름` 줄, 그 밖은 `#   classes: [...]` 한 줄. 목록의 앵커·
+    태그는 그 줄에 그대로 적고 별칭에는 적지 않는다 — cc-6, 리뷰 R4·R5).
   - 복사가 끊겨(창 닫기·정전) 남은 임시 파일 `start_<sha 앞 12자>.pt.tmp` 는 서버를 켤 때와 바꾸기 앞(`_change_lock` 안)에서
     `projects.sweep_stale_copies` 가 지운다 — **이름 전체가 그 꼴인 일반 파일이고 한 시간(`STALE_COPY_AGE`) 넘게 안 바뀐 것만**(다른
     서버가 지금 복사하는 것은 시각이 바뀐다). 전에는 같은 가중치를 다시 고를 때만 덮였고 가중치 목록(*.pt)에도 안 보였다(2026-12-04 독립
@@ -358,11 +373,16 @@
   먼저', label_qa·label_qa_claude·build_subset 의 보기·merge_class 의 수)은 빼고 몇 개인지 말하고, 라벨 파일을 쓰는 쪽(학습 세트
   `build_dataset` — 분할 배정·캐시 지우기보다 앞, 내보내기 — 지난번 것을 비우기 전, `tools/test_baseline.py`·`build_subset_dataset.py`)은
   가릴 영역에 덮인 박스까지 세어 **아무것도 쓰기 전에** 멈춘다(`yolo_io.refuse_odd_classes` — 박스 수·이미지 id·`ODD_CLASS_SQL`).
-  `write_yolo_txt` 는 파일을 만들기 전에 ValueError 로 막는 마지막 막이라, 한 장씩 쓰는 곳(정리 `tidy`·`tools/crop_images.py`)은 그
-  장의 라벨만 건너뛰고 이어 간다. 정수 판정은 `yolo_io.is_class_number`(numpy 정수는 되고 bool 은 안 된다), SQL 은 `typeof(cls) =
+  `write_yolo_txt` 는 파일을 만들기 전에 ValueError 로 막는 마지막 막이라, 정리(`tidy`)는 그 장의 라벨만 건너뛰고 이어 간다. 그림·
+  박스·영역을 바꾸는 도구(`tools/crop_images.py`·`tools/mask_images.py`·`tools/import_proposals.py apply`)는 그런 박스가 든 이미지를
+  계획에서 통째로 건너뛰고 다른 장으로 간다 — 보기부터 `[경고]`, `--apply` 는 1, 모두 건너뛰면 DB 를 뜨지 않는다(2026-12-05 0937f1a
+  독립 검증 F2·고침 리뷰 N1 — crop 의 쓰기 때 except 는 마지막 막일 뿐이다). `tools/merge_class.py --apply` 는 합칠 이미지에 그런 박스가
+  있으면 DB 를 뜨기 전에 멈추고 쓰기 트랜잭션(`BEGIN IMMEDIATE`) 안에서 한 번 더 본다(rv-docs-1 — `_box_key` 에서 멈추던 길이 아니다).
+  `tools/build_subset_dataset.py` 는 `<out>` 을 만들기 전에 멈추고, 그 뒤에 멈춰도 이 호출이 만든 것만 지운다(F1). 정수 판정은 `yolo_io.is_class_number`(numpy 정수는 되고 bool 은 안 된다), SQL 은 `typeof(cls) =
   'integer'`. **클래스별로 세거나 라벨 파일을 쓰는 새 코드도 이것을 쓸 것.** 한 장씩 고치는 길(그런 박스가 든 이미지를 화면에서 저장 —
   `_box_key` 의 int(), 같은 자리 일괄 수정의 '모든 클래스', 이력 되돌리기)은 고치지 않았다 — 그 박스(특히 글자 'car')에서 아직 500 이
-  날 수 있다.
+  날 수 있다. `tools/import_virat.py --recrop`(11-10 뒤로 닿지 않는다)도 고치지 않았고, 화면의 가릴 영역 템플릿
+  (`store.apply_mask_template`)은 코드로는 한 트랜잭션이라 'car'·BLOB 에서 통째로 되돌린다고 읽히지만 돌려 보지 않았다.
   - 클래스 지우기(`POST /api/classes/remove` → `store.remove_last_class`)는 **맨 끝·박스가 하나도 없는 클래스만**(가운데를 빼면 번호가
     밀린다), 설정 파일의 `classes` 에 적힌 것과 `class_map` 이 받아 오는 것은 잠근다(`class_locked`) — **설정은 켤 때 읽은 `cfg.raw` 와
     디스크의 파일을 다시 읽은 것 둘 다 본다**(`disk_config` — 같은 프로젝트를 띄운 다른 서버의 시작 모델 바꾸기가 적은 클래스를 지워 설정과
@@ -408,12 +428,27 @@
     한 `BEGIN IMMEDIATE` 에서 한다(그사이 지우기가 끼면 번호에 틈이 생겼다). **서버의 클래스 더하기(`POST /api/classes`)·목록 바꾸기(`PUT`
     — 늘리기)는 새로 생기는 번호를 이미 쓰는 박스를 묻지 않고 새 클래스에 넘기지 않는다** — 같은 쓰기 트랜잭션 안에서 그 번호의 박스(목록
     밖 정수 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스, 휴지통·이미지 행 없는 박스 포함. 실수 번호는 어느 번호와도 같지 않아 세지 않는다)를
-    세어 있으면 아무것도 바꾸지 않고 409 + `adopt`({total, images, ids, boxes:[{index, name, n}]} — `server.adopt_reply`, 글은 그 박스가 든
-    이미지 id 와 이미지 행 없는 박스를 따로)로 답한다(`store.ClassAdopts` — `add_class`·`set_classes` 의 `adopt=False`). 요청에
-    `adopt: true` 를 실으면 그대로 더한다. 화면(`addClass`)은 수를 들어 confirm 하고 예면 다시 보낸다. store 의 기본은 `adopt=True`(전과
-    같다) — 폴더 스캔·켤 때 맞추기·시드 COCO 잇기는 잃은 이름을 되살려 그 번호의 박스를 되찾는 길이라(루트 함정 12) 묻지 않고, 시작 모델
-    바꾸기(`change_model`)·`tools/import_proposals.py` 의 더하기도 아직 묻지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝
-    지우기는 그 박스 때문에 막으면서 더하기·늘리기는 200 으로 그 박스를 새 클래스에 넘겼다). `PUT /api/classes` 는 화면이 부르지 않으니
+    세어 있으면 아무것도 바꾸지 않고 409 + `adopt`({total, images, ids, lost, boxes:[{index, name, n}]} — `server.adopt_reply`, 셈은
+    `store.adopt_info`, 글은 그 박스가 든 이미지 id 와 이미지 행 없는 박스를 따로. lost 는 새 번호 범위의 정수 번호 가운데 이미지 행이 없는
+    박스만 센다 — 0937f1a 독립 재검증 ce-4)로 답한다(`store.ClassAdopts` — `add_class`·`set_classes` 의 `adopt=False`). 요청에 그 409 의
+    번호별 수 `adopt: {"<번호>": n}`(adopt.boxes 그대로)를 실으면 같은 쓰기 트랜잭션이 센 수가 꼭 같을 때만 더한다(그 번호의 박스가 이제
+    없으면 그대로 — 넘길 박스가 없다). 다르면 아무것도 안 바꾸고 지금 수로 다시 409 이며 글 앞에 '확인한 뒤 그새 박스가 바뀌어 더하(바꾸)지
+    않았습니다(확인한 수: …) — ' 가 붙는다. `adopt: true` 는 422 다(`store._adopt_check`, 2026-12-05 0937f1a 독립 재검증 ce-2 — 전에는
+    `adopt: true` 하나라 확인한 뒤 그새 폴더 스캔·다른 탭이 넣은 박스까지 넘겼다). 화면(`addClass`)은 수를 들어 confirm 하고, 예면 그 수를
+    실어 다시 보내며, 다시 409 adopt 면 새 수로 다시 묻는다(취소할 때까지). 끝날 때까지(묻는 동안 포함) 다시 누른 단추·Enter 는 버린다
+    (`S.classAdding`, ce-3). store 의 기본은 `adopt=True`(전과 같다) — 폴더 스캔·켤 때 맞추기·시드 COCO 잇기는 잃은 이름을 되살려 그 번호의
+    박스를 되찾는 길이라(루트 함정 12) 묻지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 그 박스 때문에 막으면서
+    더하기·늘리기는 200 으로 그 박스를 새 클래스에 넘겼다). **시작 모델 바꾸기도 묻는다**(0937f1a 독립 재검증 ce-1): 미리 보기
+    (`projects.plan_change`)의 `adopt` 가 같은 꼴이고(없으면 {} — 세는 번호는 DB 목록 길이부터 새 목록 길이 미만, 설정에만 있던 뒤쪽 클래스를
+    이 바꾸기가 붙이는 번호도 든다), 확인 창(`web/project.js` 의 `mcApply`)이 그 박스를 번호·이름·수·이미지 id·이미지 행 없는 수로 말한 뒤
+    (그때는 '번호와 박스는 그대로' 대신 '번호는 그대로') PUT /api/model 에 `adopt: {"<번호>": n}` 을 싣는다. `change_model` 은 그 수가 지금
+    센 것과 꼭 같을 때만 바꾼다 — 가중치를 해시·복사하거나 설정 파일을 쓰기 전에 보고, DB 쓰기 트랜잭션(`set_classes(refuse_rename=True,
+    adopt=…)`)에서 다시 본다. 아니면 `projects.ModelAdopts` → 409 + adopt(트랜잭션에서 막았으면 설정 파일을 옛 바이트로 되돌리고 이번에
+    복사한 가중치를 지운 뒤)이고, 화면은 알린 뒤 미리 보기를 다시 받는다. 트랜잭션이 막았는데 설정 파일을 되돌리지 못했으면(ConfigChanged·
+    ConfigWriteFailed) 그 글이 '서버를 다시 켜거나 labeler.py 의 scan·label 을 돌리면 설정에만 있는 뒤쪽 클래스를 묻지 않고 붙인다 — 그 전에
+    설정의 classes 를 DB 목록과 같게 손으로 고칠 것' 이라고 한다(켤 때 맞추기·heal·discover_classes 는 복구 길이라 묻지 않는다).
+    `tools/import_proposals.py` 는 `--adopt-boxes 8=3,9=1`(tools/CLAUDE.md — 붙이는 사이 바뀌어 멈추면 그때까지 붙인 클래스와 떠 둔 DB
+    사본은 남는다). `PUT /api/classes` 는 화면이 부르지 않으니
     API 를 부르는 쪽이 409 의 `adopt` 를 받아 다시 보낸다. **변경 이력은 건드리지 않는다** — 지운 번호를 나중에 새
     클래스가 이어받으면 그 번호의 이력 줄이 새 클래스로 되돌아온다(dry_run 의 `class_history_refs` 로 화면이 미리 알린다).
     `tests/test_class_remove.py`·`tests/test_js_classes.py`.
@@ -466,8 +501,16 @@
   넘어가기를 부른 뒤 busy 를 푼다(사람이 '나가시겠습니까?' 에서 머무르면 다음 프로젝트를 만들 수 있게 — C1). 바꾸기가 끝났을 때 다시 연
   시작 모델 창이 열려 있으면(`mcRefresh`) 창이 든 셋을 본다 — 사람이 고른 모델(`MC.chosen` — 목록에서 고르기·'클래스 읽기'·경로 칸
   Enter 가 `mcReadChosen` 으로 적는다, 창을 열 때 코드가 채워 읽은 지금 시작 모델은 아니다 — 사람이 그 모델을 다시 읽어도 아니다:
-  `MC.filled` 에 코드가 채운 글자와 그 읽기가 끝나면 서버가 돌려준 경로를 두고, 같은 글자는 읽기 전에, 다른 글자로 적은 같은
-  파일('./…'·이름만 적힌 base 를 목록 경로로)은 답의 `path` 로 알아 고른 것을 푼다. 경로 칸이 빈 읽기는 고른 것을 바꾸지 않고, 경로 칸
+  `MC.filled` 는 지금 설정(GET /api/model)을 받을 때 시작 모델 파일이 있으면 설정의 글(`base`)과 서버가 그 파일을 적는 글(`base_path` —
+  읽기의 답 path·가중치 목록과 같은 꼴, `projects.start_model_path`·`shown_path`)로 채우고, 그 글을 읽은 답의 path 도 더한다.
+  `mcReadChosen` 은 경로 칸의 글이 `MC.filled` 에 있으면 고른 것으로 치지 않고, `mcRead` 는 답의 path 가 `MC.filled` 에 있거나 답의
+  `same` 이 참이면(서버의 `os.path.samefile` — 답할 때의 시작 모델) 고른 것을 푼다 — 지금 설정이 오기 전에 시작한 읽기도 답을 받을 때
+  본다(2026-12-05 0937f1a 독립 재검증 sm-1·sm-2). model.base 가 없으면 코드는 아무것도 채워 읽지 않고 안내 글만 보이며 `base_path`(서버가
+  쓰는 기본 파일)는 `MC.filled` 에만 둔다 — 지금 설정 줄(`mcRenderCur`)은 그 파일을 '(설정에 없어 기본)' 으로 적고, 미리 보기
+  (`plan_change`)는 그 파일을 고른 바꾸기의 시작 모델을 그 파일의 글로 적는다(그 고침 전에는 str(None) — 'None' 이라 손으로 쓰는 설정에
+  'base: None' 을 적으라고 했고 project.yaml 이면 그렇게 썼다). 지금 설정이 오기 전에 사람이 시작한 읽기가 있으면(`MC.seq` 가 창을 연
+  때와 다르면 — 끝났든 실패했든) `openModelChange` 는 코드의 읽기·안내 글을 넣지 않는다(sm-3). 읽기가 도는 동안에도 목록에서 고르면 그
+  모델을 읽는다 — 읽지 않는 것은 꺼진 '클래스 읽기' 단추와 경로 칸 Enter 뿐이다(sm-5). 경로 칸이 빈 읽기는 고른 것을 바꾸지 않고, 경로 칸
   Enter 는 '클래스 읽기' 단추가 꺼진(읽는) 동안 읽지 않는다 — 2026-12-05 5935117 독립 검증 mp-1), 사람이 고친 줄·지울 별칭(`MC.mine`·
   `MC.drop`), 경로 칸에 적은 글(`MC.typed`). 고른 모델도 고친 것도 없는 창은 새 설정으로 다시 연다(적은 글은 칸에 두되 읽지 않고 목록은
   새 시작 모델 — 찾기 칸·경로 칸에 적기만 한 것은 고른 것이 아니다, 77be829 독립 검증 mp-3·3988424 독립 검증 mp-1: 전에는 그런 창이

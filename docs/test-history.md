@@ -223,6 +223,37 @@
   영역마다 핵심 고침을 하나씩 되돌린 돌연변이 12개(같은 이름 검사·norm 중복·adopt 무시·엔드포인트 adopt 기본값·'줄일' 글·crop 의 except·
   `refuse_odd_classes`·데이터 점검의 odd·되돌리는 중 빼는 때·`MC.filled`·실패 안내·`addClass` 의 묻기)는 모두 잡힌다. 전체 1,660 passed ·
   건너뜀 0.
+- **`0937f1a` 독립 재검증 25건 — cc-1–6·ce-1–4·sm-1–5·audit-dialog-1·2·F1–F4·rv-docs-1–8(`ef1a63c`)** — 재검증 에이전트가 찾은 것을
+  사용자 '다 고치기' 로 모두 고쳤다(옛 결함 포함). 영역 다섯(같은 이름·묻기·시작 모델 창·변경 기록·tools)을 따로 만든 사본에서 고치고, 영역마다
+  리뷰어가 한 번 더 본 것까지 고친 뒤 합쳤다(겹침 없이 적용). 코드: 같은 이름을 고치는 글 하나(`store.SAME_NAME_FIX` — 잘못 적은 이름을 같은
+  자리의 원래 이름으로 되돌리고, 지워도 되는 것은 맨 끝 이름뿐. 전에는 '다른 줄을 지웁니다' 라 가운데 줄을 지우면 뒤 번호가 당겨졌다 — cc-1),
+  `_name_clash` 가 대소문자·앞뒤 빈칸만 다른 이름도 같은 이름으로 보되 이 쓰기가 만들지 않은 옛 겹침은 두기(cc-2 — 전에는 DB 뒤쪽의 'Van' 옆에
+  'van' 을 썼다), 쓰지 않은 목록의 경고가 그 출처(설정 파일·classes.txt)를 말하기(`ingest._write_listed` — cc-3), 시작 모델 창의 config.yaml
+  조각이 그 파일에 적힌 꼴을 따르기(`projects._classes_snippet` — `- 이름` 줄 목록이면 같은 칸의 `#   - 이름`, 그 밖이면 `#   classes: [...]`
+  한 줄. 전에는 늘 `#   - 이름` 줄이라 저장소의 한 줄 `[ ]` 목록에서 `#   ` 을 떼면 YAML 이 깨졌다 — cc-6), 클래스 더하기의 묻기를 번호별 수로(`adopt: {"<번호>": n}` 이
+  같은 쓰기 트랜잭션이 센 수와 같을 때만 더하고 `adopt: true` 는 422 — `store._adopt_check`, ce-2. 전에는 확인한 뒤 그새 들어온 박스까지
+  넘겼다)·더하는 동안 다시 누른 단추·Enter 버리기(`S.classAdding` — ce-3)·시작 모델 바꾸기도 새 번호를 이미 쓰는 박스를 묻기
+  (`projects.ModelAdopts` — ce-1), GET /api/model 의 `base_path` 로 창이 채운 지금 시작 모델을 서버가 적는 글까지 알기(sm-1 — model.base 가
+  없으면 아무것도 채우거나 읽지 않는다)·가중치 목록을 적힌 그대로의 경로로(sm-2 — 전에는 Windows 에서 사용자 데이터 밖 파일이 소문자)·설정이 오기 전에 시작한 사람의
+  읽기를 두기(sm-3), `tools/build_subset_dataset.py` 가 `--out` 을 만들기 전에 멈추고 뒤에 멈추면 만든 것을 치우기(F1), `tools/crop_images.py`
+  가 그런 박스가 든 장을 통째로 건너뛰기(F2), `tools/merge_class.py` 가 DB 를 뜨기 전에 멈추기(rv-docs-1), `tools/mask_images.py` 도 장째
+  건너뛰기(N1). 테스트만: cc-4·ce-4·sm-4·sm-5·audit-dialog-1·2. 문서: cc-5·rv-docs-2–8·F3·F4. 합칠 때 리뷰어가 남긴 것도 고쳤다: 목록을
+  줄이는 쓰기(`drop_extra`)가 남길 줄의 옛 같은 이름 쌍을 겹침으로 보지 않기(R1 — 옛 'car'·'Car' 쌍이 든 DB 에서 `build_subset_dataset` 이
+  멈췄다), `add_class` 도 대소문자만 다른 이름을 `ClassNameClash` 로(POST /api/classes 는 409), `tools/import_proposals.py` 가 DB 의 다른 꼴
+  이름에서 멈추고·붙이는 사이 생긴 겹침을 알리고·정수가 아닌 번호의 장을 건너뛰기, `plan_change` 가 model.base 없는 설정의 기본 파일을 고를 때
+  'None' 대신 그 경로, 지금 설정 줄의 '(설정에 없어 기본)', 번호 빈칸 글의 '폴더 스캔이 설정·classes.txt 의 목록을 쓰는 것'(G),
+  `tools/test_baseline.py` 의 멈춤 글이 잰 분할 이름(H). 옛 코드(`a968d3b`)에 영역마다 새·고친 테스트를 얹은 사본에서: 같은 이름 42경우 중
+  39 실패(3 통과 — cc-4 둘과 옛 쌍을 비추는 classes.txt 가드, 옛 코드도 같은 결과), 묻기는 새·고친 테스트 16개와 옛 API 꼴로 쓴 확인 넷이
+  모두 실패(267 통과), 시작 모델 창 7 실패·199 통과, 변경 기록은 테스트만이라 32 모두 통과(`c999df2` 의 app.js 에는 3 실패), tools 38 실패·
+  34 통과. 남긴 것 고침의 테스트 15경우는 다섯 패치만 얹은 트리에서 13 실패(2 통과 — 이미 있던 build_split 의 test 경우). 돌연변이(영역마다
+  고침을 하나씩 되돌림): 같은 이름 29/29, 묻기 52/53(I4 — 번호 빈칸에서만 다르고 add_class 의 트랜잭션이 막는다), 시작 모델 창 29/31(m8·m15
+  같은 동작), 변경 기록 37/40(M10·R8 같은 동작, B 는 잠깐 '되돌리는 중…' 을 보였다가 새로 받아 고친다), tools 45/46(C8 같은 동작). 합친
+  트리에서 남긴 것 고침을 하나씩 되돌린 돌연변이 14개(`drop_extra` 의 held 비우기·거르지 않기, add_class 의 norm, 409, import_proposals 의
+  다른 꼴·경합·건너뛰기·끝 코드 둘·경고, plan_change 의 'None', 기본 줄, G, H)는 모두 잡힌다. 전체 1,761 passed · 건너뜀 0.
+  고치지 않은 것(문서에 적음): 옛 'car'·'Car' 쌍이 든 DB 에서 시작 모델 바꾸기가 다음 시작이 막는 설정을 쓰는 것, `import_virat --recrop` 의
+  닿지 않는 길, `apply_mask_template` 의 정수가 아닌 번호(재지 않음), `merge_class` 가 그 검사 전에 Store 를 여는 것, `build_subset_dataset`
+  의 mkdir 이 반쯤 실패한 때, 시작 모델 창의 늦은 GET·macOS 대소문자 경합, 조각의 드문 꼴(뿌리가 흐름 매핑·classes 키 둘), 가운데를 지운
+  설정에서 영상 캡처·이미지 넣기가 말없이 넣는 것.
 
 ## 세 OS 의 CI (2026-11-28)
 
