@@ -789,6 +789,223 @@ def test_change_model_does_not_rename_a_class_another_process_adds_while_writing
     assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), start_copies(cfg)) == before
 
 
+def test_change_model_asks_before_a_new_class_takes_boxes_past_the_list(root, template, monkeypatch, tmp_path):
+    """뒤에 붙을 번호(2 — cone)를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)가 있으면, 전에는 미리 보기가 그 박스를
+    말하지 않고 바꾸기가 set_classes 의 기본(adopt=True)으로 그 박스를 cone 박스로 넘겼다 — 화면의 확인 창은 '지금 클래스 번호와 박스는
+    그대로입니다' 라고 했다(2026-12-05 0937f1a 독립 재검증 ce-1: 클래스 더하기·목록 늘리기는 같은 박스 때문에 묻는다). 이제 미리 보기가 그
+    박스를 adopt 로 세어 주고(그 뒤 번호의 박스는 이 바꾸기가 만들지 않는 번호라 세지 않는다), 확인한 수(adopt)가 없거나 다르면 가중치를
+    복사하거나 설정 파일을 쓰기 전에 ModelAdopts — 아무것도 바뀌지 않는다. 같은 수를 실으면 바꾼다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    a = new_image(store, root, "a.jpg")
+    b = new_image(store, root, "b.jpg")
+    store.set_boxes(a, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human"), Box(2, 0.2, 0.2, 0.1, 0.1, None, "human")])
+    store.set_boxes(b, [Box(3, 0.5, 0.5, 0.2, 0.2, None, "human")])         # 그 뒤 번호 — 이 바꾸기가 만들지 않는다
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
+    assert plan["adopt"] == {"total": 2, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 2, "name": "cone", "n": 2}]}
+    assert projects.plan_change(cfg, store, weights=str(o365), picks=picks[:1])["adopt"] == {}   # 붙이는 것이 없으면 없다
+    before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg))
+    wrote = []                                          # 가중치 복사·설정 파일 쓰기 — 막을 때는 하나도 부르지 않는다(쓰기 전에 본다)
+    real_copy, real_write = projects._copy_start, projects._write_text
+    monkeypatch.setattr(projects, "_copy_start", lambda *a: (wrote.append("copy"), real_copy(*a))[1])
+    monkeypatch.setattr(projects, "_write_text", lambda *a: (wrote.append("config"), real_write(*a))[1])
+    for adopt in (None, {}, {2: 1}, {2: 2, 3: 1}):
+        with pytest.raises(projects.ModelAdopts) as err:
+            projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt=adopt)
+        assert (err.value.held, err.value.names, err.value.confirmed) == ({2: 2}, {2: "cone"}, adopt), adopt
+        assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+        assert wrote == [], wrote
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 2})
+    assert wrote == ["copy", "config"], wrote
+    assert out["added"] == ["cone"] and out["copied"] is True and store.get_classes() == ["walker", "car", "cone"]
+    assert [x.cls for x in store.get_boxes(a)] == [2, 2]                     # 번호 그대로 — 그 번호의 클래스가 생겼다
+    assert Config.load(cfg.path).get("classes") == ["walker", "car", "cone"]
+
+
+def test_change_model_goes_ahead_when_the_confirmed_boxes_are_gone(root, template, monkeypatch, tmp_path):
+    """미리 보기에서 뒤에 붙을 번호(2 — cone)의 박스 2개를 보고 확인했는데 바꾸기 전에 그 박스를 다른 탭에서 car 로 고쳤다 — 넘길 박스가
+    없으니 확인한 수(adopt={2: 2})가 지금 센 것(없음)과 달라도 그대로 바꾼다(store._adopt_check 와 같은 규칙). 2026-12-05 0937f1a 독립
+    재검증 ce-1 을 고친 뒤의 리뷰: 이것을 지키는 테스트가 없어, 없어진 박스도 확인한 수와 다르다고 막는(ModelAdopts({})) 돌연변이가
+    살아남았다 — 서버에서는 adopt_reply 가 빈 held 의 min() 에서 죽어 500 이었다(아래 서버 쪽 테스트)."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    a = new_image(store, root, "a.jpg")
+    store.set_boxes(a, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human"), Box(2, 0.2, 0.2, 0.1, 0.1, None, "human")])
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    seen = projects.plan_change(cfg, store, weights=str(o365), picks=picks)["adopt"]
+    assert seen["boxes"] == [{"index": 2, "name": "cone", "n": 2}]
+    store.set_boxes(a, [Box(1, 0.5, 0.5, 0.2, 0.2, None, "human")])        # 확인 창을 보는 사이 다른 탭에서 car 로 고쳤다
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 2})
+    assert out["added"] == ["cone"] and store.get_classes() == ["walker", "car", "cone"]
+    assert [x.cls for x in store.get_boxes(a)] == [1]                       # 넘긴 박스는 없다
+    assert Config.load(cfg.path).get("classes") == ["walker", "car", "cone"]
+
+
+def test_change_model_counts_boxes_on_a_config_only_class_it_attaches(root, template, monkeypatch, tmp_path):
+    """설정에만 있는 뒤쪽 클래스(손으로 더했는데 서버를 켤 때의 맞추기가 DB 에 붙이지 못했다 — 설정 [walker, car, bus] · DB [walker, car])도
+    이 바꾸기가 DB 에 붙이니, 그 번호(2 — bus)를 이미 쓰는 박스도 미리 보기의 adopt 가 세고 바꾸기가 가중치를 복사하기 전에 묻는다 —
+    세는 범위는 DB 목록 길이부터다. 2026-12-05 0937f1a 독립 재검증 ce-1 을 고친 뒤의 리뷰에서 살아남은 돌연변이(범위를 '목록 길이 - 새로
+    붙는 수' 부터)를 잡는다: 그러면 미리 보기가 이 박스를 빼고, 바꾸기는 쓰기 트랜잭션에서야 막혀 다시 받은 미리 보기도 그 박스를
+    말하지 않으니 확인할 수가 없었다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    a = new_image(store, root, "a.jpg")
+    store.set_boxes(a, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human")])
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    raw["classes"] = ["walker", "car", "bus"]                               # 손으로 더했다 — DB 에는 아직 없다
+    project.cfg.path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    cfg = Config.load(project.cfg.path)
+    assert store.get_classes() == ["walker", "car"]
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
+    assert plan["classes"] == ["walker", "car", "bus", "cone"] and plan["added"] == ["cone"], plan
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 2, "name": "bus", "n": 1}]}
+    before = (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg))
+    wrote = []                                          # 가중치 복사·설정 파일 쓰기 — 막을 때는 하나도 부르지 않는다(쓰기 전에 본다)
+    real_copy, real_write = projects._copy_start, projects._write_text
+    monkeypatch.setattr(projects, "_copy_start", lambda *a: (wrote.append("copy"), real_copy(*a))[1])
+    monkeypatch.setattr(projects, "_write_text", lambda *a: (wrote.append("config"), real_write(*a))[1])
+    with pytest.raises(projects.ModelAdopts) as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert (err.value.held, err.value.names, wrote) == ({2: 1}, {2: "bus"}, [])
+    assert (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 1})
+    assert out["added"] == ["cone"] and store.get_classes() == ["walker", "car", "bus", "cone"]
+    assert [x.cls for x in store.get_boxes(a)] == [2]                       # 번호 그대로 — 이제 bus 박스다
+    assert Config.load(cfg.path).get("classes") == ["walker", "car", "bus", "cone"]
+
+
+def test_change_model_stops_when_boxes_take_the_new_number_while_it_writes(root, template, monkeypatch, tmp_path):
+    """확인(또는 미리 보기) 뒤 설정 파일을 쓰는 사이 다른 프로세스(폴더 스캔·도구)가 뒤에 붙을 번호로 박스를 넣으면 — DB 쓰기 트랜잭션이
+    확인한 수와 견줘 막고(store.ClassAdopts), 설정 파일을 옛 바이트로 되돌리고 이번에 복사한 가중치를 지운 뒤 ModelAdopts(지금 센 수)로
+    끝난다(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 그 박스까지 말없이 새 클래스에 넘겼다). 확인한 수가 없던 때(박스가 없었다)도 같다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    imgs = [new_image(store, root, f"{n}.jpg") for n in ("a", "b", "c")]
+    before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg))
+    real = projects._write_text
+    late = []
+
+    def write_while_a_scan_adds(path, text):
+        if Path(path) == cfg.path and late:
+            Store(cfg.db).set_boxes(late.pop(), [Box(2, 0.5, 0.5, 0.2, 0.2, None, "auto")])    # 다른 프로세스의 연결
+        return real(path, text)
+
+    monkeypatch.setattr(projects, "_write_text", write_while_a_scan_adds)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    late.append(imgs[0])                                                     # 미리 보기 때는 없던 박스
+    with pytest.raises(projects.ModelAdopts) as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert (err.value.held, err.value.names, err.value.confirmed) == ({2: 1}, {2: "cone"}, None)
+    assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+    late.append(imgs[1])                                                     # 1개를 보고 확인했는데 그사이 하나 더
+    with pytest.raises(projects.ModelAdopts) as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 1})
+    assert (err.value.held, err.value.confirmed) == ({2: 2}, {2: 1})
+    assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), store.get_classes(), start_copies(cfg)) == before
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 2})     # 새 수를 보고 다시
+    assert out["added"] == ["cone"] and store.get_classes() == ["walker", "car", "cone"]
+
+
+def test_change_model_says_what_it_left_when_boxes_took_the_new_number_and_the_config_was_not_put_back(
+        root, template, monkeypatch, tmp_path, capsys):
+    """쓰기 트랜잭션이 뒤에 붙을 번호의 박스가 확인한 뒤 바뀌어 막았는데(store.ClassAdopts) 설정 파일을 옛 바이트로 되돌리지 않은 두
+    때(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 그 박스를 보지 않고 넘겨 이 때가 없었다). (가) 그새 다른 프로그램이 설정 파일을 다시
+    썼다 — 그 내용을 지우지 않고 ConfigChanged(409)가 박스가 바뀌었다고 말한다. (나) 되돌리기가 실패했다 — 설정에만 새 클래스가 남아,
+    서버를 다시 켜거나 labeler.py 의 scan·label 을 돌리면 그 클래스를 묻지 않고 붙여(heal_config_classes·discover_classes 는 잃은 이름을
+    되살리는 길이라 set_classes 의 adopt 기본 그대로) 이번에 막은 박스가 새 클래스 박스가 된다 — ConfigWriteFailed 의 글이 다시 켜기를
+    권하지 않고 그것을 먼저 말한다(처음 고친 글은 다시 켜기만 말했다 — 고친 뒤 다시 본 것). 그 말이 맞는지 다시 켤 때·label 의
+    맞추기(heal_config_classes)와 scan 의 목록 쓰기(discover_classes — 같은 상태의 DB 사본으로)로 본다."""
+    import sqlite3
+
+    from autolabel import projects
+    from autolabel.ingest import discover_classes, heal_config_classes
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    imgs = [new_image(store, root, f"{n}.jpg") for n in ("a", "b")]
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    old, copies = cfg.path.read_bytes(), start_copies(cfg)
+    theirs = old + "# 다른 프로그램이 다시 씀\n".encode("utf-8")
+    real_text, real_bytes = projects._write_text, projects._write_bytes
+
+    def write_then_a_scan_adds_and_another_program_writes(path, text):
+        real_text(path, text)
+        if Path(path) == cfg.path:
+            Store(cfg.db).set_boxes(imgs[0], [Box(2, 0.5, 0.5, 0.2, 0.2, None, "auto")])        # 다른 프로세스의 연결
+            cfg.path.write_bytes(theirs)
+
+    monkeypatch.setattr(projects, "_write_text", write_then_a_scan_adds_and_another_program_writes)
+    with pytest.raises(projects.ConfigChanged) as err:                                         # (가)
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert "새 클래스 번호를 쓰는 박스가 확인한 뒤 바뀌었습니다" in str(err.value) and "되돌리지 않았습니다" in str(err.value)
+    assert cfg.path.read_bytes() == theirs                                    # 지우지 않았다
+    assert store.get_classes() == ["walker", "car"] and start_copies(cfg) == copies
+    assert "[경고]" in capsys.readouterr().out
+
+    cfg.path.write_bytes(old)                                                 # 같은 설정 — (나) 를 위해 주석만 치운다
+    writes = []
+
+    def write_then_a_scan_adds(path, text):
+        real_text(path, text)
+        if Path(path) == cfg.path:
+            Store(cfg.db).set_boxes(imgs[1], [Box(2, 0.5, 0.5, 0.2, 0.2, None, "auto")])
+
+    def put_back_fails(path, data):
+        if Path(path) == cfg.path:
+            writes.append(path)
+            if len(writes) == 2:                                              # 첫째는 새 설정, 둘째는 되돌리기
+                raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+        return real_bytes(path, data)
+
+    monkeypatch.setattr(projects, "_write_text", write_then_a_scan_adds)
+    monkeypatch.setattr(projects, "_write_bytes", put_back_fails)
+    with pytest.raises(projects.ConfigWriteFailed) as err:                                     # (나) — 1개를 보고 확인했다
+        projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={2: 1})
+    msg = str(err.value)
+    assert "새 클래스 번호를 쓰는 박스가 확인한 뒤 바뀌어" in msg and "되돌리지 못했습니다" in msg, msg
+    assert ("서버를 다시 켜거나 labeler.py 의 scan·label 을 돌리면 설정에만 있는 뒤쪽 클래스를 묻지 않고 DB 에 붙여 그 번호의 박스가 "
+            "새 클래스 박스가 됩니다") in msg, msg
+    assert "그 전에" in msg and "손으로 고치세요" in msg and "DB 에 붙입니다" not in msg, msg
+    assert "[경고]" in capsys.readouterr().out
+    monkeypatch.setattr(projects, "_write_bytes", real_bytes)
+    disk = Config.load(cfg.path)
+    assert disk.get("classes") == ["walker", "car", "cone"] and store.get_classes() == ["walker", "car"]
+    copy = tmp_path / "scan_copy.db"                                          # labeler.py scan — 같은 상태의 사본으로
+    src, dst = sqlite3.connect(cfg.db), sqlite3.connect(copy)
+    try:
+        src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+    scanned = Store(copy)
+    discover_classes(disk, scanned)                                           # 폴더 스캔의 목록 쓰기 — 묻지 않고 붙인다
+    assert scanned.get_classes() == ["walker", "car", "cone"]
+    assert [[x.cls for x in scanned.get_boxes(i)] for i in imgs] == [[2], [2]]
+    lines = heal_config_classes(disk, store)                                  # 서버를 다시 켤 때(label 도) — 묻지 않고 붙인다
+    assert "설정에만 있던 클래스 1개를 DB 뒤에 붙였습니다: cone" in "\n".join(lines), lines
+    assert store.get_classes() == ["walker", "car", "cone"]
+    assert [[x.cls for x in store.get_boxes(i)] for i in imgs] == [[2], [2]]   # 막았던 두 박스가 cone 박스가 됐다
+
+
 def test_set_classes_refuse_rename_only_appends():
     """set_classes(refuse_rename=True) — 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 있으면 아무것도 쓰지 않고 ClassesChanged.
     같은 이름(다시 쓰기)·뒤에 붙이기·목록보다 뒤의 클래스(그대로 둔다)는 된다."""
@@ -1049,6 +1266,133 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
     assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
 
 
+def test_get_model_names_the_start_model_the_way_its_read_answers(root, cfg, store, monkeypatch, tmp_path):
+    """`GET /api/model` 은 지금 시작 모델을 서버가 그 파일을 적는 글로도 돌려준다(base_path) — 창이 설정의 글(base)로 그 모델을 채워
+    읽을 때 답의 path·가중치 목록의 그 파일 줄·목록의 글을 다시 읽은 답의 path 와 같은 글이고, 그 답은 지금 시작 모델이다(same). 설정에
+    이름만 적었든, 적지 않았든(서버는 기본 yolo26s.pt — 창은 채워 읽지 않고 목록에서 고를 때 이 글로 알아본다), 사용자 데이터 밖이든.
+    파일이 없으면 ''(2026-12-05 0937f1a 독립 재검증 sm-1: 전에는 설정에 적힌 글만 돌려줘, 창은 서버의 글을 코드의 첫 읽기가 끝나야
+    알았다 — 그 전·실패한 뒤에 목록에서 고른 같은 파일이 고른 모델로 남아, 바꾸는 동안 다시 연 창이면 옛 시작 모델로 되돌리는 '바꾸기' 를
+    켰다)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel import projects
+    from autolabel.server import create_app
+
+    (root / "weights" / "yolo26n.pt").write_bytes(b"coco")
+    (root / "weights" / "yolo26s.pt").write_bytes(b"default")
+    ext = tmp_path / "Ext_Models" / "Model_X.pt"                     # 사용자 데이터(root) 밖
+    ext.parent.mkdir()
+    ext.write_bytes(b"ext")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26n.pt": COCO, "yolo26s.pt": COCO, ext.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    client = TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    for base, want in (("yolo26n.pt", "weights/yolo26n.pt"), (None, "weights/yolo26s.pt"), (ext.as_posix(), str(ext)),
+                       ("weights/none.pt", "")):
+        if base is None:
+            cfg.raw["model"].pop("base", None)
+        else:
+            cfg.raw["model"]["base"] = base
+        cur = client.get("/api/model").json()
+        assert (cur.get("base_path"), cur["base_exists"]) == (want, bool(want)), base
+        if not want:
+            continue
+        listed = [w["path"] for w in client.get("/api/model/weights").json()["weights"] if "시험 시작" in w["uses"]]
+        assert listed == [want], base
+        for text in [t for t in (cur["base"], want) if t]:   # 창이 채워 읽는 글(설정의 글 — 없으면 채워 읽지 않는다)·목록의 글
+            r = client.post("/api/model/plan", json={"weights": text}).json()
+            assert (r["path"], r["same"]) == (want, True), (base, text)
+
+
+def test_picking_the_default_start_model_of_a_config_without_model_base_keeps_its_path(root, template, monkeypatch, tmp_path):
+    """설정에 model.base 가 없는 프로젝트(서버는 기본 weights/yolo26s.pt 를 쓴다)에서 목록의 그 파일을 고르면 지금 시작 모델이다 — 그런데
+    미리 보기가 그 시작 모델을 str(None), 곧 'None' 으로 적어 바닥 글이 '시작 모델 → None', 손으로 쓰는 설정에 적을 내용이 'model: base:
+    None' 이었고, project.yaml 이면 바꾸기가 model.base 를 'None' 으로 써 그 뒤 시작 모델 파일이 없다고 했다(2026-12-05 0937f1a 독립 재검증
+    sm-1 을 고친 뒤의 리뷰 R1). 이제 그 파일을 적는 글(weights/yolo26s.pt)이다."""
+    from autolabel import projects
+    from autolabel.config import resolve
+
+    project, _o365 = coco_project(root, template, monkeypatch, tmp_path)
+    default = root / "weights" / "yolo26s.pt"
+    default.write_bytes(b"default")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26n.pt": COCO, default.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    del raw["model"]["base"]
+    project.cfg.path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    cfg = Config.load(project.cfg.path)
+    store = Store(cfg.db)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "car"}]
+    plan = projects.plan_change(cfg, store, weights="weights/yolo26s.pt", picks=picks)
+    assert (plan["base"], plan["same"], plan["copy_to"]) == ("weights/yolo26s.pt", True, None), plan
+    projects.change_model(cfg, store, weights="weights/yolo26s.pt", picks=picks)
+    after = Config.load(cfg.path)
+    assert after.get("model.base") == "weights/yolo26s.pt" and resolve(after.base_weights).is_file()
+    hand = template.cfg                                     # 손으로 쓰는 설정(config.yaml) — 적을 내용
+    hand.raw["model"].pop("base")
+    plan = projects.plan_change(hand, Store(hand.db), weights="weights/yolo26s.pt")
+    assert plan["base"] == "weights/yolo26s.pt" and plan["same"] is True, plan
+    assert "base: weights/yolo26s.pt" in plan["snippet"] and "None" not in plan["snippet"], plan["snippet"]
+
+
+def test_the_weight_list_names_a_start_model_outside_the_data_folder_as_written(root, cfg, store, monkeypatch, tmp_path):
+    """사용자 데이터 밖의 시작 모델을 가중치 목록은 설정에 적힌 그대로 적는다 — 견주기에 쓰는 normcase 키(Windows 는 소문자)로 적지 않는다.
+    그래서 목록의 그 줄은 창이 그 모델을 채워 읽은 답의 path 와 같은 글이고, 그 줄을 다시 읽은 답도 그렇다(2026-12-05 0937f1a 독립 재검증
+    sm-2: 전에는 목록이 소문자로 적어 창이 목록에서 고른 지금 시작 모델을 고른 모델로 쳤다 — 바꾸는 동안 다시 연 창이면 바꾸기가 끝날 때 옛
+    시작 모델로 되돌리는 '바꾸기' 를 켰다). 키는 Windows 처럼 소문자로 접어 본다 — 다른 OS 에서도 그 길을 돈다(projects 의 os 만 바꾼다)."""
+    import os
+    import types
+
+    from fastapi.testclient import TestClient
+
+    from autolabel import projects
+    from autolabel.server import create_app
+
+    ext = tmp_path / "Ext_Models" / "Model_X.pt"                     # 사용자 데이터(root) 밖, 대소문자가 섞인 자리
+    ext.parent.mkdir()
+    ext.write_bytes(b"ext")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({ext.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    folded = types.SimpleNamespace(**vars(os.path))
+    folded.normcase = lambda s: os.fspath(s).lower()
+    monkeypatch.setattr(projects, "os", types.SimpleNamespace(**{**vars(os), "path": folded}))
+    cfg.raw["model"]["base"] = ext.as_posix()
+    client = TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    listed = [w["path"] for w in client.get("/api/model/weights").json()["weights"] if "시험 시작" in w["uses"]]
+    assert listed == [str(ext)]
+    code = client.post("/api/model/plan", json={"weights": ext.as_posix()}).json()     # 창이 설정의 글로 채워 읽는다
+    pick = client.post("/api/model/plan", json={"weights": listed[0]}).json()          # 목록에서 그 줄을 골랐다
+    assert (code["path"], code["same"]) == (pick["path"], pick["same"]) == (str(ext), True)
+
+
+def test_the_weight_list_names_the_start_model_as_get_model_does(root, cfg, store, monkeypatch, tmp_path):
+    """가중치 목록의 '… 시작' 줄은 `GET /api/model` 의 base_path·설정의 글을 읽은 답의 path 와 같은 글이다 — 설정이 사용자 데이터 밖을
+    상대경로('../…')로 적어 그 글이 resolve 한 꼴과 달라도, 운영 가중치(model.weights)가 같은 파일을 다른 글(resolve 한 절대경로)로 적어도
+    (목록은 시작의 글로 적는다). '..' 는 어느 OS 에서든 resolve 가 지우니 OS 를 가리지 않는다(2026-12-05 0937f1a 독립 재검증 sm-2 고침을 본
+    리뷰 T1: 위 테스트들은 이미 resolve 된 임시 폴더의 절대경로만 써서, 목록을 resolve 한 꼴로 적는 판과 운영 가중치의 글이 이기는 판이
+    살았다 — 그 판에서는 목록에서 고른 지금 시작 모델이 시작 모델 창의 MC.filled 에 없어 답이 올 때까지 고른 모델이 된다)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel import projects
+    from autolabel.server import create_app
+
+    ext = tmp_path / "Ext_Models" / "Model_X.pt"                     # 사용자 데이터(root = tmp_path/userdata) 밖
+    ext.parent.mkdir()
+    ext.write_bytes(b"ext")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({ext.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    cfg.raw["model"]["base"] = "../Ext_Models/Model_X.pt"            # 사용자 데이터 기준 상대경로
+    client = TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860")
+    for weights, uses in ((None, ["시험 시작"]), (str(ext.resolve()), ["시험 시작", "시험 운영"])):
+        if weights:
+            cfg.raw["model"]["weights"] = weights                        # 운영 가중치 = 같은 파일, 다른 글
+        cur = client.get("/api/model").json()
+        rows = [w for w in client.get("/api/model/weights").json()["weights"] if "시험 시작" in w["uses"]]
+        code = client.post("/api/model/plan", json={"weights": cur["base"]}).json()   # 창이 설정의 글로 채워 읽는다
+        assert code["same"] is True and code["path"] != str(ext.resolve()), weights   # 그 글은 resolve 한 꼴과 정말 다르다('..')
+        assert [w["path"] for w in rows] == [code["path"]] and rows[0]["uses"] == uses, weights
+        assert cur.get("base_path") == code["path"], weights
+
+
 def test_server_says_nothing_changed_when_the_config_file_cannot_be_written(multi, root, monkeypatch):
     """설정 파일을 못 쓰면 서버는 500 이지만 '아무것도 바꾸지 않았다' 고 알린다 — 전에는 글 없는 500 인데 DB 에는 클래스가 붙었다
     (2026-12-04 다시 리뷰). 화면의 클래스·시작 모델도 그대로고, 풀린 뒤 다시 하면 된다."""
@@ -1081,6 +1425,69 @@ def test_server_says_nothing_changed_when_the_config_file_cannot_be_written(mult
     r = multi.put("/p/cones/api/model", json=good)
     assert r.status_code == 200 and r.json()["added"] == ["car"]
     assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "car"]
+
+
+def test_server_asks_before_the_start_model_change_hands_boxes_to_a_new_class(multi, root, monkeypatch):
+    """뒤에 붙을 번호를 이미 쓰는 박스가 있으면 미리 보기가 그 수를 adopt 로 주고, 바꾸기(PUT /api/model)는 그 번호별 수를 adopt 로 실어야
+    한다 — 없거나 다르면 클래스 더하기와 같은 409(adopt·글)로 아무것도 바꾸지 않는다(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 200 으로
+    그 박스를 새 클래스에 넘겼다). 참·거짓은 받지 않는다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    body = {"name": "cones", "title": "라바콘", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    store = Store(Config.load(root / "data" / "cones" / projects.PROJECT_CONFIG).db)    # 다른 연결 — 앱 밖의 손
+    img = new_image(store, root, "lost.jpg")
+    store.set_boxes(img, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human")])        # car 가 받을 번호 2 — 이름을 잃은 박스
+    good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
+    plan = multi.post("/p/cones/api/model/plan", json=good).json()
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [img], "lost": 0, "boxes": [{"index": 2, "name": "car", "n": 1}]}
+    r = multi.put("/p/cones/api/model", json=good)
+    assert r.status_code == 409 and r.json()["adopt"]["boxes"] == plan["adopt"]["boxes"], r.text
+    assert "바꾸면 그 박스가 'car' 박스가 됩니다" in r.json()["detail"] and '{"2": 1}' in r.json()["detail"], r.text
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone"]
+    assert multi.get("/p/cones/api/model").json()["base"] == "weights/yolo26m-objv1-150.pt"
+    assert multi.put("/p/cones/api/model", json={**good, "adopt": True}).status_code == 422
+    r = multi.put("/p/cones/api/model", json={**good, "adopt": {"2": 2}})                  # 다른 수 — 다시 묻는다
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"].startswith("확인한 뒤 그새 박스가 바뀌어 바꾸지 않았습니다(확인한 수: 번호 2 2개) — "), r.text
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone"]
+    r = multi.put("/p/cones/api/model", json={**good, "adopt": {"2": 1}})
+    assert r.status_code == 200 and r.json()["added"] == ["car"], r.text
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "car"]
+    assert [b.cls for b in store.get_boxes(img)] == [2]
+
+
+def test_server_changes_the_start_model_when_the_confirmed_boxes_are_gone(multi, root, monkeypatch):
+    """확인한 수(adopt)를 실은 바꾸기(PUT /api/model)인데 그사이 그 번호의 박스를 고쳐 넘길 박스가 없으면 200 으로 바꾼다 — 클래스 더하기와
+    같은 규칙. 2026-12-05 0937f1a 독립 재검증 ce-1 을 고친 뒤의 리뷰: 이것을 지키는 테스트가 없어, 없어진 박스도 막는 돌연변이 아래에서
+    빈 held 를 받은 adopt_reply 가 min() 에서 죽어 500 이었다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    body = {"name": "cones", "title": "라바콘", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    store = Store(Config.load(root / "data" / "cones" / projects.PROJECT_CONFIG).db)    # 다른 연결 — 앱 밖의 손
+    img = new_image(store, root, "lost.jpg")
+    store.set_boxes(img, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human")])        # car 가 받을 번호 2
+    good = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}]}
+    plan = multi.post("/p/cones/api/model/plan", json=good).json()
+    assert plan["adopt"]["boxes"] == [{"index": 2, "name": "car", "n": 1}]
+    store.set_boxes(img, [Box(0, 0.5, 0.5, 0.2, 0.2, None, "human")])        # 확인 창을 보는 사이 person 으로 고쳤다
+    r = multi.put("/p/cones/api/model", json={**good, "adopt": {"2": 1}})
+    assert r.status_code == 200 and r.json()["added"] == ["car"], r.text
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone", "car"]
+    assert [b.cls for b in store.get_boxes(img)] == [0]
 
 
 def test_new_projects_get_their_own_wsl_dataset_without_a_wsl_section(root, template, monkeypatch):
@@ -2226,7 +2633,7 @@ def test_set_classes_refuses_a_name_clash_without_writing(tmp_path):
         (["a", "b", "a"], {}, "쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·3번째 — DB 에서는 번호 0)"),
         (["a", "c", "d"], {}, "쓰려는 클래스 목록의 3번째 'd' 이 DB 에는 번호 3 로 있습니다"),      # 가운데 b 를 뺐다 — d 는 그대로 둘 줄
         (["a", "c", "d"], {"refuse_rename": True}, "쓰려는 클래스 목록의 3번째 'd' 이 DB 에는 번호 3 로 있습니다"),
-        (["a", "a"], {"drop_extra": True}, "쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·2번째)"),
+        (["a", "a"], {"drop_extra": True}, "쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·2번째 — DB 에서는 번호 0)"),
     ]:
         with pytest.raises(ClassNameClash) as err:
             store.set_classes(names, **kw)
@@ -2234,6 +2641,79 @@ def test_set_classes_refuses_a_name_clash_without_writing(tmp_path):
         assert store.get_classes() == ["a", "b", "c", "d"]                   # 아무것도 안 바꿨다
     store.set_classes(["a", "c", "d"], drop_extra=True)                     # 통째로 다시 쓰면 겹칠 뒤쪽 줄이 없다
     assert store.get_classes() == ["a", "c", "d"]
+
+
+def test_set_classes_compares_names_as_the_model_and_the_seed_match_them(tmp_path):
+    """set_classes 의 이름 겹침은 대소문자·앞뒤 빈칸을 무시하고 본다(`classmap.norm`) — 모델 예측과 시드 COCO 카테고리를 그렇게 견주어
+    이으니, 그렇게만 다른 두 이름이 표에 함께 들면 그 이름의 박스가 뒤의 번호로 갔다. 전에는 글자 그대로 견줘(UNIQUE 도 글자 그대로라
+    막지 않는다) 'van'(4)·'Van'(10) 같은 두 줄이 들어갔다(2026-12-05 0937f1a 독립 재검증 cc-2). 목록 안 번호의 이름을 대소문자만 바꾸는
+    쓰기는 그 줄의 이름 바꾸기라 그대로 된다. 같은 이름 글은 줄을 지우라고 하지 않는다 — 가운데 이름을 지우면 그 뒤 번호가 옮겨 간다
+    (cc-1 — 고칠 것은 설정의 같은 이름 글과 한 글 `SAME_NAME_FIX`. classes.txt 의 경고는 이 글 그대로다). 이 쓰기가 만들지 않는 겹침(예전
+    판이 남긴 'a'·'A' 를 두 줄 다 그대로 두는 쓰기)은 막지 않는다 — 막으면 그런 DB 에서는 폴더 스캔·클래스를 붙이는 시작 모델 바꾸기의
+    목록 쓰기가 늘 막힌다. 앞 번호를 새로 적어
+    그대로 두는 뒤의 줄과 겹치게 하는 쓰기('x'→'a', 1번 'A' 는 그대로)는 이 쓰기가 만드는 겹침이라 막는다(같은 재검증 cc-2 의 리뷰 R3 —
+    겹침의 뒤쪽 자리만 보는 돌연변이를 잡는 테스트가 없었다)."""
+    import sqlite3
+
+    from autolabel.store import ClassNameClash
+
+    store = Store(tmp_path / "x.db")
+    store.set_classes(["a", "b", "Van", "d"])
+    for names, kw, says in [
+        (["a", "b", "A"], {}, "쓰려는 클래스 목록에 'A' 이 두 번 있습니다(1번째·3번째 — DB 에서는 번호 0 — 'a'·'A' 은 대소문자·앞뒤 빈칸만 "
+                              "달라 같은 이름으로 읽힙니다)"),
+        (["a", "van"], {}, "쓰려는 클래스 목록의 2번째 'van' 이 DB 에는 번호 2 로 있습니다('Van' — 대소문자·앞뒤 빈칸만 달라도 같은 이름"),
+        (["a", "VAN "], {"refuse_rename": True}, "쓰려는 클래스 목록의 2번째 'VAN ' 이 DB 에는 번호 2 로 있습니다('Van'"),
+    ]:
+        with pytest.raises(ClassNameClash) as err:
+            store.set_classes(names, **kw)
+        assert err.value.problem.startswith(says), (names, err.value.problem)
+        assert store.get_classes() == ["a", "b", "Van", "d"]                 # 아무것도 안 바꿨다
+    with pytest.raises(ClassNameClash) as err:                              # 목록을 줄이는 쓰기도 목록 안의 겹침은 막는다
+        store.set_classes([" a", "a"], drop_extra=True)
+    assert err.value.problem.startswith("쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·2번째"), err.value.problem
+    assert "' a'·'a' 은 대소문자·앞뒤 빈칸만 달라 같은 이름으로 읽힙니다)" in err.value.problem, err.value.problem
+    assert store.get_classes() == ["a", "b", "Van", "d"]
+    early = Store(tmp_path / "y.db")
+    early.set_classes(["x", "A", "b"])
+    with pytest.raises(ClassNameClash) as err:                              # 0번을 'a' 로 새로 적으면 그대로 두는 1번 'A' 와 겹친다(R3)
+        early.set_classes(["a", "A", "b"])
+    assert err.value.problem.startswith("쓰려는 클래스 목록에 'A' 이 두 번 있습니다(1번째·2번째 — DB 에서는 번호 1 — 'a'·'A' 은 "
+                                        "대소문자·앞뒤 빈칸만 달라 같은 이름으로 읽힙니다)"), err.value.problem
+    assert early.get_classes() == ["x", "A", "b"]
+    with pytest.raises(ClassNameClash) as err:
+        store.set_classes(["a", "b", "Van", "d", "b"])
+    from autolabel.store import SAME_NAME_FIX                               # 설정의 같은 이름 글과 한 고칠 것
+
+    assert err.value.problem.endswith(") — 클래스 이름은 하나씩이어야 합니다. " + SAME_NAME_FIX), err.value.problem
+    for words in ("원래 이름은 같은 자리의 DB 클래스", "지워도 되는 것은 맨 끝 이름뿐", "가운데 이름을 지우면 그 뒤 클래스의 번호가"):
+        assert words in err.value.problem, (words, err.value.problem)
+    assert "한 줄만 남기세요" not in err.value.problem, err.value.problem
+    store.set_classes(["a", "b", "van", "d"])                               # 같은 번호의 대소문자만 — 그 줄의 이름 바꾸기
+    assert store.get_classes() == ["a", "b", "van", "d"]
+    con = sqlite3.connect(tmp_path / "x.db")
+    try:
+        with con:
+            con.execute("INSERT INTO classes(idx, name) VALUES (4, 'A')")      # 예전 판이 남긴 겹침(앱 밖 — 대소문자만 다르다)
+    finally:
+        con.close()
+    store.set_classes(["a", "b", "van", "d", "A", "vest"])                  # 그대로 두는 겹침은 막지 않는다 — 이 쓰기가 만든 것이 아니다
+    store.set_classes(["a", "b"])                                           # 목록보다 뒤의 'A' 와 겹치는 'a' 도 그대로 두는 줄이다
+    assert store.get_classes() == ["a", "b", "van", "d", "A", "vest"]
+    with pytest.raises(ClassNameClash, match="'a'·'A ' 은 대소문자"):
+        store.set_classes(["a", "b", "van", "d", "A ", "vest"])            # 그 줄을 바꾸는 쓰기는 막는다
+    assert store.get_classes() == ["a", "b", "van", "d", "A", "vest"]
+    # 목록을 통째로 다시 쓰는 쓰기(drop_extra — tools/build_subset_dataset.py 의 사본)도 같은 자리에 그대로 옮겨 적는 겹침은 막지 않고, 자리를
+    # 옮겨 새로 만드는 겹침은 막는다(같은 재검증 cc-2 의 리뷰 R1 — 첫 고침은 drop_extra 에 견줄 DB 줄을 주지 않아 그런 DB 의 사본에서 멈췄다)
+    store.set_classes(["a", "b", "van", "d", "A", "vest"], drop_extra=True)
+    assert store.get_classes() == ["a", "b", "van", "d", "A", "vest"]
+    with pytest.raises(ClassNameClash, match=r"'A' 이 두 번 있습니다\(1번째·4번째 — DB 에서는 번호 0 — 'a'·'A' 은 대소문자"):
+        store.set_classes(["a", "b", "van", "A", "vest"], drop_extra=True)
+    assert store.get_classes() == ["a", "b", "van", "d", "A", "vest"]
+    # 목록보다 뒤의 줄은 drop_extra 가 지우니 그 이름을 앞 번호에 새로 적어도 겹침이 아니다(5번 'vest' 를 지우며 4번을 'Vest' 로) — 그 줄을
+    # 견주면 '그대로 두는 클래스' 라며 막았다(R1 을 고친 필터를 지키는 줄 — 필터를 빼는 돌연변이를 잡는다)
+    store.set_classes(["a", "b", "van", "d", "Vest"], drop_extra=True)
+    assert store.get_classes() == ["a", "b", "van", "d", "Vest"]
 
 
 def test_change_model_says_changed_when_another_process_adds_the_class_it_appends(root, template, monkeypatch, tmp_path):
@@ -2290,27 +2770,93 @@ def test_heal_names_the_difference_when_another_process_adds_the_class_it_append
     assert real() == [*CLASSES, "vest", "helmet"] and not cfg.classes_txt.exists()
 
 
-def test_config_snippet_class_names_read_back_as_written(cfg):
-    """시작 모델 바꾸기가 손으로 쓰는 설정 파일에 적으라고 내주는 글(`config_snippet`)의 붙일 클래스 이름은 주석을 풀어 classes 아래에
-    붙이면 적은 이름 그대로 읽혀야 한다 — 전에는 `#   - no` 처럼 따옴표 없이 적어, 안내대로 붙이면 YAML 이 거짓·참·수·None·날짜로 읽어
-    classes 전체가 이름 목록이 아닌 것이 됐다(앱이 내준 글을 앱 스스로 거부했다 — 2026-12-05 5935117 독립 검증 seed-5). 이름 하나가 한
-    줄이다(긴 이름도 접지 않는다 — 주석을 한 줄씩 푼다). '- 이름' 을 들여 쓴 설정(`  - person`)에 붙여도 같다."""
+SNIPPET_CLASSES = {
+    # 설정 파일의 classes 부분, 안내대로 고칠 때 바꿀 자리('한 줄로 바꾼다' 일 때 — '목록 끝에 붙인다' 면 그 부분 바로 뒤에 붙인다)
+    "flow_like_the_repo": ('classes: ["person", "car"]   # 번호 순\n', 'classes: ["person", "car"]'),    # 저장소의 config.yaml 꼴(CRLF)
+    "flow_two_lines": ("classes: [person,\n  car]\n", "classes: [person,\n  car]"),
+    "block_0": ("classes:\n- person\n- car\n", None),
+    "block_2": ("classes:\n  - person\n  - car\n", None),
+    "block_4_comments": ("classes:   # 클래스\n    # 사람부터\n    - person\n    -   car   # 차\n", None),
+    "block_after_a_same_key": ("classes: [person, truck]\nclasses:\n- person\n- car\n", None),   # 같은 키가 둘이면 뒤의 것이 읽힌다
+    "block_anchor": ("classes: &names\n- person\n- car\n", "classes: &names\n- person\n- car"),
+    "block_anchor_used": ("classes: &names\n- person\n- car\nreport:\n  names: *names\n", "classes: &names\n- person\n- car"),
+    "flow_anchor_used": ("classes: &names [person, car]\nreport:\n  names: *names\n", "classes: &names [person, car]"),
+    "block_tag": ("classes: !!seq\n- person\n- car\n", "classes: !!seq\n- person\n- car"),
+    "block_alias": ("classes: *names\n", "classes: *names"),                 # 앞의 names 키(&names)를 가져온다
+    "edited_after_read": ("classes:\n- person\n- truck\n", "classes:\n- person\n- truck"),       # 서버가 읽은 뒤 손으로 고쳤다
+    "block_already_added": ("", ""),                                         # 아래에서 계획한 목록 전체를 '- 이름' 줄로 적는다
+    "block_panel_added": ("classes:\n- person\n- car\n", None),              # 서버가 읽은 목록에는 화면에서 더한 'Van' 이 있다
+    "flow_panel_added": ("classes: [person, car]\n", "classes: [person, car]"),
+    "no_classes": ("", ""),
+    "missing": (None, None),
+    "broken": (None, None),
+}
+SNIPPET_APPENDS = {"block_0", "block_2", "block_4_comments", "block_after_a_same_key", "block_panel_added"}    # 끝에 붙인다
+SNIPPET_PROPS = {"block_anchor": "&names", "block_anchor_used": "&names", "flow_anchor_used": "&names", "block_tag": "!!seq"}
+SNIPPET_NOTES = {"edited_after_read", "block_already_added"}               # 손으로 고친 것이 이 줄로 바뀐다고 알린다
+
+
+@pytest.mark.parametrize("style", list(SNIPPET_CLASSES))
+def test_config_snippet_classes_follow_the_file_and_read_back_as_written(cfg, style):
+    """시작 모델 바꾸기가 손으로 쓰는 설정 파일에 적으라고 내주는 글(`config_snippet`)의 classes 는 안내대로 적으면 적은 이름 그대로 읽혀야
+    한다 — 전에는 `#   - no` 처럼 따옴표 없이 적어 YAML 이 거짓·참·수·None·날짜로 읽었고(2026-12-05 5935117 독립 검증 seed-5), 그 뒤로도
+    늘 '- 이름' 줄을 보여 저장소의 config.yaml 처럼 classes 를 한 줄 [ ] 목록으로 적은 파일에 붙이면 YAML 오류로 설정 파일 전체를 못
+    읽었다(2026-12-05 0937f1a 독립 재검증 cc-6 — [ ] 안으로 옮겨 적으면 'a,b' 가 두 클래스로 읽혔다). 이제 그 파일의 classes 가 '- 이름'
+    줄이면 같은 칸의 줄을 끝에 붙이게 하고, 그 밖(한 줄 [ ] 목록·앵커/별칭·서버가 읽은 것과 다름·classes 없음·파일 없음·깨짐)이면 classes
+    를 통째로 바꿀 한 줄을 보인다. 이름 하나가 한 줄이고 긴 이름도 접지 않는다. 다른 키는 그대로다.
+    같은 재검증 cc-6 의 리뷰 R4·R5: 서버가 읽은 목록에 화면에서 더한 클래스('Van')가 있어 파일보다 길면 붙일 줄은 그것부터 — 번호도
+    파일의 끝에서부터 — 이고, 파일이 이미 계획한 목록을 다 담았으면 통째로 바꿀 줄과 알림이다(이 경우들을 지키는 테스트가 없었다).
+    목록에 단 앵커·태그는 통째로 바꿀 줄에도 남는다 — 빼고 적으면 별칭(*names)으로 그 목록을 쓰는 키가 있을 때 바꾼 뒤 설정 파일
+    전체를 못 읽는다."""
     from autolabel import ingest, projects
     from autolabel.classmap import name_problem, norm
 
     names = ["no", "on", "yes", "off", "true", "False", "y", "1", "1.5", "null", "~", "2026-01-01", "2026-01-01 10:00:00", "12:30:45",
              "0x1F", "0o17", "017", "1:20", "1e3", "+1", "1_000", ".inf", "-.inf", ".nan", "=", "<<", "!x", "&x", "*x", "a: b", "a #b",
              "[a]", "{a}", "'x", '"x', "%x", "@x", "`x", "|", ">", "-", "?", "- a", "? a", ",x", " lead", "trail ", "사람", "a　",
+             "a,b", "a, b", "x]", "a ]b", "it's", "x: y", "[x]",             # [ ] 안에서만 뜻이 있는 글자·재검증이 든 예
              "x " * 31 + "x", "' " * 32]                                    # 끝의 둘은 64자 — 따옴표를 두 겹으로 적으면 80자를 넘는다
+    want = ["person", "car", *(["Van"] if style.endswith("_panel_added") else []), *names]
     assert [n for n in names if name_problem(n)] == []                       # 화면이 받는 이름들이다
-    assert len({norm(n) for n in ["person", *names]}) == len(names) + 1      # 서로 다른 클래스다
-    snippet = projects.config_snippet(cfg, "weights/x.pt", {"aliases": {}, "added": names, "classes": ["person", *names]})
-    _, mark, tail = snippet.partition("# classes 목록 끝에 붙인다(번호 1부터 — 중간에 끼우지 말 것):\n")
-    lines = tail.splitlines()
-    assert mark and len(lines) == len(names) and all(line.startswith("#   - ") for line in lines), snippet
-    assert "#   - 사람" in lines                                             # 한글은 그대로 보인다(사 꼴로 적지 않는다)
-    for block, cut in (("classes:\n- person\n", "#   "), ("classes:\n  - person\n", "# ")):
-        text = block + "".join(line[len(cut):] + "\n" for line in lines)
-        listed = yaml.safe_load(text)["classes"]
-        assert listed == ["person", *names], text
-        assert ingest.listed_names(listed) == ["person", *names]
+    assert len({norm(n) for n in want}) == len(want)                         # 서로 다른 클래스다
+    classes, cut = SNIPPET_CLASSES[style]
+    if style == "block_already_added":                                      # 서버를 다시 켜지 않고 손으로 다 적었다
+        classes = "classes:\n" + yaml.safe_dump(want, allow_unicode=True, default_flow_style=False, width=10**9)
+        cut = classes.rstrip("\n")
+    head = "# 설정 메모\ndata:\n  db: data/x.db\n" + ("names: &names\n- person\n- car\n" if style == "block_alias" else "")
+    tail = "model:\n  base: weights/a.pt\n"
+    if classes is not None:
+        text = head + classes + tail
+        cfg.path.write_bytes((text.replace("\n", "\r\n") if style == "flow_like_the_repo" else text).encode("utf-8"))
+    elif style == "broken":
+        cfg.path.write_text("data: [\n", encoding="utf-8")
+    snippet = projects.config_snippet(cfg, "weights/x.pt", {"aliases": {}, "added": names, "classes": want})
+    _, mark, part = snippet.partition("\n# classes ")
+    header, *lines = part.rstrip("\n").split("\n")
+    notes = [ln for ln in lines if ln.startswith("# (")]
+    body = [ln for ln in lines if not ln.startswith("# (")]
+    assert mark and body and all(ln.startswith("#   ") for ln in body), snippet
+    body = [ln[len("#   "):] for ln in body]                                 # 안내대로 줄마다 맨 앞의 '#   ' 를 뗀다
+    append = header.startswith("목록 끝에 붙인다")
+    if classes is None:                                                     # 파일이 없다·못 읽는다 — 보인 것만
+        done = "".join(ln + "\n" for ln in body)
+    elif append:                                                            # 지금 목록의 끝(classes 부분 바로 뒤)에 붙인다
+        done = head + classes + "".join(ln + "\n" for ln in body) + tail
+    else:                                                                   # 지금의 classes 를 지운 자리에(없으면 더한다)
+        done = head + (classes.replace(cut, body[0]) if cut else body[0] + "\n") + tail
+    loaded = yaml.safe_load(done)
+    assert loaded["classes"] == want and ingest.listed_names(loaded["classes"]) == want, done
+    if classes is not None:
+        assert loaded["data"] == {"db": "data/x.db"} and loaded["model"] == {"base": "weights/a.pt"}, done   # 다른 키는 그대로
+    if style.endswith("_anchor_used"):
+        assert loaded["report"] == {"names": want}, done                    # 별칭으로 쓰는 키도 같은 목록을 읽는다
+    assert "사람" in snippet                                                 # 한글은 그대로 보인다(사 꼴로 적지 않는다)
+    if style in SNIPPET_APPENDS:
+        assert header == "목록 끝에 붙인다(번호 2부터 — 중간에 끼우지 말 것. 줄마다 맨 앞의 '#   ' 를 뗀다):", snippet
+        assert len(body) == len(want) - 2                                   # 파일에 없는 이름 하나가 한 줄 — 같은 칸에서 시작한다
+        assert style != "block_panel_added" or body[0] == "- Van", snippet  # 화면에서 더한 것부터(번호 2)
+    else:
+        assert header.startswith("를 이 한 줄로 바꾼다(") and header.endswith(f"번호 {len(want) - len(names)}부터가 새 클래스):"), snippet
+        props = SNIPPET_PROPS.get(style)
+        assert len(body) == 1 and body[0].startswith(f"classes: {props} [" if props else "classes: ["), snippet
+    assert bool(notes) == (style in SNIPPET_NOTES), snippet

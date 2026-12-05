@@ -425,7 +425,7 @@ const MC = {
   chosen: false,        // 지금 모델(읽은 것·읽는 중인 것)을 사람이 골랐다 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter(mcReadChosen).
                         // 창을 열 때 코드가 채워 읽은 지금 시작 모델은 아니다 — 사람이 그 모델을 다시 읽어도(MC.filled, mcRefresh —
                         // 바꾸기가 끝나면 새 시작 모델로 간다)
-  filled: new Set(),    // 창을 열 때 코드가 채워 읽은 지금 시작 모델의 경로 — GET model 의 base, 그 읽기가 끝나면 서버가 돌려준 경로도(mcRead)
+  filled: new Set(),    // 창을 열 때의 지금 시작 모델의 경로 — GET model 의 base·base_path(서버가 그 파일을 적는 글), 그 글을 읽은 답의 경로도(mcRead)
   typed: false,         // 경로 칸의 글을 사람이 적었다 — 창을 다시 열어도·코드가 지금 시작 모델을 읽어도 그 글은 그대로 둔다
   mine: new Map(),      // 마지막 읽기 뒤 사람이 고르거나 풀거나 이름을 고친 모델 번호 → 그 줄의 모델 클래스 이름(나머지 줄의 sel 은 서버가
                         // 처음 고른 것 — 다시 얹을 때 번호와 이름이 둘 다 같은 줄에만 얹는다, mcRead)
@@ -527,6 +527,7 @@ async function openModelChange(typed = "") {
                             // 그렸다(2026-12-05 264755c 검증 C5·D4)
 
   const dlg = MC.dlg;
+  const opened = MC.seq;                              // 창을 연 때의 표 — 지금 설정이 오기 전에 사람이 읽기를 시작했으면 올라가 있다(아래)
   let cur;
   try {
     cur = await api("/api/model");
@@ -538,11 +539,27 @@ async function openModelChange(typed = "") {
   MC.cur = cur;
   mcRenderCur();
   const c = MC.cur;
-  if (c.base_exists) {                                 // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
-    if (!MC.typed) $("#mc-path").value = c.base;       // 사람이 적은 글(그 사이 적었거나 다시 연 창이 넘겨받은 것)은 덮지 않는다
-    MC.filled = new Set([String(c.base ?? "").trim()]);
-    mcRead(c.base);                                    // 코드가 고른 읽기 — MC.chosen 이 아니다(다시 읽어도 — MC.filled)
-  } else {
+  // 지금 설정이 오기 전에 사람이 읽기를 시작했다(그동안은 '클래스 읽기' 가 켜져 있어 그 단추·Enter 가 읽는다) — 그 읽기를 두고, 코드의
+  // 읽기도 안내 글도 넣지 않는다(2026-12-05 0937f1a 독립 재검증 sm-3: 전에는 코드가 지금 시작 모델을 읽어 표를 올려 사람의 읽기를 말없이
+  // 버렸고, 고른 모델(MC.chosen)은 남아 바꾸기가 끝나면 옛 시작 모델을 다시 얹는 읽기로 읽고 그리로 되돌리는 '바꾸기' 를 켰다)
+  const theirs = MC.seq !== opened;
+  const base = String(c.base ?? "").trim();
+  // 창을 열 때의 지금 시작 모델 — 설정에 적힌 글(base)과 서버가 그 파일을 적는 글(base_path — 읽기의 답 path·가중치 목록과 같은 글)을
+  // 지금 설정을 받자마자 둘 다 안다. 사람이 그 파일을 목록에서 고르거나 서버의 글로 적어 읽어도 고른 모델이 아니다 — 코드의 읽기가 끝났든 아니든
+  // (2026-12-05 0937f1a 독립 재검증 sm-1: 전에는 서버의 글을 코드의 읽기가 끝나야 알아, 그 읽기가 끝나기 전·실패한 뒤에 목록에서 같은
+  // 파일을 고르면 고른 모델이 되었다)
+  if (c.base_exists) MC.filled = new Set([base, String(c.base_path ?? "").trim()].filter(Boolean));
+  if (c.base_exists && base) {                         // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
+    if (!theirs) {
+      if (!MC.typed) $("#mc-path").value = c.base;     // 사람이 적은 글(그 사이 적었거나 다시 연 창이 넘겨받은 것)은 덮지 않는다
+      mcRead(c.base);                                  // 코드가 고른 읽기 — MC.chosen 이 아니다(다시 읽어도 — MC.filled)
+    }
+  } else if (!theirs) {
+    // 시작 모델 파일이 없거나 설정에 model.base 가 없다 — 채워 읽을 시작 모델 글이 없다(지금 설정 줄은 기본 파일을 '설정에 없어 기본' 으로
+    // 적는다 — mcRenderCur). model.base 가 없을 때 서버가 쓰는 기본 파일(base_path)은 MC.filled 에만 둔다 — 목록에서 그 파일을 골라도 고른
+    // 모델이 아니다. 전에는 빈 글을 읽어 오류를 알렸다(sm-1). 그 파일을 채워 읽지도 않는다 — 사람이 고르지 않았는데 미리 보기가 '바꾸기'
+    // 를 켜, 누르면 설정에 없던 model.base 를 새로 적게 된다(sm-1 의 처음 고침을 본 리뷰 R1: 처음 고침은 열자마자 그 파일을 읽었고, 그때는
+    // 미리 보기(projects.plan_change)가 그 시작 모델을 'None' 으로 적어 'base: None' 을 적으라고 하거나 쓰기까지 했다 — plan_change 도 고쳤다)
     $("#mc-info").textContent = "모델을 고르면 그 체크포인트의 클래스(model.names)를 읽어 지금 프로젝트 클래스와 이어 봅니다.";
   }
   try {
@@ -560,13 +577,17 @@ async function openModelChange(typed = "") {
   }
 }
 
-/** 지금 설정 줄 — GET model 로 받은 MC.cur 를 그린다(창을 열 때·바꾸기가 끝났을 때 mcRefresh). */
+/** 지금 설정 줄 — GET model 로 받은 MC.cur 를 그린다(창을 열 때·바꾸기가 끝났을 때 mcRefresh). 설정에 model.base 가 없으면 서버가 쓰는
+ *  기본 파일(base_path)을 '설정에 없어 기본' 으로 적는다 — 전에는 '(없음)' 이라, 목록에서 그 파일을 고르면 읽은 모델 줄의 '지금 시작
+ *  모델' 과 어긋났다(2026-12-05 0937f1a 독립 재검증 sm-1 을 고친 뒤). */
 function mcRenderCur() {
   const c = MC.cur;
   if (!c || !$("#mc-cur")) return;
   const aliases = Object.entries(c.class_map || {}).map(([k, v]) => `${k} → ${v}`);
+  const shown = c.base ? `<b>${esc(c.base)}</b>`
+    : c.base_path ? `<b>${esc(c.base_path)}</b> (설정에 없어 기본)` : "<b>(없음)</b>";
   $("#mc-cur").innerHTML =
-    `지금 시작 모델 <b>${esc(c.base || "(없음)")}</b>${c.base_exists ? "" : ` <span class="err">— 파일이 없습니다</span>`}` +
+    `지금 시작 모델 ${shown}${c.base_exists ? "" : ` <span class="err">— 파일이 없습니다</span>`}` +
     ` · 자동 라벨링 가중치 <b>${esc(c.active)}</b>${c.trained ? " (학습한 것)" : " (학습 전 — 시작 모델)"}` +
     ` · 클래스 ${c.classes.length}개` + (aliases.length ? ` · class_map ${esc(aliases.join(", "))}` : "") +
     (c.class_map_error ? `<div class="err">${esc(c.class_map_error)}</div>` : "") +
@@ -614,10 +635,12 @@ async function mcRefresh(base = "") {
 }
 
 /** 사람이 시작한 읽기 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter. 읽는 모델은 사람이 고른 것이다(MC.chosen — mcRefresh). 다만
- *  코드가 채워 읽은 지금 시작 모델(MC.filled — 경로 글자로 보고, 다른 글자로 적은 같은 파일은 읽기가 끝날 때 서버가 돌려준 경로로 본다,
- *  mcRead)을 다시 읽는 것은 고른 것이 아니다. 경로 칸이 비면 아무것도 읽지 않으니 그대로다(2026-12-05 5935117 독립 검증 mp-1: 전에는
- *  경로 칸이 비지 않았으면 늘 고른 것이라, 코드가 채운 그대로 '클래스 읽기' 만 눌러도 바꾸기가 끝난 뒤 옛 시작 모델을 다시 얹는 읽기로
- *  읽고 그리로 되돌리는 '바꾸기' 를 켰다). */
+ *  창을 열 때의 지금 시작 모델(MC.filled — 경로 글자로 본다. 설정에 적힌 글과 서버가 그 파일을 적는 글(목록의 경로)은 지금 설정을 받을 때
+ *  알고, 그 밖의 글로 적은 같은 파일은 읽기가 끝날 때 서버의 답으로 본다, mcRead)을 다시 읽는 것은 고른 것이 아니다. 경로 칸이 비면 아무것도
+ *  읽지 않으니 그대로다(2026-12-05 5935117 독립 검증 mp-1: 전에는 경로 칸이 비지 않았으면 늘 고른 것이라, 코드가 채운 그대로 '클래스
+ *  읽기' 만 눌러도 바꾸기가 끝난 뒤 옛 시작 모델을 다시 얹는 읽기로 읽고 그리로 되돌리는 '바꾸기' 를 켰다). 읽기가 도는 동안(코드의
+ *  읽기도)에도 목록에서 고르면 읽던 것을 두고 그 모델을 읽는다 — 그동안 읽지 않는 것은 꺼진 '클래스 읽기' 단추와 경로 칸의 Enter(그
+ *  처리기)뿐이다(2026-12-05 0937f1a 독립 재검증 sm-5 — 여기서 막으면 목록에서 고른 모델을 말없이 버린다). */
 function mcReadChosen() {
   const path = String($("#mc-path")?.value ?? "").trim();
   if (path) MC.chosen = !MC.filled.has(path);
@@ -636,8 +659,16 @@ function mcReadChosen() {
  *  - 그 실패 안내는 실패한 파일을 적고 그 파일을 다시 읽는 길만 권한다 — 경로 칸에는 사람이 적은 다른 경로가 있을 수 있다(mcRefresh 는
  *    적은 글을 덮지 않는다). 그래도 다른 파일을 읽어 고친 것을 버리면 몇 개를 버렸는지 창에 적는다(2026-12-05 5935117 독립 검증 mp-2:
  *    전에는 파일 이름 없이 '같은 파일을 클래스 읽기로' 를 권해, 그 단추가 경로 칸의 다른 파일을 읽고 고친 것을 알림 없이 버렸다).
- *  - 코드가 채워 읽은 지금 시작 모델(MC.filled)은 서버가 돌려준 경로로도 안다 — 사람이 그 파일을 다른 글자로 적어(목록의 경로·'./…')
- *    읽어도 고른 모델이 아니다(mcReadChosen, 2026-12-05 5935117 독립 검증 mp-1). */
+ *  - 창을 열 때의 지금 시작 모델(MC.filled)은 그 글을 읽은 답이 돌려준 경로로도 안다 — 사람이 그 파일을 다른 글자로 적어(목록의
+ *    경로·'./…') 읽어도 고른 모델이 아니다(mcReadChosen, 2026-12-05 5935117 독립 검증 mp-1). 읽은 글이나 답의 경로가 MC.filled 에
+ *    있거나, 서버가 지금 시작 모델이라고 답했으면(same — 같은 파일인지를 서버가 os.path.samefile 로 본다) 고른 모델에서 뺀다. 읽기를
+ *    시작할 때 MC.filled 가 아직 비었어도(지금 설정이 오기 전에 누른 Enter — openModelChange) 답을 받을 때 다시 본다(2026-12-05 0937f1a
+ *    독립 재검증 sm-1: 전에는 답의 경로만, 그것도 읽은 글이 MC.filled 에 없을 때만 보아, 그 전에 읽기 시작한 지금 시작 모델과 서버가
+ *    글자를 맞춰 주지 않는 같은 파일(사용자 데이터 밖을 다른 대소문자로 적은 것 등)이 고른 모델로 남았다).
+ *    same 은 답할 때의 시작 모델이다 — 고른 뒤 답이 오기 전에 다른 창의 바꾸기가 끝났으면 바꾼 모델을 가리킨다. 그래도 MC.chosen 을 보는
+ *    곳은 mcRefresh 하나이고, 그때 고친 것이 없는 창은 새 설정으로 다시 열려 바꾼 시작 모델 — 고른 그 파일 — 을 읽으니(고친 것이 있으면
+ *    창을 두고 바꾼 시작 모델을 다시 얹는 읽기로) 고른 모델을 잃지 않는다. 거꾸로 옛 시작 모델을 고른 답이 바꾸기 뒤에 오면 same 이
+ *    거짓이라 MC.filled 의 글로만 안다. */
 async function mcRead(want, keep = false) {
   const path = String(want ?? $("#mc-path")?.value ?? "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
@@ -653,8 +684,10 @@ async function mcRead(want, keep = false) {
   try {
     const r = await api("/api/model/plan", { method: "POST", body: { weights: path } });
     if (seq !== MC.seq || !$("#mc-info")) return;
-    if (MC.filled.has(path)) { if (r.path) MC.filled.add(r.path); }     // 코드가 채운 그 모델 — 서버가 적는 경로도 안다(mp-1)
-    else if (r.path && MC.filled.has(r.path)) MC.chosen = false;         // 다른 글자로 적은 같은 파일이었다 — 고른 모델이 아니다
+    if (MC.filled.has(path) && r.path) MC.filled.add(r.path);           // 창을 열 때의 그 모델 — 서버가 적는 경로도 안다(mp-1)
+    // 지금 시작 모델을 다시 읽었다 — 답의 경로가 창을 열 때의 그 모델의 글이거나(읽은 글이 그 글이었으면 바로 위에서 더했다) 서버가
+    // 지금 시작 모델이라고 답했다(same). 고른 모델이 아니다(sm-1 — same 은 위 머리말)
+    if ((r.path && MC.filled.has(r.path)) || r.same) MC.chosen = false;
     const again = retry || (!!MC.rekeep && r.path === MC.rekeep);
     // 다시 읽지 못한 파일(MC.rekeep)에서 고친 것이 남았는데 다른 파일을 읽었다 — 아래에서 버리니 그 수를 창에 적는다(mp-2)
     const lost = again || !MC.rekeep ? "" : [MC.mine.size ? `고친 줄 ${MC.mine.size}개` : "",
@@ -886,11 +919,25 @@ async function mcApply() {
   // 확인 창(아래 — 미리 보기 p 로 만든다)과 보내는 것(지금 고른 것)이 같은 것일 때만 — 아니면 지금 고른 것으로 다시 묻는다(mp-1)
   if (JSON.stringify(body) !== MC.planFor) { mcSchedule(); return; }
   const renamed = Object.entries(p.aliases).map(([m, t]) => `${m} → ${t}`);
+  // 뒤에 붙을 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스. 서버 plan.adopt)는 바꾸면 새 클래스 박스가 된다 —
+  // 확인 창에 수를 들어 말하고, 예면 본 수를 번호별로 실어 보낸다(서버가 지금 센 수와 견준다). 2026-12-05 0937f1a 독립 재검증 ce-1: 전에는
+  // 이 박스를 말하지 않고 '지금 클래스 번호와 박스는 그대로입니다' 라고 한 채 서버가 그 박스를 새 클래스에 넘겼다
+  const ad = p.adopt && Number(p.adopt.total) > 0 ? p.adopt : null;
+  const adIds = (ad && ad.ids) || [];
+  const adWhere = ad && ad.images ? ` — 그 박스가 든 이미지 ${Number(ad.images).toLocaleString()}장의 id: ${adIds.join(", ")}`
+    + (ad.images > adIds.length ? ` 외 ${(ad.images - adIds.length).toLocaleString()}장` : "") : "";
+  const adLine = !ad ? "" : `\n새 클래스 번호를 이미 쓰는 박스가 ${Number(ad.total).toLocaleString()}개 있습니다(`
+    + (ad.boxes || []).map((b) => `번호 ${b.index} → '${b.name}' ${Number(b.n).toLocaleString()}개`).join(" · ")
+    + ` — 휴지통·가려진 박스 포함, 목록에 없는 번호라 클래스 칸·필터에는 나오지 않습니다)${adWhere}`
+    + (ad.lost ? ` — 그 가운데 ${Number(ad.lost).toLocaleString()}개는 이미지 행이 없는 박스입니다` : "")
+    + `. 바꾸면 그 박스가 새 클래스 박스가 됩니다.\n`;
   const msg = `시작 모델을 바꿉니다.\n\n모델: ${MC.weights}\n` +
     (p.added.length ? `뒤에 붙는 새 클래스: ${p.added.map((a, i) => `${p.classes.length - p.added.length + i} ${a}`).join(", ")}\n` : "") +
     (renamed.length ? `class_map: ${renamed.join(", ")}\n` : "class_map: 없음\n") +
-    `\n지금 클래스 번호와 박스는 그대로입니다. ${p.effect}.`;
+    adLine +
+    (ad ? `\n지금 클래스 번호는 그대로입니다. ${p.effect}.` : `\n지금 클래스 번호와 박스는 그대로입니다. ${p.effect}.`);
   if (!confirm(msg)) return;
+  const put = !ad ? body : { ...body, adopt: Object.fromEntries((ad.boxes || []).map((b) => [String(b.index), Number(b.n)])) };
   // 이 요청을 낸 창 — 바꾸는 동안(해시·복사로 몇 초) 닫고 다시 열면 그 창은 이 답으로 닫거나 서버 글을 넣지 않는다. busy 는 창을 다시
   // 열어도 그대로라 다시 연 창에서 두 번째 바꾸기를 보내지 못한다(2026-12-04 독립 검증 V7[4] — 전에는 다시 연 창의 단추가 켜져 두 번째
   // PUT 을 보낼 수 있었고, 첫 답이 다시 연 창을 닫아 고르던 것을 버리거나 그 창에 서버 글을 넣었다)
@@ -899,9 +946,18 @@ async function mcApply() {
   mcRenderFoot();
   let r;
   try {
-    r = await api("/api/model", { method: "PUT", body });
+    r = await api("/api/model", { method: "PUT", body: put });
   } catch (err) {
     MC.busy = false;
+    if (err.status === 409 && err.data && err.data.adopt) {
+      // 확인한 뒤(또는 미리 보기 뒤) 뒤에 붙을 번호의 박스 수가 바뀌었다 — 서버는 아무것도 바꾸지 않았다. 열린 창이면 미리 보기를 다시
+      // 받아(새 수가 확인 창에 든다) 다시 누르게 한다(ce-1)
+      mcRenderFoot();
+      toast(`바꾸지 않았습니다 — 새 클래스 번호를 쓰는 박스 수가 확인한 뒤 바뀌었습니다. 미리 보기를 다시 받으니 새 수를 보고 다시 `
+        + `누르세요. (${err.message})`, true);
+      if (modalIs(MC.dlg)) mcSchedule();
+      return;
+    }
     toast(`바꾸지 못했습니다: ${err.message}`, true);
     mcRenderFoot();             // 열린 시작 모델 창(다시 연 것이어도)의 단추를 다시 켠다 — 그 창이 없으면 아무것도 안 한다
     if (modalIs(dlg) && $("#mc-problems")) $("#mc-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);

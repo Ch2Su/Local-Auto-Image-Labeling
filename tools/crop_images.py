@@ -25,6 +25,10 @@
   이력('자르기')에 남고, dhash 는 비운다(다음 분할 때 다시 잰다). 불확실도는 남은 박스로 다시 매긴다.
 - 자르기 전 이력으로는 되돌릴 수 없다 — 박스가 통째 화면 좌표라 서버가 막는다(409). 일괄 수정 묶음 되돌리기도 이
   이미지들을 건너뛴다(지금 박스가 묶음 직후와 다르다).
+- 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 하나라도 든 이미지는 자르지 않고
+  건너뛴다 — 보기에서부터 그 장을 `[경고]`(이미지 id·찾는 SQL)로 알리고 다른 장은 그대로 자른다. 그 장의 그림·박스·라벨 파일은
+  그대로다(2026-12-05 0937f1a 독립 검증 F2 — 전에는 글자·BLOB 번호와 잘려 나가는 2.5 가 계획 단계의 TypeError 로 도구를 통째로
+  멈췄고, 남는 2.5 는 그 장을 자른 뒤 정리된 이미지의 새 라벨 파일만 건너뛰었다).
 
 **순서.** 기본은 보기만 한다(장마다 남는·줄어드는·잃는 박스). `--apply` 면 DB 를 `labeling.db.bak_crop_<시각>` 으로 떠
 두고 쓴다. 도는 사이 검수 화면에서 바뀐 이미지는 덮지 않고 건너뛴다.
@@ -54,7 +58,7 @@ from autolabel.masks import clean as clean_masks  # noqa: E402
 from autolabel.masks import clip_poly, is_poly  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
 from autolabel.store import Store  # noqa: E402
-from autolabel.yolo_io import Box, display_size, write_yolo_txt  # noqa: E402
+from autolabel.yolo_io import ODD_CLASS_SQL, Box, display_size, is_class_number, write_yolo_txt  # noqa: E402
 
 KEEP = 0.3                                   # 영역에 원래 넓이의 이만큼도 안 남는 박스는 버린다
 TAIL_RE = re.compile(r"_c(\d+)-(\d+)-(\d+)-(\d+)$")
@@ -204,14 +208,25 @@ def main() -> int:
     plan = []
     tally: collections.Counter = collections.Counter()
     lost_cls: collections.Counter = collections.Counter()
+    odd_skip: dict[int, int] = {}            # 클래스 번호가 정수가 아닌 박스가 든 이미지 {id: 그 박스 수} — 자르지 않는다
     for r in rows:
         before = store.get_boxes(r["id"])
+        odd = [b.cls for b in before if not is_class_number(b.cls)]
+        if odd:
+            # 앱 밖에서 쓴 2.5·'car'·BLOB — 영역 좌표로 옮길 수도, 정리된 이미지의 라벨 파일에 쓸 수도 없어 그 장은 자르지 않는다(머리말).
+            # 2026-12-05 0937f1a 독립 검증 F2 — 전에는 글자·BLOB 은 crop_box 의 is_valid(cls >= 0), 잘려 나가는 2.5·글자는 아래
+            # 잃는 클래스 셈(names[2.5]·'car' < 정수)에서 TypeError 로 보기부터 통째로 멈췄다
+            odd_skip[r["id"]] = len(odd)
+            print(f"  {r['id']} {r['status']:8s} {r['name']}: 건너뜀 — 클래스 번호가 정수가 아닌 박스 {len(odd)}개"
+                  f"({', '.join(map(repr, odd[:3]))})")
+            continue
         after, what = [], collections.Counter()
         for b in before:
             nb, kind = crop_box(b, img_w, img_h, rect)
             what[kind] += 1
             if nb is None:
-                lost_cls[r["status"], names[b.cls] if b.cls < len(names) else str(b.cls)] += 1
+                # 목록 안의 번호만 이름으로 — 음수는 names[-1] 이 맨 끝 클래스로 셌다(F2 와 같은 줄)
+                lost_cls[r["status"], names[b.cls] if is_class_number(b.cls) and 0 <= b.cls < len(names) else str(b.cls)] += 1
             else:
                 after.append(nb)
         for kind, n in what.items():
@@ -227,9 +242,18 @@ def main() -> int:
     for st in sorted({k[0] for k in tally}):
         print(f"  {st}: 그대로 {tally[st, 'kept']} · 줄어듦 {tally[st, 'clipped']} · 잃음 {tally[st, 'lost']}"
               f" — 잃는 것 {dict(sorted((c, n) for (s, c), n in lost_cls.items() if s == st))}")
+    if odd_skip:
+        skip_ids = sorted(odd_skip)
+        more = f" 외 {len(skip_ids) - 20}장" if len(skip_ids) > 20 else ""
+        print(f"\n[경고] 클래스 번호가 정수가 아닌 박스(앱 밖(sqlite3 등)에서 쓴 줄 — {sum(odd_skip.values())}개)가 든 이미지 "
+              f"{len(skip_ids)}장은 자르지 않고 건너뜁니다(그림·박스·라벨 파일 그대로) — id: {', '.join(map(str, skip_ids[:20]))}"
+              f"{more}. 검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지운 뒤 그 장만 다시 돌릴 것")
     if not a.apply:
         print("\n(보기만 했다 — 바꾸려면 --apply. DB 를 떠 두고, 옛 파일은 backups/crop_<시각>/ 로 옮긴다)")
         return 0
+    if not plan:
+        print("\n자를 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
+        return 1
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     print(f"\nDB 를 떠 두었다: {backup_db(cfg.db, stamp)}")
@@ -271,15 +295,17 @@ def main() -> int:
                 shutil.move(str(old_lbl), str(keep_dir / old_lbl.name))
                 write_yolo_txt(old_lbl.with_name(new.stem + ".txt"), after)
             except (OSError, ValueError) as exc:   # ValueError: 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄) — 그 장의 라벨만
-                stuck.append(f"{r['id']}(라벨 파일: {exc})")   # 건너뛰고 다음 장으로(2026-12-05 — write_yolo_txt 가 쓰기 전에 막는다)
+                stuck.append(f"{r['id']}(라벨 파일: {exc})")   # 건너뛰고 다음 장으로(2026-12-05 — write_yolo_txt 가 쓰기 전에 막는다.
+                # 그런 장은 계획에서 이미 건너뛰니(F2) 이것은 마지막 막이다)
         lines.append(f"{r['id']}\t{r['status']}\t{old.name}\t{new.name}\t{part.shape[1]}x{part.shape[0]}\t"
                      f"{len(before)}\t{len(after)}")
         done += 1
     (keep_dir / "manifest.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"잘라 바꿈 {done}장 · 옛 파일 {keep_dir}"
           + (f" · 도는 사이 바뀌어 그대로 둔 것 {changed}" if changed else "")
+          + (f" · 클래스 번호가 정수가 아니라 자르지 않은 것 {sorted(odd_skip)}" if odd_skip else "")
           + (f" · [경고] {stuck}" if stuck else ""))
-    return 0 if not stuck else 1
+    return 0 if not (stuck or odd_skip) else 1
 
 
 if __name__ == "__main__":

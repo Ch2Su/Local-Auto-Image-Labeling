@@ -17,6 +17,7 @@ const S = {
   classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ..., masked}] — total 은 가려진 박스를 뺀 수(2026-12-03)
   classLocked: null,  // 화면에서 지울 수 없는 클래스 번호 Set — null 이면 지우기 단추를 안 그린다(옛 서버·state 전)
   classRemoving: false,  // 클래스 지우기가 도는 중(removeClass) — × 를 빨리 두 번 눌러 묻기 창이 두 번 뜨지 않게(2026-12-04)
+  classAdding: false,    // 클래스 더하기가 도는 중(addClass) — 두 번 누른 단추·Enter 가 묻기 창·요청을 두 번 내지 않게(2026-12-05)
   samePlaceSaving: false,  // G 뒤 저장을 기다리는 중(openSamePlace) — 그사이 또 누른 G 가 첫 G 의 창을 '다른 창' 이라 하지 않게(2026-12-05)
   confidentAt: 0.9,
   images: [],         // 펼쳐진 묶음들의 이미지를 이어붙인 것 (탐색 대상)
@@ -5462,22 +5463,31 @@ for (const kind of Object.keys(ADD_ROWS)) {
   };
 }
 /** 클래스 더하기(단추·Enter). 서버가 409 와 adopt(새 번호를 이미 쓰는 박스 — 목록 밖 번호라 칸에 안 나오던 박스: 앱 밖에서 쓴 줄이거나
- *  이름을 잃은 클래스)를 주면 그 박스가 새 클래스 박스가 된다고 수를 들어 묻고, 예면 adopt: true 로 다시 보낸다. 아니오면 아무것도
- *  바꾸지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 묻지 않고 새 클래스가 그 박스를 가져갔다. 테스트가 떼어 돌리게 처리기
- *  몸통을 이 함수로 뺐다) */
+ *  이름을 잃은 클래스)를 주면 그 박스가 새 클래스 박스가 된다고 수를 들어 묻고, 예면 본 수를 번호별로({"<번호>": n}) adopt 에 실어
+ *  다시 보낸다. 아니오면 아무것도 바꾸지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 묻지 않고 새 클래스가 그 박스를
+ *  가져갔다. 테스트가 떼어 돌리게 처리기 몸통을 이 함수로 뺐다). 다시 보낸 요청도 409 adopt 면 그새 박스가 바뀐 것이라 새 수로 다시
+ *  묻는다 — 취소할 때까지(2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 adopt: true 하나를 보내, 확인한 뒤 그새 생긴 박스까지 넘겼다).
+ *  끝날 때까지(묻고 다시 보낸 POST 를 기다리는 사이도) 다시 누른 단추·Enter 는 버린다(S.classAdding — 0937f1a 독립 재검증 ce-3: 전에는
+ *  POST 가 도는 사이 한 번 더 누르면 묻기 창이 두 번 떴고, 둘 다 예면 다시 보내기도 두 번 나갔다) */
 async function addClass() {
+  if (S.classAdding) return;
   const name = $("#new-class").value.trim();
   if (!name) return;
+  S.classAdding = true;
   try {
     let res;
-    try {
-      res = await api("/api/classes", { method: "POST", body: { name } });
-    } catch (err) {
-      const adopt = err.status === 409 && err.data && err.data.adopt;
-      if (!adopt) throw err;
-      if (!confirm(`${err.message}\n\n그 박스 ${Number(adopt.total).toLocaleString()}개를 '${name}' 박스로 두고 더할까요? `
-                   + "(취소하면 아무것도 바꾸지 않습니다)")) return;
-      res = await api("/api/classes", { method: "POST", body: { name, adopt: true } });
+    let adopt = null;       // 409 에서 사람이 본 번호별 박스 수 — 다시 보낼 때 그대로(서버가 지금 센 수와 견준다)
+    for (;;) {
+      try {
+        res = await api("/api/classes", { method: "POST", body: adopt ? { name, adopt } : { name } });
+        break;
+      } catch (err) {
+        const held = err.status === 409 && err.data && err.data.adopt;
+        if (!held) throw err;
+        if (!confirm(`${err.message}\n\n그 박스 ${Number(held.total).toLocaleString()}개를 '${name}' 박스로 두고 더할까요? `
+                     + "(취소하면 아무것도 바꾸지 않습니다)")) return;
+        adopt = Object.fromEntries((held.boxes || []).map((b) => [String(b.index), Number(b.n)]));
+      }
     }
     const old = S.classes;
     S.stateSeq += 1;        // 그 전에 건 상태 받기의 답(더하기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
@@ -5495,6 +5505,8 @@ async function addClass() {
     loadState({ lists: false }).catch(() => {});     // 위에서 버린 답 대신 — 클래스 칸의 수를 맞춘다
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    S.classAdding = false;
   }
 }
 $("#btn-add-class").onclick = () => addClass();

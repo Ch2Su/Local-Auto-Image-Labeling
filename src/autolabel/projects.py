@@ -153,6 +153,27 @@ def weights_path(text: str) -> Path:
     return p
 
 
+def shown_path(p: Path) -> str:
+    """화면에 돌려주는 가중치 경로 — 사용자 데이터 안이면 '/' 로 이은 상대경로(`_rel_to_root`), 밖이면 그 Path 의 글 그대로.
+
+    `plan_change` 가 답하는 path(`rel or str(src)`)와 같은 식이다. 가중치 목록(`weight_candidates`)과 지금 시작 모델(`start_model_path`
+    — `GET /api/model` 의 base_path)도 이것으로 적어, 시작 모델 창이 같은 파일을 같은 글로 받는다 — 창은 '지금 시작 모델을 다시 읽은
+    것' 을 경로 글자로 알아본다(web/project.js 의 MC.filled, 2026-12-05 0937f1a 독립 재검증 sm-1·sm-2)."""
+    return _rel_to_root(p) or str(p)
+
+
+def start_model_path(cfg: Config) -> str:
+    """지금 시작 모델(서버가 쓰는 파일 — `cfg.base_weights`, 설정에 model.base 가 없으면 기본 yolo26s.pt)을 `shown_path` 의 글로. 파일이
+    없으면 ''(`GET /api/model` 의 base_exists 와 같은 확인).
+
+    `GET /api/model` 의 base 는 설정에 적힌 글 그대로라(이름만 적은 `yolo26m.pt`·없으면 빈 글) 읽기의 답 path·가중치 목록의 글
+    (`weights/…`)과 다를 수 있다. 전에는 창이 서버의 글을 코드의 첫 읽기가 끝나야 알아, 그 전에(또는 그 읽기가 실패한 뒤) 목록에서 같은
+    파일을 고르면 사람이 고른 모델이 되었다 — 바꾸는 동안 다시 연 창이면 바꾸기가 끝날 때 옛 시작 모델로 되돌리는 '바꾸기' 를
+    켰다(2026-12-05 0937f1a 독립 재검증 sm-1)."""
+    src = resolve(cfg.base_weights)
+    return shown_path(src) if src.is_file() else ""
+
+
 _NOT_DETECT = ("sam", "mobile_sam", "fastsam")      # weights/ 의 SAM 가중치 — 검출 모델이 아니다(이름으로 목록에서만 뺀다)
 
 
@@ -163,9 +184,16 @@ def weight_candidates(projects: Iterable[Project], limit: int = 200) -> list[dic
     설정의 model.weights 가 경로가 아닌 프로젝트(손으로 고친 숫자 등)는 그 운영 가중치만 빼고 나머지를 보인다 — 전에는 그 하나 때문에
     목록 전체가 500 이라, 멀쩡한 프로젝트에서 연 '새 프로젝트' 창도 가중치를 못 받았다(2026-12-05 77be829 독립 검증 D2 — 서버를 켤 때
     그 프로젝트를 알린다).
+    weights/·models/ 밖의 사용처 가중치는 설정의 글을 사용자 데이터 기준 경로로 만든 그대로(resolve 하지 않는다 — '..' 가 남는다)
+    `shown_path` 로 적는다 — 읽기의 답 path·`GET /api/model` 의 base_path 와 같은 글이다. `os.path.normcase` 한 키는 견주기에만 쓴다.
+    같은 파일을 여러 사용처가 다른 글로 적었으면 처음 본 글이고 '시작' 을 먼저 보니, 운영 가중치가 시작 모델을 다른 글로 적어도 목록은
+    시작의 글이다. 전에는 그 키로 경로를 만들어, 사용자 데이터 밖의 파일을 Windows 에서 소문자로 적었다. 그 글이 읽기의 답 path·
+    `GET /api/model` 의 base_path 와 달라 시작 모델 창이 목록에서 고른 지금 시작 모델을 사람이 고른 모델로 쳤다(2026-12-05 0937f1a 독립
+    재검증 sm-2 — 바꾸는 동안 다시 연 창이면 바꾸기가 끝날 때 옛 시작 모델로 되돌리는 '바꾸기' 를 켰다).
     """
     root = _config.ROOT
     uses: dict[str, list[str]] = {}
+    spelled: dict[str, Path] = {}          # 견주는 키 → 설정에 적힌 그대로의 경로(처음 본 것 — 목록에 적는다)
     for pr in projects:
         mine = [("시작", pr.cfg.base_weights)]
         try:
@@ -175,7 +203,9 @@ def weight_candidates(projects: Iterable[Project], limit: int = 200) -> list[dic
         for what, w in mine:
             p = resolve(w)
             if p.is_file():
-                uses.setdefault(os.path.normcase(str(p.resolve())), []).append(f"{pr.title} {what}")
+                key = os.path.normcase(str(p.resolve()))
+                uses.setdefault(key, []).append(f"{pr.title} {what}")
+                spelled.setdefault(key, p)
     found: list[Path] = []
     for folder, depth in ((root / "weights", 1), (root / "models", 3)):
         if folder.is_dir():
@@ -184,7 +214,7 @@ def weight_candidates(projects: Iterable[Project], limit: int = 200) -> list[dic
                     found.append(p)
     for key in uses:
         if not any(os.path.normcase(str(f.resolve())) == key for f in found):
-            found.append(Path(key))
+            found.append(spelled[key])
     out = []
     seen: set[str] = set()
     for p in found[:limit]:
@@ -193,7 +223,7 @@ def weight_candidates(projects: Iterable[Project], limit: int = 200) -> list[dic
             continue
         seen.add(key)
         st = p.stat()
-        out.append({"path": _rel_to_root(p) or str(p), "size": st.st_size,
+        out.append({"path": shown_path(p), "size": st.st_size,
                     "mtime": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="minutes"),
                     "uses": uses.get(key, [])})
     return out
@@ -459,6 +489,21 @@ class ConfigWriteFailed(RuntimeError):
     바뀌었는지(대개 아무것도 — 실패한 쓰기 앞의 것은 되돌린다)를 말한다. 서버는 500 에 그 글을 싣는다."""
 
 
+class ModelAdopts(RuntimeError):
+    """시작 모델 바꾸기가 붙일 새 클래스 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)가 있는데, 요청의
+    adopt(사람이 미리 보기에서 확인한 {번호: 개수})가 없거나 지금 센 수와 다르다 — 아무것도 바꾸지 않았다(가중치를 복사하기 전에
+    멈췄거나, 쓰기 트랜잭션이 막아 설정 파일을 옛 바이트로 되돌리고 이번에 복사한 가중치를 지운 뒤). held 는 지금 센 {번호: 개수},
+    names 는 {번호: 붙일 이름}, confirmed 는 요청이 실어 온 수(없으면 None). 서버는 클래스 더하기와 같은 409(`server.adopt_reply`)로
+    답한다(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 묻지 않고 그 박스를 새 클래스에 넘겼다)."""
+
+    def __init__(self, held: dict[int, int], names: dict[int, str], confirmed: dict[int, int] | None):
+        super().__init__("새 클래스 번호를 이미 쓰는 박스가 있습니다: "
+                         + ", ".join(f"{k}번 {n}개" for k, n in sorted(held.items())))
+        self.held = held
+        self.names = names
+        self.confirmed = confirmed
+
+
 _change_lock = threading.Lock()
 _info_cache: dict[tuple, dict] = {}
 _info_lock = threading.Lock()                          # 캐시 사전 — 요청 스레드 여럿이 함께 고친다(2026-11-29, Gemini 리뷰)
@@ -538,7 +583,10 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
     rel = _rel_to_root(src)
     same = _same_file(src, resolve(cfg.base_weights))
     if same:
-        base, copy_to = str(cfg.get("model.base")), None
+        # 설정의 글 그대로(설정이 바뀌지 않는다). 설정에 model.base 가 없으면(서버는 기본 yolo26s.pt) 그 파일을 적는 글 — 2026-12-05 0937f1a
+        # 독립 재검증 sm-1 을 고친 뒤의 리뷰 R1: 전에는 str(None) 이라 미리 보기가 '시작 모델 → None', 손으로 쓰는 설정에 적을 내용이
+        # 'model: base: None' 이었고 project.yaml 이면 바꾸기가 model.base 를 'None' 으로 써 그 뒤 시작 모델 파일이 없다고 했다
+        base, copy_to = str(cfg.get("model.base") or "") or rel or str(src), None
     elif rel is not None and rel.split("/", 1)[0] == "weights":
         base, copy_to = rel, None
     elif rel is not None and src.name.startswith("start") and _same_dir(src.parent, cfg.weights.parent):
@@ -568,10 +616,18 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
     # (store.set_classes 의 ClassNumbering) — 미리 보기에서부터 그 까닭을 말해 바꾸기 단추가 꺼지고, change_model 은 무엇이든 쓰기
     # 전에 멈춘다(2026-12-04 독립 검증 V6[2]: 전에는 미리 보기가 통과하고 바꾸기만 '그사이 다른 프로그램이 클래스를 더했다' 409 였다).
     # 붙이는 것이 없으면 그대로 된다 — 같은 목록은 쓰지 않는다(8c34aa0 검증 A2)
-    if [str(c) for c in out["classes"]] != [str(c) for c in store.get_classes()]:
+    db_classes = store.get_classes()
+    if [str(c) for c in out["classes"]] != [str(c) for c in db_classes]:
         numbering = store.class_numbering_problem()
         if numbering:
             out["problems"] = [*out["problems"], numbering]
+    # DB 목록 뒤에 붙을 번호(지금 DB 길이 이상 — 설정에만 있던 클래스도 이 바꾸기가 DB 에 붙인다)를 이미 쓰는 박스 — store.set_classes 의
+    # 확인(_adopted)과 같은 셈이다. 화면이 묻고 확인한 수를 바꾸기(adopt)에 싣는다. 없으면 빈 사전(2026-12-05 0937f1a 독립 재검증 ce-1:
+    # 전에는 이 박스를 보지 않아, 확인 창은 '지금 클래스 번호와 박스는 그대로입니다' 라고 하고 그 박스를 말없이 새 클래스에 넘겼다)
+    held = store.adopt_info(len(db_classes), len(out["classes"]))
+    out["adopt"] = {} if not held["boxes"] else {
+        "total": held["total"], "images": held["images"], "ids": held["ids"], "lost": held["lost"],
+        "boxes": [{"index": k, "name": str(out["classes"][k]), "n": n} for k, n in sorted(held["boxes"].items())]}
     if why:
         out["snippet"] = config_snippet(cfg, base or rel or str(src), plan)
     return out
@@ -579,20 +635,86 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
 
 def config_snippet(cfg: Config, base: str, plan: dict) -> str:
     """손으로 쓰는 설정 파일에 적을 내용. 붙일 클래스 이름은 주석 줄이어도 YAML 로 적는다(`yaml.safe_dump` — 'no'·'1'·'null'·날짜 꼴은
-    따옴표가 붙고, 줄을 접지 않는다) — 주석을 풀어 classes 아래에 붙이면 적은 이름 그대로 읽힌다. 2026-12-05 5935117 독립 검증 seed-5:
+    따옴표가 붙고, 줄을 접지 않는다) — 안내대로 주석을 풀어 적으면 적은 이름 그대로 읽힌다. 2026-12-05 5935117 독립 검증 seed-5:
     전에는 `#   - no` 처럼 따옴표 없이 적어, 안내대로 붙이면 YAML 이 거짓·참·수·None·날짜로 읽어 classes 전체가 이름 목록이 아닌 것이
-    됐다(앱이 내준 글을 앱 스스로 거부했다)."""
+    됐다(앱이 내준 글을 앱 스스로 거부했다). classes 는 그 설정 파일에 적힌 꼴을 따른다(`_classes_snippet`)."""
     parts = [yaml.safe_dump({"model": {"base": base}}, allow_unicode=True, sort_keys=False).rstrip()]
     if plan["aliases"]:
         parts.append(yaml.safe_dump({"class_map": plan["aliases"]}, allow_unicode=True, sort_keys=False).rstrip())
     elif cfg.get("class_map"):
         parts.append("# class_map: 키를 지운다")
     if plan["added"]:
-        start = len(plan["classes"]) - len(plan["added"])
-        items = yaml.safe_dump([str(n) for n in plan["added"]], allow_unicode=True, default_flow_style=False, width=10**9)
-        parts.append(f"# classes 목록 끝에 붙인다(번호 {start}부터 — 중간에 끼우지 말 것):\n"
-                     + "\n".join(f"#   {line}" for line in items.splitlines()))
+        want = [str(n) for n in plan["classes"]]
+        parts.append(_classes_snippet(cfg.path, want, len(want) - len(plan["added"])))
     return "\n".join(parts) + "\n"
+
+
+def _classes_snippet(path: Path, want: list[str], start: int) -> str:
+    """`config_snippet` 의 classes 부분 — want(붙인 뒤의 전체 목록, 번호 start 부터가 새 클래스)가 되게 그 설정 파일에 적힌 꼴을 따른다.
+    파일의 classes 가 '- 이름' 줄로 적은 목록(block)이고 그 이름들이 want 의 앞부분이면 모자란 뒤쪽을 같은 들여쓰기의 '- 이름' 줄로
+    보이고, 그 밖이면 — [ ] 목록(flow)·앵커·태그·별칭을 단 목록·앞부분이 다름·classes 가 없음·파일을 못 읽음 — classes 를 통째로 바꿀
+    한 줄(flow 꼴)을 보인다. 줄마다 맨 앞의 '#   ' 만 떼면 된다. 2026-12-05 0937f1a 독립 재검증 cc-6: 전에는 늘 '- 이름' 줄을 보여,
+    저장소의 config.yaml 처럼 classes 를 한 줄 [ ] 목록으로 적은 파일에 붙이면 YAML 오류로 설정 파일 전체를 못 읽었고, [ ] 안으로 옮겨
+    적으면 블록 꼴에서는 따옴표가 없던 'a,b' 가 두 클래스로 읽혔다. 파일의 classes 가 want 의 앞부분이 아니면(서버가 읽은 뒤 손으로
+    고쳤다 — 서버가 읽은 목록은 늘 want 의 앞부분이다: `current_classes`) 통째로 바꿀 줄이 그 고친 것을 덮으니 그것도 알린다.
+    목록에 단 앵커·태그('&names'·'!!seq')는 통째로 바꿀 줄에도 그대로 적는다 — 빼고 적으면 다른 키가 별칭(*names)으로 그 목록을 가져다
+    쓰는 설정은 안내대로 바꾼 뒤 'found undefined alias' 로 설정 파일 전체를 못 읽는다(같은 재검증 cc-6 의 리뷰 R5)."""
+    col, have, props = _file_classes(path)
+    if col is not None and have is not None and len(have) < len(want) and want[:len(have)] == have:
+        items = yaml.safe_dump(want[len(have):], allow_unicode=True, default_flow_style=False, width=10**9)
+        return (f"# classes 목록 끝에 붙인다(번호 {len(have)}부터 — 중간에 끼우지 말 것. 줄마다 맨 앞의 '#   ' 를 뗀다):\n"
+                + "\n".join(f"#   {' ' * col}{line}" for line in items.splitlines()))
+    line = ("classes: " + (f"{props} " if props else "")
+            + yaml.safe_dump(want, allow_unicode=True, default_flow_style=True, width=10**9).strip())
+    out = (f"# classes 를 이 한 줄로 바꾼다(맨 앞의 '#   ' 를 떼고, 지금의 classes 를 — 그 아래 '- 이름' 줄이나 닫는 ']' 까지 — 지운 "
+           f"자리에 둔다. classes 가 없으면 더한다. 번호 {start}부터가 새 클래스):\n#   {line}")
+    if have is not None and (len(have) >= len(want) or want[:len(have)] != have):
+        out += ("\n# (지금 설정 파일의 classes 가 서버가 읽은 것과 다릅니다 — 이 줄은 서버가 읽은 목록에 붙인 것이라 그 뒤 고친 것은 "
+                "이 줄로 바뀝니다. 서버를 다시 켠 뒤 다시 보세요)")
+    return out
+
+
+def _file_classes(path: Path) -> tuple[int | None, list[str] | None, str]:
+    """설정 파일(path)의 글에 적힌 classes — ('- 이름' 줄로 적은 목록이면 그 '-' 의 칸 위치 아니면 None, 이름 목록이면 그 이름들 — 없으면
+    [] — 아니면 None, 목록에 단 앵커·태그의 글 — 없으면 ''). 꼴은 글을 `yaml.compose` 로 읽은 노드로 본다(글을 패턴으로 찾지 않는다) —
+    [ ] 목록은 `SequenceNode.flow_style` 이 참이다. '- 이름' 줄 목록의 노드는 첫 '-' 에서 시작하니 그 칸이 '-' 의 칸이다 — 앵커·태그를
+    단 목록은 '&'·'!' 에서 시작해 칸 위치가 None 이고(통째로 바꿀 한 줄을 보인다 — 드물어서 '-' 의 칸을 따로 찾지 않았다), 그 앵커·
+    태그는 그 자리의 토큰(`yaml.scan`)에서 적힌 글 그대로 가져와 그 줄에 함께 적게 한다(2026-12-05 0937f1a 독립 재검증 cc-6 의 리뷰 R5 —
+    다른 키가 별칭으로 그 목록을 쓴다). 별칭(*이름)이 가리키는 목록은 classes 키보다 앞의 앵커에서 시작하니 그것으로 가려 칸 위치도
+    앵커도 주지 않는다(그 앵커를 옮겨 적으면 같은 앵커가 둘이 되어 읽지 못한다 — 별칭 줄만 바꾸면 된다). 못 읽으면(없는 파일·UTF-8
+    아님·깨진 YAML·'이름: 값' 꼴이 아닌 문서) (None, None, '')."""
+    from .ingest import listed_names
+
+    try:
+        text = path.read_text(encoding="utf-8")
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+        loaded = yaml.safe_load(text)
+    except (OSError, ValueError, yaml.YAMLError):              # UnicodeDecodeError 는 ValueError 다
+        return None, None, ""
+    if not isinstance(root, yaml.MappingNode) or not isinstance(loaded, dict):
+        return None, None, ""
+    have = listed_names(loaded.get("classes"))
+    key = node = None
+    for k, v in root.value:
+        if isinstance(k, yaml.ScalarNode) and k.value == "classes":
+            key, node = k, v                                    # 같은 키가 둘이면 뒤의 것(safe_load 처럼)
+    if not isinstance(node, yaml.SequenceNode):                 # 목록이 아니다·classes 가 없다
+        return None, have, ""
+    at = node.start_mark.index
+    if at < key.end_mark.index:                                 # 별칭 — 앞에서 앵커를 단 목록이다
+        return None, have, ""
+    if text[at:at + 1] in ("&", "!"):                           # 앵커·태그를 단 목록 — [ ] 목록이든 '- 이름' 줄이든
+        props = []
+        for tok in yaml.scan(text, Loader=yaml.SafeLoader):     # 위에서 읽은 글이라 오류가 나지 않는다
+            if tok.start_mark.index < at:
+                continue
+            if not isinstance(tok, (yaml.AnchorToken, yaml.TagToken)):
+                break                                           # 목록이 시작됐다('['·'-')
+            props.append(text[tok.start_mark.index:tok.end_mark.index])
+        return None, have, " ".join(props)
+    if node.flow_style:                                         # [ ] 목록
+        return None, have, ""
+    return node.start_mark.column, have, ""
 
 
 def _hash_is(path: Path, sha: str) -> bool:
@@ -689,8 +811,15 @@ def _read_back(text: str, raw: dict) -> dict:
 
 
 def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_aliases: Iterable[str] = (),
-                 read_info: Callable[[Path], dict] | None = None) -> dict:
+                 read_info: Callable[[Path], dict] | None = None, adopt: dict[int, int] | None = None) -> dict:
     """시작 모델과 class_map 을 바꾸고(새 클래스는 뒤에 붙인다) 설정 파일을 다시 쓴다. `cfg.raw` 도 바꿔 끼워 서버가 곧바로 쓴다.
+
+    DB 목록 뒤에 붙을 번호를 이미 쓰는 박스(미리 보기의 adopt)가 있으면 adopt(사람이 확인한 {번호: 개수})가 지금 센 것과 꼭 같을
+    때만 바꾼다(확인한 뒤 그 박스가 없어졌으면 그대로 바꾼다 — 넘길 박스가 없다) — 없거나 다르면 가중치를 복사하기 전에 ModelAdopts.
+    같은 수를 DB 쓰기 트랜잭션(`set_classes(adopt=…)`)에도 실어,
+    그사이 박스가 바뀌었으면 거기서도 막고 설정 파일을 되돌린 뒤 ModelAdopts(되돌리지 않았거나 못 했으면 아래의 다른 DB 쓰기 실패와
+    같이 ConfigChanged·ConfigWriteFailed — 글이 그 박스를 말한다). 2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 묻지 않고 그 박스를 새
+    클래스에 넘겼다.
 
     못 쓰는 설정 → NotEditable, 서버를 켠 뒤 바뀐 설정·그새 바뀐 DB 클래스 → ConfigChanged, 틀린 고르기·설정 파일에 그대로 적을 수
     없는 이름 → ValueError, 없는 파일 → FileNotFoundError — 어느 것이든 아무것도 쓰지 않는다(쓸 글은 가중치를 복사하기 전에 만들어
@@ -705,7 +834,7 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
     두 쓰기 사이에 죽은 때도 같다. 다른 프로그램이 클래스를 더해 앞부분이 갈렸으면 붙이지 않고 알린다 — 손으로 고칠 것). DB 를 쓴
     뒤로는 예외로 끝내지 않는다 — `cfg.raw` 는 쓴 글로 바꿔 끼우고(다시 읽지 않는다), classes.txt 를 못 맞추면 돌려주는 값의 `warning`.
     """
-    from .store import ClassesChanged, ClassNameClash
+    from .store import ClassAdopts, ClassesChanged, ClassNameClash
 
     with _change_lock:
         for line in sweep_stale_copies(cfg.weights.parent):    # 전에 끊긴 복사의 임시 파일 — 서버를 켠 채 쌓이지 않게(V2[5])
@@ -729,6 +858,14 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 계획한 뒤 DB 의 클래스가 바뀌었다(다른 프로세스·탭이 더함) — 계획한 목록으로 쓰면 그 자리의 이름을 덮어 박스 번호의 뜻이
             # 바뀐다(2026-11-29, Gemini 리뷰 #11). 가중치를 복사하기 전에 본다 — 쓰기 직전의 같은 확인은 set_classes(refuse_rename)
             raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다 — 다시 열어 고른 뒤 하세요")
+        # 뒤에 붙을 번호를 이미 쓰는 박스는 사람이 확인한 수(adopt)와 꼭 같을 때만 넘긴다 — 가중치를 복사하거나 설정 파일을 쓰기 전에
+        # 본다(2026-12-05 0937f1a 독립 재검증 ce-1: 전에는 set_classes 의 기본 adopt=True 로 묻지 않고 넘겼다 — 클래스 더하기·목록
+        # 늘리기는 같은 박스 때문에 묻는다). 그 박스가 이제 없으면 adopt 와 상관없이 그대로 간다(넘길 박스가 없다 — store._adopt_check
+        # 와 같다). 쓰기 직전의 같은 확인은 아래 set_classes(adopt=…) — 그새 바뀐 수를 막는다
+        held = {int(b["index"]): int(b["n"]) for b in (plan.get("adopt") or {}).get("boxes", [])}
+        want = None if adopt is None else {int(k): int(v) for k, v in dict(adopt).items()}
+        if held and held != want:
+            raise ModelAdopts(held, {k: str(classes[k]) for k in held}, want)
 
         src = weights_path(weights)
         try:
@@ -804,12 +941,16 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 지웠으면 쓰지 않고 넘어가 설정과 DB 가 갈렸다(2026-12-04 B1 검증). 같은 목록이면 set_classes 가 그 트랜잭션 안에서 보고
             # 쓰지 않는다 — 번호에 빈 자리가 있는 DB 에서는 같은 행을 다시 넣다 UNIQUE 로 실패해, 클래스를 더하지 않는 바꾸기까지 늘
             # 500 이었다(8c34aa0 검증 A2). 같은 트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면 멈춘다 — 설정 파일을 쓰는 사이 다른
-            # 프로세스가 더한 클래스를 계획한 이름으로 덮어 그 박스의 뜻이 바뀌었다(세 번째 리뷰 검증)
-            store.set_classes(classes, refuse_rename=True)
+            # 프로세스가 더한 클래스를 계획한 이름으로 덮어 그 박스의 뜻이 바뀌었다(세 번째 리뷰 검증). 뒤에 붙을 번호를 쓰는 박스도
+            # 같은 트랜잭션이 사람이 확인한 수(want — 없으면 하나라도 있으면)와 견줘 막는다(ClassAdopts — 0937f1a 독립 재검증 ce-1)
+            store.set_classes(classes, refuse_rename=True, adopt=False if want is None else want)
         except BaseException as exc:
             # 붙일 이름이 그새 다른 프로세스가 더한 클래스와 겹쳐도(ClassNameClash — 계획한 목록에는 같은 이름이 없다) 목록이 바뀐
             # 것이다(2026-12-05 5935117 독립 검증 seed-3: set_classes 가 UNIQUE 에 걸릴 쓰기를 그 예외로 막는다 — 놓치면 500)
             changed = isinstance(exc, (ClassesChanged, ClassNameClash))
+            # 확인한 뒤 뒤에 붙을 번호의 박스 수가 바뀌었다 — DB 는 쓰지 않았다. 되돌리는 길은 위와 같고 끝에 ModelAdopts(409 —
+            # 화면이 미리 보기를 다시 받아 새 수로 묻는다). 2026-12-05 0937f1a 독립 재검증 ce-1
+            adopts = isinstance(exc, ClassAdopts)
             # 되돌리기 전에 디스크의 설정이 이번에 쓴 바이트 그대로인지 본다 — 클래스가 바뀐 것은 다른 프로그램이 함께 쓴다는 뜻이고,
             # 그 프로그램이 그새 설정 파일을 다시 썼으면 옛 바이트로 덮어 그 바꾸기를 지웠다(B1 검증)
             try:
@@ -818,12 +959,13 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
                 theirs = False                          # 못 읽으면 되돌려 본다 — 그것도 못 하면 아래 stuck
             if theirs:
                 what = ("클래스 목록이 그사이 바뀌었습니다(다른 프로그램이 클래스를 더했습니다)" if changed
+                        else f"새 클래스 번호를 쓰는 박스가 확인한 뒤 바뀌었습니다({exc})" if adopts
                         else f"클래스를 DB 에 붙이지 못했습니다({exc})")
                 msg = (f"{what} — 그새 다른 프로그램이 설정 파일({cfg.path.name})도 다시 써서 되돌리지 않았습니다(그 내용을 지우지 "
                        "않게). 이번 시작 모델·클래스는 DB 에 쓰지 않았습니다. 서버를 다시 켜 설정을 다시 읽은 뒤 확인하고 다시 하세요")
                 print(f"[경고] {msg}", flush=True)
                 drop_copy()                             # 지금 설정이 그 파일을 가리키면 남긴다(drop_copy 가 본다)
-                if changed:
+                if changed or adopts:
                     raise ConfigChanged(msg) from exc
                 if isinstance(exc, Exception):
                     raise ConfigWriteFailed(msg) from exc
@@ -840,6 +982,17 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
                              "맞춰지지 않으니 그 파일을 쥔 프로그램을 닫고 설정 파일의 classes 를 DB 의 목록(검수 화면의 클래스 칸)과 "
                              "같게 손으로 고치세요 — '데이터 → 폴더 스캔' 은 설정의 이름으로 DB 를 덮어, 그 프로그램이 더한 클래스의 "
                              "박스가 다른 클래스가 됩니다")
+                elif adopts:
+                    # 설정에만 새 시작 모델·클래스가 남았다 — 서버를 다시 켜거나 `labeler.py label` 을 돌리면 heal_config_classes 가,
+                    # `labeler.py scan` 은 discover_classes 가 그 클래스를 묻지 않고 붙여(잃은 이름을 되살리는 길이라 set_classes 의
+                    # adopt 기본 그대로) 이번에 막은 박스가 새 클래스 박스가 된다 — 그것을 먼저 말한다(2026-12-05 0937f1a 독립 재검증
+                    # ce-1. 고친 뒤 다시 보니 처음 글은 다시 켜기만 말했다). 켜 둔 서버의 '폴더 스캔' 은 서버가 쥔 설정(cfg.raw —
+                    # 이 길에서는 바꿔 끼우지 않는다)으로 하니 붙이지 않는다
+                    stuck = (f"새 클래스 번호를 쓰는 박스가 확인한 뒤 바뀌어({exc}) 클래스를 DB 에 붙이지 않았고 설정 파일"
+                             f"({cfg.path.name})도 되돌리지 못했습니다({rexc}) — 설정에는 새 시작 모델·클래스가 적혀 있고 DB 에는 "
+                             "없습니다. 서버를 다시 켜거나 labeler.py 의 scan·label 을 돌리면 설정에만 있는 뒤쪽 클래스를 묻지 않고 "
+                             "DB 에 붙여 그 번호의 박스가 새 클래스 박스가 됩니다 — 그대로 둘 것이 아니면 그 전에 그 파일을 쥔 프로그램을 "
+                             "닫고 설정 파일의 classes 를 DB 의 목록(검수 화면의 클래스 칸)과 같게 손으로 고치세요")
                 else:
                     # 설정에만 새 시작 모델·클래스가 남았다 — 서버를 다시 켜면 앞부분이 같을 때 ingest.heal_config_classes 가 붙인다
                     # (전에는 '서버를 다시 켜면 설정을 다시 읽습니다' 였는데, 다시 켜도 그 클래스는 DB 에 안 들어가 예측이 버려졌다)
@@ -854,6 +1007,8 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             if changed:
                 raise ConfigChanged("클래스 목록이 그사이 바뀌었습니다(다른 프로그램이 클래스를 더했습니다) — 시작 모델·클래스는 "
                                     "바꾸지 않았습니다. 다시 열어 고른 뒤 하세요") from exc
+            if adopts:                                  # 설정 파일을 되돌리고 복사본도 지웠다 — 아무것도 바뀌지 않았다
+                raise ModelAdopts(exc.held, {k: str(classes[k]) for k in exc.held}, want) from exc
             if isinstance(exc, Exception):
                 raise ConfigWriteFailed(f"클래스를 DB 에 붙이지 못했습니다({exc}) — 설정 파일도 되돌려 시작 모델·클래스는 바꾸지 "
                                         "않았습니다. 잠시 뒤 다시 하세요") from exc

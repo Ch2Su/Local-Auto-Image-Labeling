@@ -30,6 +30,15 @@ batch='OWLv2 후보 <월-일 시:분>')` 로 바꾼다 — 그래서 검수 UI '
 **승인 이미지가 바뀌면 검수 대기로 돌린다** — 자동 승인은 없다(사람이 본 것만 학습에 든다). 박스를 정한 뒤 그 이미지의 박스가
 바뀌었으면(그 사이 사람이 고쳤으면) 건너뛴다. 바꾼 목록·원래 상태·원래 박스는 `<JSONL 폴더>/applied_<시각>.tsv` 에 남는다.
 바뀌기 전 박스가 없던 이미지는 이력이 남지 않아(store.set_boxes) 되돌리기로 지워지지 않는다 — 드물다(셈에 따로 보인다).
+두 클래스를 DB 에 붙일 때 그 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)가 있으면 보기만이 번호별 수와
+이미지 id 를 찍고, `--apply` 는 그 수를 `--adopt-boxes 8=3,9=1` 처럼 그대로 붙였을 때만 붙인다 — 없거나 다르면 DB 를 뜨기 전에
+멈춘다(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 묻지 않고 그 박스를 새 클래스에 넘겼다). DB 에 붙일 클래스와 대소문자·앞뒤
+빈칸만 다른 이름(화면에서 더한 'Cone')이 있으면 붙이지 않고 멈춘다 — 같은 이름으로 읽힌다(`store.add_class` 도 막는다).
+바꿀 이미지에 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 있으면 그 장은 건너뛴다(박스·
+상태 그대로) — 보기에서부터 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고 다른 장은 넣는다. 그런 장이 있으면 `--apply` 는 1 로 끝나고,
+모두 건너뛰면 DB 를 뜨지도 않는다(`tools/crop_images.py`·`tools/mask_images.py` 와 같은 규칙. 2026-12-05 0937f1a 독립 검증 고침
+리뷰 N1 — 전에는 DB 를 뜬 뒤 그 장의 박스 저장(`Box.is_valid` 의 `cls >= 0`)이 글자·BLOB 에서 TypeError 로 멈춰 앞 장만 넣고 뒤 장은
+그대로 남았고, 2.5 는 어느 클래스도 가리키지 않는 채 그대로 붙였다).
 
 **주의.** `labeler.py label --all` 은 검수 대기 이미지를 운영 모델 예측으로 덮어써 여기서 넣은 박스를 지운다 — 쓰지 말 것.
 """
@@ -46,11 +55,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
+from autolabel.classmap import norm  # noqa: E402
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import Store  # noqa: E402
-from autolabel.yolo_io import Box  # noqa: E402
+from autolabel.store import ClassAdopts, ClassNameClash, Store  # noqa: E402
+from autolabel.yolo_io import ODD_CLASS_SQL, Box, is_class_number  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
             "traffic cone": "cone"}
@@ -148,23 +158,91 @@ def cmd_list(cfg: Config, store: Store, a) -> int:
     return 0
 
 
-def class_index(cfg: Config, store: Store, write: bool) -> dict[str, int] | None:
+def adopt_arg(text: str) -> dict[int, int]:
+    """--adopt-boxes '8=3,9=1' → {8: 3, 9: 1} — 보기만(class_index)이 찍은 번호별 박스 수 그대로."""
+    out: dict[int, int] = {}
+    for part in text.split(","):
+        k, sep, v = part.strip().partition("=")
+        try:
+            if not sep:
+                raise ValueError(part)
+            out[int(k)] = int(v)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"번호=개수 를 쉼표로 이어 적을 것(예: 8=3,9=1) — '{part.strip()}'") from None
+    return out
+
+
+def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | None = None,
+                strict: bool = False) -> dict[str, int] | None:
     """DB 클래스 → 번호. 새 두 클래스가 DB 에 없으면 --apply 때 config.yaml 순서대로 붙인다(번호가 config 와 같아야 한다).
     config.yaml 의 classes 가 이름 목록이 아니면 아무것도 붙이지 않고 멈춘다 — 번호를 견줄 수 없다(2026-12-05 3988424 독립 검증
-    seed-6: 전에는 그대로 list() 해 숫자면 TypeError, 'abc' 면 ['a','b','c'] 로 읽어 견주기를 말없이 건너뛰고 붙였다)."""
+    seed-6: 전에는 그대로 list() 해 숫자면 TypeError, 'abc' 면 ['a','b','c'] 로 읽어 견주기를 말없이 건너뛰고 붙였다).
+    붙일 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스. 붙이면 그 박스가 새 클래스 박스가 된다)가 있으면
+    번호별 수·이미지 id 를 찍고, adopt(--adopt-boxes)가 그 수와 꼭 같을 때만 붙인다(그 박스가 이제 없으면 그대로 붙인다 — 넘길 박스가
+    없다) — write 거나 strict(--apply 의 첫 확인)인데 다르면 아무것도 붙이지 않고 멈춘다. 붙이는 쓰기도 번호마다 그 수를(박스가 없던
+    번호는 False 를) 실어 같은 트랜잭션 안에서 다시 견준다(`store.add_class(adopt=…)`).
+    2026-12-05 0937f1a 독립 재검증 ce-1: 전에는 add_class 의 기본(adopt=True)으로 그 박스를 묻지 않고 새 클래스에 넘겼다.
+    붙일 클래스와 대소문자·앞뒤 빈칸만 다른 이름이 DB 에 있으면(화면에서 더한 'Cone') 아무것도 붙이지 않고 멈춘다 — 붙이면 같은 이름으로
+    읽히는 두 클래스가 생겨 모델 예측·시드가 그 이름의 박스를 뒤의 번호로 보낸다(`store.add_class` 도 `ClassNameClash` 로 막는다 —
+    0937f1a 독립 재검증 cc-2 를 고친 뒤: 전에는 글자 그대로 찾아 'Cone' 옆에 'cone' 을 붙였다)."""
     want = config_classes(cfg)
     if want is None:
         print(f"[멈춤] {classes_problem(cfg)} — config.yaml 과 DB 의 번호를 견줄 수 없다")
         return None
     names = store.get_classes()
     missing = [c for c in NEW_CLASSES if c not in names]
+    near = [(c, i, n) for c in missing for i, n in enumerate(names) if norm(n) == norm(c)]
+    if near:
+        each = " · ".join(f"번호 {i} '{n}' ↔ '{c}'" for c, i, n in near)
+        print(f"[멈춤] DB 에 붙일 클래스와 대소문자·앞뒤 빈칸만 다른 이름이 있다({each}) — 같은 이름으로 읽혀(모델 예측·시드는 이름을 "
+              "그렇게 견주어 잇는다) 붙이지 않았다. config.yaml 의 classes 와 DB 의 클래스 목록(검수 화면의 클래스 칸)을 같은 이름·같은 "
+              "순서로 맞춘 뒤 다시 할 것")
+        return None
     if missing:
+        lo = max(store.class_names_by_idx(), default=-1) + 1      # store.add_class 가 줄 번호 — 맨 끝 번호 다음부터
+        info = store.adopt_info(lo, lo + len(missing))
+        held = info["boxes"]
+        need = ""                       # 보기만의 끝 줄이 --apply 와 함께 붙이라고 할 것(확인한 수가 없거나 다를 때)
+        if held:
+            each = " · ".join(f"번호 {k} → '{missing[k - lo]}' {n}개" for k, n in sorted(held.items()))
+            print(f"[알림] 붙일 클래스의 번호를 이미 쓰는 박스가 {info['total']}개 있다({each} — 휴지통·이미지 행이 없는 박스 포함, "
+                  "목록에 없는 번호라 검수 화면의 클래스 칸·필터에 안 나온다) — 붙이면 그 박스가 새 클래스 박스가 된다")
+            if info["images"]:
+                more = f" 외 {info['images'] - len(info['ids'])}장" if info["images"] > len(info["ids"]) else ""
+                print(f"  그 박스가 든 이미지 {info['images']}장의 id: {', '.join(map(str, info['ids']))}{more}"
+                      " (검수 화면 'id 로 열기')")
+            if info["lost"]:
+                print(f"  그 가운데 {info['lost']}개는 이미지 행이 없는 박스다(앱 밖에서 이미지 행을 지운 흔적 — 어느 화면에도 없다)")
+            flag = ",".join(f"{k}={n}" for k, n in sorted(held.items()))
+            if held == adopt:
+                print(f"  --adopt-boxes {flag} — 그 박스를 새 클래스 박스로 두고 붙인다")
+            else:
+                need = f" --adopt-boxes {flag}"
+                print(f"  그대로 둘 것이면 --apply 에 --adopt-boxes {flag} 를 붙여 다시 하고, 아니면 그 박스의 클래스를 먼저 고칠 것")
+                if write or strict:
+                    why = "없어" if adopt is None else f"지금 센 수({flag})와 달라"
+                    print(f"[멈춤] --adopt-boxes 가 {why} 아무것도 쓰지 않았다")
+                    return None
         if not write:
-            print(f"DB 클래스에 아직 없음: {', '.join(missing)} — --apply 때 붙인다")
+            # --adopt-boxes 가 없거나 다르면 --apply 만으로는 멈추니 끝 줄도 그 플래그를 함께 말한다(2026-12-05 0937f1a 독립 재검증 ce-1
+            # 을 고친 뒤의 리뷰: 전에는 '--adopt-boxes 를 붙여 다시 하라' 바로 뒤에 '--apply 때 붙인다' 라고 했다)
+            print(f"DB 클래스에 아직 없음: {', '.join(missing)} — --apply{need} 때 붙인다")
             names = names + missing
         else:
-            for c in missing:
-                store.add_class(c)
+            added = []
+            try:
+                for i, c in enumerate(missing):
+                    n = held.get(lo + i)
+                    store.add_class(c, adopt={lo + i: n} if n else False)
+                    added.append(c)
+            except ClassAdopts as exc:
+                done = f" — 붙인 것: {', '.join(added)}" if added else " — 아무것도 붙이지 않았다"
+                print(f"[멈춤] 붙이는 사이 새 번호를 쓰는 박스가 바뀌었다({exc}){done}. 보기만으로 다시 볼 것")
+                return None
+            except ClassNameClash as exc:     # 위의 확인 뒤 다른 프로세스가 대소문자만 다른 이름을 더했다
+                done = f" — 붙인 것: {', '.join(added)}" if added else " — 아무것도 붙이지 않았다"
+                print(f"[멈춤] 붙이는 사이 같은 이름으로 읽히는 클래스가 생겼다({exc.problem}){done}. 보기만으로 다시 볼 것")
+                return None
             names = store.get_classes()
             print(f"DB 클래스에 붙였다: {', '.join(missing)}")
     for c in NEW_CLASSES:
@@ -182,13 +260,15 @@ def backup(cfg: Config, stamp: str) -> Path:
 
 
 def cmd_apply(cfg: Config, store: Store, a) -> int:
-    idx = class_index(cfg, store, write=False)
+    # --apply 면 붙일 번호를 쓰는 박스를 DB 를 떠 두기 전에 본다 — 확인한 수(--adopt-boxes)가 없거나 다르면 여기서 멈춘다(ce-1)
+    idx = class_index(cfg, store, write=False, adopt=a.adopt_boxes, strict=a.apply)
     if idx is None:
         return 2
     mins = {"responder": a.min_responder, "cone": a.min_cone}
     recs = [json.loads(line) for line in a.proposals.read_text(encoding="utf-8").splitlines() if line.strip()]
     todo, tally, skipped = [], collections.Counter(), collections.Counter()
     by_status = collections.Counter()
+    odd_skip: dict[int, int] = {}           # 클래스 번호가 정수가 아닌 박스가 든, 바뀔 이미지 {id: 그 박스 수} — 바꾸지 않는다
     for rec in recs:
         if rec.get("error"):
             skipped["읽기 오류"] += 1
@@ -204,6 +284,15 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
         after, did = plan(before, rec, idx, mins)
         if not did:
             continue
+        odd = [b.cls for b in before if not is_class_number(b.cls)]
+        if odd:
+            # 앱 밖에서 쓴 2.5·'car'·BLOB — 박스 저장(Box.is_valid 의 cls >= 0)이 글자·BLOB 에서 멈추고 2.5 는 어느 클래스도 가리키지 않으니
+            # 그 장은 넣지 않고 다른 장으로(머리말 — crop_images·mask_images 와 같다). 2026-12-05 0937f1a 독립 검증 고침 리뷰 N1 — 전에는
+            # DB 를 뜬 뒤 그 장에서 TypeError 로 멈춰 앞 장만 넣고 뒤 장은 그대로 남았다
+            odd_skip[img["id"]] = len(odd)
+            print(f"  id {img['id']:>6} {img['status']:8} 건너뜀 — 클래스 번호가 정수가 아닌 박스 {len(odd)}개"
+                  f"({', '.join(map(repr, odd[:3]))})")
+            continue
         todo.append((img, before, after, did))
         tally.update(did)
         by_status[img["status"]] += 1
@@ -212,14 +301,23 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
     print(f"  문턱: responder ≥ {a.min_responder} · cone ≥ {a.min_cone}")
     for img, before, after, did in todo[: a.show]:
         print(f"  id {img['id']:>6} {img['status']:8} {len(before)}→{len(after)}개 {dict(did)}  {Path(img['path']).name}")
+    if odd_skip:
+        skip_ids = sorted(odd_skip)
+        more = f" 외 {len(skip_ids) - 20}장" if len(skip_ids) > 20 else ""
+        print(f"\n[경고] 클래스 번호가 정수가 아닌 박스(앱 밖(sqlite3 등)에서 쓴 줄 — {sum(odd_skip.values())}개)가 든 이미지 "
+              f"{len(skip_ids)}장은 바꾸지 않고 건너뜁니다(박스·상태 그대로) — id: {', '.join(map(str, skip_ids[:20]))}{more}. "
+              f"검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지운 뒤 다시 돌릴 것")
     if not a.apply:
         print("\n(보기만 했다 — 넣으려면 --apply. 승인 이미지는 검수 대기로 간다)")
         return 0
     if not todo:
+        if odd_skip:
+            print("\n넣을 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
+            return 1
         return 0
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     print(f"DB 를 떠 두었다: {backup(cfg, stamp)}")
-    idx = class_index(cfg, store, write=True)
+    idx = class_index(cfg, store, write=True, adopt=a.adopt_boxes)
     if idx is None:
         return 2
     batch = f"OWLv2 후보 {datetime.now():%m-%d %H:%M}"
@@ -242,8 +340,9 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
             f.write(f"{img['id']}\t{img['status']}\t{len(before)}\t{len(after)}\t{json.dumps(dict(did))}\t"
                     f"{json.dumps([b.to_dict() for b in before])}\n")
             done += 1
-    print(f"넣었다: {done:,}장(그중 승인 → 검수 대기 {changed_status:,}장) · 그 사이 바뀌어 건너뜀 {moved} · 묶음 '{batch}' · 목록 {log}")
-    return 0
+    print(f"넣었다: {done:,}장(그중 승인 → 검수 대기 {changed_status:,}장) · 그 사이 바뀌어 건너뜀 {moved} · 묶음 '{batch}' · 목록 {log}"
+          + (f" · 클래스 번호가 정수가 아니라 건너뛴 것 {sorted(odd_skip)}" if odd_skip else ""))
+    return 0 if not odd_skip else 1
 
 
 def cmd_restore(cfg: Config, store: Store, a) -> int:
@@ -287,6 +386,9 @@ def main() -> int:
     p.add_argument("--min-cone", type=float, default=0.40)
     p.add_argument("--show", type=int, default=15, help="예시로 보일 이미지 수")
     p.add_argument("--apply", action="store_true")
+    p.add_argument("--adopt-boxes", type=adopt_arg, default=None, metavar="번호=개수,…",
+                   help="붙일 클래스 번호를 이미 쓰는 박스를 그 클래스 박스로 두고 붙인다 — 보기만이 찍은 번호별 수 그대로(예: 8=3,9=1). "
+                        "그 뒤 수가 바뀌면 다시 멈춘다")
     p = sub.add_parser("restore", help="되돌린 묶음의 옛 승인 이미지를 승인으로")
     p.add_argument("log", type=Path)
     p.add_argument("--apply", action="store_true")

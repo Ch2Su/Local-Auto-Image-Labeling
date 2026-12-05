@@ -62,7 +62,8 @@ from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
-                    ClassChanged, ClassInUse, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
+                    ClassChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists,
+                    UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -188,13 +189,16 @@ class BulkCameraIn(BaseModel):
 class ClassIn(BaseModel):
     name: str
     # 새 번호를 이미 쓰는 박스(목록 밖 번호)를 새 클래스 박스로 두고 더한다 — 없으면(기본) 그런 박스가 있을 때 409 와 `adopt` 로
-    # 묻는다(2026-12-05 5935117 독립 검증 store-6, server.adopt_reply)
-    adopt: bool = False
+    # 묻는다(2026-12-05 5935117 독립 검증 store-6, server.adopt_reply). 값은 그 409 의 번호별 박스 수 {"<번호>": n}(adopt.boxes) 그대로 —
+    # 쓰기 트랜잭션이 지금 센 수와 꼭 같을 때만 더하고(그 번호를 쓰는 박스가 이제 없으면 그대로 더한다 — 넘길 박스가 없다), 다르면
+    # 지금 수로 다시 409(store._adopt_check). 2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 참·거짓 하나라, 확인한 뒤 그새 그 번호로
+    # 들어온 박스(폴더 스캔·다른 탭)까지 묻지 않고 넘겼다
+    adopt: dict[int, int] | None = None
 
 
 class ClassesIn(BaseModel):
     names: list[str]
-    adopt: bool = False                 # ClassIn 과 같다 — 목록을 늘려 새로 생기는 번호마다
+    adopt: dict[int, int] | None = None  # ClassIn 과 같다 — 목록을 늘려 새로 생기는 번호마다
 
 
 class ClassRemoveIn(BaseModel):
@@ -231,6 +235,9 @@ class ModelChangeIn(BaseModel):
     weights: str = Field(max_length=1024)
     picks: list[ModelPickIn] | None = Field(default=None, max_length=5000)
     drop_aliases: list[str] = Field(default_factory=list, max_length=2000)
+    # 붙일 새 클래스 번호를 이미 쓰는 박스를 그 클래스 박스로 두고 바꾼다 — 미리 보기의 adopt.boxes 번호별 수 {"<번호>": n}(ClassIn 의
+    # adopt 와 같다. 바꾸기만 본다). 없는데 그런 박스가 있으면 409(2026-12-05 0937f1a 독립 재검증 ce-1)
+    adopt: dict[int, int] | None = None
 
 
 class PredictIn(BaseModel):
@@ -1536,11 +1543,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             class_name_block([name], store.get_classes())
             alias_key_block([name])
             try:
-                idx = store.add_class(name, adopt=payload.adopt)
+                idx = store.add_class(name, adopt=False if payload.adopt is None else payload.adopt)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            except ClassAdopts as exc:          # 새 번호를 이미 쓰는 박스가 있다 — 아무것도 안 더했다. 화면은 묻고 adopt 로 다시 보낸다
-                return adopt_reply({k: name for k in exc.held}, exc.held)
+            except ClassAdopts as exc:          # 새 번호를 이미 쓰는 박스가 있다 — 아무것도 안 더했다. 화면은 묻고 본 수를 adopt 로 다시 보낸다
+                return adopt_reply({k: name for k in exc.held}, exc.held, confirmed=payload.adopt)
+            except ClassNameClash as exc:       # 위의 확인 뒤 다른 프로세스(폴더 스캔·도구)가 대소문자만 다른 이름을 더했다 — 안 더했다
+                raise HTTPException(409, exc.problem) from exc
             classes = store.get_classes()
             warn = write_classes_txt(classes)
         return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
@@ -1649,31 +1658,42 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             why.append(lost_boxes_why(lost))
         return f"{head} — " + " · ".join(why)
 
-    def adopt_reply(new: dict[int, str], held: dict[int, int], act: str = "더하") -> JSONResponse:
+    def adopt_reply(new: dict[int, str], held: dict[int, int], act: str = "더하",
+                    confirmed: dict[int, int] | None = None) -> JSONResponse:
         """클래스(new — {새 번호: 이름})를 더하면 그 번호를 이미 쓰는 박스(held — `store.ClassAdopts`. 목록 밖 번호라 클래스 칸·필터에
         안 나온다 — 앱 밖에서 쓴 줄이거나 이름을 잃은 클래스의 박스)가 말없이 새 클래스 박스가 된다 — 409 와 그 글·`adopt`(화면이 묻는 데
-        쓰는 값)로 답한다. 요청에 adopt: true 를 실어 다시 보내면 그대로 더한다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는
-        같은 박스 때문에 막으면서 더하기·목록 늘리기는 200 으로 그 박스를 새 클래스에 넘겼다: 승인 장이면 아무도 그 클래스로 그리지 않은
-        박스가 학습에 들어간다). 그 박스가 든 이미지는 지우기의 '목록에 없는 번호' 와 같이 id 로 말하고(앞 20장 — 'id 로 열기'), 이미지
-        행이 없는 박스는 따로 센다(어느 화면에도 없다). act 는 요청의 말(더하기 '더하' · 목록 바꾸기 '바꾸')."""
+        쓰는 값)로 답한다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 같은 박스 때문에 막으면서 더하기·목록 늘리기는
+        200 으로 그 박스를 새 클래스에 넘겼다: 승인 장이면 아무도 그 클래스로 그리지 않은 박스가 학습에 들어간다). 요청의 adopt 에 이
+        409 의 번호별 수({"<번호>": n})를 실어 다시 보내면, 쓰기 트랜잭션이 센 수가 그것과 꼭 같을 때만 그대로 한다(그 번호를 쓰는 박스가
+        이제 없어도 그대로 — 넘길 박스가 없으니 묻지 않는다. 그래서 held 는 늘 비어 있지 않다) — confirmed 는 요청이
+        실어 온 수이고, 있으면(센 수와 달랐다) 확인한 뒤 박스가 바뀌었다고 앞에 말한다(2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 adopt:
+        true 하나라 확인한 뒤 그새 생긴 박스까지 넘겼다). 그 박스가 든 이미지는 지우기의 '목록에 없는 번호' 와 같이 id 로 말하고(앞
+        20장 — 'id 로 열기'), 이미지 행이 없는 박스는 따로 센다(어느 화면에도 없다 — `store.adopt_info`, 새 번호 범위만). act 는 요청의
+        말(더하기 '더하' · 목록 바꾸기·시작 모델 바꾸기 '바꾸')."""
         lo, hi = min(held), max(held) + 1
-        ids, n_img = store.images_with_boxes_from(lo, below=hi)
-        gone = sum(lost for k, (_n, lost) in store.boxes_from_class_detail(lo).items() if k is not None and k < hi)
+        info = store.adopt_info(lo, hi)
+        ids, n_img, gone = info["ids"], info["images"], info["lost"]
         total = sum(held.values())
         each = " · ".join(f"번호 {k} → '{new[k]}' {n}개" for k, n in sorted(held.items()))
         what = f"'{new[lo]}' 박스" if len(held) == 1 else "새 클래스 박스"
-        msg = (f"새 클래스의 번호를 이미 쓰는 박스가 {total}개 있습니다({each} — 휴지통·가려진 박스 포함, 목록에 없는 번호라 클래스 칸·"
-               f"필터에는 나오지 않습니다) — {act}면 그 박스가 {what}가 됩니다")
+        msg = ""
+        if confirmed is not None:
+            saw = " · ".join(f"번호 {k} {n}개" for k, n in sorted(confirmed.items())) or "없음"
+            msg = f"확인한 뒤 그새 박스가 바뀌어 {act}지 않았습니다(확인한 수: {saw}) — "
+        msg += (f"새 클래스의 번호를 이미 쓰는 박스가 {total}개 있습니다({each} — 휴지통·가려진 박스 포함, 목록에 없는 번호라 클래스 칸·"
+                f"필터에는 나오지 않습니다) — {act}면 그 박스가 {what}가 됩니다")
         if n_img:
             more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
             msg += (f". 그 박스가 든 이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more} — 왼쪽 목록 위 'id 로 열기' 칸에 넣고 Enter 를 "
                     "누르면 열립니다(휴지통에 든 것도)")
         if gone:
             msg += f". 그 가운데 {gone}개는 이미지 행이 없는 박스입니다(앱 밖에서 이미지 행을 지운 흔적 — 어느 화면에도 나오지 않습니다)"
-        msg += f". 그대로 둘 것이면 확인한 뒤 다시 {act}고(요청의 adopt: true), 아니면 그 박스의 클래스를 먼저 고치세요"
+        want = "{" + ", ".join(f'"{k}": {n}' for k, n in sorted(held.items())) + "}"
+        msg += (f". 그대로 둘 것이면 확인한 뒤 다시 {act}고(요청의 adopt 에 이 번호별 수 {want} 를 그대로 — 그 뒤 박스가 또 바뀌면 다시 "
+                "묻습니다), 아니면 그 박스의 클래스를 먼저 고치세요")
         return JSONResponse(status_code=409, content={
             "detail": msg,
-            "adopt": {"total": total, "images": n_img, "ids": ids,
+            "adopt": {"total": total, "images": n_img, "ids": ids, "lost": gone,
                       "boxes": [{"index": k, "name": new[k], "n": n} for k, n in sorted(held.items())]}})
 
     @app.post("/api/classes/remove")
@@ -1791,13 +1811,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 try:
                     # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰).
                     # 늘려서 새로 생기는 번호를 이미 쓰는 박스도 같은 트랜잭션이 막는다(adopt — store-6)
-                    store.set_classes(names, drop_extra=True, refuse_used=True, adopt=payload.adopt)
+                    store.set_classes(names, drop_extra=True, refuse_used=True,
+                                      adopt=False if payload.adopt is None else payload.adopt)
                 except ClassInUse as exc:
                     head, _then = list_change_words(len(names), n_now)
                     raise HTTPException(400, shrink_why(len(names), n_now) or f"클래스 {exc.index} 번 이상을 쓰는 박스가 "
                                              f"{exc.n}개 있어 {head}.") from exc
-                except ClassAdopts as exc:          # 아무것도 안 바꿨다 — adopt: true 로 다시 보내면 그대로 바꾼다
-                    return adopt_reply({k: names[k] for k in exc.held}, exc.held, "바꾸")
+                except ClassAdopts as exc:          # 아무것도 안 바꿨다 — 409 의 번호별 수를 adopt 로 다시 보내면 그대로 바꾼다(ce-2)
+                    return adopt_reply({k: names[k] for k in exc.held}, exc.held, "바꾸", confirmed=payload.adopt)
                 except ClassNumbering as exc:
                     # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05
                     # 264755c 독립 검증 S2 — store.set_classes 가 막는다. 전에는 500)
@@ -1829,6 +1850,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return {
             # 상대경로는 사용자 데이터 기준으로 본다(resolve) — Path 그대로면 서버를 켠 폴더 기준이 된다
             "base": str(cfg.get("model.base") or ""), "base_exists": resolve(cfg.base_weights).is_file(),
+            # 그 파일을 읽기의 답 path·가중치 목록과 같은 글로(없으면 '') — 시작 모델 창이 이 답을 받자마자(첫 읽기 전에)
+            # 지금 시작 모델을 알아본다(2026-12-05 0937f1a 독립 재검증 sm-1, projects.start_model_path)
+            "base_path": _projects.start_model_path(cfg),
             "weights": _rel(cfg.weights), "trained": cfg.weights.exists(), "active": _rel(resolve(cfg.active_weights())),
             "classes": classes, "class_map": aliases, "class_map_error": bad,
             "alias_problems": alias_conflicts(aliases, classes),
@@ -1869,7 +1893,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             with jobs.idle(), class_lock:
                 summary = _projects.change_model(cfg, store, weights=payload.weights,
                                                  picks=[p.model_dump() for p in payload.picks],
-                                                 drop_aliases=payload.drop_aliases)
+                                                 drop_aliases=payload.drop_aliases, adopt=payload.adopt)
+        except _projects.ModelAdopts as exc:
+            # 붙일 새 번호를 이미 쓰는 박스가 있는데 확인한 수(adopt)가 없거나 지금 센 것과 다르다 — 아무것도 바꾸지 않았다(설정 파일을
+            # 되돌리고 이번에 복사한 가중치도 지운 뒤). 클래스 더하기와 같은 409(2026-12-05 0937f1a 독립 재검증 ce-1)
+            return adopt_reply(exc.names, exc.held, "바꾸", confirmed=exc.confirmed)
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc

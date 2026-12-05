@@ -341,6 +341,105 @@ def test_model_change_reports_the_server_warning(tmp_path):
     assert "(&lt;x&gt; &amp; &#39;y&#39;)" in shown[0] and "<x>" not in shown[0]
 
 
+def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
+    """뒤에 붙을 번호를 이미 쓰는 박스(목록 밖 번호 — 서버 미리 보기의 adopt)가 있으면 확인 창이 그 수·번호·이미지 id 를 말하고 '지금
+    클래스 번호와 박스는 그대로입니다' 라고 하지 않으며, 예면 본 번호별 수를 adopt 로 실어 보낸다 — 전에는 그 박스를 말하지 않고 그렇게
+    말한 채 서버가 새 클래스에 넘겼다(2026-12-05 0937f1a 독립 재검증 ce-1). 서버가 409 adopt 로 답하면(확인한 뒤 수가 바뀌었다 — 아무것도
+    안 바꿨다) 알리고 미리 보기를 다시 받는다. adopt 가 없는 409(작업이 도는 중·설정이 바뀜 등)는 전처럼 '바꾸지 못했습니다: <서버 글>'
+    로 알리고 창에 서버 글을 넣을 뿐 다시 계획하지 않는다(고친 뒤의 리뷰: 이 갈래를 지키는 장면이 없어, 409 면 모두 박스 수가 바뀐
+    것으로 치는 돌연변이가 살아남았다). 그런 박스가 없으면 전과 같다(확인 글·보내는 본문)."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    base = {"editable": True, "problems": [], "aliases": {}, "added": ["cone"], "classes": ["car", "cone"],
+            "base": "weights/x.pt", "effect": "다음 학습부터 이 모델에서 시작합니다"}
+    adopt = {"total": 3, "images": 22, "ids": list(range(1, 21)), "lost": 1, "boxes": [{"index": 1, "name": "cone", "n": 3}]}
+    done = {"base": "weights/x.pt", "added": ["cone"]}
+    changed = {"status": 409, "detail": "확인한 뒤 그새 박스가 바뀌어 바꾸지 않았습니다(확인한 수: 번호 1 3개)",
+               "data": {"adopt": {**adopt, "total": 4, "boxes": [{"index": 1, "name": "cone", "n": 4}]}}}
+    busy_text = "학습 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요"       # 서버 JobBusy — adopt 가 없는 409
+    busy = {"status": 409, "detail": busy_text, "data": {"detail": busy_text}}
+    scenes = {
+        "adopt": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": done},
+        "plain": {"plan": {**base, "adopt": {}}, "yes": True, "answer": done},
+        "changed": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": changed},
+        "busy": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": busy},
+        "declined": {"plan": {**base, "adopt": adopt}, "yes": False, "answer": done},
+    }
+    script = "\n".join([
+        "let calls = [], SCENE = null, MC = null;",
+        "const log = (...a) => calls.push(a);",
+        "const confirm = (m) => { log('confirm', m); return SCENE.yes; };",
+        "const BTN = { disabled: false, textContent: '' }, NOTE = { textContent: '' };",
+        "const mcPicks = () => [];",
+        "const api = async (url, o) => {",
+        "  log('api', url, o.method, o.body);",
+        "  const a = SCENE.answer;",
+        "  if (a.status) { const e = new Error(a.detail); e.status = a.status; e.data = a.data; throw e; }",
+        "  return a;",
+        "};",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const closeModal = () => log('closeModal');",
+        "const modalIs = () => true;",
+        "const loadState = () => log('loadState');",
+        "const mcSchedule = () => log('schedule');",
+        "const mcRefresh = () => log('refresh');",
+        "const PROBLEMS = { insertAdjacentHTML: (where, html) => log('problems', html) };",
+        "const $ = (sel) => ({ '#mc-problems': PROBLEMS, '#mc-apply': BTN, '#mc-note': NOTE }[sel] ?? null);",
+        js_const_lines(app, "esc"),
+        js_function(src, "mcBody"),
+        js_function(src, "mcRenderFoot"),
+        js_function(src, "mcApply"),
+        f"const SCENES = {json.dumps(scenes, ensure_ascii=False)};",
+        "(async () => {",
+        "  const out = {};",
+        "  for (const [name, s] of Object.entries(SCENES)) {",
+        "    SCENE = s;",
+        "    MC = { plan: s.plan, busy: false, pending: false, weights: 'weights/x.pt', names: [], sel: new Map(),",
+        "           fixed: new Set(), drop: new Set(), dlg: 1 };",
+        "    MC.planFor = JSON.stringify(mcBody());",
+        "    calls = []; BTN.disabled = false;",
+        "    await mcApply();",
+        "    out[name] = { calls, busy: MC.busy, disabled: BTN.disabled };",
+        "  }",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+    got = run_node(node, script, tmp_path)
+    body = {"weights": "weights/x.pt", "picks": [], "drop_aliases": []}
+
+    a = got["adopt"]["calls"]
+    ask = next(c[1] for c in a if c[0] == "confirm")
+    assert ("새 클래스 번호를 이미 쓰는 박스가 3개 있습니다(번호 1 → 'cone' 3개 — 휴지통·가려진 박스 포함" in ask
+            and "그 박스가 든 이미지 22장의 id: " + ", ".join(map(str, range(1, 21))) + " 외 2장" in ask
+            and "그 가운데 1개는 이미지 행이 없는 박스입니다" in ask and "바꾸면 그 박스가 새 클래스 박스가 됩니다" in ask), ask
+    assert "지금 클래스 번호는 그대로입니다." in ask and "번호와 박스는 그대로" not in ask, ask
+    assert ["api", "/api/model", "PUT", {**body, "adopt": {"1": 3}}] in a, a              # 본 수를 번호별로 싣는다
+    assert a[-2:] == [["closeModal"], ["loadState"]]
+
+    p = got["plain"]["calls"]                                                          # 그런 박스가 없으면 전과 같다
+    assert "지금 클래스 번호와 박스는 그대로입니다." in next(c[1] for c in p if c[0] == "confirm")
+    assert ["api", "/api/model", "PUT", body] in p, p
+
+    c = got["changed"]["calls"]                                                        # 확인한 뒤 수가 바뀌었다 — 다시 계획한다
+    assert [x for x in c if x[0] == "toast"] == [["toast", "바꾸지 않았습니다 — 새 클래스 번호를 쓰는 박스 수가 확인한 뒤 "
+                                                         "바뀌었습니다. 미리 보기를 다시 받으니 새 수를 보고 다시 누르세요. "
+                                                         f"({changed['detail']})", True]], c
+    assert ["schedule"] in c and ["closeModal"] not in c and not [x for x in c if x[0] == "problems"], c
+    assert got["changed"]["busy"] is False and got["changed"]["disabled"] is False
+
+    j = got["busy"]["calls"]                                                           # adopt 없는 409 — 다른 까닭의 거절
+    assert ["api", "/api/model", "PUT", {**body, "adopt": {"1": 3}}] in j, j
+    assert [x for x in j if x[0] == "toast"] == [["toast", f"바꾸지 못했습니다: {busy_text}", True]], j
+    assert ["problems", f"<div>서버: {busy_text}</div>"] in j and ["schedule"] not in j and ["closeModal"] not in j, j
+    assert got["busy"]["busy"] is False and got["busy"]["disabled"] is False
+
+    d = got["declined"]["calls"]                                                       # 아니오 — 보내지 않는다
+    assert [x[0] for x in d] == ["confirm"], d
+
+
 # ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다
 
 MC_FLOW = r"""
@@ -570,7 +669,7 @@ async function keepFailsThenEdit() {
   res(1, { ...READ([{ model: 9, name: 'vehicle' }]), names: VAN });
   await tick(); await tick(); await tick();
   const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], find: ELS['#mc-find'].value, rekeep: MC.rekeep ?? null,
-                 ...btn() };
+                 info: ELS['#mc-info'].innerHTML, ...btn() };
   await wait(250);
   res(2, PLAN('다시 얹은 것'));
   await tick(); await tick();
@@ -586,7 +685,7 @@ async function keepFailsThenRead(path, answered) {
   res(1, { ...READ([{ model: 9, name: 'vehicle' }]), names: VAN, path: answered, file: answered.split('/').pop() });
   await r;
   const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], weights: MC.weights, chosen: MC.chosen ?? null,
-                 rekeep: MC.rekeep ?? null, ...btn() };
+                 rekeep: MC.rekeep ?? null, info: ELS['#mc-info'].innerHTML, ...btn() };
   await wait(250);                    // 다시 얹었으면 그 본문으로 다시 묻는다(0.2초 모아서)
   return { ...read, asks: asks().length };
 }
@@ -639,6 +738,34 @@ async function chosenNameOnly() {
   return { during, after: MC.chosen, filled: [...(MC.filled ?? [])].sort(), reads: reads() };
 }
 
+// ---- 0937f1a 독립 재검증 (2026-12-05) — 지금 시작 모델을 다시 읽은 것은 답을 받을 때도 알아본다(sm-1)
+async function chosenLateFilled(path) {
+  // 지금 설정(GET model)이 오기 전에 사람이 경로 칸의 path 를 읽는다 — 그때는 MC.filled 가 비어 고른 모델이다. 답이 오기 전에 지금 설정이
+  // 와(이름만 적힌 old.pt, 서버의 글 weights/old.pt — openModelChange 가 MC.filled 를 채운다) 답을 받는다. 그 시작 모델이면 고른 것에서 뺀다
+  fresh();
+  setMC({ filled: new Set(), weights: '' });
+  ELS['#mc-path'].value = path;
+  const r = mcReadChosen();
+  const during = MC.chosen;
+  MC.filled = new Set(['old.pt', OLD]);
+  res(0, at(path === 'old.pt' ? OLD : path));
+  await r;
+  return { during, after: MC.chosen, filled: [...MC.filled].sort() };
+}
+
+async function chosenSame(same) {
+  // 서버가 글자를 맞춰 주지 않는 같은 파일 — 사용자 데이터 밖의 지금 시작 모델(설정·서버의 글 D:/Ext/Model_X.pt)을 다른 대소문자로 적어
+  // 읽었다(답의 path 도 적은 그대로다). 서버가 지금 시작 모델이라고 답하면(same) 고른 모델이 아니다
+  fresh();
+  setMC({ filled: new Set(['D:/Ext/Model_X.pt']), weights: 'D:/Ext/Model_X.pt' });
+  ELS['#mc-path'].value = 'd:/ext/model_x.pt';
+  const r = mcReadChosen();
+  const during = MC.chosen;
+  res(0, { ...at('d:/ext/model_x.pt'), same });
+  await r;
+  return { during, after: MC.chosen };
+}
+
 async function failNewBase(path = 'weights/z.pt', o = {}) {
   // 코드가 채운 옛 시작 모델(old.pt)에서 줄 3 을 고치고 별칭 하나를 지우기로 고른 창 — 바꾸기가 끝나 바꾼 시작 모델(x.pt)을 다시 얹는 읽기로
   // 읽다 실패한다. 실패한 파일(x.pt)과 지금 목록의 가중치(MC.weights = old.pt)가 다르다. 경로 칸은 path(사람이 적어 둔 다른 경로 —
@@ -663,7 +790,8 @@ async function failNewBaseThenEdit() {
   const asked = reads();
   res(1, at('weights/x.pt', [{ model: 9, name: 'vehicle' }], VAN));
   await tick(); await tick(); await tick();
-  const read = { weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop], rekeep: MC.rekeep ?? null };
+  const read = { weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop], rekeep: MC.rekeep ?? null,
+                 info: ELS['#mc-info'].innerHTML };
   await wait(250);
   return { failed, asked, read, asks: asks() };
 }
@@ -701,6 +829,9 @@ async function failNewBaseThenReadOther(o = {}) {
     out.chosen[name] = await guard(() => chosenOf(path, answered, before));
   }
   out.chosenNameOnly = await guard(chosenNameOnly);
+  out.chosenLateFilled = { start: await guard(() => chosenLateFilled('old.pt')),
+                           other: await guard(() => chosenLateFilled('weights/y.pt')) };
+  out.chosenSame = { yes: await guard(() => chosenSame(true)), no: await guard(() => chosenSame(false)) };
   out.failNewBaseThenEdit = await guard(failNewBaseThenEdit);
   out.failNewBaseThenReadOther = await guard(failNewBaseThenReadOther);
   // 고친 것 없이(고른 모델만) 다시 읽다 실패한 창 — 다른 파일을 읽어도 버린 것이 없으니 적지 않는다
@@ -831,6 +962,8 @@ def test_model_change_failed_reread_keeps_what_was_changed(flow):
     r = s["read"]
     assert r["sel"] == [[3, "cone2"], [5, "bus"], [9, "vehicle"]] and r["mine"] == [3, 5] and r["drop"] == ["pylon"]
     assert r["find"] == "co" and r["rekeep"] == "" and (r["pending"], r["disabled"], r["plan"]) == (True, True, None)
+    # 고친 것을 다시 얹었다 — '버렸습니다' 를 띄우지 않는다(2026-12-05 0937f1a 독립 재검증 sm-4: 그 안내의 다시 얹는 읽기 막을 빼도 몰랐다)
+    assert "<b>y.pt</b>" in r["info"] and "버렸습니다" not in r["info"]
     assert s["asks"] == [_body((3, "cone2"), (5, "bus"), (9, "vehicle"), drop=["pylon"])]
     assert s["after"] == {"pending": False, "disabled": False, "plan": "다시 얹은 것"}
 
@@ -838,10 +971,13 @@ def test_model_change_failed_reread_keeps_what_was_changed(flow):
 @pytest.mark.parametrize("case", ["keepFailsSame", "keepFailsSpelled"])
 def test_model_change_reading_the_failed_file_again_puts_the_edits_back(flow, case):
     """다시 얹는 읽기가 실패한 뒤 사람이 그 파일을 '클래스 읽기' 로 다시 읽으면 고친 것을 다시 얹는다 — 경로 글자가 달라도 서버가 돌려준
-    경로가 같으면 같은 파일이다(mp-2). 그 읽기는 사람이 고른 것이다(MC.chosen)."""
+    경로가 같으면 같은 파일이다(mp-2). 그 읽기는 사람이 고른 것이다(MC.chosen). 다시 얹었으니 '버렸습니다' 를 띄우지 않는다(2026-12-05
+    0937f1a 독립 재검증 sm-4: 그 안내가 다시 얹는 읽기(again)를 보지 않거나 경로 글자로만(retry) 보게 해도 몰랐다 — 그 판은 다시 얹은 창에
+    빨간 '버렸습니다' 를 남겼다)."""
     s = flow[case]
     assert s["sel"] == [[3, "cone2"], [9, "vehicle"]] and s["mine"] == [3] and s["drop"] == ["pylon"], case
     assert (s["weights"], s["chosen"], s["rekeep"], s["asks"]) == ("weights/y.pt", True, "", 1), case
+    assert "<b>y.pt</b>" in s["info"] and "버렸습니다" not in s["info"], case
 
 
 def test_model_change_reading_another_file_after_a_failed_reread_drops_the_edits(flow):
@@ -881,6 +1017,22 @@ def test_model_change_rereading_the_code_filled_model_is_not_a_pick(flow):
     assert (n["during"], n["after"]) == (False, False)
 
 
+def test_model_change_reading_the_start_model_is_not_a_pick_when_its_answer_shows_it(flow):
+    """사람이 시작한 읽기가 지금 시작 모델이었는지는 답을 받을 때도 다시 본다 — (1) 지금 설정이 오기 전에 시작해(그때는 MC.filled 가
+    비었다) 답이 그 뒤에 오면, 읽은 글이 이제 MC.filled 에 있으니 고른 모델이 아니다(그 전에 끝난 읽기는 서버의 same 이 알린다). (2) 서버가
+    글자를 맞춰 주지 않는 같은 파일(사용자 데이터 밖의 시작 모델을 다른 대소문자로)은 서버가 지금 시작 모델이라고 답하면(same) 고른 모델이
+    아니다. 다른 모델이나 same 이 거짓인 답은 그대로 고른 모델이다(2026-12-05 0937f1a 독립 재검증 sm-1: 전에는 답의 경로만, 그것도 읽은
+    글이 MC.filled 에 없을 때만 보아 둘 다 고른 모델로 남았다 — 바꾸는 동안 다시 연 창이면 바꾸기가 끝날 때 옛 시작 모델로 되돌리는
+    '바꾸기' 를 켰다)."""
+    late = flow["chosenLateFilled"]
+    assert (late["start"]["during"], late["start"]["after"]) == (True, False)
+    assert late["start"]["filled"] == ["old.pt", "weights/old.pt"]
+    assert (late["other"]["during"], late["other"]["after"]) == (True, True)
+    same = flow["chosenSame"]
+    assert (same["yes"]["during"], same["yes"]["after"]) == (True, False)
+    assert (same["no"]["during"], same["no"]["after"]) == (True, True)
+
+
 def test_model_change_empty_path_read_keeps_whether_a_model_was_picked(flow):
     """경로 칸이 빈 '클래스 읽기' 는 아무것도 읽지 않고(알림만) 고른 모델인지도 바꾸지 않는다 — 빈 칸은 고른 것이 아니고, 이미 고른 모델은
     그대로다(2026-12-05 5935117 독립 검증 mp-5: 경로 칸이 빈 읽기를 아무 테스트도 하지 않았다)."""
@@ -907,6 +1059,7 @@ def test_model_change_failed_reread_of_the_new_base_rereads_that_file(flow):
     r = s["read"]
     assert r["weights"] == "weights/x.pt" and r["rekeep"] == ""
     assert r["sel"] == [[3, "cone2"], [5, "bus"], [9, "vehicle"]] and r["mine"] == [3, 5] and r["drop"] == ["pylon"]
+    assert "<b>x.pt</b>" in r["info"] and "버렸습니다" not in r["info"]       # 다시 얹었다(2026-12-05 0937f1a 독립 재검증 sm-4)
     assert s["asks"] == [_x_body((3, "cone2"), (5, "bus"), (9, "vehicle"), drop=["pylon"])]
 
 

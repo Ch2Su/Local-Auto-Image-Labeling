@@ -26,6 +26,13 @@ DB 에 적힌 그대로, train·val 의 가릴 영역은 회색으로 칠하고 
 기본은 보기만 한다. `--apply` 때 `<out>/`(없거나 비어 있어야 한다)에 `labeling.db`·`dataset/`·`subset_info.json` 을 쓰고,
 `--tar` 면 `dataset.tar`(Runpod 로 올릴 묶음, 압축 없음)도 만든다.
 
+**멈추면 `<out>` 에 아무것도 남기지 않는다** (2026-12-05 0937f1a 독립 검증 F1). 고른 이미지의 박스에 클래스 번호가 정수가 아닌
+것(앱 밖에서 쓴 2.5·'car'·BLOB)이 있으면 `--apply` 는 `build()` 를 부르기 전에, `build()` 는 원본 DB 를 읽기만 하고 `<out>` 을 만들기
+전에 멈춘다. 그 뒤 단계에서 멈춰도(파일이 없는 이미지·분할 미배정·`dataset.tar` 를 쓰다 디스크가 참·Ctrl+C 등) 이 호출이 만든 것만
+지운다(세트 사본의 읽기 전용 속성도 풀고) — 전에는 `<out>/labeling.db`(사본)를 뜬 뒤에야 멈춰, 원본을 고치고 같은 명령을 다시 돌리면
+'이미 파일이 있습니다' 로 막혔다. 그래도 못 지우면(다른 프로그램이 잡은 파일 등) 멈춘 예외에 `[경고]` 를 덧붙인다 — 그때는 같은
+`--out` 으로 다시 돌리기 전에 그 폴더를 지울 것.
+
   .venv\\Scripts\\python.exe tools\\build_subset_dataset.py --source-db <DB> --out <폴더> [--path-map A=B] [--apply] [--tar]
 """
 
@@ -35,8 +42,10 @@ import argparse
 import collections
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tarfile
 from datetime import datetime
@@ -52,7 +61,7 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import build_dataset  # noqa: E402
-from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number, refuse_odd_classes, write_yolo_txt  # noqa: E402
+from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number, odd_class_why, refuse_odd_classes, write_yolo_txt  # noqa: E402
 
 SPLITS = ("train", "val", "test")
 
@@ -110,10 +119,19 @@ def map_path(path: str, path_map: list[tuple[str, str]]) -> str:
     return path
 
 
+def odd_class_boxes(con: sqlite3.Connection, ids) -> dict[int, int]:
+    """고른 이미지(ids) 가운데 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 든 것 — {이미지 id: 그 박스 수}(읽기만).
+    조건은 사람에게 알리는 `ODD_CLASS_SQL` 과 같다(`typeof(cls) <> 'integer'`). 보기(survey)와 `build()` 의 쓰기 전 확인이 함께 쓴다
+    (2026-12-05 0937f1a 독립 검증 F1)."""
+    chosen = set(ids)
+    return {int(r[0]): int(r[1]) for r in con.execute(
+        "SELECT image_id, COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer' GROUP BY image_id") if r[0] in chosen}
+
+
 def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: list[tuple[str, str]]) -> dict:
     """고른 이미지의 분할·클래스별 박스·가릴 영역·없는 파일을 센다(읽기만)."""
     out = {"images": len(ids), "splits": collections.Counter(), "boxes": collections.Counter(),
-           "masked": 0, "missing": [], "no_group": 0, "odd": 0}
+           "masked": 0, "missing": [], "no_group": 0, "odd": 0, "odd_ids": []}
     chosen = set(ids)
     for r in con.execute("SELECT id, path, split, grp FROM images"):
         if r["id"] in chosen:
@@ -122,13 +140,12 @@ def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: 
             if not Path(map_path(r["path"], path_map)).exists():
                 out["missing"].append(r["path"])
     for r in con.execute("SELECT image_id, cls FROM boxes"):
-        if r["image_id"] in chosen:
-            if not is_class_number(r["cls"]):
-                # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 클래스로 세지 않고 따로 알린다(--apply 는 멈춘다).
-                # 2026-12-05 5935117 독립 검증 x-1 — 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
-                out["odd"] += 1
-                continue
+        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 클래스로 세지 않고 아래에서 따로 센다(--apply 는 멈춘다).
+        # 2026-12-05 5935117 독립 검증 x-1 — 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
+        if r["image_id"] in chosen and is_class_number(r["cls"]):
             out["boxes"][names[r["cls"]] if r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
+    odd = odd_class_boxes(con, ids)          # 그 박스가 든 이미지 id 도 — --apply 가 멈출 때 고칠 곳으로 말한다(0937f1a 독립 검증 F1)
+    out["odd"], out["odd_ids"] = sum(odd.values()), sorted(odd)
     out["masked"] = len({r[0] for r in con.execute("SELECT DISTINCT image_id FROM masks")} & chosen)
     return out
 
@@ -187,14 +204,92 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
           tags: list[str] = (), not_tags: list[str] = (), path_map: list[tuple[str, str]] = (),
           force_split: str | None = None, paint_masks: bool = False, tar: bool = False,
           config: Path | None = None) -> dict:
-    """사본을 떠 고르고 `<out>/dataset` 을 쓴다. 쓴 것의 요약(dict)을 돌려준다 — `<out>/subset_info.json` 과 같다."""
+    """사본을 떠 고르고 `<out>/dataset` 을 쓴다. 쓴 것의 요약(dict)을 돌려준다 — `<out>/subset_info.json` 과 같다.
+
+    멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말, 2026-12-05 0937f1a 독립 검증 F1): 인자·`<out>`·클래스 번호 확인은 `<out>` 을
+    만들기 전에(원본 DB 는 읽기만) 하고, 그 뒤에 멈추면 이 호출이 만든 것만 지운다(`_undo_out` — 못 지우면 예외에 경고를 덧붙인다) —
+    원본을 고친 뒤 같은 `<out>` 으로 다시 돌릴 수 있게."""
     source_db, out = Path(source_db).resolve(), Path(out).resolve()
+    # 고르는 기준은 여기서 한 번만 목록으로 — 아래 확인과 _build 가 같은 목록을 본다. 2026-12-05 0937f1a 독립 검증 F1 의 리뷰 R2: 한 번만
+    # 도는 반복자를 주면 확인이 그것을 다 써 버려, _build 가 아무 클래스도 빼지 않은 세트를 말없이 만들었다
+    drop_classes, tags, not_tags = list(drop_classes), list(tags), list(not_tags)
+    # 인자 확인도 <out> 을 만들기 전에 — 전에는 사본을 뜨고 클래스 목록까지 바꾼 뒤에 봤다(F1)
+    if paint_masks and not force_split:
+        raise ValueError("--paint-masks 는 --force-split test 와 함께만 씁니다(평소 세트는 train·val 만 칠한다)")
+    if force_split and force_split != "test":
+        raise ValueError("--force-split 은 test 만 됩니다(평가 전용 세트)")
     if out.exists() and any(out.iterdir()):
         raise RuntimeError(f"{out} 에 이미 파일이 있습니다 — 없는 폴더나 빈 폴더를 줄 것(덮어쓰지 않는다)")
     if out == source_db.parent or source_db.parent in out.parents:
         raise RuntimeError("원본 DB 가 있는 폴더 안에는 쓰지 않습니다 — 다른 자리를 줄 것")
+    # 고를 이미지의 박스에 클래스 번호가 정수가 아닌 것이 있으면 사본을 뜨기 전에 멈춘다 — 원본 DB 를 읽기만 하고, 사본에서 고르는 것과
+    # 같은 기준(split_classes·select_ids)으로 본다. 그 뒤의 거절(write_test_only·trainer.build_dataset 의 refuse_odd_classes)은 그새 쓴
+    # 줄을 막는 다음 막이다. 2026-12-05 0937f1a 독립 검증 F1 — 전에는 그 거절까지 가서야 멈춰 <out>/labeling.db 가 남았다
+    src = open_readonly(source_db)
+    try:
+        _keep, drop_idx = split_classes(class_names(src), drop_classes)
+        odd = odd_class_boxes(src, select_ids(src, domain=domain, drop_cls=drop_idx, tags=tags, not_tags=not_tags))
+    finally:
+        src.close()
+    if odd:
+        what = "평가 세트를 만들지 않고" if force_split else "학습 세트를 만들지 않고"
+        raise RuntimeError(f"{odd_class_why(sum(odd.values()), sorted(odd), what)} (원본 DB: {source_db} — {out} 에는 "
+                           "아무것도 쓰지 않았습니다)")
+    made = [p for p in (out, *out.parents) if not p.exists()]    # 이 호출이 만드는 폴더(깊은 것부터) — 멈추면 이것만 지운다
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        return _build(source_db, out, domain=domain, drop_classes=drop_classes, tags=tags, not_tags=not_tags,
+                      path_map=path_map, force_split=force_split, paint_masks=paint_masks, tar=tar, config=config)
+    except BaseException as exc:
+        left = _undo_out(out, made)
+        if left:
+            exc.add_note(f"[경고] {out} 에 이 호출이 쓴 것을 다 지우지 못했습니다({left}) — 같은 --out 으로 다시 돌리기 전에 그 폴더를 "
+                         "지울 것")
+        raise
 
+
+def _undo_out(out: Path, made: list[Path]) -> str | None:
+    """`build()` 가 `<out>` 을 만든 뒤 멈췄을 때 이 호출이 만든 것만 지운다(0937f1a 독립 검증 F1). made 는 이 호출이 만든 폴더(깊은
+    것부터)다 — 맨 앞이 `<out>` 이면 통째로 지우고 그 위에 만든 폴더도 비어 있으면 지운다. 비어 있던 `<out>` 을 받았으면(made 가 빈
+    목록) 그 폴더는 두고 안에 생긴 것(전부 이 호출이 쓴 것)만 지운다. 읽기 전용 속성은 풀고 지운다(`_retry_writable`). 다 못 지웠으면
+    그 까닭(글)을 돌려준다."""
+    try:
+        if made:
+            shutil.rmtree(out, onexc=_retry_writable)
+        else:
+            for p in list(out.iterdir()):
+                if p.is_dir() and not p.is_symlink():
+                    shutil.rmtree(p, onexc=_retry_writable)
+                else:
+                    try:
+                        p.unlink()
+                    except PermissionError as exc:
+                        _retry_writable(os.unlink, p, exc)
+    except OSError as exc:
+        return str(exc)
+    for p in made[1:]:
+        try:
+            p.rmdir()                       # 비어 있지 않으면(그새 남이 넣은 것) 거기서 멈춘다 — 다시 돌리는 데는 걸리지 않는다
+        except OSError:
+            break
+    return None
+
+
+def _retry_writable(func, path, exc: BaseException) -> None:
+    """`shutil.rmtree` 의 onexc(`_undo_out` 은 맨 위 파일에도 쓴다) — 지우지 못한 까닭이 권한이면 읽기 전용 속성을 풀고 한 번 더 지운다.
+    Windows 는 읽기 전용 파일을 지우지 못하는데, 원본 그림이 읽기 전용이면 세트에 넣는 shutil.copy2(trainer·write_test_only)가 사본에도
+    그 속성을 옮긴다. 그래도 안 되면(다른 프로그램이 잡은 파일 등) 그 예외가 올라가 `_undo_out` 이 까닭으로 돌려준다. 2026-12-05 0937f1a
+    독립 검증 F1 의 리뷰 R1 — 전에는 그런 사본에서 지우기가 멈춰 세트가 통째로 남고(경고만 덧붙었다) 같은 --out 으로 다시 돌릴 수
+    없었다."""
+    if not isinstance(exc, PermissionError) or func not in (os.unlink, os.remove, os.rmdir):
+        raise exc
+    os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+    func(path)
+
+
+def _build(source_db: Path, out: Path, *, domain: str, drop_classes, tags, not_tags, path_map, force_split: str | None,
+           paint_masks: bool, tar: bool, config: Path | None) -> dict:
+    """`build()` 가 확인을 마치고 `<out>` 을 만든 뒤의 일 — 사본을 떠 고르고 세트를 쓴다."""
     src = open_readonly(source_db)
     dst = sqlite3.connect(out / "labeling.db")
     try:
@@ -228,11 +323,7 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
         raise RuntimeError(f"파일이 없는 이미지 {len(missing)}장 (예: {missing[0]}) — --path-map 을 볼 것")
     store.set_classes(keep_names, drop_extra=True)
 
-    if paint_masks and not force_split:
-        raise ValueError("--paint-masks 는 --force-split test 와 함께만 씁니다(평소 세트는 train·val 만 칠한다)")
-    if force_split:
-        if force_split != "test":
-            raise ValueError("--force-split 은 test 만 됩니다(평가 전용 세트)")
+    if force_split:                                     # 인자(test 만·--paint-masks 는 이것과 함께)는 build() 가 먼저 봤다
         store.set_splits([(i, "test") for i in ids])
         counts = {"train": 0, "val": 0, **write_test_only(store, out / "dataset", paint_masks=paint_masks)}
         extra = {}
@@ -315,6 +406,12 @@ def main() -> int:
         return 0
     if info["missing"]:
         print("\n파일이 없는 이미지가 있어 만들지 않았습니다.")
+        return 1
+    if info["odd"]:
+        # 쓸 박스에 클래스 번호가 정수가 아닌 것이 있으면 build() 를 부르지 않는다 — --out 은 만들지도 않는다. 2026-12-05 0937f1a
+        # 독립 검증 F1: 전에는 미리 보기가 '--apply 는 멈춥니다' 라고 하고도 build() 가 <out>/labeling.db 를 뜬 뒤에야 멈췄다
+        what = "평가 세트를 만들지 않고" if args.force_split else "학습 세트를 만들지 않고"
+        print(f"\n{odd_class_why(info['odd'], info['odd_ids'], what)} (--out 에는 아무것도 쓰지 않았습니다)")
         return 1
     made = build(args.source_db, args.out, domain=args.domain, drop_classes=args.drop_classes, tags=args.tag,
                  not_tags=args.not_tag, path_map=path_map, force_split=args.force_split,

@@ -43,6 +43,14 @@
 - 하네스 — 시나리오 안의 settle 이 값으로 바꾼 예외·끝나지 않음도 적어 두고(SETTLE_LOG) 비었는지 본다(ma-5 — 시나리오가 그 값을 버려
   처리기의 예외가 안 보였다). 시나리오가 끝났는데 되돌리는 중으로 남은 묶음도 reset 이 비우기 전에 적는다(ma-2).
 
+0937f1a 독립 재검증(2026-12-05)에서 더한 것(변경 기록 — audit-dialog-N):
+- 되돌리기 앞의 지금 이미지 저장을 기다리는 사이 닫고 다시 연 일괄 수정 묶음 목록에서도 그 묶음은 꺼진 '되돌리는 중…' 이고 눌러도
+  저장·되돌리기를 또 보내지 않는다 — 저장이 되면 되돌리기는 한 번, 실패하면 그 목록을 새로 받아 다시 켠다. 그사이 변경 기록을 닫았거나
+  다른 창·다른 보기를 열었으면 저장이 실패해도 그 창을 덮거나 다시 열거나 바꾸지 않는다(audit-dialog-1).
+- 서버의 답이 온 뒤 지금 이미지를 다시 읽는 사이 다시 연 일괄 수정 묶음 목록은 다시 읽기가 끝나면 새로 받는다 — 답이 올 때 그 보기가
+  열려 있었든, 닫았든, 다른 창·다른 보기였든 같다. 0장을 되돌린 묶음은 그동안 꺼진 '되돌리는 중…' 이고 눌러도 보내지 않으며, 새로 받은
+  목록에서 켜진 '되돌리기' 로 돌아온다(audit-dialog-2).
+
 진짜 대화상자 함수(app.js 의 `MODAL`·`openModal`·`closeModal`·`modalOpen`·`modalIs`·`esc`)와 진짜 창 함수를 글자로 떼어 가짜 DOM 에서
 돌린다 — 가짜 DOM 은 대화상자 몸통에 글을 넣을 때마다 그 글의 id 마다 새 요소를 만들어, 옛 창의 요소에 쓴 것과 다시 연 창의 요소에
 쓴 것이 갈린다. 바꾸기·만들기·미리 보기·적용·되돌리기의 답은 테스트가 정한 때에 준다(경합을 정해진 순서로 — tests/CLAUDE.md).
@@ -146,8 +154,9 @@ const shortName = (n) => String(n);
 const SRC_KO = {};
 const clsName = (i) => ["car", "truck", "bus"][i] ?? String(i);
 // 읽기·다시 묻기의 대역 — 진짜처럼 미리 보기를 기다리는 중(pending)으로 둔다(답은 오지 않는다). 읽기는 사람이 고친 것을 다시 얹는지(keep)도
-// 적는다(진짜 다시 얹기는 test_js_project 가 진짜 mcRead 로 본다)
-const mcRead = (want, keep) => { log("mcRead", want ?? null, !!keep); MC.pending = true; };
+// 적는다(진짜 다시 얹기는 test_js_project 가 진짜 mcRead 로 본다). 표(MC.seq)도 진짜처럼 경로가 있을 때만 올린다 — 창은 지금 설정이 오기
+// 전에 사람이 읽기를 시작했는지를 그것으로 안다(openModelChange, 2026-12-05 0937f1a 독립 재검증 sm-3)
+const mcRead = (want, keep) => { log("mcRead", want ?? null, !!keep); if (String(want ?? $("#mc-path")?.value ?? "").trim()) MC.seq++; MC.pending = true; };
 const mcSchedule = () => {
   log("mcSchedule", MC.weights, [...MC.sel], [...MC.drop]);
   if (MC.weights && !MC.reading) MC.pending = true;
@@ -355,26 +364,52 @@ const pressKey = (key) => {
   for (const fn of $("#mc-path")?.listeners.keydown || []) fn({ key, keyCode: key === "Enter" ? 13 : 0, isComposing: false });
 };
 const mcReads = () => calls.filter((c) => c[0] === "mcRead").length;
+// 다시 연 창 B 의 지금 설정 — 시작 모델 파일이 있다(base_path 는 서버가 그 파일을 적는 글 — 읽기의 답 path·가중치 목록과 같다). 이름만
+// 적힌 시작 모델(old.pt — 서버의 글은 weights/old.pt)과 model.base 가 없는 설정(서버는 기본 weights/yolo26s.pt 를 쓴다)도 본다(2026-12-05
+// 0937f1a 독립 재검증 sm-1)
+const FILL_CUR = { pick_reading_spelled: { base: "old.pt" }, pick_failed_spelled: { base: "old.pt" },
+                   nobase_pick: { base: "", base_path: "weights/yolo26s.pt" } };
 async function mcFillCase(how) {
   // 시작 모델 파일이 있는 설정(2026-12-05 5935117 독립 검증 mp-1·mp-3·mp-5·mp-6) — 창 A 에서 x.pt 로 바꾸는 동안 다시 연 창 B 는 지금 시작
   // 모델(old.pt)을 경로 칸에 채우고 읽는다(코드가 고른 읽기 — 대역 mcRead 가 적고, 끝난 것은 mcReadDone 으로). 그 뒤 B 에서:
   //   untouched — 아무것도 안 했다 / read_same·enter_same·pick_same — 채운 그대로 '클래스 읽기'·Enter·목록에서 같은 파일 /
   //   enter_reading — 코드의 읽기가 도는 중(단추가 꺼졌다)에 Enter / typed_same — 같은 경로를 다시 적고 Enter /
-  //   empty — 경로 칸을 비우고 '클래스 읽기' / alias — 지울 별칭 하나만 골랐다 / pick_other — 목록에서 다른 모델(y.pt)을 골랐다.
+  //   empty — 경로 칸을 비우고 '클래스 읽기' / alias — 지울 별칭 하나만 골랐다 / pick_other — 목록에서 다른 모델(y.pt)을 골랐다 /
+  //   pick_reading_other·pick_reading_same·pick_reading_spelled — 코드의 읽기가 도는 중(단추가 꺼졌다)에 목록에서 다른 모델(y.pt)·같은
+  //   파일(채운 글 그대로·이름만 적힌 old.pt 를 목록의 weights/old.pt 로)을 골랐다(0937f1a 독립 재검증 sm-5·sm-1) /
+  //   pick_failed_spelled — 코드의 읽기가 실패한 뒤 목록에서 같은 파일 / nobase_pick — model.base 가 없는 설정: 코드는 아무것도
+  //   읽지 않고(안내 글만) 사람이 목록에서 서버가 쓰는 기본 파일을 골랐다(sm-1).
   // 바꾸기가 끝난 뒤의 설정은 바꾼 시작 모델(x.pt, 파일 있음)이다
   reset();
   const g1 = await mcOpen();
   const run = mcApply();
   await tick();
   closeModal();
-  CUR_NEXT = { ...CUR, base_exists: true };
+  CUR_NEXT = { ...CUR, base_exists: true, base_path: "weights/old.pt", ...FILL_CUR[how] };
   await openModelChange();                                    // B — 코드가 old.pt 를 채우고 읽기 시작했다
-  const opened = { ...mcShot(), reads: calls.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)) };
-  let entered = null;
+  const opened = { ...mcShot(), info: $("#mc-info")?.textContent ?? null, cur: $("#mc-cur")?.innerHTML ?? null,
+                   reads: calls.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)) };
+  let entered = null, onPick = null, picked = null;           // 목록에서 고를 때 시작한 읽기의 수·그때의 MC.chosen
+  const pickFromList = (path) => {
+    const w = $("#mc-weights"), n = mcReads();
+    w.value = path; w.onchange(); bubble("change", w);
+    onPick = mcReads() - n; picked = MC.chosen;
+  };
   if (how === "enter_reading") {
     MC.reading = "weights/old.pt"; $("#mc-read").disabled = true;    // 진짜 읽기처럼 — 읽는 동안 단추가 꺼진다(대역은 끄지 않는다)
     const n = mcReads(); pressKey("Enter"); entered = mcReads() - n;
     mcReadDone("weights/old.pt"); $("#mc-read").disabled = false;    // 코드의 읽기가 끝났다
+  } else if (how === "pick_reading_other" || how === "pick_reading_same" || how === "pick_reading_spelled") {
+    MC.reading = MC.cur.base; $("#mc-read").disabled = true;         // 코드의 읽기가 도는 중(진짜처럼 단추가 꺼졌다)
+    pickFromList(how === "pick_reading_other" ? "weights/y.pt" : "weights/old.pt");
+    mcReadDone($("#mc-weights").value); $("#mc-read").disabled = false;   // 고른 모델의 읽기가 끝났다(코드의 읽기는 그것이 버렸다)
+  } else if (how === "pick_failed_spelled") {
+    MC.reading = ""; MC.weights = ""; MC.pending = false;            // 코드의 읽기가 실패했다(서버가 잠깐 끊겼다 — 읽은 가중치 없음)
+    pickFromList("weights/old.pt");
+    mcReadDone("weights/old.pt");
+  } else if (how === "nobase_pick") {
+    pickFromList("weights/yolo26s.pt");                       // 코드가 읽은 것은 없다 — 목록에서 서버의 기본 파일을 골랐다
+    mcReadDone("weights/yolo26s.pt");
   } else {
     mcReadDone("weights/old.pt");                             // 코드의 읽기가 끝났다
     const w = $("#mc-weights"), p = $("#mc-path");
@@ -390,12 +425,55 @@ async function mcFillCase(how) {
   }
   const before = mcShot();
   const mark = calls.length;
-  CUR_NEXT = { ...CUR, base: "weights/x.pt", base_exists: true };
+  CUR_NEXT = { ...CUR, base: "weights/x.pt", base_exists: true, base_path: "weights/x.pt" };
   answer({ base: "weights/x.pt", added: ["cone"] });
   await run;
   await tick(); await tick();
   const next = calls.slice(mark);
-  return { g1, opened, entered, before, after: mcShot(),
+  return { g1, opened, entered, onPick, picked, before, after: mcShot(),
+           reads: next.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)),
+           gets: next.filter((c) => c[0] === "api" && c[1] === "/api/model" && c[2] === "GET").length };
+}
+
+async function mcEarlyRead(how) {
+  // 창 A 에서 x.pt 로 바꾸는 동안 다시 연 창 B 에서, 지금 설정(GET model)이 오기 전에 경로 칸에 y.pt 를 적고 Enter 로 읽는다 — 그때는
+  // '클래스 읽기' 가 켜져 있어 Enter 가 읽는다. how: reading — 그 읽기가 도는 중에 지금 설정(시작 모델 파일 있음)이 온다 /
+  // reading_missing — 같은데 시작 모델 파일이 없는 설정 / done — 그 읽기가 끝난 뒤에 온다 / done_same — y.pt 대신 지금 시작 모델을 다른
+  // 글(./weights/old.pt)로 읽었고, 그 답(서버가 지금 시작 모델이라고 — same)이 지금 설정보다 먼저 왔다(진짜 mcRead 처럼 고른 모델에서 뺀다).
+  // 코드는 지금 시작 모델을 읽지 않고 안내 글로 덮지도 않는다 — 사람의 읽기가 그대로이고, 바꾸기가 끝나면 고른 모델(y.pt)은 다시 얹는
+  // 읽기로 읽고 지금 시작 모델을 다시 읽은 창(done_same)은 새 설정으로 다시 연다(2026-12-05 0937f1a 독립 재검증 sm-3: 전에는 코드의 읽기가
+  // 표를 올려 y.pt 의 읽기를 말없이 버렸고, 고른 모델은 남아 옛 시작 모델을 다시 얹는 읽기로 읽고 그리로 되돌리는 '바꾸기' 를 켰다)
+  reset();
+  const g1 = await mcOpen();
+  const run = mcApply();                                      // PENDING[0] — 바꾸기
+  await tick();
+  closeModal();
+  HOLD_MODEL = true;
+  const openB = openModelChange();                            // PENDING[1] — B 의 지금 설정
+  await tick();
+  const mine = how === "done_same" ? "./weights/old.pt" : "weights/y.pt";
+  const p = $("#mc-path"); p.value = mine; fire("#mc-path", "input", p);
+  const n = mcReads(); pressKey("Enter"); const entered = mcReads() - n;
+  const early = { chosen: MC.chosen };
+  const READING = "클래스를 읽는 중… (처음에는 몇 초 걸립니다)";
+  if (how === "done") mcReadDone("weights/y.pt");           // 그 읽기가 지금 설정보다 먼저 끝났다
+  else if (how === "done_same") { MC.chosen = false; mcReadDone("weights/old.pt"); }   // 답이 same — 진짜 mcRead 처럼
+  else { MC.reading = "weights/y.pt"; $("#mc-read").disabled = true; $("#mc-info").textContent = READING; }   // 진짜 읽기처럼
+  const mark0 = calls.length;
+  HOLD_MODEL = false;
+  answer({ ...CUR, base_exists: how !== "reading_missing", base_path: how !== "reading_missing" ? "weights/old.pt" : "" }, 1);
+  await openB;
+  const opened = { ...mcShot(), info: $("#mc-info")?.textContent ?? null,
+                   reads: calls.slice(mark0).filter((c) => c[0] === "mcRead").map((c) => c.slice(1)) };
+  if (!how.startsWith("done")) { mcReadDone("weights/y.pt"); $("#mc-read").disabled = false; }    // 사람의 읽기가 끝났다
+  const before = mcShot();
+  const mark = calls.length;
+  CUR_NEXT = { ...CUR, base: "weights/x.pt", base_exists: true, base_path: "weights/x.pt" };
+  answer({ base: "weights/x.pt", added: ["cone"] }, 0);
+  await run;
+  await tick(); await tick();
+  const next = calls.slice(mark);
+  return { g1, entered, early, opened, reading: READING, before, after: mcShot(),
            reads: next.filter((c) => c[0] === "mcRead").map((c) => c.slice(1)),
            gets: next.filter((c) => c[0] === "api" && c[1] === "/api/model" && c[2] === "GET").length };
 }
@@ -674,6 +752,90 @@ async function auditSaveFails() {
   return { during, after, reverts, reopened, sentAgain, toasts: toasts() };
 }
 
+async function auditReopenWhileSaving(saved) {    // saved — 되돌리기 앞의 지금 이미지 저장의 답
+  // 되돌리기를 누르고 그 앞의 저장을 기다리는 사이 변경 기록을 닫고 일괄 수정 묶음 보기로 다시 열었다 — 그 묶음은 누른 때부터 되돌리는
+  // 중이라 다시 연 목록에서도 꺼진 '되돌리는 중…' 이고, 눌러도 저장·되돌리기를 또 보내지 않는다. 저장이 되면 되돌리기는 한 번만 나간다.
+  // 저장이 실패하면 다시 연 목록을 새로 받아 그 묶음이 켜진 '되돌리기' 로 돌아오고, 누르면 보낸다(2026-12-05 0937f1a 독립 재검증
+  // audit-dialog-1: auditSaveFails 는 저장이 끝난 뒤에야 다시 열어서, 되돌리는 중으로 치기를 저장 뒤로 옮기거나(다시 연 목록이 켜진
+  // 단추로 그려, 누르면 저장·되돌리기를 두 번 보냈다) 실패 갈래가 다시 연 목록을 새로 받지 않게 해도(그 목록에 꺼진 '되돌리는 중…' 이
+  // 남아 눌러도 보내지 않았다 — 닫고 다시 열어야 켜졌다) 테스트가 몰랐다)
+  reset();
+  S = { cur: null };
+  HOLD_SAVE = true;
+  await openAudit("bulk");
+  await tick();
+  const g1 = MODAL.seq;
+  const run = $("#audit-body").kids[0].onclick();      // 저장을 기다린다
+  await tick();
+  closeModal();
+  await openAudit("bulk");                             // 저장을 기다리는 사이 다시 연 창 — 기록은 바로 온다
+  await tick();
+  const g2 = MODAL.seq;
+  const k = $("#audit-body")?.kids[0];
+  const reopened = btnShot(k);
+  const run2 = k?.onclick();                           // 그 단추를 누른다(돌연변이에서는 저장을 또 기다린다 — 기다리지 않는다)
+  await tick();
+  const pressed = { saves: calls.filter((c) => c[0] === "save").length, reverts: sent("/api/history/batch/revert") };
+  HOLD_SAVE = false;
+  answerAll((p) => p.url === "save", saved);
+  await tick(); await tick();
+  let shown = null, run3 = null;
+  if (!saved) {                                        // 저장이 실패했다 — 그 목록의 단추를 누른다(새로 받아 켜졌으면 보낸다)
+    shown = drawnBatches();
+    run3 = $("#audit-body")?.kids[0]?.onclick();
+    await tick();
+  }
+  const sentRevert = sent("/api/history/batch/revert");
+  const reverts = PENDING.filter(isRevert);
+  REVERTED.push(BATCH_X.batch);
+  reverts[0]?.resolve({ reverted: 300, skipped: 0 });
+  // 또 보냈다면(돌연변이) — 되돌린 묶음을 또 되돌리면 서버가 주는 답(모두 건너뛴다 — store.revert_batch)
+  for (const p of reverts.slice(1)) p.resolve({ reverted: 0, skipped: 300 });
+  await settle(run); await settle(run2 ?? null); await settle(run3 ?? null);
+  await tick(); await tick();
+  return { g1, g2, reopened, pressed, shown, sentRevert, after: { open: modalOpen(), ...drawnBatches(), ...auditView() },
+           toasts: toasts() };
+}
+
+async function auditSaveFailCase(how) {
+  // 되돌리기 앞의 지금 이미지 저장을 기다리는 사이 변경 기록을 닫았다(close)·다른 창을 열었다(other)·변경 기록을 다른 보기로 다시
+  // 열었다(view) — 저장이 실패하면 보내지 않고 그 창을 그대로 둔다(변경 기록으로 덮거나, 닫아 둔 변경 기록을 다시 열거나, 그 보기를 일괄
+  // 수정 묶음으로 바꾸지 않는다). 다음에 연 목록에서 그 묶음은 켜진 '되돌리기' 이고 누르면 보낸다(2026-12-05 0937f1a 독립 재검증
+  // audit-dialog-1: 저장 실패 갈래는 누른 창이 그대로인 것(auditSaveFails)과 다시 연 일괄 수정 묶음 보기(auditReopenWhileSaving)만 보아서,
+  // 그 갈래를 그 자리 줄로 풀어 쓰며 새로 받기 조건(modalIs(AUDIT.dlg)·보기)을 빼거나 줄여도 테스트가 몰랐다 — 그 판은 닫아 둔 변경 기록을
+  // 다시 열거나, 다른 창을 변경 기록으로 덮거나, 다른 보기를 일괄 수정 묶음으로 바꿨다. 못 되돌린 갈래의 같은 경우는 auditFailCase 가 본다)
+  reset();
+  S = { cur: null };
+  HOLD_SAVE = true;
+  await openAudit("bulk");
+  await tick();
+  const g1 = MODAL.seq;
+  const run = $("#audit-body").kids[0].onclick();      // 저장을 기다린다
+  await tick();
+  if (how === "close") closeModal();
+  else if (how === "other") { closeModal(); openModal("다른 창", `<div id="other-box"></div>`); }
+  else if (how === "view") { closeModal(); await openAudit("shrunk"); await tick(); }
+  HOLD_SAVE = false;
+  answerAll((p) => p.url === "save", false);           // 저장이 실패했다
+  await settle(run);
+  await tick(); await tick();
+  const res = { g1, open: modalOpen(), seq: MODAL.seq, title: TITLE_EL.textContent, other: !!$("#other-box"), ...auditView(),
+                saves: calls.filter((c) => c[0] === "save").length, reverts: sent("/api/history/batch/revert") };
+  if (modalOpen()) closeModal();
+  await openAudit("bulk");
+  await tick();
+  const k = $("#audit-body")?.kids[0];
+  const reopened = btnShot(k);
+  const again = k?.onclick();                          // 다음에 연 목록에서 누른다 — 이번에는 보낸다
+  await tick();
+  const sentAgain = sent("/api/history/batch/revert");
+  REVERTED.push(BATCH_X.batch);
+  answerAll(isRevert, { reverted: 300, skipped: 0 });
+  await settle(again ?? null);
+  await tick(); await tick();
+  return { ...res, reopened, sentAgain, toasts: toasts() };
+}
+
 async function auditFailCase(how) {
   // 되돌리기가 실패했는데 그새 변경 기록을 닫았다(close)·다른 창을 열었다(other)·변경 기록을 다른 보기로 다시 열었다(view) — 알리기만 하고
   // 그 창을 변경 기록으로 덮거나, 닫아 둔 변경 기록을 다시 열거나, 그 보기를 일괄 수정 묶음으로 바꾸지 않는다. 다음에 열면 그 묶음은 켜진
@@ -717,6 +879,56 @@ async function auditReloadClose() {
   await run;
   await tick(); await tick();
   return { g1, reloading, open: modalOpen(), seq: MODAL.seq, histories: histories().length };
+}
+
+async function auditReloadReopen(how, answerWith) {    // how — 서버의 답이 올 때의 창, answerWith — 되돌리기의 답
+  // auditReloadClose 의 짝 — 이미지를 연 채(S.cur) 되돌리고 서버의 답이 온 뒤, 지금 이미지를 다시 읽는 사이 일괄 수정 묶음 보기를 다시
+  // 열었다(서버의 답 뒤에 연 창 — 기록은 바로 온다). 답이 올 때의 창은 누른 그 보기 그대로(open)·닫음(close)·다른 창(other)·변경 기록의
+  // 다른 보기(view)다. 되돌린 장이 없으면(서버가 '취소:' 줄을 안 쓴다) 그 묶음은 다시 읽기가 끝날 때까지 꺼진 '되돌리는 중…' 이고 눌러도
+  // 보내지 않는다. 다시 읽기가 끝나면 지금 열린 그 창의 목록을 새로 받아 켜진 '되돌리기' 로 돌아오고, 누르면 보낸다. 되돌렸으면 새로 받은
+  // 목록에서 '되돌림'(2026-12-05 0937f1a 독립 재검증 audit-dialog-2: 답이 온 뒤·다시 읽기가 끝나기 전에 연 창을 어느 시나리오도 만들지
+  // 않아, (1) 새로 받을지를 답을 받던 때의 창이나 그때 일괄 수정 묶음 보기가 열려 있었는지로 정해도 — 그 판은 다시 연 목록에 0장을 되돌린
+  // 묶음을 꺼진 '되돌리는 중…' 으로 남겨 눌러도 보내지 않았다, 닫고 다시 열어야 켜졌다 — (2) 답이 올 때 변경 기록이 열려 있지 않으면
+  // 되돌리는 중에서 바로 빼도 — 그 판은 다시 읽는 사이 다시 연 목록에 켜진 '되돌리기' 를 그려 누르면 같은 묶음을 또 보냈다 — 테스트가
+  // 몰랐다. 답이 올 때의 창을 넷으로 나눈 것은 (1)의 뒤 것과 (2)가 그 보기가 열린 채 답이 오면 바른 판과 똑같이 돌아서다)
+  reset();
+  S = { cur: { id: 7 } };
+  HOLD_RELOAD = true;
+  await openAudit("bulk");
+  await tick();
+  const g1 = MODAL.seq;
+  const run = $("#audit-body").kids[0].onclick();
+  await tick();
+  if (how === "close") closeModal();
+  else if (how === "other") { closeModal(); openModal("다른 창", `<div id="other-box"></div>`); }
+  else if (how === "view") { closeModal(); await openAudit("shrunk"); await tick(); }
+  if (answerWith.reverted) REVERTED.push(BATCH_X.batch);
+  answerAll(isRevert, answerWith);                     // 서버의 답 — 지금 이미지를 다시 읽는 중(기다린다)
+  await tick(); await tick();
+  const reloading = PENDING.filter((p) => p.url === "reload").length;
+  if (modalOpen()) closeModal();
+  await openAudit("bulk");
+  await tick();
+  const g2 = MODAL.seq;
+  const during = drawnBatches();
+  const run2 = $("#audit-body")?.kids[0]?.onclick();   // 그 단추(있으면)를 누른다 — 보내지 않는다
+  await tick();
+  const sentDuring = sent("/api/history/batch/revert");
+  // 또 보냈다면(옛 코드) — 그 묶음을 또 되돌리면 서버가 주는 답(지금 박스가 일괄 수정 직후와 달라 모두 건너뛴다 — store.revert_batch)
+  answerAll(isRevert, { reverted: 0, skipped: 300 });
+  await tick(); await tick();
+  answerAll((p) => p.url === "reload", undefined);     // 다시 읽기가 끝났다
+  await settle(run); await settle(run2 ?? null);
+  await tick(); await tick();
+  const after = drawnBatches();
+  const run3 = $("#audit-body")?.kids[0]?.onclick();   // 다시 켜진 단추(있으면)를 누른다 — 이번에는 보낸다
+  await tick();
+  const sentAfter = sent("/api/history/batch/revert");
+  HOLD_RELOAD = false;
+  answerAll(isRevert, answerWith);
+  await settle(run3 ?? null);
+  await tick(); await tick();
+  return { g1, g2, reloading, during, sentDuring, after, sentAfter, toasts: toasts() };
 }
 
 const isRevert = (p) => p.url === "/api/history/batch/revert";
@@ -1005,16 +1217,31 @@ async function auditStale(lateA = { batches: [], entries: [entry(1)] }) {   // l
   out.mcLateFirst = await settle(mcLateFirst());
   out.mcFill = {};
   for (const how of ["untouched", "read_same", "enter_same", "pick_same", "enter_reading", "typed_same", "empty", "alias",
-                     "pick_other"]) {
+                     "pick_other", "pick_reading_other", "pick_reading_same", "pick_reading_spelled", "pick_failed_spelled",
+                     "nobase_pick"]) {
     out.mcFill[how] = await settle(mcFillCase(how));
   }
+  out.mcEarly = {};
+  for (const how of ["reading", "reading_missing", "done", "done_same"]) out.mcEarly[how] = await settle(mcEarlyRead(how));
   out.spStale = await settle(spStale());
   out.spStaleErr = await settle(spStale("앞 창의 오류"));
   for (const how of ["same", "close", "other", "view"]) out.audit[how] = await settle(auditCase(how));
   out.auditTwo = await settle(auditTwo());
   out.auditRevertFails = await settle(auditRevertFails());
   out.auditSaveFails = await settle(auditSaveFails());
+  out.auditReopenWhileSaving = {};
+  for (const [name, saved] of [["saved", true], ["failed", false]]) {
+    out.auditReopenWhileSaving[name] = await settle(auditReopenWhileSaving(saved));
+  }
+  out.auditSaveFail = {};
+  for (const how of ["close", "other", "view"]) out.auditSaveFail[how] = await settle(auditSaveFailCase(how));
   out.auditReloadClose = await settle(auditReloadClose());
+  out.auditReloadReopen = {};
+  for (const how of ["open", "close", "other", "view"]) {
+    for (const [name, ans] of [["zero", { reverted: 0, skipped: 300 }], ["done", { reverted: 300, skipped: 0 }]]) {
+      out.auditReloadReopen[`${how}_${name}`] = await settle(auditReloadReopen(how, ans));
+    }
+  }
   out.auditStaleBulk = {};
   for (const how of ["reopen", "close", "other"]) out.auditStaleBulk[how] = await settle(auditStaleBulk(how));
   out.spCovered = {};
@@ -1278,6 +1505,94 @@ def test_model_change_keeps_a_dialog_where_only_an_alias_drop_was_picked(got):
     assert case["reads"] == [["weights/x.pt", True]] and case["gets"] == 1
 
 
+def test_model_change_list_pick_while_the_code_reads_reads_that_model(got):
+    """코드가 지금 시작 모델을 읽는 동안('클래스 읽기' 가 꺼졌다)에도 목록에서 고르면 읽던 것을 두고 그 모델을 읽는다 — 막는 것은 경로
+    칸의 Enter 하나다. 다른 모델(y.pt)이면 고른 모델이라 바꾸기가 끝나도 창을 두고 그 모델을 다시 얹는 읽기로, 채운 그 파일(weights/old.pt)을
+    고른 것이면 고른 모델이 아니라 새 설정으로 다시 연다(2026-12-05 0937f1a 독립 재검증 sm-5: 읽는 동안 고르는 경우를 아무 테스트도 보지
+    않아, 꺼진 단추의 막을 mcReadChosen 으로 옮겨 목록에서 고른 모델을 말없이 버리는 판이 살았다. 같은 파일을 목록의 다른 글로 고른 것은
+    아래 sm-1 테스트)."""
+    fill = got["mcFill"]
+    case = fill["pick_reading_other"]
+    _fill_opened(case, "pick_reading_other")
+    assert case["onPick"] == 1 and case["picked"] is True               # 그 모델을 읽기 시작했다 — 고른 모델이다
+    a = case["after"]
+    assert a["seq"] == case["g1"] + 1 and a["chosen"] is True            # 다시 열지 않았다
+    assert a["path"] == "weights/y.pt" and a["weights"] == "weights/y.pt"
+    assert case["reads"] == [["weights/y.pt", True]] and case["gets"] == 1
+    case = fill["pick_reading_same"]
+    _fill_opened(case, "pick_reading_same")
+    assert case["onPick"] == 1 and case["picked"] is False               # 그 파일을 다시 읽었다 — 고른 모델이 아니다
+    assert case["before"]["chosen"] is False
+    _reopened_on_the_new_start_model(case, "pick_reading_same")
+
+
+def test_model_change_list_pick_of_the_start_model_in_the_server_form_is_not_a_pick(got):
+    """창이 지금 설정을 받자마자 지금 시작 모델의 서버 글(GET model 의 base_path — 목록의 경로)도 안다 — 설정에 이름만 적힌 시작
+    모델(old.pt)을 목록의 weights/old.pt 로 고르면, 코드의 읽기가 도는 중이든 실패한 뒤든 고른 모델이 아니다. 바꾸기가 끝나면 손대지 않은
+    창처럼 새 설정으로 다시 열고 바꾼 시작 모델을 읽는다(2026-12-05 0937f1a 독립 재검증 sm-1: 전에는 서버의 글을 코드의 읽기가 끝나야
+    알아, 그 전·실패한 뒤에 고른 같은 파일이 고른 모델로 남아 창을 두고 옛 시작 모델을 다시 얹는 읽기로 읽어 그리로 되돌리는 '바꾸기' 를
+    켰다)."""
+    fill = got["mcFill"]
+    for how in ("pick_reading_spelled", "pick_failed_spelled"):
+        case = fill[how]
+        o = case["opened"]
+        assert o["seq"] == case["g1"] + 1 and o["path"] == "old.pt" and o["typed"] is False, how
+        assert o["reads"] == [["old.pt", False]] and o["chosen"] is False and o["toasts"] == [], how
+        assert sorted(o["filled"]) == ["old.pt", "weights/old.pt"], how
+        assert o["cur"].startswith("지금 시작 모델 <b>old.pt</b> · "), (how, o["cur"])    # 설정에 적힌 글 그대로
+        assert case["onPick"] == 1 and case["picked"] is False and case["before"]["chosen"] is False, how
+        _reopened_on_the_new_start_model(case, how)
+        assert "weights/old.pt" not in str(case["reads"]), how
+
+
+def test_model_change_without_model_base_reads_nothing_and_the_default_pick_is_not_a_pick(got):
+    """설정에 model.base 가 없는 프로젝트(서버는 기본 weights/yolo26s.pt 를 쓴다 — GET model 의 base 는 빈 글, base_path 는 그 파일) —
+    창은 열 때 아무것도 읽지 않고 오류 알림도 없이 안내 글만 보인다. 서버가 쓰는 그 파일은 MC.filled 에 두어, 목록에서 그 파일을 골라도
+    고른 모델이 아니다 — 바꾸기가 끝나면 손대지 않은 창처럼 새 설정으로 다시 열고 바꾼 시작 모델을 읽는다(2026-12-05 0937f1a 독립 재검증
+    sm-1: 전에는 빈 글을 읽어 오류를 알렸고, 그 파일을 고르면 고른 모델이 되어 창을 두고 그 파일을 다시 얹는 읽기로 읽었다. 그 고침의 첫
+    판은 열자마자 그 파일을 읽었는데, a968d3b 의 미리 보기(projects.plan_change)는 그 파일로 바꿀 시작 모델을 'None' 으로 적었다 — 리뷰
+    R1. plan_change 도 고쳤다 — test_project_classes). 지금 설정 줄은 그 파일을 '설정에 없어 기본' 으로 적는다 — 전에는 '(없음)' 이라
+    목록에서 그 파일을 고르면 읽은 모델 줄의 '지금 시작 모델' 과 어긋났다(같은 재검증을 고친 뒤)."""
+    case = got["mcFill"]["nobase_pick"]
+    o = case["opened"]
+    assert o["seq"] == case["g1"] + 1 and o["path"] == "" and o["typed"] is False
+    assert o["reads"] == [] and o["toasts"] == [] and o["chosen"] is False      # 읽지 않았다 — 빈 글을 읽어 알리지도 않는다
+    assert o["filled"] == ["weights/yolo26s.pt"] and o["info"].startswith("모델을 고르면 ")
+    assert o["cur"].startswith("지금 시작 모델 <b>weights/yolo26s.pt</b> (설정에 없어 기본) · "), o["cur"]
+    assert case["onPick"] == 1 and case["picked"] is False and case["before"]["chosen"] is False
+    _reopened_on_the_new_start_model(case, "nobase_pick")
+    assert "weights/yolo26s.pt" not in str(case["reads"])
+
+
+def test_model_change_read_started_before_the_settings_arrive_is_kept(got):
+    """지금 설정(GET model)이 오기 전에 경로 칸의 y.pt 를 Enter 로 읽으면(그때는 '클래스 읽기' 가 켜져 있다), 지금 설정이 와도 코드는
+    지금 시작 모델을 읽지 않고 #mc-info 를 안내 글로 덮지도 않는다 — 그 읽기가 도는 중이든 끝났든. MC.filled 는 채운다. 바꾸기가 끝나면 창을
+    두고 사람이 고른 y.pt 를 다시 얹는 읽기로 읽는다(2026-12-05 0937f1a 독립 재검증 sm-3: 전에는 코드의 시작 모델 읽기가 표를 올려 y.pt 의
+    읽기를 말없이 버렸고 고른 모델은 남아, 바꾸기가 끝나면 옛 시작 모델을 다시 얹는 읽기로 읽고 그리로 되돌리는 '바꾸기' 를 켰다).
+    사람이 읽은 것이 지금 시작 모델이었고(다른 글로) 서버가 그렇다고 답해 고른 모델에서 뺀 뒤에도 코드는 다시 읽지 않는다 — 다시 읽으면 그
+    읽기와 그 뒤에 고친 것을 버린다(창을 연 뒤 읽기를 시작했는지는 고른 모델인지가 아니라 표로 본다). 그 창은 바꾸기가 끝나면 새 설정으로
+    다시 연다."""
+    s = got["mcEarly"]["done_same"]
+    assert s["entered"] == 1 and s["early"]["chosen"] is True
+    o = s["opened"]
+    assert o["reads"] == [] and o["filled"] == ["weights/old.pt"] and o["chosen"] is False       # 다시 읽지 않았다
+    assert o["path"] == "./weights/old.pt" and o["typed"] is True and o["weights"] == "weights/old.pt"
+    _reopened_on_the_new_start_model(s, "done_same", path="./weights/old.pt", typed=True)
+    for how, filled in (("reading", ["weights/old.pt"]), ("reading_missing", []), ("done", ["weights/old.pt"])):
+        s = got["mcEarly"][how]
+        assert s["entered"] == 1 and s["early"]["chosen"] is True, how
+        o = s["opened"]
+        assert o["reads"] == [] and o["filled"] == filled, how                 # 지금 시작 모델을 읽지 않았다
+        assert o["chosen"] is True and o["path"] == "weights/y.pt" and o["typed"] is True, how
+        if how != "done":
+            assert o["info"] == s["reading"], how                               # 읽는 중 글을 안내 글로 덮지 않았다
+        a = s["after"]
+        assert a["open"] is True and a["seq"] == s["g1"] + 1 and a["busy"] is False, how     # 다시 열지 않았다
+        assert a["chosen"] is True and a["path"] == "weights/y.pt" and a["weights"] == "weights/y.pt", how
+        assert s["reads"] == [["weights/y.pt", True]] and s["gets"] == 1, how
+        assert a["toasts"] == CHANGED, how
+
+
 def test_new_project_keeps_busy_and_writes_only_into_its_own_dialog(got):
     np_ = got["np"]
     for name, case in np_.items():
@@ -1413,6 +1728,52 @@ def test_bulk_revert_save_failure_does_not_leave_the_batch_reverting(got):
     assert got["leftReverting"] == []
 
 
+def test_bulk_revert_keeps_a_list_reopened_while_saving_off(got):
+    """되돌리기를 누르고 그 앞의 지금 이미지 저장을 기다리는 사이 닫고 다시 연 일괄 수정 묶음 목록에서도 그 묶음은 꺼진 '되돌리는 중…'
+    이고, 눌러도 저장·되돌리기를 또 보내지 않는다 — 저장이 되면 되돌리기는 한 번만 나간다. 저장이 실패하면 다시 연 목록을 새로 받아 켜진
+    '되돌리기' 로 돌아오고 누르면 보낸다(2026-12-05 0937f1a 독립 재검증 audit-dialog-1: 저장을 기다리는 되돌리기 시나리오(auditSaveFails)는
+    저장이 끝난 뒤에야 다시 열어서, 되돌리는 중으로 치기를 저장 뒤로 옮겨도(다시 연 목록이 켜진 단추로 그려, 누르면 저장·되돌리기를 두 번
+    보내고 '되돌림 0장 · 그 뒤 고쳐서 건너뜀 300장' 이 떴다) 저장 실패 갈래가 다시 연 목록을 새로 받지 않아도(그 목록에 꺼진
+    '되돌리는 중…' 이 남아 눌러도 보내지 않았다 — 닫고 다시 열어야 켜졌다) 통과했다)."""
+    s = got["auditReopenWhileSaving"]["saved"]
+    assert s["g2"] == s["g1"] + 1 and s["reopened"] == {"off": True, "text": "되돌리는 중…"}
+    assert s["pressed"] == {"saves": 1, "reverts": 0} and s["sentRevert"] == 1
+    a = s["after"]                       # 되돌렸다 — 다시 연 그 목록을 새로 받았다
+    assert a["open"] is True and a["seq"] == s["g2"] + 1 and a["mode"] == "bulk" and a["buttons"] == 0 and a["undone"] == 1
+    assert s["toasts"] == [["되돌림 300장", False]]
+    f = got["auditReopenWhileSaving"]["failed"]
+    assert f["g2"] == f["g1"] + 1 and f["reopened"] == {"off": True, "text": "되돌리는 중…"}
+    assert f["pressed"] == {"saves": 1, "reverts": 0}
+    # 저장이 실패했다 — 다시 연 목록을 새로 받아 켜진 '되돌리기', 누르면 보낸다
+    assert f["shown"] == {"seq": f["g2"] + 1, "buttons": 1, "off": False, "text": "되돌리기", "undone": 0}
+    assert f["sentRevert"] == 1
+    a = f["after"]
+    assert a["open"] is True and a["seq"] == f["g2"] + 2 and a["mode"] == "bulk" and a["buttons"] == 0 and a["undone"] == 1
+    assert f["toasts"] == [["되돌림 300장", False]]
+
+
+def test_bulk_revert_save_failure_leaves_other_dialogs_alone(got):
+    """되돌리기 앞의 지금 이미지 저장을 기다리는 사이 변경 기록을 닫았거나 다른 창·다른 보기를 열었으면, 저장이 실패해도 보내지 않고 그
+    창을 그대로 둔다 — 변경 기록으로 덮거나, 닫아 둔 변경 기록을 다시 열거나, 그 보기를 일괄 수정 묶음으로 바꾸지 않는다. 다음에 연
+    목록에서 그 묶음은 켜진 '되돌리기' 이고 누르면 보낸다(2026-12-05 0937f1a 독립 재검증 audit-dialog-1: 저장 실패 갈래는 누른 창이 그대로인
+    것과 다시 연 일괄 수정 묶음 보기만 보아서, 그 갈래를 그 자리 줄로 풀어 쓰며 `modalIs(AUDIT.dlg)` 나 `AUDIT.mode === "bulk"` 를 빼도
+    통과했다 — 못 되돌린 갈래의 같은 경우는 test_bulk_revert_failure_leaves_other_dialogs_alone 이 본다)."""
+    f = got["auditSaveFail"]
+    for how in ("close", "other", "view"):
+        a = f[how]
+        assert a["saves"] == 1 and a["reverts"] == 0, how
+        assert a["reopened"] == {"off": False, "text": "되돌리기"} and a["sentAgain"] == 1, how
+        assert a["toasts"] == [["되돌림 300장", False]], how
+    a = f["close"]
+    assert a["open"] is False and a["seq"] == a["g1"] and a["histories"] == 1
+    a = f["other"]
+    assert a["open"] is True and a["other"] is True and a["title"] == "다른 창"
+    assert a["seq"] == a["g1"] + 1 and a["histories"] == 1
+    a = f["view"]                        # 변경 기록을 다른 보기로 다시 열었다 — 그 보기 그대로
+    assert a["open"] is True and a["title"] == "변경 기록" and a["seq"] == a["g1"] + 1
+    assert a["mode"] == "shrunk" and a["histories"] == 2 and a["lastUrl"] == "/api/history?limit=500&shrunk=1"
+
+
 def test_bulk_revert_failure_leaves_other_dialogs_alone(got):
     """못 되돌렸을 때 그새 변경 기록을 닫았거나 다른 창·다른 보기를 열었으면 알리기만 한다 — 그 창을 변경 기록으로 덮거나, 닫아 둔 변경
     기록을 다시 열거나, 그 보기를 일괄 수정 묶음으로 바꾸지 않는다. 다음에 연 목록에서 그 묶음은 켜진 '되돌리기' 다(2026-12-05 5935117
@@ -1459,6 +1820,33 @@ def test_bulk_revert_keeps_the_next_batch_off_while_reloading_the_current_image(
     assert a["open"] is True and a["seq"] == t["g2"] + 1 and a["mode"] == "bulk" and a["histories"] == 3
     assert a["buttons"] == 0 and a["undone"] == 2
     assert t["toasts"] == [["되돌림 300장", False], ["되돌림 200장", False]]
+
+
+def test_bulk_revert_refreshes_a_list_reopened_while_reloading_the_current_image(got):
+    """이미지를 연 채 되돌리고 서버의 답이 온 뒤, 지금 이미지를 다시 읽는 사이 다시 연 일괄 수정 묶음 목록 — 답이 올 때 누른 그 보기가
+    열려 있었든, 닫았든, 다른 창·다른 보기였든 같다. 되돌린 장이 없으면(서버가 '취소:' 줄을 안 쓴다) 그 묶음은 다시 읽기가 끝날 때까지
+    꺼진 '되돌리는 중…' 이고 눌러도 보내지 않으며, 끝나면 지금 열린 그 목록을 새로 받아 켜진 '되돌리기' 로 돌아온다(누르면 보낸다).
+    되돌렸으면 새로 받은 목록에서 '되돌림' 이다(2026-12-05 0937f1a 독립 재검증 audit-dialog-2: auditReloadClose 는 다시 읽는 사이 닫기만
+    하고 다른 시나리오는 서버의 답보다 먼저 다시 열어서, 새로 받을지를 답을 받던 때의 창이나 그때 일괄 수정 묶음 보기가 열려 있었는지로
+    정해도 — 그 판은 다시 연 목록에 0장을 되돌린 묶음을 꺼진 '되돌리는 중…' 으로 남겨 눌러도 보내지 않았다, 닫고 다시 열어야 켜졌다 —
+    답이 올 때 변경 기록이 열려 있지 않으면 되돌리는 중에서 바로 빼도 — 그 판은 다시 읽는 사이 다시 연 목록에서 같은 묶음을 또 보냈다 —
+    통과했다)."""
+    skipped = ["되돌림 0장 · 그 뒤 고쳐서 건너뜀 300장", False]
+    rr = got["auditReloadReopen"]
+    for how in ("open", "close", "other", "view"):
+        step = 1 if how in ("open", "close") else 2     # 다른 창·다른 보기를 열었으면 그 창만큼 하나 더
+        z = rr[f"{how}_zero"]
+        assert z["g2"] == z["g1"] + step and z["reloading"] == 1, how
+        assert z["during"] == {"seq": z["g2"], "buttons": 1, "off": True, "text": "되돌리는 중…", "undone": 0}, how
+        assert z["sentDuring"] == 1, how
+        assert z["after"] == {"seq": z["g2"] + 1, "buttons": 1, "off": False, "text": "되돌리기", "undone": 0}, how
+        assert z["sentAfter"] == 2 and z["toasts"] == [skipped, skipped], how
+        d = rr[f"{how}_done"]
+        assert d["g2"] == d["g1"] + step and d["reloading"] == 1, how
+        # 다시 읽는 동안에는 누를 수 있는 단추만 아니면 된다('되돌림' 이든 꺼진 '되돌리는 중…' 이든 — 다시 읽기가 끝나면 새로 받는다)
+        assert d["during"]["seq"] == d["g2"] and d["during"]["off"] is not False and d["sentDuring"] == 1, how
+        assert d["after"] == {"seq": d["g2"] + 1, "buttons": 0, "off": None, "text": None, "undone": 1}, how
+        assert d["sentAfter"] == 1 and d["toasts"] == [["되돌림 300장", False]], how
 
 
 def test_bulk_revert_keeps_a_reverting_batch_off_in_a_reopened_list(got):

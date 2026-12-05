@@ -604,7 +604,7 @@ def test_a_config_list_naming_a_class_twice_is_not_used(cfg, store, capsys, extr
     assert ingest.heal_config_classes(cfg, store) == [f"[경고] {problem} — 고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다"]
     assert store.get_classes() == CLASSES and not cfg.classes_txt.exists()
     assert problem.startswith(f"설정 파일(config.yaml)의 classes 에 같은 이름이 두 번 이상 있습니다(3번째 'car' = {n + 1}번째 "
-                              f"{extra!r})") and "한 줄만 남기세요" in problem, problem
+                              f"{extra!r})") and "원래 이름으로 되돌리세요" in problem, problem
     assert ingest.config_classes(cfg) is None
     assert ingest.discover_classes(cfg, store) == CLASSES
     assert f"[경고] 클래스 목록을 쓰지 않았습니다 — {problem}" in capsys.readouterr().out
@@ -614,6 +614,101 @@ def test_a_config_list_naming_a_class_twice_is_not_used(cfg, store, capsys, extr
         ingest_as_batch(cfg, store, "scan")
     assert store.get_classes() == CLASSES and table_rows(store) == (3, 0)
     assert build_class_map({0: "car"}, store.get_classes()) == {0: CLASSES.index("car")}    # 자동 라벨링의 car 도 그대로 2번
+
+
+@pytest.mark.parametrize("where", ["middle", "last"])
+def test_the_same_name_advice_keeps_every_class_number(cfg, store, capsys, where):
+    """같은 이름이 두 번인 설정의 classes 를 고치는 법은 겹친 이름이 목록의 어디에 있든 맞아야 한다 — 전에는 'DB 의 클래스 목록과 같은
+    자리의 줄을 남기고 다른 줄을 지웁니다' 라고 해, 5번째 줄(bus)을 'car' 로 잘못 적고 끝에 vest 를 더한 사람이 그대로 5번째 줄을 지우면
+    그 뒤 클래스가 한 칸씩 당겨진 목록이 검사를 지나 폴더 스캔이 DB 의 bus(4)를 truck 으로 … cone(9)을 vest 로 경고 없이 바꿨다
+    (2026-12-05 0937f1a 독립 재검증 cc-1). 이제 잘못 적은 이름을 원래 이름(같은 자리의 DB 클래스)으로 되돌리라 하고, 지워도 되는 것은 맨
+    끝 이름뿐이라고 한다 — 그대로 고친 목록은 DB 의 번호를 하나도 옮기지 않는다."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    conf = list(CLASSES)
+    if where == "middle":
+        conf[4] = "car"                                                     # 5번째(bus)를 car 로 잘못 적었다
+    conf.append("vest" if where == "middle" else "car")                    # 끝에 붙인 새 클래스 — last 는 그것을 car 로 잘못 적었다
+    cfg.raw["classes"] = conf
+    (line,) = ingest.heal_config_classes(cfg, store)
+    assert f"(3번째 'car' = {5 if where == 'middle' else len(conf)}번째 'car')" in line, line
+    for words in ("잘못 적은 이름을 원래 이름으로 되돌리세요", "원래 이름은 같은 자리의 DB 클래스", "검수 화면 클래스 칸",
+                  "지워도 되는 것은 맨 끝 이름뿐입니다", "가운데 이름을 지우면 그 뒤 클래스의 번호가 하나씩 당겨져 박스가 다른 클래스를 가리킵니다"):
+        assert words in line, (words, line)
+    assert "지웁니다" not in line and "한 줄만 남기세요" not in line, line
+    if where == "middle":
+        conf[4] = store.get_classes()[4]                                    # 안내대로 — 같은 자리의 DB 클래스(bus)로 되돌린다
+    else:
+        conf.pop()                                                          # 맨 끝 이름은 지워도 된다
+    cfg.raw["classes"] = conf
+    ingest.discover_classes(cfg, store)                                     # 폴더 스캔의 목록 쓰기
+    assert "[경고]" not in capsys.readouterr().out
+    assert class_rows(store) == list(enumerate([*CLASSES, "vest"] if where == "middle" else CLASSES))
+
+
+def test_a_config_name_differing_only_in_case_from_a_kept_db_class_is_not_written(cfg, store, capsys):
+    """설정의 이름이 목록보다 뒤라 그대로 두는 DB 클래스와 대소문자·앞뒤 빈칸만 달라도 쓰지 않는다 — 화면에서 더한 'Van'(10)이 있는 DB 에
+    설정의 5번째를 'van' 으로 바꾼 폴더 스캔이 'van'(4)·'Van'(10)을 함께 두어(UNIQUE 는 글자 그대로라 막지 않는다) 자동 라벨링의 van
+    예측과 시드의 van 카테고리가 뒤의 번호(10)로 갔다(2026-12-05 0937f1a 독립 재검증 cc-2 — 이름은 대소문자·앞뒤 빈칸 없이 견주어
+    잇는다: `classmap.norm`). 이제 그 목록은 쓰지 않고 겹치는 두 이름과 DB 의 번호를 말한다."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    store.set_classes([*CLASSES, "Van"])
+    conf = list(CLASSES)
+    conf[4] = "van"
+    cfg.raw["classes"] = conf
+    assert ingest.discover_classes(cfg, store) == [*CLASSES, "Van"]
+    out = capsys.readouterr().out
+    assert ("[경고] 클래스 목록을 쓰지 않았습니다(설정 파일(config.yaml)의 classes 를 DB 에 맞추지 않음) — 쓰려는 클래스 목록의 5번째 "
+            "'van' 이 DB 에는 번호 10 로 있습니다('Van' — 대소문자·앞뒤 빈칸만 달라도 같은 이름으로 읽힙니다.") in out, out
+    assert class_rows(store) == list(enumerate([*CLASSES, "Van"]))
+
+
+@pytest.mark.parametrize("extra", ["car", "Car", "CAR"])
+def test_a_classes_txt_naming_a_class_twice_is_not_written(cfg, store, capsys, extra):
+    """설정의 classes 가 비어 폴더 스캔이 classes.txt 의 이름을 쓸 때도 끝에 더한 이름이 DB 의 클래스와 같으면(대소문자만 달라도) 쓰지
+    않는다 — 전에는 그대로 써, 끝에 'Car' 를 더한 classes.txt 면 DB 에 'car'(2)·'Car'(10)가 함께 들어 자동 라벨링의 car 예측이 새
+    'Car' 로 저장됐다(2026-12-05 0937f1a 독립 재검증 cc-2). 이제 DB 에 쓰는 마지막 관문(`store._name_clash`)이 막아 그 파일과 두 이름·DB
+    의 번호를 말하고 DB 는 그대로 둔다(스캔은 계속한다). 고칠 것은 설정의 같은 이름 글과 한 글이다(`SAME_NAME_FIX` — 줄을 지우라고 하지
+    않는다)."""
+    from autolabel import ingest
+    from autolabel.classmap import build_class_map
+    from autolabel.store import SAME_NAME_FIX
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = []
+    cfg.classes_txt.write_text("\n".join([*CLASSES, extra]) + "\n", encoding="utf-8")
+    assert ingest.discover_classes(cfg, store) == CLASSES
+    out = capsys.readouterr().out
+    same = "" if extra == "car" else f" — 'car'·'{extra}' 은 대소문자·앞뒤 빈칸만 달라 같은 이름으로 읽힙니다"
+    assert (f"[경고] 클래스 목록을 쓰지 않았습니다({cfg.classes_txt} 를 DB 에 맞추지 않음) — 쓰려는 클래스 목록에 '{extra}' 이 두 번 "
+            f"있습니다(3번째·11번째 — DB 에서는 번호 2{same}) — 클래스 이름은 하나씩이어야 합니다. {SAME_NAME_FIX}") in out, out
+    assert class_rows(store) == list(enumerate(CLASSES))
+    assert build_class_map({0: "car"}, store.get_classes()) == {0: CLASSES.index("car")}    # 자동 라벨링의 car 는 그대로 2번
+
+
+def test_a_classes_txt_mirroring_an_old_same_name_pair_scans_quietly(cfg, store, capsys):
+    """DB 에 예전 판·앱 밖이 남긴 같은 이름 둘('car'(2)·'Car'(10))이 이미 있으면 앱이 DB 를 옮겨 적은 classes.txt 도 그 둘을 담는다 — 그
+    목록을 DB 를 모르는 같은 이름 검사로 먼저 거르면 폴더 스캔마다 따를 수 없는 경고('원래 이름으로 되돌리세요' — 두 이름 다 이미 그
+    자리의 DB 이름이다)가 뜨고 끝에 더한 클래스도 붙지 않는다(2026-12-05 0937f1a 독립 재검증 cc-2 의 리뷰 R2). 그래서 마지막 관문만
+    거르고, 그 관문은 이 쓰기가 만들지 않는 겹침을 막지 않는다 — 같은 목록은 말없이 지나가고 끝에 더한 클래스는 붙는다."""
+    from autolabel import ingest
+    from autolabel.config import write_classes_txt
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = []
+    outside_sql(cfg.db, "INSERT INTO classes(idx, name) VALUES (?, 'Car')", (len(CLASSES),))   # 예전 판이 남긴 겹침
+    old = [*CLASSES, "Car"]
+    assert write_classes_txt(cfg, store.get_classes()) is None                 # 앱이 DB 를 옮겨 적는 그대로
+    for _scan in range(2):
+        assert ingest.discover_classes(cfg, store) == old
+        assert capsys.readouterr().out == ""
+    cfg.classes_txt.write_text(cfg.classes_txt.read_text(encoding="utf-8") + "vest\n", encoding="utf-8")    # 끝에 클래스를 더했다
+    assert ingest.discover_classes(cfg, store) == [*old, "vest"]
+    assert capsys.readouterr().out == ""
+    assert class_rows(store) == list(enumerate([*old, "vest"]))
 
 
 @pytest.mark.parametrize("kind", ["capture", "upload", "scan"])
@@ -631,7 +726,7 @@ def test_a_config_list_with_a_middle_class_removed_does_not_stop_the_ingest(cfg,
     clash = "쓰려는 클래스 목록의 9번째 'cone' 이 DB 에는 번호 9 로 있습니다"
     assert ingest.discover_classes(cfg, store) == CLASSES                   # 시드 폴더 없이(seed_images) — 폴더 스캔의 목록 쓰기
     out = capsys.readouterr().out
-    assert "[경고] 클래스 목록을 쓰지 않았습니다(설정의 classes 를 DB 에 맞추지 않음) — " + clash in out, out
+    assert "[경고] 클래스 목록을 쓰지 않았습니다(설정 파일(config.yaml)의 classes 를 DB 에 맞추지 않음) — " + clash in out, out
     assert "순서를 바꾸면 그 뒤 클래스의 번호가 옮겨 가" in out, out
     cfg.raw["data"]["seed_coco"] = str(cfg.db.parent / "no_seed_here")    # 적혀 있지만 폴더가 없다 — 시드를 이으려 목록을 쓴다
     u1 = unlabeled_one(cfg)
@@ -645,17 +740,85 @@ def test_a_config_list_with_a_middle_class_removed_does_not_stop_the_ingest(cfg,
     assert class_rows(store) == list(enumerate(CLASSES)) and table_rows(store) == (1, 0)
 
 
-def test_seed_categories_naming_a_class_twice_stop_with_the_reason(cfg, store):
+@pytest.mark.parametrize("problem", ["clash", "gap"])
+@pytest.mark.parametrize("source", ["config", "classes_txt"])
+def test_the_class_write_warning_names_the_file_it_read(cfg, store, capsys, source, problem):
+    """폴더 스캔이 클래스 목록을 쓰지 못한 경고(`_write_listed`)는 그 목록을 읽은 파일을 가리킨다 — 전에는 classes.txt 에서 읽은 목록도
+    '설정의 classes 를 DB 에 맞추지 않음' 이라고 해, 비어 있는 설정의 classes 를 찾게 했다(2026-12-05 0937f1a 독립 재검증 cc-3). 이름이
+    그대로 둘 DB 의 뒤쪽 클래스와 겹친 때(`ClassNameClash`)도, 번호에 빈 자리가 있는 때(`ClassNumbering`)도 같다."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    if problem == "clash":
+        names = [c for c in CLASSES if c != "bus"]                          # 가운데 클래스를 지웠다 — cone 이 9번째로 온다
+        why = "쓰려는 클래스 목록의 9번째 'cone' 이 DB 에는 번호 9 로 있습니다"
+    else:
+        outside_sql(cfg.db, "DELETE FROM classes WHERE idx = 4")
+        names = [*CLASSES, "vest"]
+        why = "DB 의 클래스 번호(classes 표의 idx)가 0 부터 빈 자리 없이 이어지지 않습니다(빈 번호 4)"
+    before = class_rows(store)
+    if source == "config":
+        cfg.raw["classes"] = names
+        head = "[경고] 클래스 목록을 쓰지 않았습니다(설정 파일(config.yaml)의 classes 를 DB 에 맞추지 않음) — "
+    else:
+        cfg.raw["classes"] = []
+        cfg.classes_txt.write_text("# 클래스 목록\n" + "\n".join(names) + "\n", encoding="utf-8")
+        head = f"[경고] 클래스 목록을 쓰지 않았습니다({cfg.classes_txt} 를 DB 에 맞추지 않음) — "
+    ingest.discover_classes(cfg, store)
+    out = capsys.readouterr().out
+    assert head + why in out, out
+    assert class_rows(store) == before
+
+
+@pytest.mark.parametrize("listed", ["bus_removed", "cone_to_vest"])
+def test_a_gap_is_reported_before_a_name_clash(cfg, store, capsys, listed):
+    """번호에 빈 자리가 있는 DB 에 그대로 둘 뒤쪽 클래스와 겹치는 목록을 쓰려 하면 빈 자리를 먼저 말한다 — `set_classes` 는 빈 자리
+    (`ClassNumbering`)를 이름 겹침(`ClassNameClash`)보다 먼저 본다. 겹침 글대로 고친 목록도 DB 의 줄을 하나라도 바꾸거나 더하면 빈
+    자리 때문에 다시 막히니 먼저 고칠 것은 빈 자리다. 두 확인의 순서를 바꾼 돌연변이를 잡는 테스트가 없었다(2026-12-05 0937f1a 독립
+    재검증 cc-4)."""
+    from autolabel import ingest
+    from autolabel.store import ClassNumbering
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))      # 앱 밖에서 oops(10)를 지웠다 — vest 는 11 그대로
+    before = class_rows(store)
+    names = [c for c in CLASSES if c != "bus"] if listed == "bus_removed" else [*CLASSES[:-1], "vest"]
+    with pytest.raises(ClassNumbering) as err:                              # 겹침(cone 9·vest 11)보다 빈 자리(10)가 먼저
+        store.set_classes(names)
+    assert f"빈 번호 {last}" in err.value.problem, err.value.problem
+    cfg.raw["classes"] = names
+    ingest.discover_classes(cfg, store)
+    out = capsys.readouterr().out
+    assert f"빈 번호 {last}" in out and "쓰려는 클래스 목록의" not in out, out
+    assert class_rows(store) == before
+
+
+@pytest.mark.parametrize("second", ["car", "Car", " car"])
+def test_seed_categories_naming_a_class_twice_stop_with_the_reason(cfg, store, second):
     """설정의 classes 도 DB 의 클래스도 없어 시드 COCO 의 카테고리 이름으로 목록을 정하는데 같은 이름이 두 번이면(합친 데이터셋 — 번호만
-    다른 'car' 둘) 그 목록을 DB 에 쓰다 UNIQUE 의 sqlite3.IntegrityError 로 스캔이 죽었다(2026-12-05 5935117 독립 검증 seed-3 — set_classes
-    의 같은 막음). 이제 쓰지 않고 겹친 이름을 말하며 멈춘다(넣을 새 시드가 있으니 — 아무것도 넣지 않는다)."""
+    다른 'car' 둘) 그 목록을 DB 에 쓰다 UNIQUE 의 sqlite3.IntegrityError 로 스캔이 죽었고(2026-12-05 5935117 독립 검증 seed-3), 대소문자·
+    앞뒤 빈칸만 다르면('car'·'Car') 그대로 DB 에 써 번호를 이을 때 뒤의 것이 이겨 'car' 카테고리의 박스까지 모두 번호 1('Car')로 검수
+    없이 승인됐다(2026-12-05 0937f1a 독립 재검증 cc-2). 이제 쓰지 않고 그 json 과 겹친 이름을 말하며 멈춘다(넣을 새 시드가 있으니 —
+    아무것도 넣지 않는다). 안내대로 설정에 classes 를 적으면 두 카테고리의 박스가 이름으로 이어져 한 클래스로 들어간다."""
     from autolabel.workbatch import ingest_as_batch
 
     cfg.raw["classes"] = []
     outside_sql(cfg.db, "DELETE FROM classes")
-    seed_raw(cfg, ["s.jpg"], [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]}],
-             [{"id": 1, "name": "car"}, {"id": 2, "name": "car"}])
-    with pytest.raises(RuntimeError, match="시드 COCO 를 넣지 않았습니다 — 쓰려는 클래스 목록에 'car' 이 두 번 있습니다\\(1번째·2번째\\)"
-                                           ".*넣을 새 시드 1장"):
+    seed_raw(cfg, ["s.jpg"], [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]},
+                              {"id": 2, "image_id": 1, "category_id": 2, "bbox": [5, 5, 3, 3]}],
+             [{"id": 1, "name": "car"}, {"id": 2, "name": second}])
+    with pytest.raises(RuntimeError) as err:
         ingest_as_batch(cfg, store, "scan")
+    msg = str(err.value)
+    assert msg.startswith("시드 COCO 를 넣지 않았습니다 — 시드 COCO 카테고리("), msg
+    assert (f"train_annotations.json)에 같은 이름이 두 번 이상 있습니다('car' = {second!r}) — 대소문자·앞뒤 빈칸만 다른 것도 같은 "
+            "클래스로 읽힙니다. 같은 클래스면 설정 파일(config.yaml)의 classes 에 클래스 목록을 적고") in msg, msg
+    assert "다른 클래스면 json 의 카테고리 이름을 서로 다르게 고친 뒤" in msg and "넣을 새 시드 1장" in msg, msg
     assert class_rows(store) == [] and table_rows(store) == (0, 0)
+    cfg.raw["classes"] = ["car"]                                            # 안내대로 — 설정에 적으면 카테고리를 이름으로 잇는다
+    ingest_as_batch(cfg, store, "scan")
+    with store.connect() as con:
+        assert sorted(int(r[0]) for r in con.execute("SELECT cls FROM boxes")) == [0, 0]
+    assert class_rows(store) == [(0, "car")] and table_rows(store) == (1, 2)

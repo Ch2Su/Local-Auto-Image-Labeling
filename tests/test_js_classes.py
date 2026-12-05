@@ -23,9 +23,11 @@ app.js 의 `classRowInfo`(줄마다 현재·전체 수와 지우기 단추의 �
   버려지고 그 받기가 실패했을 때 지운 클래스가 칸에 남았다. 고른 번호가 그대로이고 이름만 바뀌었으면 '없어졌다' 가 아니라 '이름이
   바뀌었다' 로 알린다(필터 글도 '지워졌거나 이름이 바뀐').
 - 2026-12-05 5935117 독립 검증 store-6(`build_adopt`): 클래스 더하기는 서버가 409 와 `adopt`(새 번호를 이미 쓰는 목록 밖 번호의 박스)를
-  주면 그 수를 들어 묻고, 예면 adopt: true 로 다시 보낸다 — 아니오면 아무것도 바꾸지 않는다. 처리기 몸통은 `addClass` 로 뺐다
-  (`add_class_handler` 가 그 함수와 단추에 잇는 줄을 뗀다).
-이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS·STALE_PARTS·ADOPT_PARTS 도 맞출 것.
+  주면 그 수를 들어 묻고, 예면 그 409 의 번호별 수({"<번호>": n})를 adopt 에 실어 다시 보내며, 다시 보낸 것도 409 adopt 면 새 수로
+  다시 묻는다(0937f1a 독립 재검증 ce-2) — 아니오면 아무것도 바꾸지 않는다. 처리기 몸통은 `addClass` 로 뺐다(`add_class_handler` 가
+  그 함수와 단추에 잇는 줄을 뗀다). 더하기가 도는 동안 다시 누른 단추·Enter 는 버린다(`S.classAdding` — `build_add_twice`, Enter
+  처리기는 `add_class_keys` 가 `ADD_KEYS` 줄부터 뗀다, ce-3).
+이름·모양을 바꾸면 PARTS·CONSTS·LISTAT_PARTS·GONE_PARTS·STALE_PARTS·ADOPT_PARTS·ADD_KEYS 도 맞출 것.
 """
 
 from __future__ import annotations
@@ -404,9 +406,14 @@ ADOPT_PARTS = ("dropGoneClasses", "classGone", "noteGoneClasses")
 ADOPT_DETAIL = "새 클래스의 번호를 이미 쓰는 박스가 2개 있습니다 — 더하면 그 박스가 'vest' 박스가 됩니다. 그 박스가 든 이미지 1장의 id: 7"
 ADOPT = {"total": 2, "images": 1, "ids": [7], "boxes": [{"index": 4, "name": "vest", "n": 2}]}
 ASKS = {"status": 409, "detail": ADOPT_DETAIL, "data": {"detail": ADOPT_DETAIL, "adopt": ADOPT}}
+# 다시 보낸 요청에 서버가 다시 묻는다 — 확인한 뒤 그새 그 번호의 박스가 늘었다(2026-12-05 0937f1a 독립 재검증 ce-2)
+AGAIN_DETAIL = ("확인한 뒤 그새 박스가 바뀌어 더하지 않았습니다(확인한 수: 번호 4 2개) — 새 클래스의 번호를 이미 쓰는 박스가 3개 "
+                "있습니다 — 더하면 그 박스가 'vest' 박스가 됩니다")
+AGAIN = {"total": 3, "images": 2, "ids": [7, 9], "boxes": [{"index": 4, "name": "vest", "n": 3}]}
+ASKS_AGAIN = {"status": 409, "detail": AGAIN_DETAIL, "data": {"detail": AGAIN_DETAIL, "adopt": AGAIN}}
 ADDED = {"classes": [*CLASSES, "vest"], "index": 4}
 GAP = "클래스 번호(idx)에 빈 자리가 있습니다"
-# 장면 — yes: 묻기에 답, answers: 서버 답(차례대로 — status 가 있으면 그 status·data 를 단 오류)
+# 장면 — yes: 묻기에 답(목록이면 차례대로), answers: 서버 답(차례대로 — status 가 있으면 그 status·data 를 단 오류)
 ADDS = {
     "declined": {"yes": False, "answers": [ASKS]},
     "accepted": {"yes": True, "answers": [ASKS, ADDED]},
@@ -414,6 +421,8 @@ ADDS = {
     "other_409": {"yes": True, "answers": [{"status": 409, "detail": GAP, "data": {"detail": GAP}}]},
     "resend_fails": {"yes": True, "answers": [ASKS, {"status": 400, "detail": "클래스 이름이 비어 있습니다.",
                                                       "data": {"detail": "클래스 이름이 비어 있습니다."}}]},
+    "re_asked": {"yes": [True, True], "answers": [ASKS, ASKS_AGAIN, ADDED]},
+    "re_declined": {"yes": [True, False], "answers": [ASKS, ASKS_AGAIN]},
 }
 
 
@@ -431,7 +440,7 @@ def build_adopt(app: str) -> str:
         "  if (r && r.status) { const e = new Error(r.detail); e.status = r.status; e.data = r.data; throw e; }",
         "  return r;",
         "};",
-        "const confirm = (m) => { log('confirm', m); return YES; };",
+        "const confirm = (m) => { log('confirm', m); return Array.isArray(YES) ? YES.shift() : YES; };",
         "const toast = (m, err) => log('toast', m, !!err);",
         "const setClass = (i) => { log('setClass', i); S.curClass = i; };",
         "const openAddRow = (kind, open) => log('openAddRow', kind, open);",
@@ -445,10 +454,86 @@ def build_adopt(app: str) -> str:
         "(async () => {",
         "  for (const [name, f] of Object.entries(ADDS)) {",
         "    S = { classes: " + json.dumps(CLASSES) + ", curClass: 1, filterClasses: new Set(), listAt: null, stateSeq: 0 };",
-        "    calls = []; ANS = [...f.answers]; YES = f.yes; $('#new-class').value = ' vest ';",
+        "    calls = []; ANS = [...f.answers]; YES = Array.isArray(f.yes) ? [...f.yes] : f.yes; $('#new-class').value = ' vest ';",
         "    await EL['#btn-add-class'].onclick();",
-        "    out[name] = { calls, classes: S.classes, cur: S.curClass, seq: S.stateSeq, typed: $('#new-class').value, left: ANS.length };",
+        "    out[name] = { calls, classes: S.classes, cur: S.curClass, seq: S.stateSeq, typed: $('#new-class').value, left: ANS.length,",
+        "                  adding: S.classAdding ?? null };",
         "  }",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+
+
+# 클래스 칸의 Enter 처리기 — 단추를 누른다(그 처리기 줄부터 맨 왼쪽 '});' 까지 글자로)
+ADD_KEYS = '$("#new-class").addEventListener("keydown", (e) => {'
+
+
+def add_class_keys(app: str) -> str:
+    assert ADD_KEYS in app, "클래스 칸의 Enter 처리기가 없다"
+    start = app.index(ADD_KEYS)
+    return app[start:app.index("\n});", start) + len("\n});")]
+
+
+def build_add_twice(app: str) -> str:
+    """클래스 더하기를 도는 동안 다시 누른다(2026-12-05 0937f1a 독립 재검증 ce-3) — 서버 답은 테스트가 놓아 줄 때까지 기다린다(PENDING).
+    첫 POST 가 도는 사이 단추와 Enter, 묻기 창이 떠 있는 동안 단추와 Enter. 취소한 뒤·오류로 끝난 뒤에는 다시 누를 수 있다."""
+    return "\n".join([
+        "let S = null, calls = [], PENDING = [], YES = [], DURING = null;",
+        "const log = (...a) => calls.push(a);",
+        "const EL = {};",
+        "const mk = () => ({ value: '', on: {}, addEventListener(t, f) { this.on[t] = f; }, click() { return this.onclick(); } });",
+        "const $ = (sel) => EL[sel] || (EL[sel] = mk());",
+        "const api = (url, o) => { log('api', url, o.method, o.body); return new Promise((ok, no) => PENDING.push({ ok, no })); };",
+        "const confirm = (m) => { log('confirm', m); if (DURING) { const f = DURING; DURING = null; f(); } return YES.shift(); };",
+        "const toast = (m, err) => log('toast', m, !!err);",
+        "const setClass = (i) => { log('setClass', i); S.curClass = i; };",
+        "const openAddRow = (kind, open) => log('openAddRow', kind, open);",
+        "const renderClassFilter = () => log('renderClassFilter');",
+        "const renderFilterSummary = () => log('renderFilterSummary');",
+        "const loadState = async (o) => log('loadState', o);",
+        *(js_function(app, name) for name in ADOPT_PARTS),
+        add_class_handler(app),
+        add_class_keys(app),
+        f"const ASKS = {json.dumps(ASKS, ensure_ascii=False)}, ADDED = {json.dumps(ADDED)};",
+        "const tick = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };",
+        "const answer = (r) => { const p = PENDING.shift(); if (!p) return log('no-request');",
+        "  if (r.status) { const e = new Error(r.detail); e.status = r.status; e.data = r.data; p.no(e); } else p.ok(r); };",
+        "const press = () => EL['#btn-add-class'].onclick();",
+        "const enter = () => EL['#new-class'].on.keydown({ key: 'Enter', isComposing: false, keyCode: 13 });",
+        "const fresh = () => { S = { classes: " + json.dumps(CLASSES) + ", curClass: 1, filterClasses: new Set(), listAt: null,",
+        "                            stateSeq: 0 }; calls = []; $('#new-class').value = ' vest '; };",
+        "// 끝나지 않으면(옛 코드 — 둘째 요청이 첫 답을 가져가 다시 보내기가 답을 못 받는다) 그 결과만 틀린다",
+        "const settle = (p) => Promise.race([p.then(() => 'done'), new Promise((r) => setTimeout(() => r('hung'), 500))]);",
+        "(async () => {",
+        "  const out = {};",
+        "  fresh(); YES = [true];",
+        "  const first = press();",
+        "  await tick();",
+        "  const again = press(); enter();                        // 첫 POST 가 도는 사이",
+        "  await tick();",
+        "  out.whilePosting = PENDING.length;",
+        "  DURING = () => { press(); enter(); };                  // 묻기 창이 떠 있는 동안",
+        "  answer(ASKS);",
+        "  await tick();",
+        "  out.afterAsk = PENDING.length;",
+        "  while (PENDING.length) answer(ADDED);",
+        "  out.first = await settle(first); out.again = await settle(again);",
+        "  await tick();",
+        "  out.double = { calls, adding: S.classAdding ?? null, classes: S.classes, typed: $('#new-class').value };",
+        "  fresh(); YES = [false];                                // 취소 — 아무것도 바꾸지 않고 풀린다",
+        "  const c1 = press(); await tick(); answer(ASKS);",
+        "  out.c1 = await settle(c1);",
+        "  out.cancelled = { calls, adding: S.classAdding ?? null, classes: S.classes, left: PENDING.length };",
+        "  calls = []; YES = [true];                              // 그 뒤에는 다시 누를 수 있다 — Enter 로(처리기가 단추를 누른다)",
+        "  enter(); await tick(); answer(ADDED); await tick();",
+        "  out.afterCancel = { calls, adding: S.classAdding ?? null, classes: S.classes };",
+        "  fresh(); YES = [];                                     // 오류로 끝나도 풀린다",
+        "  const e1 = press(); await tick(); answer({ status: 400, detail: '클래스 이름이 비어 있습니다.', data: {} });",
+        "  out.e1 = await settle(e1);",
+        "  out.failed = { calls, adding: S.classAdding ?? null };",
+        "  calls = [];",
+        "  const e2 = press(); await tick(); answer(ADDED); out.e2 = await settle(e2);",
+        "  out.afterFail = { calls: calls.map((c) => c[0]), adding: S.classAdding ?? null };",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -490,6 +575,12 @@ def stale(node, tmp_path_factory) -> dict:
 def adopt(node, tmp_path_factory) -> dict:
     app = (WEB / "app.js").read_text(encoding="utf-8")
     return run_node(node, build_adopt(app), tmp_path_factory.mktemp("adopt"))
+
+
+@pytest.fixture(scope="module")
+def twice(node, tmp_path_factory) -> dict:
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build_add_twice(app), tmp_path_factory.mktemp("twice"))
 
 
 def toasts(r: dict) -> list:
@@ -745,8 +836,9 @@ ADD_DONE = ["renderClassFilter", "setClass", "openAddRow", "loadState"]
 
 def test_adding_a_class_asks_before_it_takes_boxes_past_the_list(adopt):
     """서버가 409 와 adopt(새 번호를 이미 쓰는 목록 밖 번호의 박스 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)를 주면 그 수를 들어 묻고, 예면
-    adopt: true 로 다시 보낸다. 아니오면 아무것도 바꾸지 않는다 — 친 이름도 그대로 둔다(2026-12-05 5935117 독립 검증 store-6: 전에는
-    서버가 묻지 않고 새 클래스에 그 박스를 넘겼다). 다른 409·400 은 전처럼 알리기만 한다."""
+    본 번호별 수({"4": 2})를 adopt 로 실어 다시 보낸다(2026-12-05 0937f1a 독립 재검증 ce-2 — 전에는 adopt: true 하나라 확인한 뒤 그새 생긴
+    박스까지 넘어갔다). 아니오면 아무것도 바꾸지 않는다 — 친 이름도 그대로 둔다(2026-12-05 5935117 독립 검증 store-6: 전에는 서버가
+    묻지 않고 새 클래스에 그 박스를 넘겼다). 다른 409·400 은 전처럼 알리기만 한다."""
     d = adopt["declined"]
     assert [c[0] for c in d["calls"]] == ["api", "confirm"], d["calls"]
     assert d["calls"][0][1:] == ["/api/classes", "POST", {"name": "vest"}]
@@ -756,8 +848,20 @@ def test_adding_a_class_asks_before_it_takes_boxes_past_the_list(adopt):
 
     a = adopt["accepted"]
     assert [c[0] for c in a["calls"]] == ["api", "confirm", "api", *ADD_DONE], a["calls"]
-    assert a["calls"][2][1:] == ["/api/classes", "POST", {"name": "vest", "adopt": True}]
+    assert a["calls"][2][1:] == ["/api/classes", "POST", {"name": "vest", "adopt": {"4": 2}}]
     assert (a["classes"], a["cur"], a["seq"], a["typed"], a["left"]) == ([*CLASSES, "vest"], 4, 1, "", 0)
+
+    # 다시 보낸 것도 409 adopt — 그새 박스가 바뀌었다. 새 수로 다시 묻고, 예면 새 수를 싣는다(ce-2)
+    q = adopt["re_asked"]
+    assert [c[0] for c in q["calls"]] == ["api", "confirm", "api", "confirm", "api", *ADD_DONE], q["calls"]
+    assert q["calls"][2][1:] == ["/api/classes", "POST", {"name": "vest", "adopt": {"4": 2}}]
+    again = q["calls"][3][1]
+    assert again.startswith(AGAIN_DETAIL) and "그 박스 3개를 'vest' 박스로 두고 더할까요?" in again, again
+    assert q["calls"][4][1:] == ["/api/classes", "POST", {"name": "vest", "adopt": {"4": 3}}]
+    assert (q["classes"], q["cur"], q["typed"], q["left"]) == ([*CLASSES, "vest"], 4, "", 0)
+    n = adopt["re_declined"]                                                           # 다시 물었을 때 취소 — 아무것도 안 바꾼다
+    assert [c[0] for c in n["calls"]] == ["api", "confirm", "api", "confirm"], n["calls"]
+    assert (n["classes"], n["cur"], n["seq"], n["typed"], n["left"]) == (CLASSES, 1, 0, " vest ", 0)
 
     p = adopt["plain"]                                                                 # 막을 박스가 없으면 묻지 않는다
     assert [c[0] for c in p["calls"]] == ["api", *ADD_DONE] and p["classes"] == [*CLASSES, "vest"], p["calls"]
@@ -769,6 +873,30 @@ def test_adding_a_class_asks_before_it_takes_boxes_past_the_list(adopt):
     f = adopt["resend_fails"]                                                          # 다시 보낸 것이 막혔다 — 알리고 그대로
     assert [c[0] for c in f["calls"]] == ["api", "confirm", "api", "toast"], f["calls"]
     assert f["calls"][-1][1:] == ["클래스 이름이 비어 있습니다.", True] and f["classes"] == CLASSES
+    # 어느 끝(더함·취소·오류)이든 도는 중 표시가 풀린다(ce-3 — S.classAdding)
+    assert all(r["adding"] is False for r in adopt.values()), {k: r["adding"] for k, r in adopt.items()}
+
+
+def test_adding_a_class_ignores_presses_while_it_runs(twice):
+    """더하기가 도는 동안(첫 POST 를 기다리는 사이, 묻기 창이 떠 있는 동안) 다시 누른 단추·Enter 는 버린다 — 전에는 POST 가 도는 사이 한
+    번 더 누르면 POST 가 둘 나가고 묻기 창이 두 번 떴으며, 둘 다 예면 다시 보내기도 두 번 나갔다(2026-12-05 0937f1a 독립 재검증 ce-3 —
+    클래스 지우기의 S.classRemoving 과 같은 막이가 더하기에는 없었다). 취소·오류로 끝나도 풀려 다시 누를 수 있다."""
+    assert (twice["whilePosting"], twice["afterAsk"]) == (1, 1), twice                 # 도는 동안 요청은 늘 하나
+    assert (twice["first"], twice["again"]) == ("done", "done"), twice
+    d = twice["double"]
+    assert [c[0] for c in d["calls"]] == ["api", "confirm", "api", *ADD_DONE], d["calls"]
+    assert d["calls"][0][1:] == ["/api/classes", "POST", {"name": "vest"}]
+    assert d["calls"][2][1:] == ["/api/classes", "POST", {"name": "vest", "adopt": {"4": 2}}]
+    assert (d["adding"], d["classes"], d["typed"]) == (False, [*CLASSES, "vest"], "")
+    c = twice["cancelled"]                                                             # 취소 — 아무것도 안 바꾸고 풀린다
+    assert twice["c1"] == "done" and [x[0] for x in c["calls"]] == ["api", "confirm"], c["calls"]
+    assert (c["adding"], c["classes"], c["left"]) == (False, CLASSES, 0)
+    a = twice["afterCancel"]                                                           # 그 뒤 Enter 는 보통처럼 더한다
+    assert [x[0] for x in a["calls"]] == ["api", *ADD_DONE] and a["calls"][0][1:] == ["/api/classes", "POST", {"name": "vest"}], a
+    assert (a["adding"], a["classes"]) == (False, [*CLASSES, "vest"])
+    f = twice["failed"]                                                                # 오류로 끝나도 풀린다
+    assert twice["e1"] == "done" and [x[0] for x in f["calls"]] == ["api", "toast"] and f["adding"] is False, f
+    assert twice["e2"] == "done" and twice["afterFail"] == {"calls": ["api", *ADD_DONE], "adding": False}
 
 
 def test_remove_ignores_a_second_press_while_running(got):

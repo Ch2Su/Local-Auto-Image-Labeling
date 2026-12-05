@@ -576,7 +576,8 @@ class ClassAdopts(RuntimeError):
     """add_class·set_classes(adopt=False) — 이 쓰기가 새로 만들 클래스 번호를 이미 쓰는 박스가 있다(목록에 없는 번호 — 앱 밖에서 쓴
     줄이거나 이름을 잃은 클래스의 박스). 그대로 더하면 그 박스가 말없이 새 클래스 박스가 되므로 아무것도 바꾸지 않았다(2026-12-05
     5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 그 박스 때문에 막으면서 더하기·목록 늘리기는 묻지 않고 새 클래스에 넘겼다:
-    `UnknownClass` 머리말이 결함이라고 한 그 결과다). held 는 {새 번호: 그 번호를 쓰는 박스 수}(`_adopted`)."""
+    `UnknownClass` 머리말이 결함이라고 한 그 결과다). held 는 {새 번호: 그 번호를 쓰는 박스 수}(`_adopted`) — adopt 로 확인한 수를
+    실어 왔는데 센 것과 달라도 이것이다(지금 센 수 — `_adopt_check`, 2026-12-05 0937f1a 독립 재검증 ce-2)."""
 
     def __init__(self, held: dict[int, int]):
         super().__init__("새 클래스 번호를 이미 쓰는 박스가 있습니다: "
@@ -654,6 +655,22 @@ def _adopted(con: sqlite3.Connection, lo: int, hi: int) -> dict[int, int]:
         "SELECT cls, COUNT(*) FROM boxes WHERE typeof(cls) = 'integer' AND cls >= ? AND cls < ? GROUP BY cls", (lo, hi))}
 
 
+def _adopt_check(con: sqlite3.Connection, lo: int, hi: int, adopt: bool | Mapping[int, int] | None) -> None:
+    """이 쓰기가 새로 만들 번호(lo 이상 hi 미만)를 이미 쓰는 박스(`_adopted`)를 adopt 대로 본다 — 쓰기 트랜잭션 안에서 부른다.
+    True 면 보지 않는다(잃은 이름을 되살리는 길 — `Store.set_classes` 의 adopt). False·None 이면 그런 박스가 하나라도 있으면
+    `ClassAdopts`. {번호: 개수} 면 지금 센 것이 그것과 꼭 같을 때만 지나가고(그런 박스가 이제 없어도 지나간다 — 넘길 박스가 없다),
+    다르면 지금 센 수로 `ClassAdopts`. 2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 409 에서 확인한 뒤 다시 보낸 요청이 adopt: true
+    하나라, 확인한 뒤 그새 폴더 스캔·다른 탭이 그 번호로 넣은 박스까지 묻지 않고 새 클래스에 넘겼다 — 사람이 본 수를 실어 보내게 해
+    같은 트랜잭션 안에서 견준다."""
+    if adopt is True:
+        return
+    taken = _adopted(con, lo, hi)
+    if not taken:
+        return
+    if adopt is None or adopt is False or {int(k): int(v) for k, v in adopt.items()} != taken:
+        raise ClassAdopts(taken)
+
+
 def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) -> tuple[list[int], list[int]]:
     """used(클래스 번호들) 가운데 지금 classes 표에 없는 번호(missing)와, 있지만 이름이 expect(부르는 쪽이 번호를 이을 때 읽은
     {번호: 이름})와 다른 번호(renamed) — 쓰기 트랜잭션 안에서 부른다. expect 에 없는 번호도 renamed 다(무엇으로 이었는지 모른다).
@@ -713,29 +730,61 @@ def _numbering_problem(rows) -> str | None:
     return (f"DB 의 클래스 번호(classes 표의 idx)가 0 부터 빈 자리 없이 이어지지 않습니다({' · '.join(what)}) — 앱은 목록의 자리를 "
             f"번호로 쓰는데('{name}': idx {idx}, 목록의 자리 {pos}) 박스의 번호·클래스 지우기·뒤에 붙이기의 확인은 idx 를 봅니다. 앱 밖"
             "(sqlite3 등)에서 classes 표의 줄을 지웠거나 예전 판의 클래스 더하기·지우기가 겹친 흔적이라, 맞출 때까지 클래스 목록을 "
-            "바꾸지 않습니다(클래스 더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기, 폴더 스캔이 설정의 목록을 쓰는 것, 시드 COCO "
+            "바꾸지 않습니다(클래스 더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기, 폴더 스캔이 설정·classes.txt 의 목록을 쓰는 것, 시드 COCO "
             f"넣기). 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, {fix}")
+
+
+# 같은 이름이 두 번인 클래스 목록을 고치는 법 — 이 모듈의 `_name_clash`(DB 에 쓰는 마지막 관문 — classes.txt 의 목록은 이것만
+# 거친다)와 설정의 classes 의 같은 이름 글(`ingest.class_list_problem`)이 함께 쓴다. 겹친 이름이 목록의 어디에 있든 맞고 DB 를 몰라도
+# 맞아야 한다. 2026-12-05 0937f1a 독립 재검증 cc-1: 전에는 설정 쪽 글이 'DB 의 클래스 목록과 같은 자리의 줄을 남기고 다른 줄을
+# 지웁니다', 이 모듈의 글이 '한 줄만 남기세요' 라고 해, 5번째 줄(bus)을 'car' 로 잘못 적고 끝에 새 클래스(vest)를 더한 사람이 그 줄을
+# 지우면 그 뒤 클래스가 한 칸씩 당겨진 목록이 검사를 지나 폴더 스캔이 DB 의 4번 bus 를 truck 으로 … 9번 cone 을 vest 로 경고 없이
+# 바꿨다(옳은 고침은 5번째 줄을 bus 로 되돌리기)
+SAME_NAME_FIX = ("잘못 적은 이름을 원래 이름으로 되돌리세요 — 박스는 목록의 자리를 번호로 가리키니 원래 이름은 같은 자리의 DB 클래스입니다"
+                 "(검수 화면 클래스 칸의 위에서 같은 순서. 칸에 아직 없는 새 클래스면 뜻한 이름으로). 지워도 되는 것은 맨 끝 이름뿐입니다 — "
+                 "가운데 이름을 지우면 그 뒤 클래스의 번호가 하나씩 당겨져 박스가 다른 클래스를 가리킵니다")
 
 
 def _name_clash(names, held: Mapping[int, str]) -> str | None:
     """set_classes 가 쓸 목록(names)이 classes 표의 UNIQUE(name)에 걸리는 까닭, 안 걸리면 None — 같은 이름이 목록에 두 번 있거나,
-    목록보다 뒤라 그대로 두는 줄(held 의 번호 >= len(names) — 목록을 줄이는 쓰기는 부르는 쪽이 {} 를 준다)과 같은 이름이다. 설정에서
-    가운데 클래스를 지운 목록이면 DB 의 뒤쪽 이름이 앞 번호에 와서 그렇다(2026-12-05 5935117 독립 검증 seed-3 — `ClassNameClash`)."""
-    kept = {n: i for i, n in held.items() if i >= len(names)}
-    first: dict[str, int] = {}
+    목록보다 뒤라 그대로 두는 줄(held 의 번호 >= len(names) — 목록을 줄이는 쓰기는 부르는 쪽이 그 줄을 held 에 넣지 않는다)과 같은
+    이름이다. 설정에서 가운데 클래스를 지운 목록이면 DB 의 뒤쪽 이름이 앞 번호에 와서 그렇다(2026-12-05 5935117 독립 검증 seed-3 —
+    `ClassNameClash`).
+    이름은 `classmap.norm`(대소문자·앞뒤 빈칸 무시)으로 견준다 — 모델 예측(`classmap.build_class_map`)과 시드 COCO 카테고리를 그렇게
+    견주어 이으니, 그렇게만 다른 두 이름이 표에 함께 들면 그 이름의 박스가 뒤의 번호로 갔다(2026-12-05 0937f1a 독립 재검증 cc-2: 전에는
+    글자 그대로 견줘, 화면에서 더한 'Van'(10)이 있는 DB 에 설정의 5번째를 'van' 으로 바꾼 폴더 스캔이 'van'(4)·'Van'(10)을 함께 두었다 —
+    UNIQUE 는 글자 그대로라 막지 않는다). 목록 안 번호의 이름을 대소문자·빈칸만 바꾸는 쓰기(4번 'Van' → 'van')는 그 줄의 이름
+    바꾸기라 겹침이 아니다(그 줄은 그대로 두는 줄이 아니다). 이 쓰기가 만들지 않는 겹침도 막지 않는다 — 두 줄 다 DB 의 그 번호에 그
+    이름 그대로면(예전 판·앱 밖이 남긴 'car'·'Car' — 글자가 다른 두 줄이라 UNIQUE 에도 안 걸린다) 그대로 두는 것이라, 막으면 그런 DB
+    에서는 폴더 스캔이 쓰는 목록(DB 를 옮겨 적은 classes.txt 끝에 클래스를 더한 것, 겹친 두 이름 가운데 뒤의 것보다 앞에서 끝나고 그
+    안의 이름을 고친 설정의 classes)과 클래스를 붙이는 시작 모델 바꾸기(DB 의 목록 뒤에 붙인다)가 늘 막힌다. 시작 모델 바꾸기는 그
+    목록을 설정 파일에도 적어, 다음에 켤 때 설정의 같은 이름 검사(`ingest.class_list_problem`)가 그 설정의 classes 를 받지 않는다(예전
+    판부터 그렇다). 서버를 켤 때의 맞추기는 DB 의 목록을 앞부분으로 품은 설정만 DB 뒤에 붙이니 겹친 두 줄이 다 그 설정에 들어 그
+    검사에서 먼저 걸린다 — 이 면제에 닿지 않는다(2026-12-05 0937f1a 독립 재검증 cc-2 의 리뷰 R6).
+    held 에 없는 번호는 이 쓰기가 새로 적는 것으로 본다 — held 가 {} 면 견줄 DB 줄이 없으니 목록 안의 겹침을 다 막는다. 같은 이름 글의
+    고칠 것은 `SAME_NAME_FIX`(줄을 지우라고 하지 않는다 — cc-1)."""
+    from .classmap import norm
+
+    kept = {norm(n): (i, n) for i, n in held.items() if i >= len(names)}
+    first: dict[str, tuple[int, str]] = {}
     for p, n in enumerate(map(str, names)):
-        if n in first:
-            at = next((i for i, h in held.items() if h == n), None)
-            return (f"쓰려는 클래스 목록에 '{n}' 이 두 번 있습니다({first[n] + 1}번째·{p + 1}번째"
-                    + (f" — DB 에서는 번호 {at}" if at is not None else "") + ") — 클래스 이름은 하나씩이어야 합니다. 한 줄만 남기세요"
-                    "(박스는 목록의 자리를 번호로 가리키니 DB 의 클래스 목록과 같은 자리의 줄을 남깁니다 — 가운데 줄을 빼거나 순서를 바꾸면 "
-                    "그 뒤 클래스의 번호가 옮겨 가 박스가 다른 클래스를 가리킵니다)")
-        if n in kept:
-            return (f"쓰려는 클래스 목록의 {p + 1}번째 '{n}' 이 DB 에는 번호 {kept[n]} 로 있습니다(목록보다 뒤라 그대로 두는 클래스 — "
-                    "같은 이름을 둘 수 없습니다). 클래스를 빼거나 순서를 바꾸면 그 뒤 클래스의 번호가 옮겨 가 박스가 다른 클래스를 "
-                    "가리킵니다 — 목록을 DB 의 클래스 목록(검수 화면의 클래스 칸)과 같은 순서로 두세요(클래스를 빼려면 맨 끝 클래스만, 박스가 "
-                    "없을 때 화면에서 지웁니다)")
-        first[n] = p
+        k = norm(n)
+        mine = held.get(p) != n                 # 이 쓰기가 이 번호에 새로 적는 이름(새 번호·이름 바꾸기)
+        if k in first and (mine or held.get(first[k][0]) != first[k][1]):
+            q, m = first[k]
+            at = next((i for i, h in sorted(held.items()) if norm(h) == k), None)
+            return (f"쓰려는 클래스 목록에 '{n}' 이 두 번 있습니다({q + 1}번째·{p + 1}번째"
+                    + (f" — DB 에서는 번호 {at}" if at is not None else "")
+                    + (f" — {m!r}·{n!r} 은 대소문자·앞뒤 빈칸만 달라 같은 이름으로 읽힙니다" if m != n else "")
+                    + f") — 클래스 이름은 하나씩이어야 합니다. {SAME_NAME_FIX}")
+        if k in kept and mine:
+            i, h = kept[k]
+            return (f"쓰려는 클래스 목록의 {p + 1}번째 '{n}' 이 DB 에는 번호 {i} 로 있습니다("
+                    + (f"'{h}' — 대소문자·앞뒤 빈칸만 달라도 같은 이름으로 읽힙니다. " if h != n else "")
+                    + "목록보다 뒤라 그대로 두는 클래스 — 같은 이름을 둘 수 없습니다). 클래스를 빼거나 순서를 바꾸면 그 뒤 클래스의 번호가 "
+                    "옮겨 가 박스가 다른 클래스를 가리킵니다 — 목록을 DB 의 클래스 목록(검수 화면의 클래스 칸)과 같은 순서로 두세요(클래스를 "
+                    "빼려면 맨 끝 클래스만, 박스가 없을 때 화면에서 지웁니다)")
+        first.setdefault(k, (p, n))             # 그대로 두는 겹침이면 앞의 것과 견준다
     return None
 
 
@@ -1110,7 +1159,7 @@ class Store:
         return _numbering_problem(rows)
 
     def set_classes(self, names: list[str], *, drop_extra: bool = False, refuse_used: bool = False,
-                    refuse_rename: bool = False, adopt: bool = True) -> None:
+                    refuse_rename: bool = False, adopt: bool | Mapping[int, int] = True) -> None:
         """클래스 목록을 앞에서부터 교체한다. 인덱스는 목록 순서를 그대로 따른다.
 
         기본값은 **목록보다 뒤에 있는 클래스를 지우지 않는다.** 검수 UI 의 '클래스 추가'는
@@ -1123,7 +1172,10 @@ class Store:
         않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게(2026-12-04 코드 리뷰).
         adopt=False 면 같은 트랜잭션 안에서 이 쓰기가 새로 만들 번호(지금 목록 길이 이상 names 길이 미만)를 이미 쓰는 박스를 세어, 있으면
         아무것도 바꾸지 않고 `ClassAdopts` — 서버의 목록 바꾸기가 그 박스(목록 밖 번호)를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05
-        5935117 독립 검증 store-6). 기본(True)은 전과 같다 — 폴더 스캔(`ingest.discover_classes`)·서버를 켤 때의 맞추기
+        5935117 독립 검증 store-6). adopt 가 {번호: 개수}(409 에서 사람이 확인한 수)면 같은 트랜잭션 안에서 센 것이 꼭 같을 때만
+        쓰고(그 번호를 쓰는 박스가 이제 없으면 그대로 쓴다 — 넘길 박스가 없다), 다르면 지금 센 수로 `ClassAdopts`(`_adopt_check` —
+        2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 확인한 뒤 그새 생긴 박스까지 넘겼다). 기본(True)은 전과 같다 — 폴더
+        스캔(`ingest.discover_classes`)·서버를 켤 때의 맞추기
         (`append_config_classes`)·시드 COCO 잇기는 잃은 이름을 설정·classes.txt 에서 되살려 그 번호의 박스를 되찾는 길이라(루트 CLAUDE.md
         함정 12) 이 확인을 거치지 않는다.
         refuse_rename 면 같은 트랜잭션 안에서 바꿀 번호(목록 길이 안)에 이미 다른 이름이 있는지 보고, 있으면 아무것도 바꾸지 않고
@@ -1150,7 +1202,11 @@ class Store:
                 if drop_extra or refuse_rename or any(held.get(i) != str(n) for i, n in enumerate(names)):
                     raise ClassNumbering(problem)
                 return                          # 바꿀 줄이 없다 — 빈 자리는 목록 뒤에 있고 그대로 둔다
-            clash = _name_clash(names, {} if drop_extra else held)    # UNIQUE(name) 에 걸릴 쓰기 — 5935117 독립 검증 seed-3
+            # UNIQUE(name) 에 걸릴 쓰기 — 5935117 독립 검증 seed-3. drop_extra 는 목록보다 뒤의 줄을 지우니 그 줄은 견주지 않는다 —
+            # 목록 안 번호의 지금 이름은 넘겨, 이 쓰기가 만들지 않는 겹침(예전 판이 남긴 'car'·'Car' 를 같은 자리에 그대로 옮겨 적는
+            # tools/build_subset_dataset.py 의 사본)을 막지 않는다(2026-12-05 0937f1a 독립 재검증 cc-2 의 리뷰 R1 — 전에는 {} 를 넘겨 그런
+            # DB 의 사본에서 ClassNameClash 로 멈췄다. 새로 만드는 겹침은 그대로 막는다)
+            clash = _name_clash(names, {i: n for i, n in held.items() if i < len(names)} if drop_extra else held)
             if clash:
                 raise ClassNameClash(clash)
             if refuse_rename:
@@ -1161,9 +1217,7 @@ class Store:
                 n = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (len(names),)).fetchone()[0])
                 if n:
                     raise ClassInUse(len(names), n)
-            taken = {} if adopt else _adopted(con, len(rows), len(names))      # 새 번호를 이미 쓰는 박스(store-6)
-            if taken:
-                raise ClassAdopts(taken)
+            _adopt_check(con, len(rows), len(names), adopt)     # 새 번호를 이미 쓰는 박스(store-6, 확인한 수는 ce-2)
             if drop_extra:
                 con.execute("DELETE FROM classes")
             else:
@@ -1173,11 +1227,18 @@ class Store:
                 list(enumerate(names)),
             )
 
-    def add_class(self, name: str, *, adopt: bool = True) -> int:
+    def add_class(self, name: str, *, adopt: bool | Mapping[int, int] = True) -> int:
         """새 클래스를 맨 뒤에 추가하고 인덱스를 돌려준다. 이미 있으면 기존 인덱스.
         adopt=False 면 같은 쓰기 트랜잭션 안에서 새 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)를 세어, 있으면
         아무것도 더하지 않고 `ClassAdopts` — 서버의 클래스 더하기가 그 박스를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05 5935117 독립
-        검증 store-6). 기본(True)은 전과 같다(이 확인을 거치지 않는 까닭은 `set_classes` 의 adopt)."""
+        검증 store-6). {번호: 개수}(사람이 확인한 수)면 센 것이 꼭 같을 때만 더한다(그 박스가 이제 없으면 그대로 더한다 — 넘길 박스가
+        없다. `_adopt_check` — 0937f1a 독립 재검증 ce-2). 기본(True)은 전과 같다(이 확인을 거치지 않는 까닭은 `set_classes` 의 adopt).
+        이미 있는 이름과 대소문자·앞뒤 빈칸만 다르면(`classmap.norm` — 'cone' 을 더하는데 'Cone' 이 있다) 아무것도 더하지 않고
+        `ClassNameClash` — 그렇게만 다른 두 이름이 함께 들면 모델 예측·시드가 그 이름의 박스를 뒤의 번호로 보낸다(set_classes 의
+        `_name_clash` 와 같은 견주기. 2026-12-05 0937f1a 독립 재검증 cc-2 를 고친 뒤 — 전에는 글자 그대로 찾아, 서버의 확인
+        (`class_name_block`)을 거치지 않는 `tools/import_proposals.py` 가 화면에서 더한 'Cone' 옆에 'cone' 을 더할 수 있었다)."""
+        from .classmap import norm
+
         name = name.strip()
         if not name:
             raise ValueError("클래스 이름이 비어 있습니다.")
@@ -1188,12 +1249,16 @@ class Store:
             row = con.execute("SELECT idx FROM classes WHERE name=?", (name,)).fetchone()
             if row:
                 return int(row["idx"])
+            other = next((r for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")
+                          if norm(str(r["name"])) == norm(name)), None)
+            if other is not None:
+                raise ClassNameClash(f"더하려는 클래스 '{name}' 이 DB 에는 번호 {int(other['idx'])} 의 '{other['name']}' 로 있습니다 — "
+                                     "대소문자·앞뒤 빈칸만 달라도 같은 이름으로 읽힙니다(모델 예측·시드는 이름을 그렇게 견주어 잇는다). "
+                                     "클래스 이름은 하나씩이어야 합니다 — 그 클래스를 그대로 쓰세요")
             nxt = con.execute(
                 "SELECT COALESCE(MAX(idx)+1, 0) AS n FROM classes"
             ).fetchone()["n"]
-            taken = {} if adopt else _adopted(con, int(nxt), int(nxt) + 1)
-            if taken:
-                raise ClassAdopts(taken)
+            _adopt_check(con, int(nxt), int(nxt) + 1, adopt)
             con.execute("INSERT INTO classes(idx, name) VALUES (?, ?)", (int(nxt), name))
             return int(nxt)
 
@@ -2787,6 +2852,22 @@ class Store:
                 (index, "real" if odd else "integer", below, below)).fetchall()
         ids = [int(r["id"]) for r in rows]
         return ids[:limit], len(ids)
+
+    def adopt_info(self, lo: int, hi: int, limit: int = 20) -> dict:
+        """번호 lo 이상 hi 미만(새로 만들 클래스 번호)을 이미 쓰는 박스를 한데 모은 것 — 클래스 더하기·목록 늘리기의 409
+        (`server.adopt_reply`)와 시작 모델 바꾸기의 미리 보기(`projects.plan_change`)·바꾸기 전 확인이 같은 셈으로 말하게(2026-12-05
+        0937f1a 독립 재검증 ce-1 — 전에는 시작 모델 바꾸기만 이 박스를 보지 않고 새 클래스에 넘겼다). 읽기만 한다.
+        {"boxes": {번호: n} — `_adopted` 와 같은 셈(휴지통·이미지 행이 없는 박스 포함, 정수 번호만), "total": 그 합, "ids": 그 박스가 든
+        이미지(행이 있는 것) id 를 작은 것부터 limit 개, "images": 그런 이미지 수, "lost": 그 가운데 이미지 행이 없는 박스 수}.
+        lost 는 이 범위의 정수 번호만 센다 — 범위 밖 번호(hi 이상)·실수 번호의 박스는 새 클래스가 가져가지 않는다(0937f1a 독립 재검증
+        ce-4: 전에는 이것을 지키는 테스트가 없어, 그런 박스의 이미지 행 없는 수까지 세는 돌연변이가 살아남았다)."""
+        with self.connect() as con:
+            boxes = _adopted(con, lo, hi)
+        if not boxes:
+            return {"boxes": {}, "total": 0, "ids": [], "images": 0, "lost": 0}
+        ids, n_img = self.images_with_boxes_from(lo, limit, below=hi)
+        lost = sum(gone for k, (_n, gone) in self.boxes_from_class_detail(lo).items() if k is not None and k < hi)
+        return {"boxes": boxes, "total": sum(boxes.values()), "ids": ids, "images": n_img, "lost": lost}
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1. 정수 번호만 본다 — 앱 밖에서 쓴 정수가 아닌 번호는 클래스 칸의 수처럼

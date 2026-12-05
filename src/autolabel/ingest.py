@@ -14,7 +14,7 @@ from .classmap import norm as norm_class
 from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
-from .store import ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
+from .store import SAME_NAME_FIX, ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
 
 
@@ -164,12 +164,38 @@ def listed_names(listed: object) -> list[str] | None:
 CLASS_ITEM_HINT = "빈 '-' 줄은 지우고, 숫자·yes·no·on·off 같은 이름은 따옴표로 감싸세요(예: - \"no\")"
 
 
+def _same_names(listed: list, *, at: bool = True) -> str | None:
+    """같은 클래스로 읽히는 이름이 두 번 이상이면 그 글('같은 이름이 두 번 이상 있습니다(3번째 'car' = 5번째 'Car') — 대소문자·앞뒤 빈칸만
+    다른 것도 같은 클래스로 읽힙니다'), 없으면 None. 이름은 `classmap.norm` 으로 견준다 — 모델 예측(`build_class_map`)과 시드 COCO
+    카테고리(`_ingest_coco` 의 번호 잇기)를 그렇게 견주어 이으니, 그렇게만 다른 두 이름이 DB 에 함께 들면 그 이름의 박스가 뒤의 번호로
+    갔다. DB 를 모르는 쪽에서 이름 목록을 거르는 규칙이다 — 설정의 classes(`class_list_problem`)와 시드 COCO 카테고리(`_ingest_coco`)가
+    함께 쓴다. DB 에 쓰는 마지막 관문 `store._name_clash` 도 이름을 같은 식으로 견주되 그 쓰기가 새로 만드는 겹침만 막고, classes.txt
+    (`discover_classes`)는 그 관문만 거친다(앱이 DB 를 옮겨 적는 파일이라 DB 에 이미 있는 겹침을 담는다). 2026-12-05 0937f1a 독립
+    재검증 cc-2: 전에는 classes.txt 와 COCO 카테고리 목록이 마지막 관문만 거쳤고 그 관문이 글자 그대로 견줘, 대소문자·앞뒤 빈칸만
+    다른 이름은 그대로 들어갔다. at 이 거짓이면 자리 없이 이름만 적는다(COCO 카테고리 — 거른 뒤의 자리라 json 에서 찾기 어렵다)."""
+    groups: dict[str, list[int]] = {}
+    for i, c in enumerate(listed):
+        groups.setdefault(norm_class(c), []).append(i)
+    twice = [ix for ix in groups.values() if len(ix) > 1]
+    if not twice:
+        return None
+
+    def one(i: int) -> str:
+        return f"{i + 1}번째 {listed[i]!r}" if at else repr(listed[i])
+
+    shown = ", ".join(" = ".join(one(i) for i in ix) for ix in twice[:3])
+    if len(twice) > 3:
+        shown += f" 외 {len(twice) - 3}개"
+    return f"같은 이름이 두 번 이상 있습니다({shown}) — 대소문자·앞뒤 빈칸만 다른 것도 같은 클래스로 읽힙니다"
+
+
 def class_list_problem(listed: object) -> str | None:
     """설정의 classes 값(YAML 로 읽은 그대로)이 클래스 이름 목록이 아니면 그 까닭과 고칠 것('classes 의 2번째 항목이 비어 있습니다 — …'
     꼴 — 부르는 쪽이 앞에 '설정 파일(…)의 ' 를 붙인다), 이름 목록이면(없음 포함) None — `listed_names` 가 None 을 내는 판정 그대로다.
     켤 때·스캔·시작 모델 바꾸기의 글(`classes_problem`)과 디스크의 설정을 다시 읽는 화면의 지우기 잠금(`server.class_locked`)이 이
     글을 함께 쓴다(2026-12-05 5935117 독립 검증 store-5 — 전에는 지우기 잠금이 글을 따로 지어, 빈칸뿐인 항목을 '클래스 이름이
-    아니라(str)' 라고 하고 같은 항목에 켤 때의 경고는 '비어 있습니다' 라고 했다)."""
+    아니라(str)' 라고 하고 같은 항목에 켤 때의 경고는 '비어 있습니다' 라고 했다). 같은 이름 글의 고칠 것은 `store.SAME_NAME_FIX`
+    (2026-12-05 0937f1a 독립 재검증 cc-1 — `store._name_clash` 의 같은 이름 글과 한 글)."""
     if listed is None:
         return None
     if not isinstance(listed, list):
@@ -178,16 +204,10 @@ def class_list_problem(listed: object) -> str | None:
         if not (isinstance(c, str) and c.strip()):
             what = "비어 있습니다" if isinstance(c, str) else f"클래스 이름(글자)이 아닙니다({type(c).__name__}: {repr(c)[:40]})"
             return f"classes 의 {i + 1}번째 항목이 {what} — {CLASS_ITEM_HINT}"
-    at: dict[str, list[int]] = {}
-    for i, c in enumerate(listed):
-        at.setdefault(norm_class(c), []).append(i)
-    twice = [ix for ix in at.values() if len(ix) > 1]
-    if not twice:
+    twice = _same_names(listed)
+    if twice is None:
         return None
-    shown = ", ".join(" = ".join(f"{i + 1}번째 {listed[i]!r}" for i in ix) for ix in twice[:3])
-    return (f"classes 에 같은 이름이 두 번 이상 있습니다({shown}" + (f" 외 {len(twice) - 3}개" if len(twice) > 3 else "")
-            + ") — 대소문자·앞뒤 빈칸만 다른 것도 같은 클래스로 읽힙니다. 한 줄만 남기세요(박스는 목록의 자리를 번호로 가리키니 DB 의 "
-            "클래스 목록과 같은 자리의 줄을 남기고 다른 줄을 지웁니다)")
+    return f"classes 에 {twice}. {SAME_NAME_FIX}"
 
 
 def config_classes(cfg: Config) -> list[str] | None:
@@ -217,13 +237,19 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
     붙인 것이 그 자리에 있기 때문이다 (`store.set_classes` 의 drop_extra 참고).
     DB 의 클래스 번호(idx)에 빈 자리가 있으면 목록을 쓰지 않고 알린다(`_write_listed` — 2026-12-05 264755c 독립 검증 S2).
     설정의 classes 가 이름 목록이 아니면 아무것도 쓰지 않고 알린다 — classes.txt 로 넘어가지도 않는다(설정에 적은 것이 따로 있다).
+    classes.txt 의 목록은 DB 에 쓰는 마지막 관문(`store._name_clash` — 이름을 대소문자·앞뒤 빈칸을 가리지 않고 견준다)이 거른다: 이
+    쓰기가 새로 만드는 같은 이름이면(끝에 'Car' 를 더했는데 DB 의 2번이 'car') 쓰지 않고 그 파일과 두 이름을 알린다(스캔은 계속한다).
+    2026-12-05 0937f1a 독립 재검증 cc-2: 전에는 그대로 써 DB 에 'car'(2)·'Car'(10) 가 함께 들어 자동 라벨링의 car 예측이 새 'Car' 로
+    저장됐다. 설정의 목록처럼 DB 를 모르는 검사(`class_list_problem`)로 먼저 거르지는 않는다 — classes.txt 는 앱이 DB 를 옮겨 적는 파일이라 DB 에
+    이미 있는 겹침(예전 판·앱 밖이 남긴 'car'·'Car')을 그대로 담으니, 그 검사로 거르면 그런 DB 에서는 스캔마다 따를 수 없는 경고가
+    뜨고 끝에 더한 클래스도 붙지 않는다(같은 재검증 cc-2 의 리뷰 R2 — 마지막 관문은 그대로 두는 겹침을 막지 않는다).
     """
     from_cfg = config_classes(cfg)
     if from_cfg is None:
         print(f"[경고] 클래스 목록을 쓰지 않았습니다 — {classes_problem(cfg)}", flush=True)
         return store.get_classes()
     if from_cfg:
-        _write_listed(store, from_cfg)
+        _write_listed(store, from_cfg, f"설정 파일({cfg.path.name})의 classes")
         return store.get_classes()
 
     if cfg.classes_txt.exists():
@@ -233,7 +259,7 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
             if ln.strip() and not ln.lstrip().startswith("#")
         ]
         if names:
-            _write_listed(store, names)
+            _write_listed(store, names, str(cfg.classes_txt))
             return store.get_classes()
 
     existing = store.get_classes()
@@ -251,16 +277,18 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
     return names
 
 
-def _write_listed(store: Store, names: list[str]) -> None:
+def _write_listed(store: Store, names: list[str], source: str) -> None:
     """폴더 스캔의 클래스 목록 쓰기 — DB 의 번호(idx)에 빈 자리가 있어 줄을 바꿔야 하면 쓰지 않고 그 까닭을 찍는다(스캔은 계속한다).
     전에는 설정의 목록을 앞에서부터 써 빈 자리를 메워, 그 뒤 클래스의 번호가 옮겨 가고 그 번호의 박스가 다른 클래스가 됐다 — 서버를
     켤 때 '맞출 때까지 클래스를 더하거나 지우지 않습니다' 라고 알린 바로 그 일이다(2026-12-05 264755c 독립 검증 S2 — 막는 것은
     `set_classes` 의 같은 트랜잭션). 쓸 목록의 이름이 그대로 둘 DB 의 뒤쪽 클래스와 겹쳐도(설정에서 가운데 클래스를 지웠다 —
-    `ClassNameClash`) 같다(2026-12-05 5935117 독립 검증 seed-3 — 전에는 sqlite3.IntegrityError 로 스캔이 멈췄다)."""
+    `ClassNameClash`) 같다(2026-12-05 5935117 독립 검증 seed-3 — 전에는 sqlite3.IntegrityError 로 스캔이 멈췄다). source 는 목록을 읽은
+    곳(설정 파일의 classes, 또는 classes.txt 의 경로) — 경고가 고칠 파일을 가리킨다(2026-12-05 0937f1a 독립 재검증 cc-3: 전에는 classes.txt
+    에서 온 목록도 '설정의 classes 를 DB 에 맞추지 않음' 이라고 해, 비어 있는 설정의 classes 를 찾게 했다)."""
     try:
         store.set_classes(names)
     except (ClassNumbering, ClassNameClash) as exc:
-        print(f"[경고] 클래스 목록을 쓰지 않았습니다(설정의 classes 를 DB 에 맞추지 않음) — {exc.problem}", flush=True)
+        print(f"[경고] 클래스 목록을 쓰지 않았습니다({source} 를 DB 에 맞추지 않음) — {exc.problem}", flush=True)
 
 
 def append_config_classes(cfg: Config, store: Store) -> list[str]:
@@ -570,7 +598,22 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
         return
     classes = listed or store.get_classes()
     if not classes:
-        classes = category_names(find_annotation_files(cfg.seed_coco))
+        # 설정의 classes 도 DB 의 클래스도 없다(새 프로젝트의 첫 스캔) — 카테고리가 든 첫 json 의 카테고리 이름이 목록이다
+        # (`category_names` 그대로 — 파일마다 불러 어느 json 인지 안다). 그 목록도 DB 에 쓰기 전에 같은 규칙으로 거른다: 대소문자·앞뒤
+        # 빈칸만 다른 카테고리가 둘이면 쓰지 않는다(넣을 새 시드가 있을 때만 멈춘다 — `_count_coco`). 2026-12-05 0937f1a 독립 재검증 cc-2:
+        # 전에는 'car'·'Car' 를 그대로 DB 에 써, 번호를 이을 때 뒤의 것이 이겨 'car' 카테고리의 박스까지 모두 번호 1('Car')로 승인됐다
+        src = None
+        for src in find_annotation_files(cfg.seed_coco):
+            classes = category_names([src])
+            if classes:
+                break
+        twice = _same_names(classes, at=False)
+        if twice:
+            _count_coco(cfg, store, known, report, guard,
+                        f"시드 COCO 카테고리({src})에 {twice}. 같은 클래스면 설정 파일({cfg.path.name})의 classes 에 클래스 목록을 "
+                        "적고(그러면 카테고리를 이름으로 이어 대소문자·앞뒤 빈칸만 다른 카테고리의 박스가 한 클래스로 들어갑니다), 다른 "
+                        "클래스면 json 의 카테고리 이름을 서로 다르게 고친 뒤 다시 스캔하세요")
+            return
     if not classes:
         raise RuntimeError(
             f"클래스를 정할 수 없습니다. config.yaml 의 classes 를 채우거나 "
