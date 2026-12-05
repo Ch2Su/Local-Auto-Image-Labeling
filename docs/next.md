@@ -21,7 +21,7 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
    손으로. 출처를 모르는 영상은 영상 캡처 탭에서 카메라를 비워 두면 `vid-NN` 으로 자동 등록되고, 나중에 `고치기…` 로 키·장소를
    바꾼다) → `unlabeled/<카메라>/` 에 넣기
    (영상은 검수 UI **'영상 캡처' 탭**(11-10 — 뽑아서 눈으로 골라 넣고 스캔까지 한다) 또는 `tools/extract_frames.py`, ROAD PLUS
-   녹화는 `tools/import_roadplus.py` — SD 원본이라 높이 720 으로 줄여도 잃는 것이 없다) → `labeler.py scan` → `label`(운영 m) → responder·cone 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`) →
+   녹화는 `tools/import_roadplus.py`(도구는 2026-12-06 에 뺐다 — 되살리기는 tools/CLAUDE.md '뺀 도구') — SD 원본이라 높이 720 으로 줄여도 잃는 것이 없다) → `labeler.py scan` → `label`(운영 m) → responder·cone 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`) →
    검수 → 분할(카메라째 — 평가에 쓸 카메라는 `cameras.yaml` 의 `split:` 으로 먼저 정할 것) → 학습 → 새 test 로 기준선.
    **12-03 사용자 결정: 사전학습·공개 데이터 실험(AI Hub 014·VisDrone 출발, AI Hub 553 크롭) 대신 이 CCTV 수집에 집중한다** — 셋 다
    출발점·보조 데이터로 이득을 가르지 못했다(docs/experiments.md 의 그 절들). 그날 기준으로 자동 라벨링에 쓸 가중치는 여전히 운영 m
@@ -30,7 +30,7 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
    - 같은 자리를 여러 장에 덮을 때는 **가릴 영역 템플릿**(11-10 — 한 장에 그린 영역을 `카메라A_1` 같은 이름으로 남겨 라벨링
      화면에서 한 장씩, 이미지 보기에서 고른 여러 장에 적용, README '가릴 영역 템플릿')이나 `tools/mask_images.py --ids … --rect …`.
    - `cameras.yaml` 의 VIRAT 카메라 3대(0503·0500·0101)에는 아직 `crop:` 이 있다 — VIRAT 을 풀 해상도로 다시 넣는다면
-     (`tools/import_virat.py`, 영상은 `E:\datasets`) 그 칸을 빼고 가릴 영역으로 덮는다. MOT17 은 보류(가려진 부분까지 몸 전체로
+     (`tools/import_virat.py`(도구는 2026-12-06 에 뺐다 — 되살리기는 tools/CLAUDE.md '뺀 도구'), 영상은 `E:\datasets`) 그 칸을 빼고 가릴 영역으로 덮는다. MOT17 은 보류(가려진 부분까지 몸 전체로
      그린 라벨이다 — 공개 데이터셋 조사는 docs/provenance.md '공개 데이터셋').
    - **AI Hub '개인형 이동장치 안전 데이터' 시범 100장이 검수 대기에 있다 (11-22 사용자 결정, `tools/import_aihub_pm.py`,
      카메라 `ah-0001`–`ah-0100`).** 새 데이터에 거의 없던 킥보드·자전거·오토바이·탄 사람을 채우려는 것이다(그 전 승인 194장에

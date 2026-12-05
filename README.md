@@ -334,8 +334,7 @@ DB 의 뒤쪽 클래스와 이름이 겹치게 되는 목록(가운데 클래스
 `config.yaml` 의 `predict.class_iou`, 0 이면 끔). 남는 박스의 클래스가 맞다는 보장은 없습니다 — 검수할 때 클래스를 볼 것. 예측 비교(`P`)는 모델이 낸 그대로 보여 줍니다.
 
 **`label --all` 은 조심하세요.** 이미 검수 대기인 이미지까지 다시 추론해 **그 라벨을 모델 예측으로
-덮어씁니다.** 검수 대기 중인 VIRAT 프레임(`tools/import_virat.py` 가 넣은 것)은 모델이 못 찾은
-VIRAT 박스까지 지워집니다 — 그 프레임을 지금 모델로 다시 라벨링하려면 `tools/import_virat.py --relabel` 을 쓰세요.
+덮어씁니다.**
 AI Hub 개인형 이동장치 프레임(`tools/import_aihub_pm.py` 가 넣은 것 — 카메라 `ah-…`)도 같습니다: 모델이 못 찾은
 탈것·탄 사람 자리에 넣어 둔 후보 박스가 지워집니다. AI Hub 그림도 다른 카메라처럼 train·val·test 로 나뉩니다. 손으로 등록하는 카메라 키는
 `ah-0101` 처럼 숫자 네 자리 이상이어야 아래 점검에 걸립니다(`ah-101` 이면 빠지고, 도구가 그런 키를 알려 줍니다). AI Hub 그림을 직접 골라 넣을 때는 넣기 전에
@@ -1498,16 +1497,7 @@ docs/                  그 밖의 문서 — 실험 기록·라벨 기준·출�
 src/autolabel/         소스
 tests/                 회귀 테스트 — `.venv\Scripts\python.exe -m pytest` (위 '회귀 테스트')
 tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\python.exe tools\<이름>.py`
-  import_o365.py       Objects365 의 Van·Pickup Truck 사진을 검수 대기로 넣는다 (기본은 보기만, --apply 로 넣음.
-                       Objects365 를 푼 폴더는 --root 로 준다. 넣기 전에 docs/provenance.md 를 먼저 볼 것)
-  import_virat.py      VIRAT 영상에서 장면마다 프레임을 뽑아 검수 대기로 넣는다 — 운영 모델 예측 + 모델이 못 찾은
-                       VIRAT 박스 (기본은 보기만, --apply 로 넣음, --per-scene 을 올리면 모자란 만큼만 더,
-                       --relabel 은 이미 넣은 검수 대기를 지금 모델로 다시(--model-only 면 VIRAT 박스 없이),
-                       cameras.yaml 에 crop 을 적은 장면은
-                       그 영역만 — 이미 넣은 것은 --recrop 뒤 검수 화면을 새로 고칠 것. docs/provenance.md)
   merge_class.py       맨 끝 클래스를 다른 클래스에 합친다 (기본은 보기만, --apply 로 DB 를 떠 두고 합침)
-  finetune.py          해상도를 올려 짧게 미세조정
-  probe_scale.py       모델 크기 비교 실험
   scheduled_stop.py    정해진 시각에 학습 정상 중단
   test_baseline.py     지금 라벨로 test 점수를 다시 잰다 (DB 읽기 전용)
   label_qa.py          라벨과 모델 예측이 어긋나는 곳을 뽑는다 (DB 읽기 전용)
@@ -1515,13 +1505,10 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
   test_tiles.py        타일로 잘라 추론한 것과 통째 추론을 test 로 비교한다 (DB 읽기 전용)
   extract_frames.py    영상에서 프레임을 뽑아 unlabeled/<카메라>/ 로 (docs/provenance.md — 눈으로 골라 넣으려면
                        검수 UI 의 '영상 캡처' 탭. 뽑는 방식·이름은 같다)
-  legacy_groups.py     legacy 이미지의 장면 종류·카메라 후보·크롭 추정 초안과 대조 시트 (DB 읽기 전용)
   domain_review.py     도메인(CCTV·비CCTV·드론)·태그 점검 — 의심 이미지 id 목록·대조 시트,
                        태그의 포함 관계·오타 후보·같은 카메라 누수 (DB 읽기 전용, data/visible/domain_review/)
                        — 다 본 뒤 --mark-seen 으로 적어 두면 다음부터 새로 걸린 것만 낸다 (--all 이면 전부)
                        — '일부가 빠진 태그' 표는 태그별로 다 본 뒤 --mark-tag <태그> (--mark-seen 은 이 표를 적지 않는다)
-  import_roadplus.py   ROAD PLUS CCTV 를 OBS 로 녹화한 파일에서 전체 화면 구간만 골라 프레임으로
-                       (--save-clips 면 구간마다 720p 영상도. docs/provenance.md)
   ovd_propose.py       OWLv2 로 출동 차량·라바콘 후보를 JSONL 로 (다른 가상 환경, DB 를 열지 않는다)
   import_proposals.py  그 후보로 responder·cone 박스를 만들어 검수 대기로 (기본은 보기만, 묶음째 되돌릴 수 있다)
   crop_images.py       DB 이미지를 사각형 영역으로 잘라 바꾼다 — 박스를 옮기고 상태는 그대로

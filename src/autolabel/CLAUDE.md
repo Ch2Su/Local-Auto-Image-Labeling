@@ -40,7 +40,7 @@
     `_hist_bodies` → `_hist_text`. 이력 JSON 의 반올림(좌표 7자리 = `_box_key`)을 줄이면 `masks.SAME` 도 볼 것. 목록에는 FOREIGN KEY 가
     없다 — **이미지를 지우는 새 길은 `delete_images`(`_hist_gc`)를 거칠 것.**
   - 파일을 바꾼 이미지(`store.replace_file`)의 그 전 이력은 옛 화면 좌표다 — crop 은 서버가 되돌리기를 막지만(`store.crop_entries`)
-    VIRAT `--recrop` 이력은 가려내지 못한다.
+    예전 VIRAT `--recrop`(도구는 뺐다) 이력은 가려내지 못한다.
 - 여러 장을 연달아 고친 뒤에는 **박스가 줄어든 저장을 확인할 것**(상단 '변경 기록' 이나 `GET /api/history?shrunk=1`).
 - 도구가 부르는 store 의 쓰기는 `BEGIN IMMEDIATE` 안에서 '본 값'(rev, 옛 도구는 updated_at — `_as_expected`)과 견준다. 새 쓰기 메서드도.
 - 학습 세트·내보내기는 승인 이미지와 영역을 `store.approved_snapshot()` 한 읽기로 뜬다 — 따로 읽으면 그사이 승인한 장의 영역이 빠진다.
@@ -225,7 +225,7 @@ store 는 Box 를 `int()` 없이 만든다 — 앱 밖에서 쓴 'car'·2.5·BLO
 - 정수 판정은 `yolo_io.is_class_number`(numpy 정수는 되고 bool 은 안 된다), SQL 은 `typeof(cls) = 'integer'`. **클래스별로 세거나 라벨
   파일을 쓰는 새 코드도 이것을 쓸 것.**
 - 고치지 않은 길: 한 장씩 고치는 길(화면 저장의 `_box_key` int()·같은 자리 '모든 클래스'·이력 되돌리기)은 그 박스에서 아직 500 이 날 수
-  있고, `tools/import_virat.py --recrop` 도 그대로다. 가릴 영역 템플릿(`store.apply_mask_template`)은 돌려 보지 않았다.
+  있다. 가릴 영역 템플릿(`store.apply_mask_template`)은 돌려 보지 않았다.
 
 ## 화면 공통
 
@@ -405,7 +405,7 @@ store 는 Box 를 `int()` 없이 만든다 — 앱 밖에서 쓴 'car'·2.5·BLO
     **`mine` 으로 보면 안 된다**(없는 번호의 자리도 담아 비는 일이 없다). 화면 `capReset` 은 타이머와 `C.startPending` 을 함께 버린다
     (`tests/test_capture_commit.py`·`tests/test_workbatch.py`·`tests/test_js_capture.py`).
   - 뽑는 방식·이름은 `tools/extract_frames.py` 와 바이트까지 같다(`frame_name`·`parse_start`·`small_gray`·`changed_pct` 를 capture.py 에
-    두고 extract_frames·import_roadplus 가 가져간다). 이름의 시각을 scan 이 `captured_at` 으로 읽으니(provenance `_COMPACT`) **꼴을 바꾸면
+    두고 extract_frames 가 가져간다). 이름의 시각을 scan 이 `captured_at` 으로 읽으니(provenance `_COMPACT`) **꼴을 바꾸면
     둘 다** 본다. 시각 없는 이름 `notime_name` 의 꼴을 바꾸면 `_from_name` 이 None 인지 다시 볼 것 — 화면 미리 보기 `capNoTimeName`(반을
     올림)도 **고치면 둘 다**.
   - 카메라를 고르지 않으면 영상마다 자동 카메라(`_auto_camera` — note 의 `영상 지문 <8자>` 로 다시 찾는다). 화면 `capAutoCamera` 가 같은

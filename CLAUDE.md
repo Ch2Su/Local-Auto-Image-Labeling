@@ -166,7 +166,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표(옵션은 각 도구의 `--help`) — **도구를 돌리기만 할 때도 먼저 그 표에서 그 도구의 줄을
 읽을 것.** 늘 지킬 것:
 - **VIRAT·Objects365·AI Hub(`import_aihub_pm`·`import_aihub_mv`)를 넣은 뒤 `labeler.py label --all` 금지**(넣어 둔 박스를 예측으로 덮는다).
-- 그림 파일을 바꾸는 도구(`crop_images`·`import_virat --recrop`)를 돌린 뒤에는 검수 화면을 새로 고칠 것.
+- 그림 파일을 바꾸는 도구(`crop_images`)를 돌린 뒤에는 검수 화면을 새로 고칠 것.
 - `import_proposals --apply` 는 승인 이미지를 검수 대기로 돌린다. `mask_images` 는 test 이미지에도 넣는다(아래 '가릴 영역').
 
 ## 회귀 테스트
@@ -351,7 +351,7 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
 - **`wsl -- bash -c '... $변수 ...'` 는 바깥 셸이 변수를 먼저 풀어 빈 값이 된다** — 변수가 든 일(파일 지우기 포함)은 셸 스크립트 파일로
   돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/e/...` 가 바뀐다).
 - 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1).
-- **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행·`probe_scale.py`·`finetune.py` 는 본 학습과
+- **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행(예전 `probe_scale.py`·`finetune.py` 기록 포함)은 본 학습과
   이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).
 - 모델·해상도별로 들어가는 batch 는 docs/experiments.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB)·'16GB 에서 1280'·'yolo26n 은
   어디까지'(16GB — 화면이 붙은 GPU 0 은 약 1GB 덜). WSL 도 넘치면 OOM 없이 느려진다(함정 9).
