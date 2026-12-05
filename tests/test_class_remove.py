@@ -432,16 +432,20 @@ def test_class_list_shrink_refused_when_a_box_was_saved_after_the_check(client, 
     last = len(CLASSES)
     store.set_classes([*CLASSES, "oops"])
     i = add_image("a.jpg", boxes=[])
-    real = Store.max_class_id
+    real = Store.boxes_from_class_detail                                    # 서버가 먼저 보는 셈(3988424 독립 검증 store-1 부터)
+    fired = []
 
-    def stale(self):
-        out = real(self)
-        store.set_boxes(i, [box(last)])                                    # 확인 바로 뒤에 다른 탭이 저장했다
+    def stale(self, index):
+        out = real(self, index)
+        if not fired:
+            fired.append(True)
+            store.set_boxes(i, [box(last)])                                # 확인 바로 뒤에 다른 탭이 저장했다
         return out
 
-    monkeypatch.setattr(Store, "max_class_id", stale)
+    monkeypatch.setattr(Store, "boxes_from_class_detail", stale)
     r = client.put("/api/classes", json={"names": CLASSES})
-    assert r.status_code == 400 and "1개" in r.json()["detail"]
+    detail = r.json()["detail"]
+    assert fired and r.status_code == 400 and "박스가 1개" in detail and f"id: {i}." in detail, r.text
     assert store.get_classes() == [*CLASSES, "oops"] and [b.cls for b in store.get_boxes(i)] == [last]
 
 
@@ -1183,6 +1187,21 @@ def test_remove_refuses_when_the_classes_on_disk_are_not_a_list(client, cfg, sto
     assert store.get_classes() == [*CLASSES, "oops"]
 
 
+def test_remove_refuses_when_a_class_item_on_disk_is_not_a_name(client, cfg, store):
+    """디스크의 설정 파일에서 classes 의 한 항목이 이름이 아니면(빈 '-' 줄 → None, '- no' → 거짓, '- 5' → 수, '- {…}' → 사전) 그 목록이
+    무엇을 가리키는지 모른다 — 목록이 아닐 때처럼 전부 잠근다. 전에는 목록의 길이만 봐서, 짧은 목록이면 그 뒤 클래스(설정에 적혔을지
+    모르는)를 지웠다(2026-12-05 3988424 독립 검증 seed-2)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    for bad in ("", "no", "5", "{name: car}", "'  '"):
+        cfg.path.write_text(f"classes:\n- person\n- {bad}\n", encoding="utf-8")
+        for dry in (True, False):
+            r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": dry})
+            assert r.status_code == 409 and "classes 의 2번째 항목이 클래스 이름이 아니라" in r.json()["detail"], (bad, r.text)
+            assert "따옴표로 감싸세요" in r.json()["detail"]
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
 def test_a_class_number_that_is_not_an_integer_does_not_break_the_state(client, cfg, store, add_image, capsys):
     """앱 밖에서 박스의 클래스 번호에 글자('car')·실수(2.5)·BLOB 을 쓰면 클래스 칸의 셈이 int() 로 /api/state 를 늘 500 으로
     만들었다(`class_box_counts`, 영역이 있는 장은 `_hidden_counts` 도 — 2026-12-05 264755c 독립 검증 B7: 좌표·rev·영역 줄은 이미
@@ -1349,3 +1368,108 @@ def test_remove_names_a_box_whose_class_number_is_a_fraction(client, cfg, store,
     outside_sql(cfg.db, "UPDATE boxes SET cls = ? WHERE typeof(cls) = 'real'", (last - 0.5,))
     r = client.post("/api/classes/remove", json={"index": last, "name": "oops"})
     assert r.status_code == 200 and store.get_classes() == list(CLASSES), r.text
+
+
+# ----------------------------------------------------------------- 3988424 독립 검증 (2026-12-05)
+
+
+def test_class_list_shrink_names_a_box_whose_class_number_is_a_fraction(client, cfg, store, add_image, monkeypatch):
+    """목록 줄이기(PUT /api/classes)는 정수 번호만 보는 max_class_id 로 먼저 보고, 실수 번호(앱 밖에서 쓴 10.5)의 박스는 쓰기 트랜잭션이
+    막은 뒤 '클래스 10 번 이상을 쓰는 박스가 1개' 라고 했다 — 클래스 칸·필터에 안 나와 어디에서도 찾을 수 없는 박스다(2026-12-05
+    3988424 독립 검증 store-1). 이제 지우기처럼 정수가 아닌 번호의 박스라고 그 이미지와 고치는 길을 말한다 — 확인 뒤 그새 생긴 박스도."""
+    from autolabel.store import Store
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, i, last + 0.5)
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    detail = r.json()["detail"]
+    assert r.status_code == 400 and "클래스 번호가 정수가 아닌 박스가 1개" in detail and f"id: {i}." in detail, r.text
+    assert f"클래스 {last} 번 이상을 쓰는 박스" not in detail and "줄일 수 있습니다" in detail, detail
+    outside_sql(cfg.db, "DELETE FROM boxes WHERE typeof(cls) = 'real'")
+    real = Store.boxes_from_class_detail
+    fired = []
+
+    def stale(self, index):                                                 # 확인 바로 뒤에 앱 밖에서 실수 번호를 썼다
+        out = real(self, index)
+        if not fired:
+            fired.append(True)
+            add_odd_box(cfg, i, last + 0.5)
+        return out
+
+    monkeypatch.setattr(Store, "boxes_from_class_detail", stale)
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    detail = r.json()["detail"]
+    assert fired and r.status_code == 400 and "클래스 번호가 정수가 아닌 박스가 1개" in detail and f"id: {i}." in detail, r.text
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_two_fraction_class_numbers_are_counted_together(client, cfg, store, add_image):
+    """정수가 아닌 번호의 박스는 번호가 달라도(10.5·11.5) None 키 하나에 모아 센다 — 묶음을 번호(b.cls)로 나누게 바꿔도 전체 테스트가
+    통과했다(두 줄이 같은 None 키를 덮어 '1개' 가 된다, 2026-12-05 3988424 독립 검증 store-2)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    j = add_image("b.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, i, last + 0.5)
+    add_odd_box(cfg, j, last + 1.5)
+    assert store.boxes_from_class_detail(last) == {None: (2, 0)}
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True})
+    detail = r.json()["detail"]
+    assert r.status_code == 409 and "클래스 번호가 정수가 아닌 박스가 2개" in detail and f"이미지 2장의 id: {i}, {j}." in detail, r.text
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 400 and "클래스 번호가 정수가 아닌 박스가 2개" in r.json()["detail"], r.text
+
+
+def test_a_fraction_box_without_its_image_row_is_named_once(client, cfg, store, add_image):
+    """실수 번호의 박스가 이미지 행도 없으면(앱 밖에서 이미지 행을 지웠다) '이미지 행이 없는 박스' 로만 말한다 — 정수가 아닌 박스 줄에서
+    빼지 않게 바꿔도(odd = odd_n) 전체 테스트가 통과했고, 그러면 '정수가 아닌 박스가 1개 … 이미지 0장의 id: .' 라는 따라 할 수 없는 줄이
+    더해졌다(2026-12-05 3988424 독립 검증 store-3). 목록 줄이기도 같다."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, i, last + 0.5)
+    outside_sql(cfg.db, "DELETE FROM images WHERE id = ?", (i,))           # 외래 키 꺼짐(sqlite3 기본) — 앱 밖의 손
+    assert store.boxes_from_class_detail(last) == {None: (1, 1)}
+    for r in (client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True}),
+              client.put("/api/classes", json={"names": list(CLASSES)})):
+        detail = r.json()["detail"]
+        assert r.status_code in (400, 409) and "이미지 행이 없는 박스가 1개" in detail, r.text
+        assert "정수가 아닌 박스" not in detail and "0장" not in detail, detail
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
+def test_box_image_ids_skip_text_class_numbers(client, cfg, store, add_image):
+    """목록 밖 정수 번호(13)의 박스가 든 이미지를 말할 때 글자 번호('car')의 박스가 든 이미지는 넣지 않는다 — SQLite 는 글자를 어느
+    수보다도 크게 정렬해 `cls >= ?` 가 글자 줄도 고르는데, 형(typeof) 조건을 빼도 전체 테스트가 통과했다(2026-12-05 3988424 독립 검증
+    store-4)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(last + 3)])                          # 목록 밖 번호(앱 밖의 손상)
+    j = add_image("b.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, j, "'car'")
+    assert store.images_with_boxes_from(last + 1) == ([i], 1)
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops", "dry_run": True})
+    assert r.status_code == 409 and f"이미지 1장의 id: {i}." in r.json()["detail"], r.text
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 400 and f"이미지 1장의 id: {i}." in r.json()["detail"], r.text
+
+
+def test_an_infinite_class_number_does_not_break_the_class_list_or_the_state(client, cfg, store, add_image):
+    """실수 번호가 무한대(앱 밖에서 쓴 1e400)여도 목록 줄이기는 400 으로 그 박스를 말하고(500 이 아니다), 가장 큰 정수 번호
+    (`max_class_id` — 첫 스캔의 임시 이름이 쓴다)는 실수 번호를 보지 않는다 — 실수까지 보게 바꿔도 전체 테스트가 통과했고, 그러면 10.5
+    를 '클래스 10 번을 쓰는 박스' 라고 했고 무한대는 int() 의 OverflowError 로 500 이었다(2026-12-05 3988424 독립 검증 store-5)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    i = add_image("a.jpg", boxes=[box(CAR)])
+    add_odd_box(cfg, i, "1e400")
+    assert store.max_class_id() == CAR
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 400 and "클래스 번호가 정수가 아닌 박스가 1개" in r.json()["detail"], r.text
+    assert client.get("/api/state").status_code == 200
+    outside_sql(cfg.db, "UPDATE boxes SET cls = 10.5 WHERE typeof(cls) = 'real'")
+    assert store.max_class_id() == CAR
+    r = client.put("/api/classes", json={"names": list(CLASSES)})
+    assert r.status_code == 400 and f"클래스 {last} 번을 쓰는 박스가 있어" not in r.json()["detail"], r.text
+    assert store.get_classes() == [*CLASSES, "oops"]

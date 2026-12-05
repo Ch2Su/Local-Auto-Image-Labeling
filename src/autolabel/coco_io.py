@@ -139,12 +139,10 @@ def category_names(files: list[Path]) -> list[str]:
     return []
 
 
-def read_coco(root: Path, class_index: dict[str, int] | None) -> tuple[list[CocoRecord], CocoReport]:
+def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord], CocoReport]:
     """COCO JSON 들을 읽어 이미지별 박스 목록으로.
 
-    class_index 는 {클래스 이름(소문자): 인덱스}. 여기에 없는 카테고리는 버리고 보고한다. None 이면 번호를 잇지 않고 세기만 한다 —
-    모든 카테고리의 박스를 0 번으로 두고 버린 카테고리는 없다(클래스 번호를 이을 수 없어 시드를 넣지 않는 스캔이 보고만 채울 때 —
-    `ingest._count_coco`).
+    class_index 는 {클래스 이름(소문자): 인덱스}. 여기에 없는 카테고리는 버리고 보고한다.
     """
     report = CocoReport()
     records: list[CocoRecord] = []
@@ -159,7 +157,7 @@ def read_coco(root: Path, class_index: dict[str, int] | None) -> tuple[list[Coco
 
         for a in data.get("annotations", []):
             name = cats.get(a["category_id"], "")
-            cls = 0 if class_index is None else class_index.get(name.strip().lower())
+            cls = class_index.get(name.strip().lower())
             if cls is None:
                 report.unknown_categories[name] = report.unknown_categories.get(name, 0) + 1
                 continue

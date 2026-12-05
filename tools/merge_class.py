@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
+from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.store import Store, _iou_xywh, _now, _write_lock  # noqa: E402
 from autolabel.yolo_io import Box  # noqa: E402
 
@@ -80,7 +81,10 @@ def main() -> int:
     if si != len(names) - 1:
         sys.exit(f"'{args.src}' 는 {si}번이라 맨 끝({len(names) - 1}번)이 아닙니다 — 빼면 뒤 번호가 밀립니다.")
     keep = names[:-1]
-    if list(cfg.get("classes") or []) != keep:
+    conf = config_classes(cfg)          # 이름 목록이 아니면 None(3988424 독립 검증 seed-6 — 전에는 숫자면 TypeError 로 죽었다)
+    if conf is None:
+        sys.exit(f"{classes_problem(cfg)} — 고친 뒤(classes 를 {keep} 로) 다시 돌리세요.")
+    if conf != keep:
         sys.exit(f"config.yaml 의 classes 를 먼저 {keep} 로 고치세요 — 지금은 {cfg.get('classes')}."
                  " 남겨 두면 다음 scan 이 되살립니다.")
 

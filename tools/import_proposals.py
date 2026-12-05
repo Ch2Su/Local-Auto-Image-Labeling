@@ -47,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
+from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.yolo_io import Box  # noqa: E402
@@ -148,9 +149,14 @@ def cmd_list(cfg: Config, store: Store, a) -> int:
 
 
 def class_index(cfg: Config, store: Store, write: bool) -> dict[str, int] | None:
-    """DB 클래스 → 번호. 새 두 클래스가 DB 에 없으면 --apply 때 config.yaml 순서대로 붙인다(번호가 config 와 같아야 한다)."""
+    """DB 클래스 → 번호. 새 두 클래스가 DB 에 없으면 --apply 때 config.yaml 순서대로 붙인다(번호가 config 와 같아야 한다).
+    config.yaml 의 classes 가 이름 목록이 아니면 아무것도 붙이지 않고 멈춘다 — 번호를 견줄 수 없다(2026-12-05 3988424 독립 검증
+    seed-6: 전에는 그대로 list() 해 숫자면 TypeError, 'abc' 면 ['a','b','c'] 로 읽어 견주기를 말없이 건너뛰고 붙였다)."""
+    want = config_classes(cfg)
+    if want is None:
+        print(f"[멈춤] {classes_problem(cfg)} — config.yaml 과 DB 의 번호를 견줄 수 없다")
+        return None
     names = store.get_classes()
-    want = list(cfg.get("classes") or [])
     missing = [c for c in NEW_CLASSES if c not in names]
     if missing:
         if not write:

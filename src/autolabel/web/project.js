@@ -422,8 +422,12 @@ const MC = {
   timer: 0,
   reading: "",          // 읽는 중인 가중치 경로(mcRead — 끝나면 비운다)
   keep: false,          // 그 읽기가 사람이 고친 것을 새 목록 위에 다시 얹는 다시 읽기다(mcRefresh → mcRead)
-  touched: false,       // 이 창에서 사람이 무엇이든 적거나 골랐다(찾기 칸 빼고 — mcRefresh: 바꾸기가 끝났을 때 처음부터 다시 그릴지)
-  mine: new Set(),      // 마지막 읽기 뒤 사람이 고르거나 풀거나 이름을 고친 모델 번호(나머지 줄의 sel 은 서버가 처음 고른 것 — mcRefresh)
+  chosen: false,        // 지금 모델(읽은 것·읽는 중인 것)을 사람이 골랐다 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter(mcReadChosen).
+                        // 창을 열 때 코드가 채워 읽은 지금 시작 모델은 아니다(mcRefresh — 바꾸기가 끝나면 새 시작 모델로 간다)
+  typed: false,         // 경로 칸의 글을 사람이 적었다 — 창을 다시 열어도·코드가 지금 시작 모델을 읽어도 그 글은 그대로 둔다
+  mine: new Map(),      // 마지막 읽기 뒤 사람이 고르거나 풀거나 이름을 고친 모델 번호 → 그 줄의 모델 클래스 이름(나머지 줄의 sel 은 서버가
+                        // 처음 고른 것 — 다시 얹을 때 번호와 이름이 둘 다 같은 줄에만 얹는다, mcRead)
+  rekeep: "",           // 다시 얹는 읽기가 실패한 가중치 — 고친 것을 그대로 두었다가 그 파일을 다시 읽으면 다시 얹는다(mcRead·mcSchedule)
   busy: false,          // 바꾸기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 바꾸지 않게, V7[4])
   dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
@@ -452,9 +456,11 @@ function mcGroups(classes, nOld, rows) {
   return classes.map((name, id) => ({ id, name, from: from[id], added: id >= nOld }));
 }
 
-async function openModelChange() {
+/** 시작 모델 창을 연다. typed — 다시 연 창에 그대로 둘 경로 칸의 글(바꾸기가 끝나 다시 연 창 — mcRefresh. 사람이 적은 글이다). */
+async function openModelChange(typed = "") {
   Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "", plan: null,
-                      planFor: "", pending: false, reading: "", keep: false, touched: false, mine: new Set() });   // busy 는 그대로(위 MC)
+                      planFor: "", pending: false, reading: "", keep: false, chosen: false, typed: !!typed, mine: new Map(),
+                      rekeep: "" });   // busy 는 그대로(위 MC)
   MC.seq++;
   clearTimeout(MC.timer);
   MC.dlg = openModal("시작 모델 바꾸기", `
@@ -491,13 +497,17 @@ async function openModelChange() {
     const v = $("#mc-weights").value;
     if (!v) return;
     $("#mc-path").value = v;
-    mcRead();
+    mcReadChosen();
   };
-  $("#mc-read").onclick = () => mcRead();
+  $("#mc-read").onclick = () => mcReadChosen();
   $("#mc-path").addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter") mcRead();
+    if (e.key === "Enter") mcReadChosen();
   });
+  // 경로 칸에 적은 글은 사람의 것이다 — 코드가 지금 시작 모델로 덮지 않고 다시 연 창에도 넘긴다(mcRefresh). 적기만 한 것은 고른 것이
+  // 아니다 — 읽어야 그 모델이 된다(2026-12-05 3988424 독립 검증 mp-1: 전에는 경로 칸에 치기만 해도 손댄 창이 되어, 바꾸기가 끝나면 코드가
+  // 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를 켰다 — 칸에는 친 경로가 보이는 채로). 비우면 다시 코드가 채울 수 있다
+  $("#mc-path").addEventListener("input", () => { MC.typed = String($("#mc-path")?.value ?? "").trim() !== ""; });
   $("#mc-find").addEventListener("input", mcRenderList);
   $("#mc-list").addEventListener("change", mcListChange);
   $("#mc-list").addEventListener("input", mcListInput);
@@ -508,12 +518,7 @@ async function openModelChange() {
     mcSchedule();
   });
   $("#mc-apply").onclick = mcApply;
-  // 이 창에서 무엇이든 적거나 고르면(input·change 는 창 몸통까지 올라온다 — 코드가 넣는 값은 이벤트가 없다) 손댄 창이다(mcRefresh).
-  // 찾기 칸은 뺀다 — 목록을 거르기만 한다(2026-12-05 77be829 독립 검증 mp-3: 찾기 글만 친 창도 손댄 창이 되어, 바꾸기가 끝난 뒤 코드가
-  // 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를 켰다 — 찾기 글마저 읽기가 지웠다)
-  const touch = (e) => { if (e?.target?.id !== "mc-find") MC.touched = true; };
-  $("#mc-root").addEventListener("input", touch);
-  $("#mc-root").addEventListener("change", touch);
+  if (typed) $("#mc-path").value = typed;
   mcRenderFoot();           // 바꾸는 중에 다시 연 창은 처음부터 '바꾸는 중…'(busy) — 전에는 시작 모델 파일이 있어 읽기까지 가야
                             // 그렸다(2026-12-05 264755c 검증 C5·D4)
 
@@ -530,8 +535,8 @@ async function openModelChange() {
   mcRenderCur();
   const c = MC.cur;
   if (c.base_exists) {                                 // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
-    $("#mc-path").value = c.base;
-    mcRead();
+    if (!MC.typed) $("#mc-path").value = c.base;       // 사람이 적은 글(그 사이 적었거나 다시 연 창이 넘겨받은 것)은 덮지 않는다
+    mcRead(c.base);                                    // 코드가 고른 읽기 — MC.chosen 이 아니다
   } else {
     $("#mc-info").textContent = "모델을 고르면 그 체크포인트의 클래스(model.names)를 읽어 지금 프로젝트 클래스와 이어 봅니다.";
   }
@@ -563,19 +568,30 @@ function mcRenderCur() {
     (c.alias_problems?.length ? `<div class="err">${c.alias_problems.map(esc).join("<br>")}</div>` : "");
 }
 
-/** 바꾸기가 끝났을 때 그사이 다시 연 창을 새 설정에 맞춘다(mcApply — 그 창은 바꾸기 전 설정으로 그렸다).
- *  - 사람이 손대지 않은 창(찾기 칸만 쳤어도)은 새 설정으로 다시 연다 — 잃을 것이 없고 새 시작 모델을 읽어 새 class_map 으로 처음 고른다.
- *  - 손댄 창(MC.touched)은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 새로 한다(2026-12-05 264755c
- *    검증 C2 — 전에는 손댄 창도 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 읽던 가중치는 그 읽기 그대로 다시, 읽은 가중치는 새
- *    설정으로 다시 읽어 서버가 새 class_map·새 클래스로 처음 고른 것(과 잠금·'지금 시작 모델' 표시) 위에 **사람이 고친 줄(MC.mine)과 지울
- *    별칭만** 다시 얹는다(`mcRead(…, true)` — 다시 읽는 동안 고친 것도). 2026-12-05 77be829 독립 검증 mp-2·mp-4·mp-5: 전에는 한 줄이라도
- *    고친 창은 고른 것 전부를 그대로 다시 물어, 옛 class_map 으로 서버가 처음 고른 다른 줄이 첫 바꾸기의 별칭을 사람 모르게 되돌렸고
- *    (키가 같고 대상만 바뀌면 '빠지는 별칭' 에도 안 보였다), 이제 잠긴 줄의 고른 것을 보내 '바꾸기' 가 꺼진 채 멈췄으며, 고치지 않은 창의
- *    다시 읽기는 그 사이 고른 것을 읽기가 끝날 때 말없이 지웠다. 미리 보기를 받을 때까지 바꾸기는 꺼진다. */
-async function mcRefresh() {
-  if (!MC.touched) { openModelChange(); return; }
+/** 바꾸기가 끝났을 때 그사이 다시 연 창을 새 설정에 맞춘다(mcApply — 그 창은 바꾸기 전 설정으로 그렸다). base — 바꾼 시작 모델(PUT 의 답).
+ *  창이 든 것은 셋이다 — 사람이 고른 모델(MC.chosen), 사람이 고친 줄·지울 별칭(MC.mine·MC.drop), 경로 칸에 적은 글(MC.typed).
+ *  - 고른 모델도 고친 것도 없는 창은 새 설정으로 다시 연다 — 새 시작 모델을 읽어 새 class_map 으로 처음 고르고 가중치 목록도 새로 받는다.
+ *    경로 칸에 적은 글은 다시 연 창에 그대로 둔다. 찾기 칸·경로 칸에 적기만 한 것은 고른 것이 아니다(2026-12-05 77be829 독립 검증 mp-3,
+ *    3988424 독립 검증 mp-1 — 전에는 그런 창도 손댄 창이 되어, 코드가 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를 켰다).
+ *  - 그 밖의 창은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 새로 한다(2026-12-05 264755c 검증 C2 —
+ *    전에는 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 사람이 시작한 읽기는 그 읽기 그대로 다시(고친 것을 버리는 읽기), 사람이 고른
+ *    가중치는 새 설정으로 다시 읽고, 코드가 채운 지금 시작 모델에서 고친 창은 바꾼 시작 모델(base)을 읽는다 — 옛 모델을 다시 읽으면
+ *    '바꾸기' 가 방금 바꾼 것을 되돌리는 것이 된다(mp-1). 다시 읽기는 서버가 새 class_map·새 클래스로 처음 고른 것(과 잠금·'지금 시작
+ *    모델' 표시) 위에 **사람이 고친 줄과 지울 별칭만** 다시 얹는다(`mcRead(…, true)` — 다시 읽는 동안 고친 것도, 번호와 모델 클래스
+ *    이름이 같은 줄에만). 2026-12-05 77be829 독립 검증 mp-2·mp-4·mp-5: 전에는 한 줄이라도 고친 창은 고른 것 전부를 그대로 다시 물어,
+ *    옛 class_map 으로 서버가 처음 고른 다른 줄이 첫 바꾸기의 별칭을 사람 모르게 되돌렸고(키가 같고 대상만 바뀌면 '빠지는 별칭' 에도 안
+ *    보였다), 이제 잠긴 줄의 고른 것을 보내 '바꾸기' 가 꺼진 채 멈췄으며, 고치지 않은 창의 다시 읽기는 그 사이 고른 것을 읽기가 끝날 때
+ *    말없이 지웠다. 미리 보기를 받을 때까지 바꾸기는 꺼진다. */
+async function mcRefresh(base = "") {
+  if (!MC.chosen && !MC.mine.size && !MC.drop.size && !MC.rekeep) {
+    openModelChange(MC.typed ? String($("#mc-path")?.value ?? "") : "");
+    return;
+  }
   const dlg = MC.dlg;
-  if (MC.reading) mcRead(MC.reading, MC.keep);         // 사람이 시작한 읽기는 그대로(고친 것을 버린다 — mcSchedule)
+  if (!MC.chosen && base) {                            // 코드가 채운 지금 시작 모델에서 고쳤다 — 그 모델은 이제 옛 시작 모델이다
+    if (!MC.typed) $("#mc-path").value = base;
+    mcRead(base, true);
+  } else if (MC.reading) mcRead(MC.reading, MC.keep);  // 사람이 시작한 읽기는 그대로(고친 것을 버린다 — mcSchedule)
   else if (MC.weights) mcRead(MC.weights, true);
   let cur;
   try {
@@ -590,13 +606,25 @@ async function mcRefresh() {
   if (MC.plan && !MC.pending) mcRenderPlan();         // 별칭 칸은 MC.cur 의 class_map 으로 그린다 — 새 미리 보기가 먼저 왔으면 다시
 }
 
+/** 사람이 시작한 읽기 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter. 읽는 모델은 사람이 고른 것이다(MC.chosen — mcRefresh). */
+function mcReadChosen() {
+  if (String($("#mc-path")?.value ?? "").trim()) MC.chosen = true;
+  return mcRead();
+}
+
 /** 고른 가중치를 읽는다 — 서버가 지금 class_map 으로 처음 고른 것까지 돌려준다(picks 없이 묻기). want 가 없으면 경로 칸의 것.
  *  읽는 동안의 경로는 MC.reading(바꾸기가 끝났을 때 다시 읽으려고 — mcRefresh). keep 이면(바꾸기가 끝난 뒤의 다시 읽기) 읽기가 끝난 때
  *  사람이 고친 줄(MC.mine — 읽는 동안 고친 것도)과 지울 별칭을 새로 처음 고른 것 위에 다시 얹고, 그래서 본문이 달라졌으면 그것으로
- *  다시 묻는다(그 답이 올 때까지 바꾸기는 꺼진다). 찾기 칸도 그대로 둔다. */
+ *  다시 묻는다(그 답이 올 때까지 바꾸기는 꺼진다). 찾기 칸도 그대로 둔다.
+ *  - 고친 줄은 번호와 그 줄의 모델 클래스 이름이 둘 다 같은 줄에만 얹는다 — 같은 경로의 파일이 그새 다른 모델로 바뀌었으면 번호가 같아도
+ *    다른 클래스다(2026-12-05 3988424 독립 검증 mp-4: 전에는 번호만 보아 고친 이름을 다른 모델 클래스에 얹어 보냈다). 못 얹은 것은 알린다.
+ *  - 다시 얹는 읽기가 실패하면 고친 것(목록·고른 것·이름·지울 별칭)을 그대로 두고 그 파일을 MC.rekeep 에 적는다 — 그 파일을 다시 읽으면
+ *    (경로 글자가 같거나 서버가 돌려준 경로가 같으면 — '클래스 읽기' 로도) 다시 얹고, 줄을 고치면 다시 얹는 읽기를 한다(mcSchedule).
+ *    전에는 목록을 숨기고 MC.weights 를 비워, 다음 읽기가 사람이 고른 것을 말없이 지웠다(mp-2). */
 async function mcRead(want, keep = false) {
   const path = String(want ?? $("#mc-path")?.value ?? "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
+  const retry = keep || (!!MC.rekeep && path === MC.rekeep);   // 다시 얹는 읽기(실패한 그것을 다시 읽는 것도)
   const seq = ++MC.seq;
   clearTimeout(MC.timer);
   MC.pending = true;
@@ -608,20 +636,25 @@ async function mcRead(want, keep = false) {
   try {
     const r = await api("/api/model/plan", { method: "POST", body: { weights: path } });
     if (seq !== MC.seq || !$("#mc-info")) return;
-    const mine = keep ? [...MC.mine].map((id) => [id, MC.sel.has(id), MC.sel.get(id)]) : [];   // 끝난 때의 것
-    const drop = keep ? new Set(MC.drop) : new Set();
+    const again = retry || (!!MC.rekeep && r.path === MC.rekeep);
+    // 끝난 때의 것 — [번호, 고칠 때 그 줄의 모델 클래스 이름, 받기, 받을 이름]
+    const mine = again ? [...MC.mine].map(([id, mname]) => [id, mname, MC.sel.has(id), MC.sel.get(id)]) : [];
+    const drop = again ? new Set(MC.drop) : new Set();
     MC.names = r.names || [];
     MC.fixed = new Set((r.rows || []).filter((x) => x.fixed).map((x) => x.model));
     MC.sel = new Map((r.picks || []).map((p) => [p.model, p.name]));
     MC.drop = new Set();
-    MC.mine = new Set();
+    MC.mine = new Map();
+    MC.rekeep = "";
     MC.weights = r.path;
     MC.plan = r;
     MC.planFor = JSON.stringify(mcBody());              // 이 답은 서버가 처음 고른 것의 미리 보기다
-    for (const [id, picked, name] of mine) {
-      if (!MC.names.some((n) => n.id === id)) continue;  // 그 번호가 없는 모델
+    const gone = [];
+    for (const [id, mname, picked, name] of mine) {
+      // 그 번호가 없거나 다른 클래스인 모델(같은 경로의 파일이 그새 바뀌었다) — 얹으면 다른 모델 클래스를 그 이름으로 받는다(mp-4)
+      if (!MC.names.some((n) => n.id === id && n.name === mname)) { gone.push(`${id} ${mname ?? ""}`.trim()); continue; }
       if (picked) MC.sel.set(id, name); else MC.sel.delete(id);
-      MC.mine.add(id);
+      MC.mine.set(id, mname);
     }
     MC.drop = drop;
     MC.reading = "";
@@ -631,7 +664,8 @@ async function mcRead(want, keep = false) {
     $("#mc-info").innerHTML = `<b>${esc(r.file)}</b> — 검출 모델${esc(arch)} · 클래스 ${r.nc}개 (체크포인트의 model.names) · ${npMB(r.size)}` +
       (r.same ? " · <b>지금 시작 모델</b>" : "");
     $("#mc-cols").classList.remove("hidden");
-    if (!keep) $("#mc-find").value = "";
+    if (!again) $("#mc-find").value = "";
+    if (gone.length) toast(`다시 읽은 모델에는 그 클래스가 없어 고친 것을 얹지 못했습니다: ${gone.join(", ")}`, true);
     if (JSON.stringify(mcBody()) === MC.planFor) {
       MC.pending = false;
       mcRenderList();
@@ -644,6 +678,15 @@ async function mcRead(want, keep = false) {
     }
   } catch (err) {
     if (seq !== MC.seq || !$("#mc-info")) return;
+    if (retry) {                                         // 고친 것은 그대로 — 그 파일을 다시 읽으면 다시 얹는다(mp-2)
+      MC.rekeep = path;
+      MC.plan = null; MC.planFor = ""; MC.pending = false;
+      $("#mc-info").innerHTML = `<span class="err">다시 읽지 못했습니다: ${esc(err.message)}</span> — 이 창에서 고친 것은 그대로 두었습니다. ` +
+        `같은 파일을 '클래스 읽기' 로 다시 읽거나 줄을 고치면 새로 읽은 목록 위에 다시 얹습니다`;
+      $("#mc-snippet").classList.add("hidden");
+      mcRenderFoot();
+      return;
+    }
     MC.names = []; MC.plan = null; MC.planFor = ""; MC.weights = ""; MC.pending = false;
     $("#mc-info").innerHTML = `<span class="err">읽지 못했습니다: ${esc(err.message)}</span>`;
     $("#mc-cols").classList.add("hidden");
@@ -666,6 +709,9 @@ async function mcRead(want, keep = false) {
  *  보기로, 보내는 것은 지금 고른 것으로 만들었다). 답은 보낸 본문과 함께 둔다(MC.planFor). */
 function mcSchedule() {
   if (!MC.weights || MC.reading) return;
+  // 다시 얹는 읽기가 실패한 창 — 고른 것 전부를 그대로 묻지 않고(나머지 줄은 옛 class_map 으로 서버가 처음 고른 것이다 — mcRefresh) 그
+  // 파일을 다시 읽어 그 위에 고친 것을 다시 얹는다(mp-2)
+  if (MC.rekeep) { mcRead(MC.rekeep, true); return; }
   const seq = ++MC.seq;
   MC.pending = true;
   mcRenderFoot();
@@ -745,14 +791,17 @@ function mcListChange(e) {
   else { MC.sel.delete(id); as.value = name; }
   as.disabled = !e.target.checked;
   row.classList.toggle("on", e.target.checked);
-  MC.mine.add(id);
+  MC.mine.set(id, name);
   mcSchedule();
 }
 
 function mcListInput(e) {
   if (!e.target.classList.contains("np-as")) return;
   const id = Number(e.target.closest(".mc-row").dataset.id);
-  if (MC.sel.has(id)) { MC.sel.set(id, e.target.value); MC.mine.add(id); mcSchedule(); }
+  if (!MC.sel.has(id)) return;
+  MC.sel.set(id, e.target.value);
+  MC.mine.set(id, MC.names.find((n) => n.id === id)?.name ?? "");
+  mcSchedule();
 }
 
 /** 오른쪽 미리 보기·별칭·문제·설정에 적을 내용 — 서버가 돌려준 plan 을 그대로 그린다. */
@@ -837,7 +886,7 @@ async function mcApply() {
   toast(`시작 모델을 바꿨습니다 — ${r.base}${r.added.length ? ` · 새 클래스 ${r.added.join(", ")}` : ""}`
     + (r.warning ? ` — ${r.warning}` : ""), !!r.warning);
   if (modalIs(dlg)) closeModal();
-  else if (modalIs(MC.dlg)) mcRefresh();            // 바꾸는 동안 다시 연 창은 바꾸기 전 설정으로 그렸다 — 새 설정에 맞춘다
+  else if (modalIs(MC.dlg)) mcRefresh(r.base);      // 바꾸는 동안 다시 연 창은 바꾸기 전 설정으로 그렸다 — 새 설정에 맞춘다
   loadState();
 }
 

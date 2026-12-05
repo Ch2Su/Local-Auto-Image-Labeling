@@ -51,7 +51,7 @@ from .health import cell_images as health_cell_images
 from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
-from .ingest import discover_classes, heal_config_classes
+from .ingest import CLASS_ITEM_HINT, bad_class_item, discover_classes, heal_config_classes, listed_names
 from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
@@ -1543,14 +1543,23 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
         `discover_classes` 로 되살린다)과 class_map 이 모델 클래스를 받아 오는 것(지우면 그 별칭이 갈 곳을 잃는다). class_map 이
         틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다). raw 는 볼 설정 — 기본은 서버를 켤 때 읽은 `cfg.raw`, 지우기는 디스크의
-        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2]). classes 가 목록이 아니면(손으로 고친 숫자·참·
-        글자) 전부 잠근다 — 전에는 len() 의 TypeError 로 지우기·미리 보기가 409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3)."""
+        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2]). classes 가 이름 목록이 아니면(손으로 고친 숫자·
+        참·글자, 빈 `-` 줄 같은 이름 아닌 항목 — `ingest.listed_names`) 전부 잠근다 — 전에는 len() 의 TypeError 로 지우기·미리 보기가
+        409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3, 항목은 3988424 독립 검증 seed-2)."""
         raw = cfg.raw if raw is None else raw
         listed = raw.get("classes")
-        if listed is not None and not isinstance(listed, list):
-            return {i: f"설정 파일({cfg.path.name})의 classes 가 목록이 아니라({type(listed).__name__}) 어느 클래스를 가리키는지 몰라 "
-                       "지울 수 없습니다 — 설정 파일의 classes 를 '- 이름' 줄로 고치세요" for i in range(len(classes))}
-        n_cfg = len(listed or [])
+        names = listed_names(listed)
+        if names is None:
+            if isinstance(listed, list):
+                pos, item = bad_class_item(listed) or (0, None)
+                what = f"classes 의 {pos + 1}번째 항목이 클래스 이름이 아니라({type(item).__name__})"
+                fix = CLASS_ITEM_HINT
+            else:
+                what = f"classes 가 목록이 아니라({type(listed).__name__})"
+                fix = "설정 파일의 classes 를 '- 이름' 줄로 고치세요"
+            return {i: f"설정 파일({cfg.path.name})의 {what} 어느 클래스를 가리키는지 몰라 지울 수 없습니다 — {fix}"
+                    for i in range(len(classes))}
+        n_cfg = len(names)
         out = {i: f"설정 파일({cfg.path.name})의 classes 에 적힌 클래스라 화면에서 지울 수 없습니다 — 다음 폴더 스캔이 되살립니다"
                for i in range(min(n_cfg, len(classes)))}
         try:
@@ -1588,6 +1597,46 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(409, f"설정 파일({name})이 '이름: 값' 꼴이 아니라 클래스를 지우지 않았습니다 — 설정 파일을 고친 뒤 "
                                      "다시 하세요")
         return data
+
+    def odd_boxes_why(index: int, n: int, then: str) -> str:
+        """클래스 번호가 정수가 아닌 박스 n 개(index 이상의 실수 — `store.boxes_from_class_detail` 의 None 키 가운데 이미지 행이 있는
+        것)를 고칠 곳으로 말하는 글. 클래스 칸의 수·필터에 안 나오니 그 박스가 든 이미지의 id 와 찾는 SQL 을 말한다 — 지우기와 목록
+        바꾸기가 함께 쓴다(2026-12-05 3988424 독립 검증 store-1: 목록 바꾸기는 그 박스를 '클래스 10 번 이상을 쓰는 박스' 라고 해 클래스
+        칸으로 찾게 했다). then 은 고친 뒤 할 수 있는 일."""
+        ids, n_img = store.images_with_boxes_from(index, odd=True)
+        more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
+        return (f"클래스 번호가 정수가 아닌 박스가 {n}개 있습니다({index} 이상의 실수 번호 — 앱 밖에서 쓴 줄이라 클래스 칸의 수·필터에는 "
+                f"나오지 않습니다) — 그 박스가 든 이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 검수 서버를 끈 뒤 sqlite3 로 "
+                f"\"SELECT id, image_id, cls FROM boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 정수 번호로 고치거나 지운 뒤에 {then}")
+
+    def lost_boxes_why(n: int) -> str:
+        """이미지 행이 없는 박스 n 개를 말하는 글 — 지우기와 목록 바꾸기가 함께 쓴다."""
+        return (f"이미지 행이 없는 박스가 {n}개 있습니다 — 앱 밖(sqlite3 등)에서 이미지 행을 지운 흔적이라 어느 화면에도 나오지 않고 앱으로는 "
+                "지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, 버릴 박스면 검수 서버를 끈 뒤 sqlite3 로 "
+                "'DELETE FROM boxes WHERE image_id NOT IN (SELECT id FROM images)' 를 돌리세요")
+
+    def shrink_why(n_names: int) -> str | None:
+        """목록을 n_names 개로 줄이면 목록 밖이 될 박스(그 번호 이상 — 정수와 실수, 이미지 행이 없는 것도: `set_classes(refuse_used=True)`
+        와 같은 셈)를 고칠 곳으로 말하는 글, 없으면 None — `PUT /api/classes` 가 쓴다. 전에는 정수 번호만 보는 `max_class_id` 로 먼저 보고,
+        실수 번호의 박스는 쓰기 트랜잭션이 막은 뒤 '클래스 10 번 이상을 쓰는 박스' 라고 해 어디에서도 찾을 수 없었다(2026-12-05 3988424
+        독립 검증 store-1). 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다)."""
+        held = store.boxes_from_class_detail(n_names)
+        if not held:
+            return None
+        ints = {k: n - lost for k, (n, lost) in held.items() if k is not None and n > lost}
+        odd_n, odd_lost = held.get(None, (0, 0))
+        lost = sum(gone for _n, gone in held.values())
+        why = []
+        if ints:
+            ids, n_img = store.images_with_boxes_from(n_names)
+            more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
+            why.append(f"클래스 {min(ints)} 번 이상을 쓰는 박스가 {sum(ints.values())}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 "
+                       f"이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 다른 클래스로 바꾸거나 지운 뒤에 줄일 수 있습니다")
+        if odd_n > odd_lost:
+            why.append(odd_boxes_why(n_names, odd_n - odd_lost, "줄일 수 있습니다"))
+        if lost:
+            why.append(lost_boxes_why(lost))
+        return f"{n_names}개로 줄일 수 없습니다 — " + " · ".join(why)
 
     @app.post("/api/classes/remove")
     def remove_class(payload: ClassRemoveIn) -> dict:
@@ -1653,17 +1702,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                f"{n_img}장의 id: {', '.join(map(str, ids))}{more}. 왼쪽 목록 위 'id 로 열기' 칸에 이 id 를 "
                                "넣고 Enter 를 누르면 열립니다(휴지통에 든 것도). 그 박스의 클래스를 먼저 고쳐야 지울 수 있습니다")
                 if odd:
-                    ids, n_img = store.images_with_boxes_from(i, odd=True)
-                    more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
-                    why.append(f"클래스 번호가 정수가 아닌 박스가 {odd}개 있습니다({i} 이상의 실수 번호 — 앱 밖에서 쓴 줄이라 클래스 "
-                               f"칸의 수·필터에는 나오지 않습니다) — 그 박스가 든 이미지 {n_img}장의 id: "
-                               f"{', '.join(map(str, ids))}{more}. 검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id, cls FROM "
-                               "boxes WHERE typeof(cls) <> 'integer'\" 로 찾아 정수 번호로 고치거나 지운 뒤에 지울 수 있습니다")
+                    why.append(odd_boxes_why(i, odd, "지울 수 있습니다"))
                 if gone:
-                    why.append(f"이미지 행이 없는 박스가 {gone}개 있습니다 — 앱 밖(sqlite3 등)에서 이미지 행을 지운 흔적이라 어느 "
-                               "화면에도 나오지 않고 앱으로는 지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 "
-                               "되돌리고, 버릴 박스면 검수 서버를 끈 뒤 sqlite3 로 'DELETE FROM boxes WHERE image_id NOT IN "
-                               "(SELECT id FROM images)' 를 돌리세요")
+                    why.append(lost_boxes_why(gone))
                 if why:
                     raise HTTPException(409, " · ".join(why))
                 if payload.dry_run:
@@ -1705,18 +1746,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 numbering = store.class_numbering_problem()
                 if numbering:
                     raise HTTPException(409, numbering)
-                used = store.max_class_id()
-                if used >= len(names):
-                    raise HTTPException(
-                        400,
-                        f"클래스 {used} 번을 쓰는 박스가 있어 {len(names)}개로 줄일 수 없습니다.",
-                    )
+                why = shrink_why(len(names))        # 정수·실수 번호, 이미지 행이 없는 박스까지 — 쓰기 트랜잭션과 같은 셈
+                if why:
+                    raise HTTPException(400, why)
                 try:
                     # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰)
                     store.set_classes(names, drop_extra=True, refuse_used=True)
                 except ClassInUse as exc:
-                    raise HTTPException(400, f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 {len(names)}개로 줄일 수 "
-                                             "없습니다.") from exc
+                    raise HTTPException(400, shrink_why(len(names)) or f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 "
+                                             f"{len(names)}개로 줄일 수 없습니다.") from exc
                 except ClassNumbering as exc:
                     # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05
                     # 264755c 독립 검증 S2 — store.set_classes 가 막는다. 전에는 500)

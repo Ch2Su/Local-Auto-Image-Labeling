@@ -80,11 +80,12 @@ def ingest_as_batch(cfg: Config, store: Store, kind: str, *, mine: Iterable[str 
                     note: str | None = None, name: str | None = None, hold: bool = False,
                     force: bool = False) -> IngestReport:
     """`ingest.ingest` 를 돌리되 새 미라벨 이미지를 작업 배치로 묶는다. 만든 배치는 report.work 에 남는다
-    (`Intake.finish` 의 꼴). **스캔 잠금(server 의 ingest_lock)은 부르는 쪽이 쥔다** — ingest 를 부르는 다른 길과 같다."""
+    (`Intake.finish` 의 꼴). **스캔 잠금(server 의 ingest_lock)은 부르는 쪽이 쥔다** — ingest 를 부르는 다른 길과 같다.
+    폴더 스캔(kind 'scan')만 시드 COCO 를 이으며 DB 의 클래스 이름을 설정의 이름으로 덮는다(`ingest` 의 rename_classes)."""
     intake = Intake(store, kind, mine=mine, note=note, name=name, hold=hold)
     report = None
     try:
-        report = ingest(cfg, store, force=force, work=intake)
+        report = ingest(cfg, store, force=force, work=intake, rename_classes=(kind == "scan"))
     finally:
         made = intake.finish()          # 도중에 멈췄어도 빈 배치는 남기지 않는다
         if report is not None:

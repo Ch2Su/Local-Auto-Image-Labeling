@@ -221,3 +221,17 @@ def test_find_videos_takes_folders_and_files(tmp_path):
         (tmp_path / n).write_bytes(b"")
     got = te.find_videos([str(tmp_path / "x"), str(tmp_path / "d.avi")])
     assert [p.name for p in got] == ["a.mp4", "b.MKV", "d.avi"]
+
+
+def test_project_classes_stops_when_the_config_classes_is_not_a_name_list(tmp_path):
+    """DB 에 클래스가 없으면 설정의 classes 를 쓴다 — 그대로 list() 해 'abc' 면 'a'·'b'·'c' 를 프로젝트 클래스로 읽어 모델 클래스를 하나도
+    잇지 못했고 숫자면 TypeError 였다(2026-12-05 3988424 독립 검증 seed-6). 이제 무엇이 틀렸는지 말하고 멈춘다."""
+    import pytest
+
+    from autolabel.config import Config
+
+    db = str(tmp_path / "none" / "labeling.db")                              # DB 가 없다 — 설정의 classes 를 쓴다
+    for bad in ("abc", 5, ["car", None]):
+        with pytest.raises(SystemExit, match=r"설정 파일\(c.yaml\)의 classes"):
+            te.project_classes(Config({"data": {"db": db}, "classes": bad}, tmp_path / "c.yaml"))
+    assert te.project_classes(Config({"data": {"db": db}, "classes": ["car", "bus"]}, tmp_path / "c.yaml")) == ["car", "bus"]

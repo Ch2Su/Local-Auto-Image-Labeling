@@ -65,6 +65,7 @@ from autolabel import autopick  # noqa: E402
 from autolabel.autopick import Cand, Det, Params  # noqa: E402
 from autolabel.capture import RUNNING, small_gray  # noqa: E402
 from autolabel.config import Config  # noqa: E402
+from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.jobs import _GPU_KINDS  # noqa: E402
 
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".mts", ".m2ts", ".webm", ".flv", ".wmv", ".mpg", ".mpeg",
@@ -751,8 +752,14 @@ def main() -> int:
             raise SystemExit(f"projects.yaml 에 '{name}' 이 없습니다 — --config 로 설정을 주세요.")
 
     state = srv.api("GET", "state")
-    # DB 클래스(첫 스캔 전이면 비어 있다 — 그때는 스캔이 정할 config 의 classes)
-    classes: list[str] = state["classes"] or [str(c) for c in (cfg.get("classes") or [])]
+    # DB 클래스(첫 스캔 전이면 비어 있다 — 그때는 스캔이 정할 config 의 classes, 이름 목록이 아니면 멈춘다 — 3988424 독립 검증 seed-6)
+    classes: list[str] = state["classes"]
+    if not classes:
+        conf = config_classes(cfg)
+        if conf is None:
+            print(f"{classes_problem(cfg)} — DB 에 클래스가 아직 없어 설정의 classes 를 쓰려 했습니다.")
+            return 1
+        classes = conf
     if not classes:
         print("클래스 목록이 비어 있습니다 — config 의 classes 를 채우거나 '폴더 스캔' 을 먼저 하세요.")
         return 1

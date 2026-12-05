@@ -7,6 +7,8 @@
 - merge_class: 보기만이면 실제 DB 를 Store 로 열지 않는다(열·표 더하기·경로 다시 찾기가 DB 를 바꿀 수 있다).
 - label_qa·domain_review: DB 경로에 '#' 가 있어도 읽는다(URI 인코딩 — 전에는 그 뒤를 URI 조각으로 읽어 다른 파일을 열었다).
 - probe_vram: --steps 1 은 0 나누기 대신 인자 오류.
+- import_proposals·merge_class·auto_capture: 설정의 classes 가 이름 목록이 아니면(숫자·글자·이름 아닌 항목) 무엇이 틀렸는지 말하고
+  멈춘다(`ingest.config_classes` — 2026-12-05 3988424 독립 검증 seed-6. 전에는 TypeError 로 죽거나 'abc' 를 한 글자씩 읽었다).
 """
 
 from __future__ import annotations
@@ -164,3 +166,57 @@ def test_probe_vram_needs_two_steps(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["probe_vram.py", "--steps", "1"])
     with pytest.raises(SystemExit):
         probe_vram.parse_args()
+
+
+# ----------------------------------------------------------------- 3988424 독립 검증 (2026-12-05) — 설정의 classes 를 읽는 도구
+
+
+@pytest.mark.parametrize("bad", ["abc", {}, 5, ["responder", None]])
+def test_import_proposals_stops_when_the_config_classes_is_not_a_name_list(cfg, tmp_path, capsys, bad):
+    """import_proposals 는 새 두 클래스(responder·cone)의 번호를 config.yaml 과 DB 에서 견준다 — 설정의 classes 를 그대로 list() 해 숫자면
+    TypeError 로 죽었고, 'abc'·{} 면 견줄 이름이 없어 견주기를 말없이 건너뛰고 --apply 때 두 클래스를 붙였으며, 이름 아닌 항목이 섞인
+    목록이면 붙인 뒤에야 멈췄다(2026-12-05 3988424 독립 검증 seed-6). 이제 아무것도 붙이지 않고 멈춘다."""
+    import import_proposals as ip
+    from helpers import CLASSES
+
+    s = Store(tmp_path / "eight" / "labeling.db")
+    s.set_classes(CLASSES[:8])                                               # 두 클래스가 아직 없다 — --apply 면 붙였을 것
+    cfg.raw["classes"] = bad
+    assert ip.class_index(cfg, s, write=True) is None
+    assert "[멈춤] 설정 파일(config.yaml)의 classes" in capsys.readouterr().out
+    assert s.get_classes() == CLASSES[:8]
+
+
+@pytest.mark.parametrize("bad", [5, True, ["car", None]])
+def test_merge_class_stops_when_the_config_classes_is_not_a_name_list(tmp_path, monkeypatch, bad):
+    """merge_class 는 config.yaml 의 classes 에서 합칠 클래스를 먼저 뺐는지 본다 — 그대로 list() 해 숫자·참이면 TypeError 로 죽었다
+    (2026-12-05 3988424 독립 검증 seed-6). 이제 무엇이 틀렸는지와 고칠 것을 말하고 멈춘다."""
+    import yaml
+
+    import merge_class
+
+    db = tmp_path / "d" / "labeling.db"
+    Store(db).set_classes(["car", "van"])
+    c = tmp_path / "c.yaml"
+    c.write_text(yaml.safe_dump({"data": {"db": str(db)}, "classes": bad}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(c)])
+    with pytest.raises(SystemExit, match=r"^설정 파일\(c.yaml\)의 classes .*고친 뒤\(classes 를 \['car'\] 로\) 다시 돌리세요"):
+        merge_class.main()
+
+
+def test_auto_capture_stops_when_the_config_classes_is_not_a_name_list(tmp_path, monkeypatch, capsys):
+    """auto_capture 는 DB 에 클래스가 아직 없으면(첫 스캔 전) 설정의 classes 를 쓴다 — 그대로 돌아 숫자면 TypeError 로 죽었고 'abc' 면
+    'a'·'b'·'c' 를 클래스로 읽었다(2026-12-05 3988424 독립 검증 seed-6). 이제 무엇이 틀렸는지 말하고 1 로 끝난다. 서버는 대역이다."""
+    import yaml
+
+    import auto_capture as ac
+
+    monkeypatch.setattr(ac.Server, "connect", lambda self, project: None)          # --config 로 하나만 띄운 서버
+    monkeypatch.setattr(ac.Server, "api", lambda self, method, path, body=None, **kw: {"classes": [], "class_boxes": []})
+    c = tmp_path / "c.yaml"
+    for bad in (5, "abc", ["car", None]):
+        c.write_text(yaml.safe_dump({"classes": bad}), encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["auto_capture.py", str(tmp_path / "videos"), "--config", str(c)])
+        assert ac.main() == 1, bad
+        out = capsys.readouterr().out
+        assert "설정 파일(c.yaml)의 classes" in out and "DB 에 클래스가 아직 없어 설정의 classes 를 쓰려 했습니다" in out, out

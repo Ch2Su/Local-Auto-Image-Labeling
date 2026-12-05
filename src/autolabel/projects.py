@@ -495,14 +495,14 @@ def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None)
 def current_classes(cfg: Config, store) -> list[str]:
     """지금 프로젝트 클래스 — DB 와 설정의 classes 중 긴 쪽(검수 UI 로 더한 클래스는 DB 에만, 손으로 더한 것은 설정에만 있을 수
     있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다(글은 `ingest.class_front_problem` — 폴더
-    스캔은 설정이 맞을 때만 권한다). 설정의 classes 가 목록이 아니어도 ValueError(`ingest.classes_not_list` — 2026-12-05 77be829
-    독립 검증 server-3)."""
-    from .ingest import class_front_problem, classes_not_list, config_classes
+    스캔은 설정이 맞을 때만 권한다). 설정의 classes 가 이름 목록이 아니어도 ValueError(`ingest.classes_problem` — 2026-12-05 77be829
+    독립 검증 server-3, 항목은 3988424 독립 검증 seed-2)."""
+    from .ingest import class_front_problem, classes_problem, config_classes
 
     db = [str(c) for c in store.get_classes()]
     conf = config_classes(cfg)
     if conf is None:
-        raise ValueError(classes_not_list(cfg))
+        raise ValueError(classes_problem(cfg))
     problem = class_front_problem(conf, db)
     if problem:
         raise ValueError(problem)

@@ -221,7 +221,7 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
         "  const out = {};",
         "  MC.weights = 'weights/old.pt';",
         "  // 앞 모델에서 고친 것 — 사람이 새로 읽으면 버리고 서버가 처음 고른 것이다",
-        "  MC.sel = new Map([[3, 'x']]); MC.mine = new Set([3]); MC.drop = new Set(['k']); ELS['#mc-find'].value = 'q';",
+        "  MC.sel = new Map([[3, 'x']]); MC.mine = new Map([[3, 'cone']]); MC.drop = new Set(['k']); ELS['#mc-find'].value = 'q';",
         "  const r1 = read('weights/a.pt');",
         "  out.during = { reading: MC.reading, btn: ELS['#mc-read'].disabled };",
         "  mcSchedule();                            // 읽는 동안 — 묻지 않는다",
@@ -231,7 +231,7 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
         "  await r1;",
         "  out.read = { reading: MC.reading, btn: ELS['#mc-read'].disabled, weights: MC.weights, fixed: [...MC.fixed],",
         "               sel: [...MC.sel], mine: [...MC.mine], drop: [...MC.drop], find: ELS['#mc-find'].value, pending: MC.pending,",
-        "               ready: MC.planFor === JSON.stringify(mcBody()) };",
+        "               ready: MC.planFor === JSON.stringify(mcBody()), lists: count('list') };",
         "  calls = []; PENDING = [];",
         "  const r2 = read('weights/b.pt');",
         "  const r3 = read('weights/c.pt');",
@@ -252,8 +252,9 @@ def test_model_change_read_and_replan_keep_their_state(tmp_path):
     got = run_node(node, script, tmp_path)
     assert got["during"] == {"reading": "weights/a.pt", "btn": True}
     assert got["whileReading"] == {"apis": 1}                               # 읽기의 요청 하나뿐
+    # 새 모델의 목록을 그렸다(2026-12-05 3988424 독립 검증 mp-5 — 그 줄을 빼도 몰랐다: 이름·고른 것은 새 모델, 화면의 줄은 앞 모델)
     assert got["read"] == {"reading": "", "btn": False, "weights": "weights/a.pt", "fixed": [0], "sel": [], "mine": [], "drop": [],
-                           "find": "", "pending": False, "ready": True}
+                           "find": "", "pending": False, "ready": True, "lists": 1}
     assert got["stale"] == {"reading": "weights/c.pt", "btn": True, "weights": "weights/a.pt"}
     assert got["failed"] == {"reading": "", "btn": False, "weights": ""}
     body = lambda *picks: {"weights": "weights/a.pt", "picks": [{"model": m, "name": n} for m, n in picks], "drop_aliases": []}
@@ -345,7 +346,11 @@ def test_model_change_reports_the_server_warning(tmp_path):
 MC_FLOW = r"""
 let calls = [], PENDING = [];
 const log = (...a) => calls.push(a);
-const mkEl = () => ({ textContent: '', innerHTML: '', value: '', disabled: false, classList: { add() {}, remove() {} } });
+const mkEl = () => {
+  const cls = new Set();
+  return { textContent: '', innerHTML: '', value: '', disabled: false,
+           classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) } };
+};
 let ELS = {};
 const fresh = () => {
   ELS = Object.fromEntries(['#mc-info', '#mc-read', '#mc-cols', '#mc-find', '#mc-snippet', '#mc-preview', '#mc-problems',
@@ -385,15 +390,24 @@ async function guard(f, ms = 3000) {
 // 미리 보기 요청(고른 것을 싣는다) — 읽기도 같은 주소지만 경로만 싣는다
 const asks = () => calls.filter((c) => c[0] === 'api' && c[1] === '/api/model/plan' && 'picks' in (c[3] ?? {})).map((c) => c[3]);
 const bySel = () => [...MC.sel].sort((a, b) => a[0] - b[0]);
+const mineIds = () => [...(MC.mine instanceof Map ? MC.mine.keys() : MC.mine)].sort((a, b) => a - b);
+const toasts = () => calls.filter((c) => c[0] === 'toast').map((c) => [c[1], c[2]]);
 const NAMES = [{ id: 0, name: 'car' }, { id: 3, name: 'cone' }, { id: 5, name: 'bus' }];
 const PLAN = (tag) => ({ tag, editable: true, problems: [], aliases: {}, added: [], classes: ['car', 'cone', 'bus'],
                          base: 'weights/y.pt', effect: '다음 학습부터 이 모델에서 시작합니다', rows: [{ model: 0, fixed: true }] });
 const READ = (picks) => ({ ...PLAN('읽기'), names: NAMES, picks, path: 'weights/y.pt', file: 'y.pt', nc: 3, size: 1, arch: '',
                            same: false });
 const btn = () => ({ pending: MC.pending, disabled: ELS['#mc-apply'].disabled, plan: MC.plan?.tag ?? null });
+// 고친 줄(MC.mine)은 [번호, 그 줄의 모델 클래스 이름] 으로 준다 — 코드가 쓰는 꼴(번호 → 이름 Map, 그 전 판은 번호 Set)로 넣어, 같은 시나리오를
+// 고치기 전 코드에도 돌릴 수 있게(새 테스트가 옛 코드에서 실패하는지 — tests/CLAUDE.md)
+const mineOf = (pairs) => (MC.mine instanceof Map ? new Map(pairs) : new Set(pairs.map(([id]) => id)));
+const mark = (id, mname) => (MC.mine instanceof Map ? MC.mine.set(id, mname) : MC.mine.add(id));   // 진짜 처리기처럼 고친 줄을 적는다
 function setMC(o) {
-  Object.assign(MC, { weights: 'weights/y.pt', names: NAMES, fixed: new Set([0]), sel: new Map(), drop: new Set(), mine: new Set(),
-                      plan: null, planFor: '', pending: false, reading: '', keep: false, busy: false }, o);
+  const { mine = [], ...rest } = o;
+  Object.assign(MC, { weights: 'weights/y.pt', names: NAMES, fixed: new Set([0]), sel: new Map(), drop: new Set(),
+                      plan: null, planFor: '', pending: false, reading: '', keep: false, chosen: false, typed: false, rekeep: '',
+                      busy: false }, rest);
+  MC.mine = mineOf(mine);
 }
 
 async function staleAnswer() {
@@ -402,7 +416,7 @@ async function staleAnswer() {
   setMC({ sel: new Map([[3, 'cone']]) });
   mcSchedule();
   await wait(250);
-  MC.sel.set(5, 'bus'); MC.mine.add(5);
+  MC.sel.set(5, 'bus'); mark(5, 'bus');
   mcSchedule();
   res(0, PLAN('3 만'));
   await tick(); await tick();
@@ -419,7 +433,7 @@ async function staleError() {
   setMC({ sel: new Map([[3, 'cone']]) });
   mcSchedule();
   await wait(250);
-  MC.sel.set(5, 'bus'); MC.mine.add(5);
+  MC.sel.set(5, 'bus'); mark(5, 'bus');
   mcSchedule();
   if (PENDING[0]) PENDING[0].reject(new Error('앞 요청 실패'));
   await tick(); await tick();
@@ -459,19 +473,20 @@ async function keepMerge() {
   // class_map 으로 서버가 처음 고른 것을 받는다. 찾기 글도 그대로
   fresh();
   const names = [...NAMES, { id: 9, name: 'van' }];
-  setMC({ names, sel: new Map([[3, 'cone2'], [9, 'car']]), drop: new Set(['pylon']), mine: new Set([3, 5]), plan: PLAN('앞') });
+  setMC({ names, sel: new Map([[3, 'cone2'], [9, 'car']]), drop: new Set(['pylon']), mine: [[3, 'cone'], [5, 'bus']],
+          plan: PLAN('앞') });
   MC.planFor = JSON.stringify(mcBody());
   ELS['#mc-find'].value = 'co';
   const r = mcRead('weights/y.pt', true);
   const during = { reading: MC.reading, keep: MC.keep, ...btn() };
   res(0, { ...READ([{ model: 3, name: 'cone' }, { model: 5, name: 'bus' }, { model: 9, name: 'vehicle' }]), names });
   await r;
-  const read = { sel: bySel(), mine: [...MC.mine].sort((a, b) => a - b), drop: [...MC.drop], find: ELS['#mc-find'].value,
-                 reading: MC.reading, keep: MC.keep, lists: count('list'), ...btn() };
+  const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], find: ELS['#mc-find'].value,
+                 reading: MC.reading, keep: MC.keep, lists: count('list'), readBtn: ELS['#mc-read'].disabled, ...btn() };
   await wait(250);
   res(1, PLAN('다시 얹은 것'));
   await tick(); await tick();
-  return { during, read, asks: asks(), after: btn() };
+  return { during, read, asks: asks(), after: { ...btn(), readBtn: ELS['#mc-read'].disabled } };
 }
 
 async function editsWhileReading() {
@@ -481,13 +496,13 @@ async function editsWhileReading() {
   setMC({ sel: new Map([[5, 'bus']]), plan: PLAN('앞') });
   MC.planFor = JSON.stringify(mcBody());
   const r = mcRead('weights/y.pt', true);
-  MC.sel.set(3, 'cone'); MC.mine.add(3); mcSchedule();
-  MC.sel.delete(5); MC.mine.add(5); mcSchedule();
+  MC.sel.set(3, 'cone'); mark(3, 'cone'); mcSchedule();
+  MC.sel.delete(5); mark(5, 'bus'); mcSchedule();
   MC.drop.add('pylon'); mcSchedule();
   const whileReading = count('api');
   res(0, READ([{ model: 5, name: 'coach' }]));
   await r;
-  const read = { sel: bySel(), mine: [...MC.mine].sort((a, b) => a - b), drop: [...MC.drop], ...btn() };
+  const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], readBtn: ELS['#mc-read'].disabled, ...btn() };
   await wait(250);
   return { whileReading, read, asks: asks() };
 }
@@ -501,20 +516,92 @@ async function keepUnchanged() {
   res(0, READ([{ model: 5, name: 'coach' }]));
   await r;
   await wait(250);
-  return { sel: bySel(), ...btn(), asks: asks().length, plans: count('plan') };
+  return { sel: bySel(), ...btn(), asks: asks().length, plans: count('plan'), lists: count('list') };
 }
 
 async function keepGone() {
   // 다시 얹는 읽기인데 새로 읽은 모델에 사람이 고친 번호(7)가 없다(같은 경로의 파일을 그새 다른 모델로 바꿨다) — 그 줄은 얹지 않는다
   fresh();
-  setMC({ names: [...NAMES, { id: 7, name: 'tram' }], sel: new Map([[5, 'bus'], [7, 'tram']]), mine: new Set([7]), plan: PLAN('앞') });
+  setMC({ names: [...NAMES, { id: 7, name: 'tram' }], sel: new Map([[5, 'bus'], [7, 'tram']]), mine: [[7, 'tram']],
+          plan: PLAN('앞') });
   MC.planFor = JSON.stringify(mcBody());
   const r = mcRead('weights/y.pt', true);
   res(0, READ([{ model: 5, name: 'bus' }]));          // 읽은 모델의 names 는 NAMES(0·3·5) — 7 이 없다
   await r;
-  const read = { sel: bySel(), mine: [...MC.mine], ...btn() };
+  const read = { sel: bySel(), mine: mineIds(), ...btn() };
   await wait(250);
-  return { read, asks: asks().length, plans: count('plan') };
+  return { read, asks: asks().length, plans: count('plan'), lists: count('list'), toasts: toasts() };
+}
+
+async function keepSameIdOtherName() {
+  // 다시 얹는 읽기인데 같은 경로의 파일이 그새 다른 모델로 바뀌어, 사람이 고친 번호(7)는 있지만 다른 클래스('bicycle')다 — 얹지 않고
+  // 알린다(얹으면 'bicycle' 예측을 사람이 'tram' 에 적은 이름으로 받는다)
+  fresh();
+  setMC({ names: [...NAMES, { id: 7, name: 'tram' }], sel: new Map([[5, 'bus'], [7, 'tram2']]), mine: [[7, 'tram']], plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  const r = mcRead('weights/y.pt', true);
+  res(0, { ...READ([{ model: 5, name: 'bus' }]), names: [...NAMES, { id: 7, name: 'bicycle' }] });
+  await r;
+  const read = { sel: bySel(), mine: mineIds(), ...btn() };
+  await wait(250);
+  return { read, asks: asks().length, toasts: toasts() };
+}
+
+const VAN = [...NAMES, { id: 9, name: 'van' }];
+async function failKeep() {        // 고친 창의 다시 얹는 읽기가 실패한다(서버를 다시 켰다·파일이 잠겼다) — 실패한 뒤의 창
+  fresh();
+  setMC({ names: VAN, sel: new Map([[3, 'cone2'], [9, 'car']]), mine: [[3, 'cone']], drop: new Set(['pylon']), plan: PLAN('앞') });
+  MC.planFor = JSON.stringify(mcBody());
+  ELS['#mc-find'].value = 'co';
+  const r = mcRead('weights/y.pt', true);
+  if (PENDING[0]) PENDING[0].reject(new Error('연결이 끊겼습니다'));
+  await r;
+  return { names: MC.names.length, weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop],
+           hidden: ELS['#mc-cols'].classList.contains('hidden'), info: ELS['#mc-info'].innerHTML, find: ELS['#mc-find'].value,
+           readBtn: ELS['#mc-read'].disabled, rekeep: MC.rekeep ?? null, ...btn() };
+}
+
+async function keepFailsThenEdit() {
+  // 실패한 뒤 사람이 5 를 고른다 — 고른 것 전부를 그대로 묻지 않고(9 는 옛 class_map 으로 서버가 처음 고른 것) 그 파일을 다시 얹는
+  // 읽기로 읽어, 새로 처음 고른 것(9 → vehicle) 위에 고친 줄(3·5)과 지울 별칭을 얹고 그 본문으로 묻는다
+  const failed = await failKeep();
+  MC.sel.set(5, 'bus'); mark(5, 'bus'); mcSchedule();
+  const during = { reading: MC.reading, keep: MC.keep, reads: calls.filter((c) => c[0] === 'api').map((c) => c[3]) };
+  res(1, { ...READ([{ model: 9, name: 'vehicle' }]), names: VAN });
+  await tick(); await tick(); await tick();
+  const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], find: ELS['#mc-find'].value, rekeep: MC.rekeep ?? null,
+                 ...btn() };
+  await wait(250);
+  res(2, PLAN('다시 얹은 것'));
+  await tick(); await tick();
+  return { failed, during, read, asks: asks(), after: btn() };
+}
+
+async function keepFailsThenRead(path, answered) {
+  // 실패한 뒤 사람이 경로 칸의 파일을 '클래스 읽기' 로 읽는다 — 그 파일이면(경로 글자가 달라도 서버가 돌려준 경로가 같으면) 다시
+  // 얹고, 다른 파일이면 사람이 시작한 읽기답게 고친 것을 버린다
+  await failKeep();
+  ELS['#mc-path'].value = path;
+  const r = mcReadChosen();
+  res(1, { ...READ([{ model: 9, name: 'vehicle' }]), names: VAN, path: answered, file: answered.split('/').pop() });
+  await r;
+  const read = { sel: bySel(), mine: mineIds(), drop: [...MC.drop], weights: MC.weights, chosen: MC.chosen ?? null,
+                 rekeep: MC.rekeep ?? null, ...btn() };
+  await wait(250);                    // 다시 얹었으면 그 본문으로 다시 묻는다(0.2초 모아서)
+  return { ...read, asks: asks().length };
+}
+
+async function keepFailsTwice() {
+  // 실패한 뒤 같은 파일을 '클래스 읽기' 로 다시 읽었는데 또 실패한다 — 그 읽기도 다시 얹는 읽기라 고친 것을 그대로 두고 그 파일을 계속
+  // 기억한다(사람이 시작한 읽기의 실패처럼 목록을 숨기고 읽은 가중치를 비우지 않는다)
+  await failKeep();
+  ELS['#mc-path'].value = 'weights/y.pt';
+  const r = mcReadChosen();
+  if (PENDING[1]) PENDING[1].reject(new Error('또 끊겼습니다'));
+  await r;
+  return { names: MC.names.length, weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop],
+           hidden: ELS['#mc-cols'].classList.contains('hidden'), info: ELS['#mc-info'].innerHTML, rekeep: MC.rekeep ?? null,
+           ...btn() };
 }
 
 (async () => {
@@ -526,6 +613,12 @@ async function keepGone() {
   out.editsWhileReading = await guard(editsWhileReading);
   out.keepUnchanged = await guard(keepUnchanged);
   out.keepGone = await guard(keepGone);
+  out.keepSameIdOtherName = await guard(keepSameIdOtherName);
+  out.keepFailsThenEdit = await guard(keepFailsThenEdit);
+  out.keepFailsSame = await guard(() => keepFailsThenRead('weights/y.pt', 'weights/y.pt'));
+  out.keepFailsSpelled = await guard(() => keepFailsThenRead('./weights/y.pt', 'weights/y.pt'));
+  out.keepFailsOther = await guard(() => keepFailsThenRead('weights/z.pt', 'weights/z.pt'));
+  out.keepFailsTwice = await guard(keepFailsTwice);
   console.log(JSON.stringify(out));
 })();
 """
@@ -541,7 +634,7 @@ def flow(tmp_path_factory) -> dict:
     script = "\n".join([
         js_const_lines(app, "esc"),
         js_const_lines(src, "MC"),
-        *(js_function(src, f) for f in ("mcPicks", "mcBody", "mcRead", "mcSchedule", "mcRenderFoot", "mcApply")),
+        *(js_function(src, f) for f in ("mcPicks", "mcBody", "mcReadChosen", "mcRead", "mcSchedule", "mcRenderFoot", "mcApply")),
         MC_FLOW,
     ])
     return run_node(node, script, tmp_path_factory.mktemp("mcflow"))
@@ -585,7 +678,8 @@ def test_model_change_reread_puts_back_only_what_the_person_changed(flow):
     """바꾸기가 끝난 뒤의 다시 읽기는 새 class_map 으로 서버가 처음 고른 것 위에 사람이 고친 줄(이름·풀기)과 지울 별칭만 다시 얹고, 그
     본문으로 다시 묻는다 — 고치지 않은 줄은 새로 처음 고른 것을 받는다(77be829 독립 검증 mp-2: 전에는 고른 것 전부를 그대로 다시 물어,
     옛 class_map 으로 처음 고른 줄이 첫 바꾸기의 별칭을 사람 모르게 되돌렸다). 찾기 글은 그대로, 다시 물은 답이 올 때까지 바꾸기는
-    꺼진다."""
+    꺼진다. 다시 얹어 다시 묻는 갈래에서도 '클래스 읽기' 단추는 다시 켜진다(그 갈래는 다시 묻기가 표를 올려 읽기의 finally 가 단추를 켜지
+    않는다 — 3988424 독립 검증 mp-3: 읽기가 켜는 줄을 빼도 몰랐다)."""
     s = flow["keepMerge"]
     assert s["during"] == {"reading": "weights/y.pt", "keep": True, "pending": True, "disabled": True, "plan": "앞"}
     r = s["read"]
@@ -593,7 +687,8 @@ def test_model_change_reread_puts_back_only_what_the_person_changed(flow):
     assert r["mine"] == [3, 5] and r["drop"] == ["pylon"] and r["find"] == "co"
     assert (r["reading"], r["keep"], r["pending"], r["disabled"], r["plan"], r["lists"]) == ("", False, True, True, None, 1)
     assert s["asks"] == [_body((3, "cone2"), (9, "vehicle"), drop=["pylon"])]
-    assert s["after"] == {"pending": False, "disabled": False, "plan": "다시 얹은 것"}
+    assert r["readBtn"] is False
+    assert s["after"] == {"pending": False, "disabled": False, "plan": "다시 얹은 것", "readBtn": False}
 
 
 def test_model_change_keeps_what_was_changed_while_rereading(flow):
@@ -601,20 +696,82 @@ def test_model_change_keeps_what_was_changed_while_rereading(flow):
     그 사이 고른 것을 읽기가 끝날 때 말없이 지웠다). 읽는 동안에는 다시 묻지 않는다."""
     s = flow["editsWhileReading"]
     assert s["whileReading"] == 1                               # 읽기의 요청 하나뿐
-    assert s["read"] == {"sel": [[3, "cone"]], "mine": [3, 5], "drop": ["pylon"], "pending": True, "disabled": True, "plan": None}
+    assert s["read"] == {"sel": [[3, "cone"]], "mine": [3, 5], "drop": ["pylon"], "pending": True, "disabled": True, "plan": None,
+                         "readBtn": False}
     assert s["asks"] == [_body((3, "cone"), drop=["pylon"])]
 
 
 def test_model_change_reread_without_changes_uses_its_answer(flow):
-    """고친 것이 없는 다시 읽기는 서버가 새로 처음 고른 그대로이고, 그 읽기의 답이 곧 미리 보기다 — 다시 묻지 않는다."""
+    """고친 것이 없는 다시 읽기는 서버가 새로 처음 고른 그대로이고, 그 읽기의 답이 곧 미리 보기다 — 다시 묻지 않는다. 그 갈래도 새로
+    읽은 목록을 그린다(3988424 독립 검증 mp-5)."""
     s = flow["keepUnchanged"]
-    assert s == {"sel": [[5, "coach"]], "pending": False, "disabled": False, "plan": "읽기", "asks": 0, "plans": 1}
+    assert s == {"sel": [[5, "coach"]], "pending": False, "disabled": False, "plan": "읽기", "asks": 0, "plans": 1, "lists": 1}
 
 
 def test_model_change_reread_drops_an_edit_for_a_class_the_model_no_longer_has(flow):
     """다시 얹는 읽기에서 사람이 고친 번호가 새로 읽은 모델에 없으면(같은 경로의 파일을 그새 다른 모델로 바꿨다) 그 줄은 얹지 않는다 —
     얹으면 목록에 없는(그래서 풀 수도 없는) 모델 클래스를 보내, 미리 보기가 '모델에 7번 클래스가 없습니다' 로 바꾸기를 끈 채 둔다
-    (classmap.plan_model_change). 남은 것이 서버가 처음 고른 그대로면 그 읽기의 답을 쓴다."""
+    (classmap.plan_model_change). 남은 것이 서버가 처음 고른 그대로면 그 읽기의 답을 쓴다. 못 얹은 것은 알린다."""
     s = flow["keepGone"]
     assert s["read"] == {"sel": [[5, "bus"]], "mine": [], "pending": False, "disabled": False, "plan": "읽기"}
-    assert s["asks"] == 0 and s["plans"] == 1
+    assert s["asks"] == 0 and s["plans"] == 1 and s["lists"] == 1
+    assert s["toasts"] == [["다시 읽은 모델에는 그 클래스가 없어 고친 것을 얹지 못했습니다: 7 tram", True]]
+
+
+def test_model_change_reread_does_not_put_an_edit_on_another_class_with_the_same_number(flow):
+    """다시 얹는 읽기는 번호와 그 줄의 모델 클래스 이름이 둘 다 같은 줄에만 고친 것을 얹는다 — 같은 경로의 파일이 그새 다른 모델로
+    바뀌어 번호는 남고 클래스가 달라졌으면 얹지 않고 알린다(2026-12-05 3988424 독립 검증 mp-4: 번호만 보아 'tram' 에 적은 이름
+    'tram2' 를 새 모델의 7번 'bicycle' 에 얹어 보냈다 — 그대로 바꾸면 bicycle 예측이 tram2 로 들어간다)."""
+    s = flow["keepSameIdOtherName"]
+    assert s["read"] == {"sel": [[5, "bus"]], "mine": [], "pending": False, "disabled": False, "plan": "읽기"}
+    assert s["asks"] == 0
+    assert s["toasts"] == [["다시 읽은 모델에는 그 클래스가 없어 고친 것을 얹지 못했습니다: 7 tram", True]]
+
+
+def test_model_change_failed_reread_keeps_what_was_changed(flow):
+    """바꾸기가 끝난 뒤의 다시 얹는 읽기가 실패해도 목록·고른 것·고친 줄·지울 별칭·찾기 글을 그대로 두고 바꾸기만 끈다. 그 뒤 줄을 고치면
+    고른 것 전부를 그대로 묻지 않고(나머지 줄은 옛 class_map 으로 서버가 처음 고른 것) 그 파일을 다시 얹는 읽기로 읽어 그 위에 얹는다
+    (2026-12-05 3988424 독립 검증 mp-2: 전에는 목록을 숨기고 읽은 가중치를 비워 다시 묻지도 못했고, 다음 읽기가 고른 것을 말없이
+    지웠다)."""
+    s = flow["keepFailsThenEdit"]
+    f = s["failed"]
+    assert (f["names"], f["weights"], f["hidden"], f["readBtn"], f["rekeep"]) == (4, "weights/y.pt", False, False, "weights/y.pt")
+    assert f["sel"] == [[3, "cone2"], [9, "car"]] and f["mine"] == [3] and f["drop"] == ["pylon"] and f["find"] == "co"
+    assert (f["pending"], f["disabled"], f["plan"]) == (False, True, None)
+    assert "다시 읽지 못했습니다: 연결이 끊겼습니다" in f["info"] and "그대로 두었습니다" in f["info"]
+    d = s["during"]
+    assert d["reading"] == "weights/y.pt" and d["keep"] is True
+    assert d["reads"] == [{"weights": "weights/y.pt"}, {"weights": "weights/y.pt"}]      # 고른 것 없이 경로만 — 다시 읽기다
+    r = s["read"]
+    assert r["sel"] == [[3, "cone2"], [5, "bus"], [9, "vehicle"]] and r["mine"] == [3, 5] and r["drop"] == ["pylon"]
+    assert r["find"] == "co" and r["rekeep"] == "" and (r["pending"], r["disabled"], r["plan"]) == (True, True, None)
+    assert s["asks"] == [_body((3, "cone2"), (5, "bus"), (9, "vehicle"), drop=["pylon"])]
+    assert s["after"] == {"pending": False, "disabled": False, "plan": "다시 얹은 것"}
+
+
+@pytest.mark.parametrize("case", ["keepFailsSame", "keepFailsSpelled"])
+def test_model_change_reading_the_failed_file_again_puts_the_edits_back(flow, case):
+    """다시 얹는 읽기가 실패한 뒤 사람이 그 파일을 '클래스 읽기' 로 다시 읽으면 고친 것을 다시 얹는다 — 경로 글자가 달라도 서버가 돌려준
+    경로가 같으면 같은 파일이다(mp-2). 그 읽기는 사람이 고른 것이다(MC.chosen)."""
+    s = flow[case]
+    assert s["sel"] == [[3, "cone2"], [9, "vehicle"]] and s["mine"] == [3] and s["drop"] == ["pylon"], case
+    assert (s["weights"], s["chosen"], s["rekeep"], s["asks"]) == ("weights/y.pt", True, "", 1), case
+
+
+def test_model_change_reading_another_file_after_a_failed_reread_drops_the_edits(flow):
+    """실패한 뒤 다른 파일을 읽으면 사람이 시작한 읽기답게 고친 것을 버리고 그 모델에서 서버가 처음 고른 것으로 시작한다(얹지 않는다)."""
+    s = flow["keepFailsOther"]
+    assert s["sel"] == [[9, "vehicle"]] and s["mine"] == [] and s["drop"] == []
+    assert (s["weights"], s["chosen"], s["rekeep"], s["asks"], s["plan"], s["disabled"]) == \
+        ("weights/z.pt", True, "", 0, "읽기", False)
+
+
+def test_model_change_failed_file_failing_again_still_keeps_the_edits(flow):
+    """실패한 파일을 '클래스 읽기' 로 다시 읽었는데 또 실패해도 그 읽기는 다시 얹는 읽기다 — 고친 것과 목록을 그대로 두고 그 파일을 계속
+    기억한다(3988424 독립 검증 mp-2 의 고침에서 돌연변이로 찾은 빈틈: 실패한 파일을 다시 읽는 것을 다시 얹는 읽기로 보지 않게 해도
+    테스트가 통과했다 — 그러면 둘째 실패가 목록을 숨기고 고친 것을 버린다)."""
+    s = flow["keepFailsTwice"]
+    assert (s["names"], s["weights"], s["hidden"], s["rekeep"]) == (4, "weights/y.pt", False, "weights/y.pt")
+    assert s["sel"] == [[3, "cone2"], [9, "car"]] and s["mine"] == [3] and s["drop"] == ["pylon"]
+    assert (s["pending"], s["disabled"], s["plan"]) == (False, True, None)
+    assert "다시 읽지 못했습니다: 또 끊겼습니다" in s["info"]

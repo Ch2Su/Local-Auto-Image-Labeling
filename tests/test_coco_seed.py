@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from PIL import Image
 
 from autolabel.coco_io import read_coco
@@ -346,13 +347,14 @@ def test_a_gap_scan_still_reports_the_seed_folder(cfg, store):
     last = len(CLASSES)
     store.set_classes([*CLASSES, "oops", "vest"])
     seed_folder(cfg, {"s.jpg": (30, 30, 200), "gone.jpg": None})
-    ingest_as_batch(cfg, store, "scan")
+    first = ingest_as_batch(cfg, store, "scan")
     outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
     report = ingest_as_batch(cfg, store, "scan")
     assert (report.seed_images, report.seed_already, report.seed_boxes) == (1, 1, 0)
     text = report.summary()
     assert "COCO 파일 1개에서 이미지 1장" in text and "JSON 에 있으나 파일이 없는 이미지 1장 (예: ['gone.jpg'])" in text, text
     assert "시드 이미지        : 1장  (신규 0장 / 박스 0개, 기존 1장)" in text, text
+    assert report.coco.summary() == first.coco.summary()                   # 넣는 길과 같은 COCO 줄(3988424 독립 검증 seed-4)
 
 
 def test_seed_coco_checks_the_names_it_mapped_not_the_names_at_the_write(cfg, store, monkeypatch):
@@ -411,3 +413,128 @@ def test_seed_coco_is_not_mapped_when_the_config_classes_is_not_a_list(cfg, stor
     report = ingest_as_batch(cfg, store, "scan")
     assert report.unlabeled_images == 1 and report.seed_already == 1 and table_rows(store) == (2, 1)
     assert store.get_classes() == CLASSES
+
+
+# ----------------------------------------------------------------- 3988424 독립 검증 (2026-12-05)
+
+
+def seed_raw(cfg, names: list[str], annotations: list[dict], categories: list[dict], missing: tuple[str, ...] = ()):
+    """시드 폴더를 JSON 그대로 — names 의 그림을 장마다 다른 색으로 만들고(missing 은 JSON 에만 있고 파일 없음), 주석·카테고리는 받은
+    그대로 적는다. seed_coco 로 건다."""
+    seed = cfg.db.parent / "seed_raw"
+    (seed / "images").mkdir(parents=True)
+    (seed / "coco").mkdir()
+    for k, name in enumerate(names):
+        if name not in missing:
+            Image.new("RGB", (10, 10), (30 + 50 * k, 90, 200)).save(seed / "images" / name)
+    (seed / "coco" / "train_annotations.json").write_text(json.dumps(
+        {"images": [{"id": k + 1, "file_name": name, "width": 10, "height": 10} for k, name in enumerate(names)],
+         "annotations": annotations, "categories": categories}), encoding="utf-8")
+    cfg.raw["data"]["seed_coco"] = str(seed)
+    return seed
+
+
+VEST_AND_PED = [{"id": 1, "name": "vest"}, {"id": 2, "name": "pedestrian"}]
+
+
+@pytest.mark.parametrize("bad", ["empty", "missing", "null"])
+@pytest.mark.parametrize("why", ["gap", "not-list"])
+def test_a_scan_that_cannot_map_the_seed_does_not_read_boxes_it_would_drop(cfg, store, why, bad):
+    """번호를 이을 수 없어 시드를 넣지 않는 스캔(번호의 빈 자리·이름 목록이 아닌 classes)이 보고를 채우려 **모든** 카테고리의 bbox 를
+    읽어, 넣는 길에서는 좌표를 읽기 전에 버리는 카테고리(pedestrian)의 bbox 가 [] 거나 없거나 null 이면 이미 다 넣은 시드 폴더인데도
+    스캔이 파이썬 예외로 멈췄다 — 같은 스캔의 미라벨 이미지도 못 넣었다(2026-12-05 3988424 독립 검증 seed-1). 이제 넣는 길처럼 버린다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    ped = {"id": 2, "image_id": 1, "category_id": 2}
+    if bad != "missing":
+        ped["bbox"] = [] if bad == "empty" else None
+    seed_raw(cfg, ["s.jpg"], [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]}, ped], VEST_AND_PED)
+    first = ingest_as_batch(cfg, store, "scan")                             # 넣는 길 — pedestrian 은 좌표를 읽기 전에 버린다
+    assert table_rows(store) == (1, 1) and first.coco.unknown_categories == {"pedestrian": 1}
+    if why == "gap":
+        outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    else:
+        cfg.raw["classes"] = 5
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (10, 10), (120, 10, 60)).save(cfg.unlabeled / "u1.jpg")
+    report = ingest_as_batch(cfg, store, "scan")
+    assert report.unlabeled_images == 1 and report.seed_already == 1 and table_rows(store) == (2, 1)
+    assert report.coco.summary() == first.coco.summary()
+
+
+def test_a_scan_that_cannot_map_the_seed_reports_it_like_the_insert_path(cfg, store):
+    """번호를 이을 수 없어 시드를 넣지 않는 스캔의 COCO 줄이 넣는 길과 달랐다 — 버리는 카테고리의 박스까지 '박스 N개' 로 세고 '클래스
+    목록에 없어 버린 카테고리' 줄이 빠졌으며, 버리는 카테고리의 크기 0 박스를 '크기가 0 이라 버린 박스' 로 알렸다(2026-12-05 3988424
+    독립 검증 seed-4). 이제 같은 시드 폴더면 빈 자리일 때도·classes 가 이름 목록이 아닐 때도 넣는 길과 같은 줄이다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops", "vest"])
+    seed_raw(cfg, ["s.jpg", "gone.jpg"],
+             [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]},
+              {"id": 2, "image_id": 1, "category_id": 2, "bbox": [5, 5, 3, 3]},
+              {"id": 3, "image_id": 1, "category_id": 2, "bbox": [2, 2, 0, 3]}],          # 크기 0 — 넣는 길은 좌표를 읽기 전에 버린다
+             VEST_AND_PED, missing=("gone.jpg",))
+    want = ingest_as_batch(cfg, store, "scan").coco.summary()
+    assert want.splitlines() == ["COCO 파일 1개에서 이미지 1장 / 박스 1개", "  클래스 목록에 없어 버린 카테고리: pedestrian(2)",
+                                 "  JSON 에 있으나 파일이 없는 이미지 1장 (예: ['gone.jpg'])"], want
+    outside_sql(cfg.db, "DELETE FROM classes WHERE idx = ?", (last,))
+    assert ingest_as_batch(cfg, store, "scan").coco.summary() == want
+    cfg.raw["classes"] = "abc"
+    assert ingest_as_batch(cfg, store, "scan").coco.summary() == want
+    assert table_rows(store) == (1, 1)
+
+
+@pytest.mark.parametrize("bad", [None, False, {"name": "car"}, "  ", 5])
+def test_config_class_items_that_are_not_names_are_not_used(cfg, store, capsys, bad):
+    """설정의 classes 는 목록이어도 항목이 이름이 아닐 수 있다 — YAML 은 빈 '-' 줄을 None, '- no' 를 거짓, '- name: car' 를 사전, '- 5' 를
+    수로 읽는다. 맨 위가 목록인지만 봐서 항목을 str() 로 바꿔 'None'·'False' 같은 이름으로 읽었고, 폴더 스캔·시드 넣기가 DB 의 그 번호
+    (cone) 이름을 그것으로 덮었다(2026-12-05 3988424 독립 검증 seed-2). 이제 목록이 아닐 때처럼 어디서도 쓰지 않고 몇 번째 항목인지와
+    고칠 것을 말한다."""
+    from autolabel import ingest
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    n = len(CLASSES)
+    cfg.raw["classes"] = [*CLASSES[:-1], bad]
+    assert ingest.config_classes(cfg) is None
+    assert ingest.discover_classes(cfg, store) == CLASSES
+    out = capsys.readouterr().out
+    assert f"[경고] 클래스 목록을 쓰지 않았습니다 — 설정 파일(config.yaml)의 classes 의 {n}번째 항목이" in out, out
+    seed_with(cfg, "car")
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣지 않았습니다 — .*classes 의 {n}번째 항목이.*넣을 새 시드 1장"):
+        ingest_as_batch(cfg, store, "scan")
+    (line,) = ingest.heal_config_classes(cfg, store)
+    assert f"classes 의 {n}번째 항목이" in line and "따옴표로 감싸세요" in line, line
+    assert store.get_classes() == CLASSES and table_rows(store) == (0, 0)
+
+
+@pytest.mark.parametrize("kind", ["capture", "upload"])
+def test_only_the_folder_scan_renames_db_classes_for_the_seed(cfg, store, kind):
+    """시드 COCO 를 이으려 설정의 classes 를 DB 에 쓰면 같은 번호의 다른 이름을 설정의 이름으로 덮는다 — 그것은 폴더 스캔의 일인데(서버를
+    켤 때의 경고와 README 가 그렇게 안내한다), seed_coco 가 적혀 있으면 넣을 시드가 없어도(폴더가 없어도) 영상 캡처·이미지 넣기가 DB 의
+    이름을 덮어 그 번호의 박스가 다른 클래스가 됐다(2026-12-05 3988424 독립 검증 seed-3). 이제 영상 캡처·이미지 넣기는 덮지 않고, 그때
+    넣을 새 시드가 있으면 까닭을 말하고 멈춘다(아무것도 안 넣고 안 바꾼다). 폴더 스캔은 그대로 덮는다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    conf = [*CLASSES[:2], "sedan", *CLASSES[3:]]                            # 2 번: 설정 sedan · DB car
+    cfg.raw["classes"] = conf
+    cfg.raw["data"]["seed_coco"] = str(cfg.db.parent / "no_seed_here")    # 적혀 있지만 폴더가 없다(저장소의 config.yaml 처럼)
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    u1, u2 = cfg.unlabeled / "u1.jpg", cfg.unlabeled / "u2.jpg"
+    Image.new("RGB", (10, 10), (120, 10, 60)).save(u1)
+    report = ingest_as_batch(cfg, store, kind, mine=[u1])
+    assert report.unlabeled_images == 1 and store.get_classes() == CLASSES and table_rows(store) == (1, 0)
+    seed_with(cfg, "car")                                                   # 넣을 새 시드가 생겼다
+    Image.new("RGB", (10, 10), (10, 120, 220)).save(u2)
+    with pytest.raises(RuntimeError, match="시드 COCO 를 넣지 않았습니다 — 영상 캡처·이미지 넣기는 DB 의 클래스 이름을 바꾸지 "
+                                           "않습니다 — .*설정 'sedan' ↔ DB 'car'.*넣을 새 시드 1장"):
+        ingest_as_batch(cfg, store, kind, mine=[u2])
+    assert store.get_classes() == CLASSES and table_rows(store) == (1, 0)
+    ingest_as_batch(cfg, store, "scan")                                     # 폴더 스캔은 설정의 이름으로 덮는다(안내 그대로)
+    assert store.get_classes() == conf and table_rows(store) == (3, 0)

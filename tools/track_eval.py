@@ -47,6 +47,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve  # noqa: E402
+from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.tiling import VEHICLES, cross_class_keep, plain_class_iou, vehicle_ids  # noqa: E402
 
 VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov")
@@ -396,7 +397,8 @@ def find_videos(paths: list[str]) -> list[Path]:
 
 
 def project_classes(cfg: Config) -> list[str]:
-    """프로젝트 클래스 — DB 를 읽기 전용으로(검수 UI 에서 더한 클래스까지), 없으면 설정."""
+    """프로젝트 클래스 — DB 를 읽기 전용으로(검수 UI 에서 더한 클래스까지), 없으면 설정(이름 목록이 아니면 멈춘다 — 3988424 독립 검증
+    seed-6: 전에는 'abc' 를 ['a','b','c'] 로 읽어 모델 클래스를 하나도 잇지 못했다)."""
     db = Path(cfg.db)
     if db.is_file():
         con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
@@ -406,7 +408,10 @@ def project_classes(cfg: Config) -> list[str]:
             con.close()
         if names:
             return names
-    return list(cfg.get("classes") or [])
+    conf = config_classes(cfg)
+    if conf is None:
+        raise SystemExit(classes_problem(cfg))
+    return conf
 
 
 def parse_sets(items: list[str]) -> dict[str, str]:

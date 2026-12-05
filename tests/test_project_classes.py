@@ -2157,3 +2157,32 @@ def test_the_server_starts_even_if_the_class_heal_fails(cfg, store, capsys, monk
     monkeypatch.setattr(server, "heal_config_classes", broken)
     assert server.create_app(cfg, label="시험", bind_host="127.0.0.1") is not None
     assert "[시험] [경고] 설정과 DB 의 클래스를 맞추지 못했습니다(RuntimeError: 맞추기 실패)" in capsys.readouterr().out
+
+
+# ----------------------------------------------------------------- 3988424 독립 검증 (2026-12-05)
+
+
+@pytest.mark.parametrize("bad", [5, True, 3.5])
+def test_heal_says_only_that_the_classes_setting_is_not_a_list(cfg, store, bad):
+    """켤 때의 맞추기는 설정의 classes 가 목록이 아니면 그 한 줄만 말한다 — 붙이기(`append_config_classes`)도 설정을 `config_classes` 로
+    읽어야 한다. 그 줄을 옛 읽기(`cfg.get("classes") or []` 를 그대로 돌기)로 되돌려도 전체 테스트가 통과했다 — 붙이기의 TypeError 를 받은
+    맞추기가 '붙이지 못했습니다 — 그 클래스의 예측은 저장되지 않습니다' 라는 틀린 줄을 더했다(2026-12-05 3988424 독립 검증 seed-5,
+    돌연변이 M1)."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = bad
+    lines = ingest.heal_config_classes(cfg, store)
+    assert len(lines) == 1 and "classes 가 목록이 아닙니다" in lines[0], lines
+    assert store.get_classes() == CLASSES
+
+
+def test_the_model_dialog_names_a_class_item_that_is_not_a_name(cfg, store):
+    """시작 모델 바꾸기는 설정의 classes 의 한 항목이 이름이 아니면(빈 '-' 줄) 그것을 말한다 — 전에는 그 항목을 'None' 이라는 이름으로
+    읽어 \"설정 'None' ↔ DB 'cone'\" 처럼 있지도 않은 이름의 차이를 알렸다(2026-12-05 3988424 독립 검증 seed-2)."""
+    from autolabel import projects
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = [*CLASSES[:-1], None]
+    with pytest.raises(ValueError, match=rf"classes 의 {len(CLASSES)}번째 항목이 클래스 이름\(글자\)이 아닙니다\(NoneType: None\)"):
+        projects.current_classes(cfg, store)
