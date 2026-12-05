@@ -78,6 +78,31 @@ def test_write_then_read(tmp_path):
     assert p.read_text(encoding="utf-8") == ""
 
 
+@pytest.mark.parametrize("odd", [2.5, 12.5, math.inf, "car", b"\x01", True])
+def test_a_box_whose_class_number_is_not_an_integer_is_never_written(tmp_path, odd):
+    """라벨 파일의 클래스 번호는 정수만 — store 는 앱 밖에서 쓴 정수가 아닌 번호를 Box 에 int() 없이 담는다. 전에는 2.5·12.5·inf 를
+    '2.5 …' 줄로 그대로 쓰고, 글자·BLOB 은 is_valid 의 견주기가 TypeError 였고, 참(True)은 'True …' 줄이 됐다(2026-12-05 5935117 독립
+    검증 x-1). 이제 파일을 만들기 전에 ValueError 로 멈추고, 지난번 파일은 덮지 않는다."""
+    p = tmp_path / "labels" / "x.txt"
+    with pytest.raises(ValueError, match="클래스 번호가 정수가 아닌 박스 1개"):
+        write_yolo_txt(p, [Box(0, 0.5, 0.5, 0.25, 0.25), Box(odd, 0.25, 0.25, 0.125, 0.125)])
+    assert not p.parent.exists()
+    p.parent.mkdir()
+    p.write_text("0 0.500000 0.500000 0.250000 0.250000\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="x.txt 을 쓰지 않았습니다"):
+        write_yolo_txt(p, [Box(odd, 0.25, 0.25, 0.125, 0.125)])
+    assert p.read_text(encoding="utf-8") == "0 0.500000 0.500000 0.250000 0.250000\n"
+
+
+def test_numpy_integers_are_class_numbers(tmp_path):
+    """모델 출력의 numpy 정수는 정수 번호로 쓴다 — 정수가 아닌 번호를 막는 판정(x-1)이 이것까지 막으면 안 된다."""
+    import numpy as np
+
+    p = tmp_path / "x.txt"
+    write_yolo_txt(p, [Box(np.int64(3), 0.5, 0.5, 0.25, 0.25), Box(np.int32(0), 0.25, 0.25, 0.125, 0.125)])
+    assert [line.split()[0] for line in p.read_text(encoding="utf-8").splitlines()] == ["3", "0"]
+
+
 def test_display_size_swaps_for_rotated_exif(tmp_path):
     """DB 의 width/height 는 원시 크기, 화면·박스 좌표는 회전을 적용한 크기다 (CLAUDE.md 'EXIF 회전 이미지')."""
     p = tmp_path / "r.jpg"

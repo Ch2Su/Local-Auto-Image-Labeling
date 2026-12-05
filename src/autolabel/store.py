@@ -572,6 +572,18 @@ class ClassInUse(RuntimeError):
         self.n = n
 
 
+class ClassAdopts(RuntimeError):
+    """add_class·set_classes(adopt=False) — 이 쓰기가 새로 만들 클래스 번호를 이미 쓰는 박스가 있다(목록에 없는 번호 — 앱 밖에서 쓴
+    줄이거나 이름을 잃은 클래스의 박스). 그대로 더하면 그 박스가 말없이 새 클래스 박스가 되므로 아무것도 바꾸지 않았다(2026-12-05
+    5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 그 박스 때문에 막으면서 더하기·목록 늘리기는 묻지 않고 새 클래스에 넘겼다:
+    `UnknownClass` 머리말이 결함이라고 한 그 결과다). held 는 {새 번호: 그 번호를 쓰는 박스 수}(`_adopted`)."""
+
+    def __init__(self, held: dict[int, int]):
+        super().__init__("새 클래스 번호를 이미 쓰는 박스가 있습니다: "
+                         + ", ".join(f"{k}번 {n}개" for k, n in sorted(held.items())))
+        self.held = held
+
+
 class ClassesChanged(RuntimeError):
     """set_classes(refuse_rename) — 쓰기 트랜잭션 안에서 보니 바꿀 번호에 다른 이름이 들어 있다(부르는 쪽이 목록을 읽은 뒤 다른
     프로세스가 클래스를 더했다). 덮으면 그 번호를 쓰는 박스의 뜻이 바뀌므로 아무것도 바꾸지 않았다(2026-12-04 세 번째 리뷰 검증 —
@@ -587,6 +599,17 @@ class ClassNumbering(RuntimeError):
     앱은 목록의 자리를 클래스 번호로 쓰는데(`get_classes`) 맨 끝 클래스 지우기·뒤에 붙이기의 확인은 표의 번호를 본다 — 그대로 두면
     지우기 미리 보기는 통과하고 묻고 난 뒤의 진짜 지우기만 '목록이 바뀌었습니다' 로 막혔고(새로 고쳐도 같았다), 클래스를 더하는
     시작 모델 바꾸기는 '그사이 다른 프로그램이 더했다' 로 막혔고, 서버를 켤 때의 맞추기는 말없이 멈췄다(2026-12-04 독립 검증 V6[2])."""
+
+    def __init__(self, problem: str):
+        super().__init__(problem)
+        self.problem = problem
+
+
+class ClassNameClash(RuntimeError):
+    """set_classes — 쓰려는 목록에 같은 이름이 두 번 있거나, 목록보다 뒤라 그대로 두는 줄과 같은 이름이 있다(classes.name 은 UNIQUE).
+    글은 `_name_clash`(어느 항목이 DB 의 몇 번과 겹치는지·고칠 것). 아무것도 바꾸지 않았다. 2026-12-05 5935117 독립 검증 seed-3: 전에는
+    INSERT 가 sqlite3.IntegrityError(UNIQUE constraint failed)를 냈고 잡는 곳이 없어, 설정에서 가운데 클래스를 지운 목록이면 폴더
+    스캔이 미라벨 이미지까지 한 장도 못 넣고 멈췄다."""
 
     def __init__(self, problem: str):
         super().__init__(problem)
@@ -618,6 +641,17 @@ def _unknown_classes(con: sqlite3.Connection, used) -> list[int]:
         return []
     known = {int(r[0]) for r in con.execute("SELECT idx FROM classes")}
     return sorted(used - known)
+
+
+def _adopted(con: sqlite3.Connection, lo: int, hi: int) -> dict[int, int]:
+    """번호 lo 이상 hi 미만(이 쓰기가 새로 만들 클래스 번호)을 이미 쓰는 박스 수 {번호: n} — 쓰기 트랜잭션 안에서 부른다(`ClassAdopts`).
+    boxes 표 그대로 센다(휴지통·이미지 행이 없는 박스도 — `remove_last_class` 와 같다). **정수 번호만**: 실수(앱 밖에서 쓴 10.5)는 어느
+    클래스 번호와도 같지 않아 새 클래스 박스가 되지 않는다 — 클래스 칸의 수·필터는 정수만 보고(`class_box_counts`), Ultralytics(8.4.212
+    `verify_image_label`)는 정수가 아닌 클래스 줄이 든 이미지의 라벨을 통째로 버린다. 글자·BLOB 도 어느 번호와도 같지 않다."""
+    if hi <= lo:
+        return {}
+    return {int(r[0]): int(r[1]) for r in con.execute(
+        "SELECT cls, COUNT(*) FROM boxes WHERE typeof(cls) = 'integer' AND cls >= ? AND cls < ? GROUP BY cls", (lo, hi))}
 
 
 def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) -> tuple[list[int], list[int]]:
@@ -681,6 +715,28 @@ def _numbering_problem(rows) -> str | None:
             "(sqlite3 등)에서 classes 표의 줄을 지웠거나 예전 판의 클래스 더하기·지우기가 겹친 흔적이라, 맞출 때까지 클래스 목록을 "
             "바꾸지 않습니다(클래스 더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기, 폴더 스캔이 설정의 목록을 쓰는 것, 시드 COCO "
             f"넣기). 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, {fix}")
+
+
+def _name_clash(names, held: Mapping[int, str]) -> str | None:
+    """set_classes 가 쓸 목록(names)이 classes 표의 UNIQUE(name)에 걸리는 까닭, 안 걸리면 None — 같은 이름이 목록에 두 번 있거나,
+    목록보다 뒤라 그대로 두는 줄(held 의 번호 >= len(names) — 목록을 줄이는 쓰기는 부르는 쪽이 {} 를 준다)과 같은 이름이다. 설정에서
+    가운데 클래스를 지운 목록이면 DB 의 뒤쪽 이름이 앞 번호에 와서 그렇다(2026-12-05 5935117 독립 검증 seed-3 — `ClassNameClash`)."""
+    kept = {n: i for i, n in held.items() if i >= len(names)}
+    first: dict[str, int] = {}
+    for p, n in enumerate(map(str, names)):
+        if n in first:
+            at = next((i for i, h in held.items() if h == n), None)
+            return (f"쓰려는 클래스 목록에 '{n}' 이 두 번 있습니다({first[n] + 1}번째·{p + 1}번째"
+                    + (f" — DB 에서는 번호 {at}" if at is not None else "") + ") — 클래스 이름은 하나씩이어야 합니다. 한 줄만 남기세요"
+                    "(박스는 목록의 자리를 번호로 가리키니 DB 의 클래스 목록과 같은 자리의 줄을 남깁니다 — 가운데 줄을 빼거나 순서를 바꾸면 "
+                    "그 뒤 클래스의 번호가 옮겨 가 박스가 다른 클래스를 가리킵니다)")
+        if n in kept:
+            return (f"쓰려는 클래스 목록의 {p + 1}번째 '{n}' 이 DB 에는 번호 {kept[n]} 로 있습니다(목록보다 뒤라 그대로 두는 클래스 — "
+                    "같은 이름을 둘 수 없습니다). 클래스를 빼거나 순서를 바꾸면 그 뒤 클래스의 번호가 옮겨 가 박스가 다른 클래스를 "
+                    "가리킵니다 — 목록을 DB 의 클래스 목록(검수 화면의 클래스 칸)과 같은 순서로 두세요(클래스를 빼려면 맨 끝 클래스만, 박스가 "
+                    "없을 때 화면에서 지웁니다)")
+        first[n] = p
+    return None
 
 
 def _hidden_fits(out: dict[int, dict[str, int]], hidden: dict[tuple[int, str], int]) -> bool:
@@ -1054,15 +1110,22 @@ class Store:
         return _numbering_problem(rows)
 
     def set_classes(self, names: list[str], *, drop_extra: bool = False, refuse_used: bool = False,
-                    refuse_rename: bool = False) -> None:
+                    refuse_rename: bool = False, adopt: bool = True) -> None:
         """클래스 목록을 앞에서부터 교체한다. 인덱스는 목록 순서를 그대로 따른다.
 
         기본값은 **목록보다 뒤에 있는 클래스를 지우지 않는다.** 검수 UI 의 '클래스 추가'는
         DB 에만 쓰는데(`add_class`), 예전에는 scan 이 config.yaml 의 목록으로 통째로
         덮어써서 추가한 클래스가 조용히 사라졌다 — 박스는 남아 UI 에 'cls_8' 로 보였다
         (2026-09-20 실제로 겪음). 목록을 진짜로 줄이려면 `drop_extra=True`.
+        쓸 목록에 같은 이름이 두 번 있거나 그대로 둘 뒤쪽 줄과 같은 이름이 있으면 아무것도 쓰지 않고 `ClassNameClash`(전에는
+        sqlite3.IntegrityError — 2026-12-05 5935117 독립 검증 seed-3).
         refuse_used 면(drop_extra 와 함께) 같은 쓰기 트랜잭션 안에서 새 목록 밖의 번호를 쓰는 박스를 세어, 있으면 아무것도 바꾸지
         않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게(2026-12-04 코드 리뷰).
+        adopt=False 면 같은 트랜잭션 안에서 이 쓰기가 새로 만들 번호(지금 목록 길이 이상 names 길이 미만)를 이미 쓰는 박스를 세어, 있으면
+        아무것도 바꾸지 않고 `ClassAdopts` — 서버의 목록 바꾸기가 그 박스(목록 밖 번호)를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05
+        5935117 독립 검증 store-6). 기본(True)은 전과 같다 — 폴더 스캔(`ingest.discover_classes`)·서버를 켤 때의 맞추기
+        (`append_config_classes`)·시드 COCO 잇기는 잃은 이름을 설정·classes.txt 에서 되살려 그 번호의 박스를 되찾는 길이라(루트 CLAUDE.md
+        함정 12) 이 확인을 거치지 않는다.
         refuse_rename 면 같은 트랜잭션 안에서 바꿀 번호(목록 길이 안)에 이미 다른 이름이 있는지 보고, 있으면 아무것도 바꾸지 않고
         `ClassesChanged` — 뒤에 붙이기만 하는 쓰기(시작 모델 바꾸기·설정의 클래스 맞추기)가 읽은 뒤 다른 프로세스가 더한 클래스를
         덮지 않게(2026-12-04 세 번째 리뷰 검증). 목록보다 뒤의 클래스는 그대로라 보지 않는다. 번호(idx)에 빈 자리가 있으면 그 전에
@@ -1087,6 +1150,9 @@ class Store:
                 if drop_extra or refuse_rename or any(held.get(i) != str(n) for i, n in enumerate(names)):
                     raise ClassNumbering(problem)
                 return                          # 바꿀 줄이 없다 — 빈 자리는 목록 뒤에 있고 그대로 둔다
+            clash = _name_clash(names, {} if drop_extra else held)    # UNIQUE(name) 에 걸릴 쓰기 — 5935117 독립 검증 seed-3
+            if clash:
+                raise ClassNameClash(clash)
             if refuse_rename:
                 renamed = [i for i, n in enumerate(names) if i in held and held[i] != str(n)]
                 if renamed:
@@ -1095,6 +1161,9 @@ class Store:
                 n = int(con.execute(f"SELECT COUNT(*) FROM boxes WHERE cls >= ? AND {_NUMERIC_CLS}", (len(names),)).fetchone()[0])
                 if n:
                     raise ClassInUse(len(names), n)
+            taken = {} if adopt else _adopted(con, len(rows), len(names))      # 새 번호를 이미 쓰는 박스(store-6)
+            if taken:
+                raise ClassAdopts(taken)
             if drop_extra:
                 con.execute("DELETE FROM classes")
             else:
@@ -1104,8 +1173,11 @@ class Store:
                 list(enumerate(names)),
             )
 
-    def add_class(self, name: str) -> int:
-        """새 클래스를 맨 뒤에 추가하고 인덱스를 돌려준다. 이미 있으면 기존 인덱스."""
+    def add_class(self, name: str, *, adopt: bool = True) -> int:
+        """새 클래스를 맨 뒤에 추가하고 인덱스를 돌려준다. 이미 있으면 기존 인덱스.
+        adopt=False 면 같은 쓰기 트랜잭션 안에서 새 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)를 세어, 있으면
+        아무것도 더하지 않고 `ClassAdopts` — 서버의 클래스 더하기가 그 박스를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05 5935117 독립
+        검증 store-6). 기본(True)은 전과 같다(이 확인을 거치지 않는 까닭은 `set_classes` 의 adopt)."""
         name = name.strip()
         if not name:
             raise ValueError("클래스 이름이 비어 있습니다.")
@@ -1119,6 +1191,9 @@ class Store:
             nxt = con.execute(
                 "SELECT COALESCE(MAX(idx)+1, 0) AS n FROM classes"
             ).fetchone()["n"]
+            taken = {} if adopt else _adopted(con, int(nxt), int(nxt) + 1)
+            if taken:
+                raise ClassAdopts(taken)
             con.execute("INSERT INTO classes(idx, name) VALUES (?, ?)", (int(nxt), name))
             return int(nxt)
 
@@ -1323,6 +1398,8 @@ class Store:
         아직 승인 박스가 없는 클래스는 1 로 둔다. 묶음이 없는 이미지는 한 장을 한 묶음으로 센다.
         **가릴 영역이 반 이상 덮은 박스는 세지 않는다 (2026-11-25)** — 라벨 파일에 없는 박스다(`approved_class_counts`
         와 같은 판정 `masks.drops`). 넣고 세면 대부분이 영역 아래에 있는 클래스가 실제보다 흔해 보인다.
+        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 세지 않는다(2026-12-05 5935117 독립 검증 x-1 — 전에는 int() 가
+        'car' 에서 ValueError 로 '드문 클래스 먼저' 목록을 통째로 500 으로 만들고, 2.5 는 클래스 2 의 묶음으로 셌다).
         """
         with self.connect() as con:
             con.execute("BEGIN")                # 박스와 영역을 같은 시점으로 읽는다
@@ -1330,6 +1407,7 @@ class Store:
                 "SELECT b.image_id AS image_id, b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h,"
                 " COALESCE(i.grp, 'id' || i.id) AS g"
                 " FROM boxes b JOIN images i ON i.id = b.image_id WHERE i.status='approved'"
+                " AND typeof(b.cls) = 'integer'"
             ).fetchall()
             rects = _approved_masks(con)
             n_classes = con.execute("SELECT COUNT(*) FROM classes").fetchone()[0]
@@ -1356,6 +1434,8 @@ class Store:
         **가릴 영역이 반 이상 덮은 박스는 점수에 넣지 않는다 (2026-11-27, Gemini 리뷰 묶음 7)** — 라벨 파일에 없을 박스다
         (희소도 `class_rarity` 와 같은 판정). 넣고 매기면 템플릿으로 덮어 둔 자리의 헛 박스 하나로 그 이미지가 맨 앞에 온다.
         이미지·박스·영역은 한 시점으로 읽는다(희소도는 그 앞에 따로 읽는다 — 가중치일 뿐이라 어긋나도 순서만 조금 다르다).
+        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 점수에 넣지 않는다 — 어느 클래스도 아니다(2026-12-05 5935117
+        독립 검증 x-1: 전에는 그 박스 하나로 그 장이 희소도 1 로 맨 앞에 오고 `rare_cls` 로 2.5·'car' 가 화면에 갔다).
         """
         rarity = self.class_rarity()
         where, args = _list_where(status, classes, empty, camera, domain, split, tag, work)
@@ -1365,7 +1445,7 @@ class Store:
             found = con.execute(
                 "SELECT bx.image_id AS image_id, bx.cls AS cls, bx.conf AS conf,"
                 " bx.cx AS cx, bx.cy AS cy, bx.w AS w, bx.h AS h FROM boxes bx"
-                f" WHERE bx.image_id IN (SELECT i.id FROM images i{where})", args,
+                f" WHERE typeof(bx.cls) = 'integer' AND bx.image_id IN (SELECT i.id FROM images i{where})", args,
             ).fetchall()
             rects = _masks_where(con, where, args)
         boxes = [(r["image_id"], r["cls"], r["conf"]) for r in found if not _masked_out(r, rects)]
@@ -2692,16 +2772,19 @@ class Store:
                 f"FROM boxes b WHERE b.cls >= ? AND {_NUMERIC_CLS} GROUP BY 1", (index,)).fetchall()
         return {(None if r["cls"] is None else int(r["cls"])): (int(r["n"]), int(r["lost"] or 0)) for r in rows}
 
-    def images_with_boxes_from(self, index: int, limit: int = 20, *, odd: bool = False) -> tuple[list[int], int]:
+    def images_with_boxes_from(self, index: int, limit: int = 20, *, odd: bool = False,
+                               below: int | None = None) -> tuple[list[int], int]:
         """그 번호 이상을 쓰는 박스가 든 이미지(행이 있는 것 — 휴지통에 든 것도)의 id 를 작은 번호부터 limit 개와, 그런 이미지가
         모두 몇 장인지. 서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고
         연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다).
-        정수 번호의 박스만 본다 — odd 면 그 번호 이상의 실수 번호(정수가 아닌 — `boxes_from_class_detail` 의 None 키)의 박스만."""
+        정수 번호의 박스만 본다 — odd 면 그 번호 이상의 실수 번호(정수가 아닌 — `boxes_from_class_detail` 의 None 키)의 박스만.
+        below 를 주면 그 번호 미만만 — 클래스 더하기·목록 늘리기가 새 번호를 이미 쓰는 박스를 말할 때(2026-12-05 5935117 독립 검증
+        store-6 — 그 뒤 번호의 박스는 새 클래스가 가져가지 않는다)."""
         with self.connect() as con:
             rows = con.execute(
                 "SELECT DISTINCT b.image_id AS id FROM boxes b JOIN images i ON i.id = b.image_id "
-                "WHERE b.cls >= ? AND typeof(b.cls) = ? ORDER BY b.image_id",
-                (index, "real" if odd else "integer")).fetchall()
+                "WHERE b.cls >= ? AND typeof(b.cls) = ? AND (? IS NULL OR b.cls < ?) ORDER BY b.image_id",
+                (index, "real" if odd else "integer", below, below)).fetchall()
         ids = [int(r["id"]) for r in rows]
         return ids[:limit], len(ids)
 
@@ -2876,13 +2959,19 @@ class Store:
         그대로 세어 계층화가 라벨에 없는 박스로 클래스 비중을 맞췄다 — 그날 DB 는 승인 박스 3,186개 가운데 1,630개가 그런
         박스였고, 사본의 첫 분할에서 val 에 bicycle·scooter 라벨이 하나도 없었다(docs/experiments.md). 영역만 있고 남는
         박스가 없는 이미지는 배경 이미지처럼 counts 가 빈다. drop_masked=False 면 DB 의 박스 전부.
+
+        **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 counts 에 넣지 않고 `odd` 로 센다**(가려졌든 아니든 —
+        2026-12-05 5935117 독립 검증 x-1: 전에는 int() 가 'car' 에서 분할·학습을 ValueError 로 멈추고, 2.5 는 클래스 2 로 셌다).
+        분할 보고가 그 수를 알린다(`split.SplitReport.odd_cls`) — 학습 세트·내보내기는 그 박스가 있으면 쓰기 전에 멈춘다.
         """
         with self.connect() as con:
             con.execute("BEGIN")                # 박스와 영역을 같은 시점으로 읽는다
             rows = con.execute(
                 "SELECT i.id AS id, i.path AS path, i.width AS width, i.height AS height,"
                 " i.split AS split, i.grp AS grp, i.camera AS camera, i.dhash AS dhash,"
-                " b.cls AS cls, b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h"
+                " CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls,"
+                " b.id IS NOT NULL AND typeof(b.cls) <> 'integer' AS odd,"
+                " b.cx AS cx, b.cy AS cy, b.w AS w, b.h AS h"
                 " FROM images i LEFT JOIN boxes b ON b.image_id = i.id"
                 " WHERE i.status='approved' ORDER BY i.id, b.id"
             ).fetchall()
@@ -2893,9 +2982,11 @@ class Store:
                 int(r["id"]),
                 {"id": int(r["id"]), "path": r["path"], "width": r["width"],
                  "height": r["height"], "split": r["split"],
-                 "grp": r["grp"], "dhash": r["dhash"], "camera": r["camera"], "counts": {}},
+                 "grp": r["grp"], "dhash": r["dhash"], "camera": r["camera"], "counts": {}, "odd": 0},
             )
-            if r["cls"] is not None and not _masked_out(r, rects, key="id"):
+            if r["odd"]:
+                it["odd"] += 1
+            elif r["cls"] is not None and not _masked_out(r, rects, key="id"):
                 it["counts"][int(r["cls"])] = it["counts"].get(int(r["cls"]), 0) + 1
         return list(out.values())
 

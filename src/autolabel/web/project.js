@@ -423,7 +423,9 @@ const MC = {
   reading: "",          // 읽는 중인 가중치 경로(mcRead — 끝나면 비운다)
   keep: false,          // 그 읽기가 사람이 고친 것을 새 목록 위에 다시 얹는 다시 읽기다(mcRefresh → mcRead)
   chosen: false,        // 지금 모델(읽은 것·읽는 중인 것)을 사람이 골랐다 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter(mcReadChosen).
-                        // 창을 열 때 코드가 채워 읽은 지금 시작 모델은 아니다(mcRefresh — 바꾸기가 끝나면 새 시작 모델로 간다)
+                        // 창을 열 때 코드가 채워 읽은 지금 시작 모델은 아니다 — 사람이 그 모델을 다시 읽어도(MC.filled, mcRefresh —
+                        // 바꾸기가 끝나면 새 시작 모델로 간다)
+  filled: new Set(),    // 창을 열 때 코드가 채워 읽은 지금 시작 모델의 경로 — GET model 의 base, 그 읽기가 끝나면 서버가 돌려준 경로도(mcRead)
   typed: false,         // 경로 칸의 글을 사람이 적었다 — 창을 다시 열어도·코드가 지금 시작 모델을 읽어도 그 글은 그대로 둔다
   mine: new Map(),      // 마지막 읽기 뒤 사람이 고르거나 풀거나 이름을 고친 모델 번호 → 그 줄의 모델 클래스 이름(나머지 줄의 sel 은 서버가
                         // 처음 고른 것 — 다시 얹을 때 번호와 이름이 둘 다 같은 줄에만 얹는다, mcRead)
@@ -459,8 +461,8 @@ function mcGroups(classes, nOld, rows) {
 /** 시작 모델 창을 연다. typed — 다시 연 창에 그대로 둘 경로 칸의 글(바꾸기가 끝나 다시 연 창 — mcRefresh. 사람이 적은 글이다). */
 async function openModelChange(typed = "") {
   Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "", plan: null,
-                      planFor: "", pending: false, reading: "", keep: false, chosen: false, typed: !!typed, mine: new Map(),
-                      rekeep: "" });   // busy 는 그대로(위 MC)
+                      planFor: "", pending: false, reading: "", keep: false, chosen: false, filled: new Set(), typed: !!typed,
+                      mine: new Map(), rekeep: "" });   // busy 는 그대로(위 MC)
   MC.seq++;
   clearTimeout(MC.timer);
   MC.dlg = openModal("시작 모델 바꾸기", `
@@ -502,7 +504,9 @@ async function openModelChange(typed = "") {
   $("#mc-read").onclick = () => mcReadChosen();
   $("#mc-path").addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter") mcReadChosen();
+    // '클래스 읽기' 를 누른 것과 같다 — 읽는 중에는 그 단추가 꺼져 있으니 Enter 도 읽지 않는다(2026-12-05 5935117 독립 검증 mp-1: 전에는
+    // 코드가 채운 지금 시작 모델을 읽는 중에 누른 Enter 가 꺼진 단추를 지나 그 모델을 사람이 고른 것으로 만들었다)
+    if (e.key === "Enter" && !$("#mc-read")?.disabled) mcReadChosen();
   });
   // 경로 칸에 적은 글은 사람의 것이다 — 코드가 지금 시작 모델로 덮지 않고 다시 연 창에도 넘긴다(mcRefresh). 적기만 한 것은 고른 것이
   // 아니다 — 읽어야 그 모델이 된다(2026-12-05 3988424 독립 검증 mp-1: 전에는 경로 칸에 치기만 해도 손댄 창이 되어, 바꾸기가 끝나면 코드가
@@ -536,7 +540,8 @@ async function openModelChange(typed = "") {
   const c = MC.cur;
   if (c.base_exists) {                                 // 지금 모델로 먼저 열어 둔다 — class_map 만 고칠 때도 이 화면이다
     if (!MC.typed) $("#mc-path").value = c.base;       // 사람이 적은 글(그 사이 적었거나 다시 연 창이 넘겨받은 것)은 덮지 않는다
-    mcRead(c.base);                                    // 코드가 고른 읽기 — MC.chosen 이 아니다
+    MC.filled = new Set([String(c.base ?? "").trim()]);
+    mcRead(c.base);                                    // 코드가 고른 읽기 — MC.chosen 이 아니다(다시 읽어도 — MC.filled)
   } else {
     $("#mc-info").textContent = "모델을 고르면 그 체크포인트의 클래스(model.names)를 읽어 지금 프로젝트 클래스와 이어 봅니다.";
   }
@@ -573,6 +578,8 @@ function mcRenderCur() {
  *  - 고른 모델도 고친 것도 없는 창은 새 설정으로 다시 연다 — 새 시작 모델을 읽어 새 class_map 으로 처음 고르고 가중치 목록도 새로 받는다.
  *    경로 칸에 적은 글은 다시 연 창에 그대로 둔다. 찾기 칸·경로 칸에 적기만 한 것은 고른 것이 아니다(2026-12-05 77be829 독립 검증 mp-3,
  *    3988424 독립 검증 mp-1 — 전에는 그런 창도 손댄 창이 되어, 코드가 채운 옛 시작 모델을 다시 읽고 그리로 되돌리는 '바꾸기' 를 켰다).
+ *    코드가 채워 읽은 지금 시작 모델을 사람이 다시 읽은 것(Enter·'클래스 읽기'·목록에서 같은 파일 — MC.filled)도 고른 것이 아니다
+ *    (2026-12-05 5935117 독립 검증 mp-1 — 전에는 경로 칸이 비지 않았으면 고른 모델이 되어, 같은 까닭으로 되돌리는 '바꾸기' 를 켰다).
  *  - 그 밖의 창은 적은 경로·고른 모델·이름·지울 별칭을 그대로 두고 지금 설정 줄과 미리 보기만 새로 한다(2026-12-05 264755c 검증 C2 —
  *    전에는 처음부터 다시 열어 그 창에서 고르던 것을 지웠다). 사람이 시작한 읽기는 그 읽기 그대로 다시(고친 것을 버리는 읽기), 사람이 고른
  *    가중치는 새 설정으로 다시 읽고, 코드가 채운 지금 시작 모델에서 고친 창은 바꾼 시작 모델(base)을 읽는다 — 옛 모델을 다시 읽으면
@@ -606,9 +613,14 @@ async function mcRefresh(base = "") {
   if (MC.plan && !MC.pending) mcRenderPlan();         // 별칭 칸은 MC.cur 의 class_map 으로 그린다 — 새 미리 보기가 먼저 왔으면 다시
 }
 
-/** 사람이 시작한 읽기 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter. 읽는 모델은 사람이 고른 것이다(MC.chosen — mcRefresh). */
+/** 사람이 시작한 읽기 — 목록에서 고르기·'클래스 읽기'·경로 칸 Enter. 읽는 모델은 사람이 고른 것이다(MC.chosen — mcRefresh). 다만
+ *  코드가 채워 읽은 지금 시작 모델(MC.filled — 경로 글자로 보고, 다른 글자로 적은 같은 파일은 읽기가 끝날 때 서버가 돌려준 경로로 본다,
+ *  mcRead)을 다시 읽는 것은 고른 것이 아니다. 경로 칸이 비면 아무것도 읽지 않으니 그대로다(2026-12-05 5935117 독립 검증 mp-1: 전에는
+ *  경로 칸이 비지 않았으면 늘 고른 것이라, 코드가 채운 그대로 '클래스 읽기' 만 눌러도 바꾸기가 끝난 뒤 옛 시작 모델을 다시 얹는 읽기로
+ *  읽고 그리로 되돌리는 '바꾸기' 를 켰다). */
 function mcReadChosen() {
-  if (String($("#mc-path")?.value ?? "").trim()) MC.chosen = true;
+  const path = String($("#mc-path")?.value ?? "").trim();
+  if (path) MC.chosen = !MC.filled.has(path);
   return mcRead();
 }
 
@@ -620,7 +632,12 @@ function mcReadChosen() {
  *    다른 클래스다(2026-12-05 3988424 독립 검증 mp-4: 전에는 번호만 보아 고친 이름을 다른 모델 클래스에 얹어 보냈다). 못 얹은 것은 알린다.
  *  - 다시 얹는 읽기가 실패하면 고친 것(목록·고른 것·이름·지울 별칭)을 그대로 두고 그 파일을 MC.rekeep 에 적는다 — 그 파일을 다시 읽으면
  *    (경로 글자가 같거나 서버가 돌려준 경로가 같으면 — '클래스 읽기' 로도) 다시 얹고, 줄을 고치면 다시 얹는 읽기를 한다(mcSchedule).
- *    전에는 목록을 숨기고 MC.weights 를 비워, 다음 읽기가 사람이 고른 것을 말없이 지웠다(mp-2). */
+ *    전에는 목록을 숨기고 MC.weights 를 비워, 다음 읽기가 사람이 고른 것을 말없이 지웠다(mp-2).
+ *  - 그 실패 안내는 실패한 파일을 적고 그 파일을 다시 읽는 길만 권한다 — 경로 칸에는 사람이 적은 다른 경로가 있을 수 있다(mcRefresh 는
+ *    적은 글을 덮지 않는다). 그래도 다른 파일을 읽어 고친 것을 버리면 몇 개를 버렸는지 창에 적는다(2026-12-05 5935117 독립 검증 mp-2:
+ *    전에는 파일 이름 없이 '같은 파일을 클래스 읽기로' 를 권해, 그 단추가 경로 칸의 다른 파일을 읽고 고친 것을 알림 없이 버렸다).
+ *  - 코드가 채워 읽은 지금 시작 모델(MC.filled)은 서버가 돌려준 경로로도 안다 — 사람이 그 파일을 다른 글자로 적어(목록의 경로·'./…')
+ *    읽어도 고른 모델이 아니다(mcReadChosen, 2026-12-05 5935117 독립 검증 mp-1). */
 async function mcRead(want, keep = false) {
   const path = String(want ?? $("#mc-path")?.value ?? "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
@@ -636,7 +653,13 @@ async function mcRead(want, keep = false) {
   try {
     const r = await api("/api/model/plan", { method: "POST", body: { weights: path } });
     if (seq !== MC.seq || !$("#mc-info")) return;
+    if (MC.filled.has(path)) { if (r.path) MC.filled.add(r.path); }     // 코드가 채운 그 모델 — 서버가 적는 경로도 안다(mp-1)
+    else if (r.path && MC.filled.has(r.path)) MC.chosen = false;         // 다른 글자로 적은 같은 파일이었다 — 고른 모델이 아니다
     const again = retry || (!!MC.rekeep && r.path === MC.rekeep);
+    // 다시 읽지 못한 파일(MC.rekeep)에서 고친 것이 남았는데 다른 파일을 읽었다 — 아래에서 버리니 그 수를 창에 적는다(mp-2)
+    const lost = again || !MC.rekeep ? "" : [MC.mine.size ? `고친 줄 ${MC.mine.size}개` : "",
+                                             MC.drop.size ? `지울 별칭 ${MC.drop.size}개` : ""].filter(Boolean).join("·");
+    const lostFrom = MC.rekeep;
     // 끝난 때의 것 — [번호, 고칠 때 그 줄의 모델 클래스 이름, 받기, 받을 이름]
     const mine = again ? [...MC.mine].map(([id, mname]) => [id, mname, MC.sel.has(id), MC.sel.get(id)]) : [];
     const drop = again ? new Set(MC.drop) : new Set();
@@ -662,7 +685,9 @@ async function mcRead(want, keep = false) {
     $("#mc-read").disabled = false;
     const arch = r.arch ? ` · ${r.arch}` : "";
     $("#mc-info").innerHTML = `<b>${esc(r.file)}</b> — 검출 모델${esc(arch)} · 클래스 ${r.nc}개 (체크포인트의 model.names) · ${npMB(r.size)}` +
-      (r.same ? " · <b>지금 시작 모델</b>" : "");
+      (r.same ? " · <b>지금 시작 모델</b>" : "") +
+      (lost ? `<div class="err">다시 읽지 못한 ${esc(lostFrom)} 에서 고친 것(${lost})은 버렸습니다 — 다른 파일을 읽어 이 모델에서 서버가 처음 ` +
+              `고른 것으로 시작합니다</div>` : "");
     $("#mc-cols").classList.remove("hidden");
     if (!again) $("#mc-find").value = "";
     if (gone.length) toast(`다시 읽은 모델에는 그 클래스가 없어 고친 것을 얹지 못했습니다: ${gone.join(", ")}`, true);
@@ -681,8 +706,10 @@ async function mcRead(want, keep = false) {
     if (retry) {                                         // 고친 것은 그대로 — 그 파일을 다시 읽으면 다시 얹는다(mp-2)
       MC.rekeep = path;
       MC.plan = null; MC.planFor = ""; MC.pending = false;
-      $("#mc-info").innerHTML = `<span class="err">다시 읽지 못했습니다: ${esc(err.message)}</span> — 이 창에서 고친 것은 그대로 두었습니다. ` +
-        `같은 파일을 '클래스 읽기' 로 다시 읽거나 줄을 고치면 새로 읽은 목록 위에 다시 얹습니다`;
+      // 실패한 파일을 적고 그 파일을 다시 읽는 길만 권한다 — 경로 칸에는 사람이 적은 다른 경로가 있을 수 있다(5935117 독립 검증 mp-2)
+      $("#mc-info").innerHTML = `<span class="err">다시 읽지 못했습니다: ${esc(err.message)}</span> — <b>${esc(path)}</b>. ` +
+        `이 창에서 고친 것은 그대로 두었습니다. 줄을 고치거나, 경로 칸을 이 파일로 두고 '클래스 읽기' 를 누르면 이 파일을 다시 읽어 새로 ` +
+        `읽은 목록 위에 다시 얹습니다(경로 칸의 다른 파일을 읽으면 고친 것은 버립니다)`;
       $("#mc-snippet").classList.add("hidden");
       mcRenderFoot();
       return;

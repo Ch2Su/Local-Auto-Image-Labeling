@@ -97,3 +97,25 @@ def test_a_tidied_image_keeps_its_label_file_in_step(cfg, store, run):
     assert (labels / "t_c0-0-50-60.txt").read_text(encoding="utf-8") == "2 0.500000 0.500000 0.400000 0.500000\n"
     kept = next((cfg.db.parent / "backups").glob("crop_*"))
     assert sorted(p.name for p in kept.iterdir()) == ["manifest.tsv", "t.jpg", "t.txt"]
+
+
+def test_an_odd_class_box_skips_only_that_label_file_and_the_run_goes_on(cfg, store, run):
+    """클래스 번호가 정수가 아닌 박스(앱 밖에서 sqlite3 로 쓴 2.5)가 든 정리된 이미지 — 그 장의 새 라벨 파일만 건너뛰고([경고]),
+    다음 장을 자르고 보관 목록(manifest)도 쓴다. 2026-12-05: `write_yolo_txt` 가 그런 박스를 쓰기 전에 ValueError 로 막게 되자,
+    `except OSError` 만 보던 이 도구가 첫 장의 그림·라벨을 보관 폴더로 옮긴 뒤 멈춰 둘째 장과 manifest 가 남지 않았다."""
+    labels = cfg.labeled / "labels" / "cam-1"
+    labels.mkdir(parents=True)
+    ids = []
+    for stem in ("a", "b"):
+        ids.append(put(store, cfg.labeled / "images" / "cam-1" / f"{stem}.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)]))
+        (labels / f"{stem}.txt").write_text("2 0.250000 0.500000 0.200000 0.500000\n", encoding="utf-8")
+    with store.connect() as con:
+        con.execute("UPDATE boxes SET cls = 2.5 WHERE image_id = ?", (ids[0],))
+
+    code, out = run("--ids", f"{ids[0]},{ids[1]}", "--box", "0,0,50,60", "--apply")
+    assert code == 1 and "잘라 바꿈 2장" in out and f"{ids[0]}(라벨 파일:" in out, out
+    assert sorted(p.name for p in labels.iterdir()) == ["b_c0-0-50-60.txt"]       # 첫 장은 '2.5 …' 줄을 쓰지 않았다
+    assert (labels / "b_c0-0-50-60.txt").read_text(encoding="utf-8") == "2 0.500000 0.500000 0.400000 0.500000\n"
+    assert [Path(store.get_image(i)["path"]).name for i in ids] == ["a_c0-0-50-60.jpg", "b_c0-0-50-60.jpg"]
+    kept = next((cfg.db.parent / "backups").glob("crop_*"))
+    assert sorted(p.name for p in kept.iterdir()) == ["a.jpg", "a.txt", "b.jpg", "b.txt", "manifest.tsv"]

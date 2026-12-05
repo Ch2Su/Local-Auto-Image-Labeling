@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, resolve
 from autolabel.masks import DROP, covered, from_row
-from autolabel.yolo_io import display_size
+from autolabel.yolo_io import ODD_CLASS_SQL, display_size, is_class_number
 
 # USD / 1M 토큰 (입력, 출력). 2026-09-18 platform.claude.com/docs/en/about-claude/pricing
 PRICES = {
@@ -224,14 +224,23 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
             w, h = display_size(Path(path))
         images[iid] = {"path": path, "W": w, "H": h, "split": split}
     gt = defaultdict(list)
+    odd = 0
     for iid, c, cx, cy, w, h in con.execute(
             "SELECT b.image_id, b.cls, b.cx, b.cy, b.w, b.h FROM boxes b "
             "JOIN images i ON i.id = b.image_id WHERE i.status='approved' ORDER BY b.id"):
         im = images.get(iid)
         if im is None:              # 밖으로 보내지 않는 그림의 라벨
             continue
+        if not is_class_number(c):
+            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 이름이 없어 그리지 않는다(2026-12-05 5935117 독립 검증 x-1:
+            # 전에는 names[2.5]·names['car'] 의 KeyError 로 후보를 만들다 멈췄다)
+            odd += 1
+            continue
         gt[iid].append((names[c], [(cx - w / 2) * im["W"], (cy - h / 2) * im["H"],
                                    (cx + w / 2) * im["W"], (cy + h / 2) * im["H"]]))
+    if odd:
+        print(f"  [경고] 클래스 번호가 정수가 아닌 박스 {odd}개는 라벨로 그리지 않습니다 — 앱 밖(sqlite3 등)에서 쓴 줄입니다. "
+              f"\"{ODD_CLASS_SQL}\" 로 찾아 고칠 것")
     masks = defaultdict(list)       # 가릴 영역(정규화, 화면 기준 — 박스와 같은 좌표) — 대조군을 그 자리에 두지 않는다(머리말)
     try:
         mcols = {r[1] for r in con.execute("PRAGMA table_info(masks)")}

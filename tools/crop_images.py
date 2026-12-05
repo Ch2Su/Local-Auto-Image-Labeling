@@ -270,8 +270,8 @@ def main() -> int:
             try:
                 shutil.move(str(old_lbl), str(keep_dir / old_lbl.name))
                 write_yolo_txt(old_lbl.with_name(new.stem + ".txt"), after)
-            except OSError as exc:
-                stuck.append(f"{r['id']}(라벨 파일: {exc})")
+            except (OSError, ValueError) as exc:   # ValueError: 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄) — 그 장의 라벨만
+                stuck.append(f"{r['id']}(라벨 파일: {exc})")   # 건너뛰고 다음 장으로(2026-12-05 — write_yolo_txt 가 쓰기 전에 막는다)
         lines.append(f"{r['id']}\t{r['status']}\t{old.name}\t{new.name}\t{part.shape[1]}x{part.shape[0]}\t"
                      f"{len(before)}\t{len(after)}")
         done += 1

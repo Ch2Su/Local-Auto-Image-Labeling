@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.store import Store, _iou_xywh, _now, _write_lock  # noqa: E402
-from autolabel.yolo_io import Box  # noqa: E402
+from autolabel.yolo_io import Box, is_class_number  # noqa: E402
 
 OVERLAP = 0.85   # 합친 뒤 같은 자리에 겹치는 박스 — label_qa 의 duplicate 와 같은 기준
 
@@ -44,7 +44,13 @@ def approved_counts(store: Store, names: list[str]) -> dict[str, int]:
     with store.connect() as con:
         rows = con.execute("SELECT b.cls, COUNT(*) FROM boxes b JOIN images i ON i.id = b.image_id"
                            " WHERE i.status = 'approved' GROUP BY b.cls ORDER BY b.cls").fetchall()
-    return {(names[c] if c < len(names) else f"cls_{c}"): n for c, n in rows}
+    out: dict[str, int] = {}
+    for c, n in rows:
+        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 한 칸에 모은다 — 2026-12-05 5935117 독립 검증 x-1: 전에는
+        # names[2.5]·'car' < 정수 의 TypeError 로 보기만 하는 것부터 멈췄다
+        key = (names[c] if c < len(names) else f"cls_{c}") if is_class_number(c) else "정수가 아닌 번호"
+        out[key] = out.get(key, 0) + n
+    return out
 
 
 def main() -> int:

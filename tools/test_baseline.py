@@ -57,7 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config, resolve
 from autolabel.masks import IGNORE_DIR, from_row, split_boxes, write_ignore
 from autolabel.provenance import load_cameras
-from autolabel.yolo_io import Box, write_yolo_txt
+from autolabel.yolo_io import Box, refuse_odd_classes, write_yolo_txt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
@@ -211,6 +211,13 @@ def build_split(cfg: Config, split: str, out: Path,
     except sqlite3.OperationalError:
         pass
     con.close()
+    # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 폴더를 비우거나 쓰기 전에 멈춘다 — 학습 세트·내보내기와 같은
+    # 글(2026-12-05 5935117 독립 검증 x-1: 전에는 폴더를 비운 뒤 2.5 는 test 라벨에 '2.5 …' 줄로 그대로 쓰고, 'car' 는 도중에 TypeError
+    # 였다)
+    try:
+        refuse_odd_classes([(r, boxes.get(r["id"], [])) for r in rows], "test 세트를 만들지 않고")
+    except RuntimeError as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
 
     img_dir, lab_dir = out / "images" / split, out / "labels" / split
     clear_out(out)

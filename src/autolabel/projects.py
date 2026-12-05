@@ -578,7 +578,10 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
 
 
 def config_snippet(cfg: Config, base: str, plan: dict) -> str:
-    """손으로 쓰는 설정 파일에 적을 내용."""
+    """손으로 쓰는 설정 파일에 적을 내용. 붙일 클래스 이름은 주석 줄이어도 YAML 로 적는다(`yaml.safe_dump` — 'no'·'1'·'null'·날짜 꼴은
+    따옴표가 붙고, 줄을 접지 않는다) — 주석을 풀어 classes 아래에 붙이면 적은 이름 그대로 읽힌다. 2026-12-05 5935117 독립 검증 seed-5:
+    전에는 `#   - no` 처럼 따옴표 없이 적어, 안내대로 붙이면 YAML 이 거짓·참·수·None·날짜로 읽어 classes 전체가 이름 목록이 아닌 것이
+    됐다(앱이 내준 글을 앱 스스로 거부했다)."""
     parts = [yaml.safe_dump({"model": {"base": base}}, allow_unicode=True, sort_keys=False).rstrip()]
     if plan["aliases"]:
         parts.append(yaml.safe_dump({"class_map": plan["aliases"]}, allow_unicode=True, sort_keys=False).rstrip())
@@ -586,8 +589,9 @@ def config_snippet(cfg: Config, base: str, plan: dict) -> str:
         parts.append("# class_map: 키를 지운다")
     if plan["added"]:
         start = len(plan["classes"]) - len(plan["added"])
+        items = yaml.safe_dump([str(n) for n in plan["added"]], allow_unicode=True, default_flow_style=False, width=10**9)
         parts.append(f"# classes 목록 끝에 붙인다(번호 {start}부터 — 중간에 끼우지 말 것):\n"
-                     + "\n".join(f"#   - {n}" for n in plan["added"]))
+                     + "\n".join(f"#   {line}" for line in items.splitlines()))
     return "\n".join(parts) + "\n"
 
 
@@ -701,7 +705,7 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
     두 쓰기 사이에 죽은 때도 같다. 다른 프로그램이 클래스를 더해 앞부분이 갈렸으면 붙이지 않고 알린다 — 손으로 고칠 것). DB 를 쓴
     뒤로는 예외로 끝내지 않는다 — `cfg.raw` 는 쓴 글로 바꿔 끼우고(다시 읽지 않는다), classes.txt 를 못 맞추면 돌려주는 값의 `warning`.
     """
-    from .store import ClassesChanged
+    from .store import ClassesChanged, ClassNameClash
 
     with _change_lock:
         for line in sweep_stale_copies(cfg.weights.parent):    # 전에 끊긴 복사의 임시 파일 — 서버를 켠 채 쌓이지 않게(V2[5])
@@ -803,7 +807,9 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 프로세스가 더한 클래스를 계획한 이름으로 덮어 그 박스의 뜻이 바뀌었다(세 번째 리뷰 검증)
             store.set_classes(classes, refuse_rename=True)
         except BaseException as exc:
-            changed = isinstance(exc, ClassesChanged)
+            # 붙일 이름이 그새 다른 프로세스가 더한 클래스와 겹쳐도(ClassNameClash — 계획한 목록에는 같은 이름이 없다) 목록이 바뀐
+            # 것이다(2026-12-05 5935117 독립 검증 seed-3: set_classes 가 UNIQUE 에 걸릴 쓰기를 그 예외로 막는다 — 놓치면 500)
+            changed = isinstance(exc, (ClassesChanged, ClassNameClash))
             # 되돌리기 전에 디스크의 설정이 이번에 쓴 바이트 그대로인지 본다 — 클래스가 바뀐 것은 다른 프로그램이 함께 쓴다는 뜻이고,
             # 그 프로그램이 그새 설정 파일을 다시 썼으면 옛 바이트로 덮어 그 바꾸기를 지웠다(B1 검증)
             try:

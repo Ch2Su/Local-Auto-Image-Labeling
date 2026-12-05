@@ -538,3 +538,124 @@ def test_only_the_folder_scan_renames_db_classes_for_the_seed(cfg, store, kind):
     assert store.get_classes() == CLASSES and table_rows(store) == (1, 0)
     ingest_as_batch(cfg, store, "scan")                                     # 폴더 스캔은 설정의 이름으로 덮는다(안내 그대로)
     assert store.get_classes() == conf and table_rows(store) == (3, 0)
+
+
+# ----------------------------------------------------------------- 5935117 독립 검증 (2026-12-05)
+
+
+def unlabeled_one(cfg, name: str = "u1.jpg", color=(120, 10, 60)):
+    """미라벨 폴더 바로 아래의 작은 그림 하나(장마다 색을 달리 줄 것 — 바이트가 같으면 중복으로 빠진다)."""
+    cfg.unlabeled.mkdir(parents=True, exist_ok=True)
+    path = cfg.unlabeled / name
+    Image.new("RGB", (10, 10), color).save(path)
+    return path
+
+
+@pytest.mark.parametrize("seeded", ["sedan_and_empty_car", "sedan_only"])
+@pytest.mark.parametrize("kind", ["capture", "upload"])
+def test_counting_a_seed_it_cannot_map_reads_the_config_names_first(cfg, store, kind, seeded):
+    """번호를 이을 수 없어 시드를 넣지 않는 스캔(`_count_coco`)이 '받을 카테고리' 로 칠 목록의 어림(`_seed_count_index`)은 설정의 목록이
+    앞 번호를 차지한다 — 영상 캡처·이미지 넣기는 DB 의 이름을 바꾸지 않으니, 설정 2번 'sedan'·DB 2번 'car' 이면 맞춘 뒤 넣는 길이 쓸
+    이름은 'sedan' 이다. 그 부분을 빼고 DB 의 이름만으로 어림해도 전체 테스트가 통과했다(2026-12-05 5935117 독립 검증 seed-1, 돌연변이
+    `listed = []`) — 그러면 넣는 길이 좌표를 읽기 전에 버리는 'car' 의 빈 bbox 를 읽다 ValueError 로 넣기 전체가 멈췄고(미라벨도 못
+    넣음), 'sedan' 박스는 '버린 카테고리' 로 셌다. 이제 그때도 넣는 길과 같은 COCO 줄이다."""
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    conf = [*CLASSES[:2], "sedan", *CLASSES[3:]]
+    cfg.raw["classes"] = conf
+    store.set_classes(conf)                                                 # 시드를 넣을 때는 2번이 sedan 이었다
+    anns = [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]}]
+    cats = [{"id": 1, "name": "sedan"}]
+    if seeded == "sedan_and_empty_car":
+        anns.append({"id": 2, "image_id": 1, "category_id": 2, "bbox": []})     # 넣는 길은 car 를 좌표를 읽기 전에 버린다
+        cats.append({"id": 2, "name": "car"})
+    seed_raw(cfg, ["s.jpg"], anns, cats)
+    want = ingest_as_batch(cfg, store, "scan").coco.summary()
+    assert want.splitlines()[0] == "COCO 파일 1개에서 이미지 1장 / 박스 1개" and table_rows(store) == (1, 1), want
+    outside_sql(cfg.db, "UPDATE classes SET name = 'car' WHERE idx = 2")    # 앱 밖에서 DB 2번만 car 로 — 설정은 sedan 그대로
+    u1 = unlabeled_one(cfg)
+    report = ingest_as_batch(cfg, store, kind, mine=[u1])
+    assert report.unlabeled_images == 1 and report.seed_already == 1 and table_rows(store) == (2, 1)
+    assert report.coco.summary() == want
+    assert store.get_classes() == CLASSES                                   # 영상 캡처·이미지 넣기는 이름을 바꾸지 않는다
+
+
+@pytest.mark.parametrize("extra", ["car", "Car", "car ", " CAR"])
+def test_a_config_list_naming_a_class_twice_is_not_used(cfg, store, capsys, extra):
+    """설정의 classes 에 같은 이름이 두 번이면(글자 그대로든, 대소문자·앞뒤 빈칸만 다르든) 이름 목록이 아니다. 글자 그대로면 그 목록을
+    DB 에 쓰다 UNIQUE 로 실패해 영상 캡처·이미지 넣기·폴더 스캔이 시드가 없어도 미라벨 이미지까지 한 장도 못 넣었고(2026-12-05 5935117
+    독립 검증 seed-3), 대소문자·빈칸만 다르면 켤 때의 맞추기가 'Car' 를 DB 뒤에 붙여 그 뒤 시드와 자동 라벨링의 car 박스가 새 번호로
+    갈렸다(seed-4 — 이름은 대소문자·빈칸 없이 견주어 잇는다). 이제 어디서도 쓰지 않고 두 이름을 말한다. 넣을 새 시드가 있을 때만 멈춘다."""
+    from autolabel import ingest
+    from autolabel.classmap import build_class_map
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    n = len(CLASSES)
+    cfg.raw["classes"] = [*CLASSES, extra]
+    cfg.raw["data"]["seed_coco"] = str(cfg.db.parent / "no_seed_here")    # 적혀 있지만 폴더가 없다(저장소의 config.yaml 처럼)
+    for k, kind in enumerate(("capture", "upload", "scan")):
+        u = unlabeled_one(cfg, f"u{k}.jpg", (120, 10 + 60 * k, 60))
+        report = ingest_as_batch(cfg, store, kind, mine=None if kind == "scan" else [u])
+        assert report.unlabeled_images == k + 1 and table_rows(store) == (k + 1, 0), kind
+        assert store.get_classes() == CLASSES, kind                         # 두 번째 이름을 DB 뒤에 붙이지 않는다
+    problem = ingest.classes_problem(cfg)
+    assert ingest.heal_config_classes(cfg, store) == [f"[경고] {problem} — 고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다"]
+    assert store.get_classes() == CLASSES and not cfg.classes_txt.exists()
+    assert problem.startswith(f"설정 파일(config.yaml)의 classes 에 같은 이름이 두 번 이상 있습니다(3번째 'car' = {n + 1}번째 "
+                              f"{extra!r})") and "한 줄만 남기세요" in problem, problem
+    assert ingest.config_classes(cfg) is None
+    assert ingest.discover_classes(cfg, store) == CLASSES
+    assert f"[경고] 클래스 목록을 쓰지 않았습니다 — {problem}" in capsys.readouterr().out
+    seed_with(cfg, "car")                                                   # 넣을 새 시드 — 무엇으로 이을지 모르니 멈춘다
+    with pytest.raises(RuntimeError, match="시드 COCO 를 넣지 않았습니다 — 설정 파일\\(config.yaml\\)의 classes 에 같은 이름이 두 번 "
+                                           "이상 있습니다.*넣을 새 시드 1장"):
+        ingest_as_batch(cfg, store, "scan")
+    assert store.get_classes() == CLASSES and table_rows(store) == (3, 0)
+    assert build_class_map({0: "car"}, store.get_classes()) == {0: CLASSES.index("car")}    # 자동 라벨링의 car 도 그대로 2번
+
+
+@pytest.mark.parametrize("kind", ["capture", "upload", "scan"])
+def test_a_config_list_with_a_middle_class_removed_does_not_stop_the_ingest(cfg, store, capsys, kind):
+    """설정에서 가운데 클래스(bus)를 지운 9개 목록이면 DB 의 뒤쪽 이름(cone, 9번)이 설정의 앞 번호(8번)에 온다 — 뒤의 클래스를 그대로 두는
+    목록 쓰기(`set_classes`)가 같은 이름을 또 넣다 UNIQUE 로 실패해, 폴더 스캔이 시드가 없어도 미라벨 이미지까지 한 장도 못 넣었다
+    (2026-12-05 5935117 독립 검증 seed-3 — 영상 캡처가 '설정이 맞을 때만' 권하는 바로 그 폴더 스캔이다). 이제 그 목록은 쓰지 않고(어느
+    넣기든 — 그대로 쓰면 그 뒤 클래스의 번호가 옮겨 간다) 겹치는 이름과 DB 의 번호를 말한다. 넣을 새 시드가 있을 때만 멈춘다."""
+    from autolabel import ingest
+    from autolabel.workbatch import ingest_as_batch
+    from helpers import CLASSES
+
+    nine = [c for c in CLASSES if c != "bus"]
+    cfg.raw["classes"] = nine
+    clash = "쓰려는 클래스 목록의 9번째 'cone' 이 DB 에는 번호 9 로 있습니다"
+    assert ingest.discover_classes(cfg, store) == CLASSES                   # 시드 폴더 없이(seed_images) — 폴더 스캔의 목록 쓰기
+    out = capsys.readouterr().out
+    assert "[경고] 클래스 목록을 쓰지 않았습니다(설정의 classes 를 DB 에 맞추지 않음) — " + clash in out, out
+    assert "순서를 바꾸면 그 뒤 클래스의 번호가 옮겨 가" in out, out
+    cfg.raw["data"]["seed_coco"] = str(cfg.db.parent / "no_seed_here")    # 적혀 있지만 폴더가 없다 — 시드를 이으려 목록을 쓴다
+    u1 = unlabeled_one(cfg)
+    mine = None if kind == "scan" else [u1]
+    report = ingest_as_batch(cfg, store, kind, mine=mine)
+    assert report.unlabeled_images == 1 and table_rows(store) == (1, 0)
+    assert class_rows(store) == list(enumerate(CLASSES))
+    seed_with(cfg, "car")                                                   # 넣을 새 시드가 생기면 그 까닭으로 멈춘다
+    with pytest.raises(RuntimeError, match=f"시드 COCO 를 넣지 않았습니다 — {clash}.*넣을 새 시드 1장"):
+        ingest_as_batch(cfg, store, kind, mine=mine)
+    assert class_rows(store) == list(enumerate(CLASSES)) and table_rows(store) == (1, 0)
+
+
+def test_seed_categories_naming_a_class_twice_stop_with_the_reason(cfg, store):
+    """설정의 classes 도 DB 의 클래스도 없어 시드 COCO 의 카테고리 이름으로 목록을 정하는데 같은 이름이 두 번이면(합친 데이터셋 — 번호만
+    다른 'car' 둘) 그 목록을 DB 에 쓰다 UNIQUE 의 sqlite3.IntegrityError 로 스캔이 죽었다(2026-12-05 5935117 독립 검증 seed-3 — set_classes
+    의 같은 막음). 이제 쓰지 않고 겹친 이름을 말하며 멈춘다(넣을 새 시드가 있으니 — 아무것도 넣지 않는다)."""
+    from autolabel.workbatch import ingest_as_batch
+
+    cfg.raw["classes"] = []
+    outside_sql(cfg.db, "DELETE FROM classes")
+    seed_raw(cfg, ["s.jpg"], [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]}],
+             [{"id": 1, "name": "car"}, {"id": 2, "name": "car"}])
+    with pytest.raises(RuntimeError, match="시드 COCO 를 넣지 않았습니다 — 쓰려는 클래스 목록에 'car' 이 두 번 있습니다\\(1번째·2번째\\)"
+                                           ".*넣을 새 시드 1장"):
+        ingest_as_batch(cfg, store, "scan")
+    assert class_rows(store) == [] and table_rows(store) == (0, 0)

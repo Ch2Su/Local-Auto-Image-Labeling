@@ -185,6 +185,31 @@ def test_test_only_set_can_paint_masks(source, tmp_path):
         bsd.build(source["db"], tmp_path / "exp2", paint_masks=True)               # 평소 세트는 train·val 만 칠한다
 
 
+@pytest.mark.parametrize("literal", ["2.5", "'car'"])
+def test_boxes_whose_class_number_is_not_an_integer_are_counted_apart_and_stop_the_set(source, tmp_path, literal):
+    """앱 밖에서 박스의 클래스 번호에 정수가 아닌 값을 쓰면 보기(survey)부터 names[2.5]·'car' < 정수 의 TypeError 로 멈췄고, 평가
+    세트는 2.5 를 라벨에 '2.5 …' 줄로 썼다(2026-12-05 5935117 독립 검증 x-1). 이제 보기는 그 박스를 클래스로 세지 않고 따로 알리며,
+    세트는 쓰기 전에 그 이미지 id 와 함께 멈춘다(평소 세트는 trainer.build_dataset 이 같은 글로 멈춘다 — test_health_dataset)."""
+    ids = source["ids"]
+    with source["store"].connect() as con:
+        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')",
+                    (ids["b"],))
+    con = bsd.open_readonly(source["db"])
+    try:
+        info = bsd.survey(con, bsd.select_ids(con), bsd.class_names(con), [])
+    finally:
+        con.close()
+    assert dict(info["boxes"]) == {"car": 3, "person": 3, "responder": 1} and info["odd"] == 1
+    assert "[경고] 클래스 번호가 정수가 아닌 박스 1개는 위의 박스 수에 넣지 않았습니다" in bsd.describe(info)
+
+    with source["store"].connect() as con:
+        con.execute("UPDATE images SET split=NULL, grp=NULL")           # 아직 나눈 적 없는 새 데이터 — 평가 전용 세트로
+    out = tmp_path / "exp"
+    with pytest.raises(RuntimeError, match=rf"정수가 아닌 박스가 1개 있어 평가 세트를 만들지 않고 멈췄습니다.*id: {ids['b']}\."):
+        bsd.build(source["db"], out, force_split="test")
+    assert not (out / "dataset").exists()
+
+
 def test_never_writes_into_an_existing_folder_or_next_to_the_source(source, tmp_path):
     out = tmp_path / "exp"
     out.mkdir()

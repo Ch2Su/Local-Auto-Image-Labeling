@@ -52,7 +52,7 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import build_dataset  # noqa: E402
-from autolabel.yolo_io import write_yolo_txt  # noqa: E402
+from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number, refuse_odd_classes, write_yolo_txt  # noqa: E402
 
 SPLITS = ("train", "val", "test")
 
@@ -113,7 +113,7 @@ def map_path(path: str, path_map: list[tuple[str, str]]) -> str:
 def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: list[tuple[str, str]]) -> dict:
     """고른 이미지의 분할·클래스별 박스·가릴 영역·없는 파일을 센다(읽기만)."""
     out = {"images": len(ids), "splits": collections.Counter(), "boxes": collections.Counter(),
-           "masked": 0, "missing": [], "no_group": 0}
+           "masked": 0, "missing": [], "no_group": 0, "odd": 0}
     chosen = set(ids)
     for r in con.execute("SELECT id, path, split, grp FROM images"):
         if r["id"] in chosen:
@@ -123,6 +123,11 @@ def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: 
                 out["missing"].append(r["path"])
     for r in con.execute("SELECT image_id, cls FROM boxes"):
         if r["image_id"] in chosen:
+            if not is_class_number(r["cls"]):
+                # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 클래스로 세지 않고 따로 알린다(--apply 는 멈춘다).
+                # 2026-12-05 5935117 독립 검증 x-1 — 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
+                out["odd"] += 1
+                continue
             out["boxes"][names[r["cls"]] if r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
     out["masked"] = len({r[0] for r in con.execute("SELECT DISTINCT image_id FROM masks")} & chosen)
     return out
@@ -136,6 +141,9 @@ def describe(info: dict) -> str:
              f"가릴 영역이 있는 이미지 {info['masked']}장"]
     if info["missing"]:
         lines.append(f"[경고] 파일이 없는 이미지 {len(info['missing'])}장 (예: {info['missing'][0]}) — --path-map 을 볼 것")
+    if info.get("odd"):
+        lines.append(f"[경고] 클래스 번호가 정수가 아닌 박스 {info['odd']}개는 위의 박스 수에 넣지 않았습니다 — 앱 밖(sqlite3 등)에서 쓴 "
+                     f"줄이라 --apply 는 멈춥니다. 원본 DB 에서 \"{ODD_CLASS_SQL}\" 로 찾아 고칠 것")
     return "\n".join(lines)
 
 
@@ -145,8 +153,12 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
     이름은 `trainer.build_dataset` 과 같은 꼴(`<이름>__<경로 sha1 8자>`)."""
     names = store.get_classes()
     masks = store.masks_by_image()
+    records = store.approved_with_boxes()
+    # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 쓰기 전에 멈춘다 — 평소 세트(trainer.build_dataset)와 같은 글
+    # (2026-12-05 5935117 독립 검증 x-1: 전에는 2.5 를 라벨에 '2.5 …' 줄로 쓰고, 'car' 는 도중에 TypeError 였다)
+    refuse_odd_classes(records, "평가 세트를 만들지 않고")
     n = boxes_n = masked = dropped_n = 0
-    for row, boxes in store.approved_with_boxes():
+    for row, boxes in records:
         src = Path(row["path"])
         stem = f"{src.stem}__{hashlib.sha1(str(src).encode('utf-8')).hexdigest()[:8]}"
         rects = masks.get(row["id"])

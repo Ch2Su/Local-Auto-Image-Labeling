@@ -84,6 +84,18 @@ def test_keep_masked_compares_everything(cfg, tmp_path, monkeypatch, data, capsy
     assert "가릴 영역이 덮은 라벨·예측도 견줬습니다" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("literal", ["2.5", "'car'"])
+def test_boxes_whose_class_number_is_not_an_integer_are_not_compared(cfg, store, tmp_path, monkeypatch, data, capsys, literal):
+    """앱 밖에서 라벨의 클래스 번호에 정수가 아닌 값을 쓰면 전에는 2.5 를 클래스 2 로 잘라 견줘(예측이 없는 자리라 헛 'unseen'
+    후보가 나왔다), 글자는 ValueError 로 분석이 멈췄다(2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 견주지 않고 몇 개인지 알린다."""
+    with store.connect() as con:
+        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.15, 0.1, 0.1, 'human')",
+                    (data["plain"],))
+    rows = run(cfg, tmp_path, monkeypatch, data)
+    assert kinds(rows, data)["plain"] == ["missing", "unseen"]               # 전과 같다 — 그 박스는 후보가 아니다
+    assert "[경고] 클래스 번호가 정수가 아닌 박스 1개는 견주지 않습니다" in capsys.readouterr().out
+
+
 def test_half_covered_is_the_line_as_in_the_training_set():
     """반 이상 덮이면 뺀다(정확히 반 포함) — `masks.split_boxes` 가 학습 라벨에서 빼는 것과 같은 박스다."""
     from autolabel.masks import split_boxes

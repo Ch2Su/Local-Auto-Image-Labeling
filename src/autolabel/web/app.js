@@ -3516,7 +3516,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
  *  이것으로 본다(renderBatches). 되돌리기를 누른 창의 표로 보면 안 된다 — 같은 창에서 먼저 끝난 되돌리기가 목록을 새로 열어도(코드가 연 창)
  *  표가 바뀐다(2026-12-05 77be829 독립 검증 modal-app-1: 두 묶음을 연달아 되돌리면 뒤 것이 끝나도 목록을 새로 받지 않아 되돌린 묶음의
  *  단추가 남았다). `reverting` 은 서버가 되돌리는 중인 묶음 이름 — 그새 다시 그린 목록(다른 묶음이 끝나 새로 받거나 닫고 다시 연 창)도
- *  그 묶음의 단추를 꺼서 그린다(2026-12-05 3988424 독립 검증 ma-1: 켜진 채 나와 같은 묶음을 두 번 되돌릴 수 있었다). */
+ *  그 묶음의 단추를 꺼서 그린다(2026-12-05 3988424 독립 검증 ma-1: 켜진 채 나와 같은 묶음을 두 번 되돌릴 수 있었다). 서버가 되돌린 뒤
+ *  지금 이미지를 다시 읽는 동안도 여기 둔다 — 그동안 그려진 목록은 되돌리기 전에 읽은 기록일 수 있다(2026-12-05 5935117 독립 검증 ma-1). */
 const AUDIT = { dlg: 0, mode: "", reverting: new Set() };
 
 /**
@@ -3639,7 +3640,6 @@ function renderBatches(batches) {
       }
       // 서버가 되돌렸다 — 단추는 다시 켜지 않는다(새로 받은 목록에서는 '되돌림'). 지금 이미지를 다시 읽지 못해도 되돌리기는 된 것이다
       // (ma-2 — 전에는 그 실패도 '되돌리기 실패' 로 알리고 단추를 다시 켜, 다시 누르면 같은 묶음을 또 되돌렸다)
-      AUDIT.reverting.delete(b.batch);
       toast(`되돌림 ${r.reverted}장` + (r.skipped ? ` · 그 뒤 고쳐서 건너뜀 ${r.skipped}장` : ""));
       if (S.cur) {
         try {
@@ -3648,6 +3648,12 @@ function renderBatches(batches) {
           toast(`되돌렸지만 지금 이미지를 다시 읽지 못했습니다: ${err.message} — 화면의 박스는 되돌리기 전 것이니 이미지를 다시 여세요`, true);
         }
       }
+      // 되돌리는 중에서는 목록을 새로 받기 바로 앞에서 뺀다 — 지금 이미지를 다시 읽는 동안 그려진 목록(그새 다시 연 창, 앞 묶음이 끝나 새로
+      // 받은 목록)은 서버가 되돌리기 전에 읽은 기록일 수 있다. 2026-12-05 5935117 독립 검증 ma-1: 답을 받자마자 빼서 그 기록이 이 묶음을
+      // 켜진 '되돌리기' 로 그렸고, 누르면 같은 묶음을 또 보내 '되돌림 0장 · 그 뒤 고쳐서 건너뜀 N장' 이 떴다. 빼기와 아래 새로 받기 사이에는
+      // 기다림이 없다 — 그 앞에 받기 시작한 일괄 수정 묶음 보기는 지금 창이면 새 창으로 바뀌고 아니면 그리지 않는다(modalIs). 되돌린 장이
+      // 없으면 서버가 '취소:' 줄을 쓰지 않아 새로 받은 목록에서 다시 켜진다
+      AUDIT.reverting.delete(b.batch);
       loadState().catch(() => {});
       // 지금 열린 창이 일괄 수정 묶음 보기면 목록을 새로 — 그새 닫았거나 다른 창(다른 보기의 변경 기록도)을 열었으면 알림만. 기다린
       // 뒤에 본다(지금 이미지를 다시 읽는 사이에 닫았을 수 있다 — modal-app-2)
@@ -5455,11 +5461,24 @@ for (const kind of Object.keys(ADD_ROWS)) {
     openAddRow(kind, $(ADD_ROWS[kind].row).classList.contains("hidden"));
   };
 }
-$("#btn-add-class").onclick = async () => {
+/** 클래스 더하기(단추·Enter). 서버가 409 와 adopt(새 번호를 이미 쓰는 박스 — 목록 밖 번호라 칸에 안 나오던 박스: 앱 밖에서 쓴 줄이거나
+ *  이름을 잃은 클래스)를 주면 그 박스가 새 클래스 박스가 된다고 수를 들어 묻고, 예면 adopt: true 로 다시 보낸다. 아니오면 아무것도
+ *  바꾸지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 묻지 않고 새 클래스가 그 박스를 가져갔다. 테스트가 떼어 돌리게 처리기
+ *  몸통을 이 함수로 뺐다) */
+async function addClass() {
   const name = $("#new-class").value.trim();
   if (!name) return;
   try {
-    const res = await api("/api/classes", { method: "POST", body: { name } });
+    let res;
+    try {
+      res = await api("/api/classes", { method: "POST", body: { name } });
+    } catch (err) {
+      const adopt = err.status === 409 && err.data && err.data.adopt;
+      if (!adopt) throw err;
+      if (!confirm(`${err.message}\n\n그 박스 ${Number(adopt.total).toLocaleString()}개를 '${name}' 박스로 두고 더할까요? `
+                   + "(취소하면 아무것도 바꾸지 않습니다)")) return;
+      res = await api("/api/classes", { method: "POST", body: { name, adopt: true } });
+    }
     const old = S.classes;
     S.stateSeq += 1;        // 그 전에 건 상태 받기의 답(더하기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
     S.classes = res.classes;
@@ -5477,7 +5496,8 @@ $("#btn-add-class").onclick = async () => {
   } catch (err) {
     toast(err.message, true);
   }
-};
+}
+$("#btn-add-class").onclick = () => addClass();
 $("#new-class").addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return;     // 한글 조합 중의 Enter (#new-tag 와 같다)
   if (e.key === "Enter") $("#btn-add-class").click();

@@ -7,14 +7,14 @@
 from __future__ import annotations
 
 import os
-from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+from .classmap import norm as norm_class
 from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
-from .store import ClassesChanged, ClassNumbering, Store, UnknownClass
+from .store import ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
 from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
 
 
@@ -149,23 +149,45 @@ class _DupGuard:
 
 def listed_names(listed: object) -> list[str] | None:
     """설정의 classes 값(YAML 로 읽은 그대로)을 클래스 이름 목록으로 — 없으면 [], **이름 목록이 아니면 None**: 목록이 아니거나(손으로
-    고친 숫자·참·실수·글자·사전) 글자가 아니거나 빈 항목이 있다(YAML 은 빈 `-` 줄을 None, `- no`·`- yes` 를 참·거짓, `- 5` 를 수,
-    `- name: car` 를 사전으로 읽는다). 항목을 str() 로 바꿔 쓰면 'None'·'False' 같은 이름이 되어 폴더 스캔·시드 넣기가 DB 의 같은 번호
-    이름을 그것으로 덮었다(2026-12-05 3988424 독립 검증 seed-2 — 전에는 맨 위가 목록인지만 봤다). 켤 때 읽은 설정(`config_classes`)과
-    화면의 지우기 잠금이 다시 읽는 디스크의 설정(`server.class_locked`)이 같은 규칙으로 읽는다."""
-    if listed is None:
-        return []
-    if not isinstance(listed, list) or bad_class_item(listed) is not None:
+    고친 숫자·참·실수·글자·사전) 글자가 아니거나 빈 항목이 있거나(YAML 은 빈 `-` 줄을 None, `- no`·`- yes` 를 참·거짓, `- 5` 를 수,
+    `- name: car` 를 사전으로 읽는다) 같은 이름이 두 번 있다(대소문자·앞뒤 빈칸만 다른 것도 — 판정과 글은 `class_list_problem`).
+    항목을 str() 로 바꿔 쓰면 'None'·'False' 같은 이름이 되어 폴더 스캔·시드 넣기가 DB 의 같은 번호 이름을 그것으로 덮었다(2026-12-05
+    3988424 독립 검증 seed-2 — 전에는 맨 위가 목록인지만 봤다). 같은 이름이 두 번인 목록은 DB 에 쓰다 UNIQUE 로 실패해 영상 캡처·이미지
+    넣기·폴더 스캔이 미라벨 이미지까지 한 장도 못 넣었고, 'car'·'Car' 처럼 대소문자·빈칸만 다르면 DB 에 붙어 그 뒤 시드와 자동 라벨링의
+    car 박스가 새 번호로 갈렸다(2026-12-05 5935117 독립 검증 seed-3·seed-4 — 이름은 그렇게 견주어 잇는다: `classmap.norm`). 켤 때 읽은
+    설정(`config_classes`)과 화면의 지우기 잠금이 다시 읽는 디스크의 설정(`server.class_locked`)이 같은 규칙으로 읽는다."""
+    if class_list_problem(listed):
         return None
-    return list(listed)
-
-
-def bad_class_item(listed: list) -> tuple[int, object] | None:
-    """classes 목록에서 클래스 이름이 아닌 첫 항목 (자리, 값) — 글자가 아니거나 빈칸뿐이다. 모두 이름이면 None."""
-    return next(((i, c) for i, c in enumerate(listed) if not (isinstance(c, str) and c.strip())), None)
+    return list(listed or [])
 
 
 CLASS_ITEM_HINT = "빈 '-' 줄은 지우고, 숫자·yes·no·on·off 같은 이름은 따옴표로 감싸세요(예: - \"no\")"
+
+
+def class_list_problem(listed: object) -> str | None:
+    """설정의 classes 값(YAML 로 읽은 그대로)이 클래스 이름 목록이 아니면 그 까닭과 고칠 것('classes 의 2번째 항목이 비어 있습니다 — …'
+    꼴 — 부르는 쪽이 앞에 '설정 파일(…)의 ' 를 붙인다), 이름 목록이면(없음 포함) None — `listed_names` 가 None 을 내는 판정 그대로다.
+    켤 때·스캔·시작 모델 바꾸기의 글(`classes_problem`)과 디스크의 설정을 다시 읽는 화면의 지우기 잠금(`server.class_locked`)이 이
+    글을 함께 쓴다(2026-12-05 5935117 독립 검증 store-5 — 전에는 지우기 잠금이 글을 따로 지어, 빈칸뿐인 항목을 '클래스 이름이
+    아니라(str)' 라고 하고 같은 항목에 켤 때의 경고는 '비어 있습니다' 라고 했다)."""
+    if listed is None:
+        return None
+    if not isinstance(listed, list):
+        return f"classes 가 목록이 아닙니다({type(listed).__name__}: {repr(listed)[:40]}) — 설정 파일의 classes 를 '- 이름' 줄로 고치세요"
+    for i, c in enumerate(listed):
+        if not (isinstance(c, str) and c.strip()):
+            what = "비어 있습니다" if isinstance(c, str) else f"클래스 이름(글자)이 아닙니다({type(c).__name__}: {repr(c)[:40]})"
+            return f"classes 의 {i + 1}번째 항목이 {what} — {CLASS_ITEM_HINT}"
+    at: dict[str, list[int]] = {}
+    for i, c in enumerate(listed):
+        at.setdefault(norm_class(c), []).append(i)
+    twice = [ix for ix in at.values() if len(ix) > 1]
+    if not twice:
+        return None
+    shown = ", ".join(" = ".join(f"{i + 1}번째 {listed[i]!r}" for i in ix) for ix in twice[:3])
+    return (f"classes 에 같은 이름이 두 번 이상 있습니다({shown}" + (f" 외 {len(twice) - 3}개" if len(twice) > 3 else "")
+            + ") — 대소문자·앞뒤 빈칸만 다른 것도 같은 클래스로 읽힙니다. 한 줄만 남기세요(박스는 목록의 자리를 번호로 가리키니 DB 의 "
+            "클래스 목록과 같은 자리의 줄을 남기고 다른 줄을 지웁니다)")
 
 
 def config_classes(cfg: Config) -> list[str] | None:
@@ -180,16 +202,12 @@ def config_classes(cfg: Config) -> list[str] | None:
     return listed_names(cfg.get("classes"))
 
 
-def classes_problem(cfg: Config) -> str:
-    """설정의 classes 가 이름 목록이 아닐 때(`config_classes` 가 None) 알리는 글 — 목록이 아닌지, 몇 번째 항목이 틀렸는지와 고칠 것."""
-    listed = cfg.get("classes")
-    where = f"설정 파일({cfg.path.name})의 classes"
-    if not isinstance(listed, list):
-        return (f"{where} 가 목록이 아닙니다({type(listed).__name__}: {repr(listed)[:40]}) — 설정 파일의 classes 를 '- 이름' 줄로 "
-                "고치세요")
-    i, c = bad_class_item(listed) or (0, None)
-    what = "비어 있습니다" if isinstance(c, str) else f"클래스 이름(글자)이 아닙니다({type(c).__name__}: {repr(c)[:40]})"
-    return f"{where} 의 {i + 1}번째 항목이 {what} — {CLASS_ITEM_HINT}"
+def classes_problem(cfg: Config, raw: dict | None = None) -> str:
+    """설정의 classes 가 이름 목록이 아닐 때(`config_classes` 가 None) 알리는 글 — 목록이 아닌지, 몇 번째 항목이 틀렸는지, 어느 이름이
+    두 번인지와 고칠 것(`class_list_problem`). raw 는 볼 설정 — 기본은 cfg 가 읽은 것, 디스크의 설정을 다시 읽는 화면의 지우기
+    잠금(`server.class_locked`)은 그것을 준다(같은 글로 말한다 — 2026-12-05 5935117 독립 검증 store-5)."""
+    listed = cfg.get("classes") if raw is None else raw.get("classes")
+    return f"설정 파일({cfg.path.name})의 {class_list_problem(listed)}"
 
 
 def discover_classes(cfg: Config, store: Store) -> list[str]:
@@ -237,10 +255,11 @@ def _write_listed(store: Store, names: list[str]) -> None:
     """폴더 스캔의 클래스 목록 쓰기 — DB 의 번호(idx)에 빈 자리가 있어 줄을 바꿔야 하면 쓰지 않고 그 까닭을 찍는다(스캔은 계속한다).
     전에는 설정의 목록을 앞에서부터 써 빈 자리를 메워, 그 뒤 클래스의 번호가 옮겨 가고 그 번호의 박스가 다른 클래스가 됐다 — 서버를
     켤 때 '맞출 때까지 클래스를 더하거나 지우지 않습니다' 라고 알린 바로 그 일이다(2026-12-05 264755c 독립 검증 S2 — 막는 것은
-    `set_classes` 의 같은 트랜잭션)."""
+    `set_classes` 의 같은 트랜잭션). 쓸 목록의 이름이 그대로 둘 DB 의 뒤쪽 클래스와 겹쳐도(설정에서 가운데 클래스를 지웠다 —
+    `ClassNameClash`) 같다(2026-12-05 5935117 독립 검증 seed-3 — 전에는 sqlite3.IntegrityError 로 스캔이 멈췄다)."""
     try:
         store.set_classes(names)
-    except ClassNumbering as exc:
+    except (ClassNumbering, ClassNameClash) as exc:
         print(f"[경고] 클래스 목록을 쓰지 않았습니다(설정의 classes 를 DB 에 맞추지 않음) — {exc.problem}", flush=True)
 
 
@@ -250,14 +269,16 @@ def append_config_classes(cfg: Config, store: Store) -> list[str]:
     되돌리기가 둘 다 실패) 설정에 손으로 클래스를 더한 때다 — 그대로 두면 자동 라벨링이 DB 의 목록으로 잇느라 그 클래스의 예측을
     말없이 버린다(2026-12-04 세 번째 리뷰 검증). discover_classes 와 달리 **덮지 않는다**: DB 가 비었으면(첫 스캔 전 — 첫 스캔이
     넣는다)·앞부분이 다르면(어느 번호가 맞는지 모른다 — 시작 모델 바꾸기의 `current_classes` 가 알린다) 그대로 두고, 붙이는 쓰기도 한
-    트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(그새 다른 프로세스가 더했다) 멈춘다(`set_classes(refuse_rename=True)`)."""
+    트랜잭션 안에서 바꿀 번호에 다른 이름이 들었으면(그새 다른 프로세스가 더했다) 멈춘다(`set_classes(refuse_rename=True)`). 그새 더한
+    클래스가 붙일 이름과 같아도(`ClassNameClash` — 2026-12-05 5935117 독립 검증 seed-3) 같다 — 앞부분이 갈린 것은 부르는 쪽
+    (`heal_config_classes`)이 알린다."""
     db = [str(c) for c in store.get_classes()]
     conf = config_classes(cfg) or []            # 이름 목록이 아니면 붙이지 않는다(heal_config_classes 가 알린다)
     if not db or len(conf) <= len(db) or conf[:len(db)] != db:
         return []
     try:
         store.set_classes(conf, refuse_rename=True)
-    except ClassesChanged:
+    except (ClassesChanged, ClassNameClash):
         return []
     return conf[len(db):]
 
@@ -294,7 +315,9 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
     있는 클래스의 예측을 말없이 버렸다(같은 검증 — 전에는 서버만 붙였다). 실패해도 예외를 내지 않는다(서버는 켜고 라벨링은 돈다).
     '붙이지 못했습니다' 는 붙이기가 실패한 때만 — 붙인 뒤의 classes.txt 쓰기·다시 읽기가 실패하면 붙였다는 줄에 그 경고를 더한다
     (8c34aa0 검증 B2: 전에는 한 try 로 묶여, 붙여 놓고 '붙이지 못했습니다 — 그 클래스의 예측은 저장되지 않습니다' 만 찍었다). 설정의
-    classes 에 같은 이름이 두 번 있으면 다시 해도 안 되니 그것을 말한다(같은 검증 — 전에는 켤 때마다 UNIQUE 실패를 '다음에 다시').
+    classes 에 같은 이름이 두 번 있으면 다시 해도 안 되니 그것을 말한다(같은 검증 — 전에는 켤 때마다 UNIQUE 실패를 '다음에 다시'.
+    대소문자·앞뒤 빈칸만 다른 것도 — 그것은 이름 목록이 아닌 classes 로 본다(`listed_names`), 2026-12-05 5935117 독립 검증 seed-4: 전에는
+    글자 그대로 견줘 'Car' 를 DB 뒤에 붙였다).
     DB 의 클래스 번호(idx)에 빈 자리가 있으면 붙이지 않고 그것을 말한다(2026-12-04 독립 검증 V6[2] — 전에는 붙이기가 '그새 다른 이름'
     으로 멈추고 아무 말이 없었다. 빈 자리면 화면·지우기·시작 모델 바꾸기가 다 어긋난다 — `store.class_numbering_problem`). 그때도
     설정과 DB 가 같은 번호에 다른 이름을 적었으면 그것을 함께 알린다(번호로 견준다 — 2026-12-05 264755c 독립 검증 S3: 전에는 빈 자리
@@ -309,11 +332,9 @@ def heal_config_classes(cfg: Config, store: Store) -> list[str]:
 
 
 def _heal_lines(cfg: Config, store: Store, conf: list[str]) -> list[str]:
-    """`heal_config_classes` 의 몸통 — conf 는 설정의 classes(이름 목록이 아니면 [] — 그때 `append_config_classes` 도 붙이지 않는다)."""
-    twice = [n for n, k in Counter(conf).items() if k > 1]
-    if twice:
-        return [f"[경고] 설정의 classes 에 같은 이름이 두 번 이상 있습니다({', '.join(map(repr, twice))}) — 클래스 이름은 하나씩이어야 "
-                "합니다. 설정 파일을 고치세요(그때까지 설정에만 있는 클래스는 DB 에 붙이지 않습니다)"]
+    """`heal_config_classes` 의 몸통 — conf 는 설정의 classes(이름 목록이 아니면 [] — 그때 `append_config_classes` 도 붙이지 않는다).
+    같은 이름이 두 번인 classes 도 이름 목록이 아니다(`listed_names` — 글자 그대로 견주던 여기의 따로 된 검사는 그리로 합쳤다, 2026-12-05
+    5935117 독립 검증 seed-4)."""
     try:
         numbering = store.class_numbering_problem()
     except Exception as exc:
@@ -565,6 +586,12 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
         why = (class_front_problem(classes, store.get_classes())
                or "설정의 classes 와 DB 의 클래스 목록이 같은 번호에 다른 이름을 적었습니다")
         _count_coco(cfg, store, known, report, guard, f"영상 캡처·이미지 넣기는 DB 의 클래스 이름을 바꾸지 않습니다 — {why}")
+        return
+    except ClassNameClash as exc:
+        # 쓸 목록의 이름이 그대로 둘 DB 의 뒤쪽 클래스와 겹친다(설정에서 가운데 클래스를 지웠다) — 어느 쪽 넣기든 그 목록으로는 잇지
+        # 않는다(넣을 새 시드가 있을 때만 멈춘다). 2026-12-05 5935117 독립 검증 seed-3: 전에는 sqlite3.IntegrityError 가 그대로 나가 시드가
+        # 없어도 미라벨 이미지까지 한 장도 못 넣었다
+        _count_coco(cfg, store, known, report, guard, exc.problem)
         return
     # UI 에서 추가한 클래스는 config 목록 뒤에 남아 있다. 그 이름이 COCO 카테고리에
     # 있으면 같은 인덱스로 받아야 하므로 합친 목록으로 매핑한다.

@@ -23,6 +23,9 @@ Roboflow 의 'Dataset Health Check' 에서 가져온 것: 이미지·박스 수,
 - 덮인 몫을 재는 것이 가장 비싸다(영역이 수백 개인 장). 그래서 **한 요청에 한 번만, 필요한 박스만 잰다**(2026-11-15 리뷰):
   화면을 열 때는 /api/health 가 같은 스냅샷·같은 판정(`gone=`)으로 히트맵까지 함께 주고(`heat=1`), 조건을 바꿔 히트맵만
   다시 받을 때는 거른 뒤 남은 박스만, 칸을 누를 때는 그 칸의 박스만 잰다(`cell_images`).
+- **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)는 어느 수치·히트맵에도 넣지 않고**
+  몇 개인지만 `odd_cls` 와 '눈여겨볼 것' 으로 알린다(2026-12-05 5935117 독립 검증 x-1 — 전에는 클래스 줄을 만들다 TypeError 로
+  화면이 통째로 500 이었다). 학습 세트·내보내기는 그 박스가 있으면 쓰기 전에 멈춘다(`yolo_io.refuse_odd_classes`).
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from statistics import median
 from .grouping import DSU
 from .masks import drops
 from .store import NO_CAMERA
+from .yolo_io import ODD_CLASS_SQL, is_class_number
 
 SCOPES = ("approved", "all")            # 승인만(학습에 들어가는 것) · 휴지통만 뺀 전부
 SIZE_EDGES = (8, 16, 32, 64)            # 짧은 변 px 의 칸 경계 — [0,8) [8,16) [16,32) [32,64) [64,∞)
@@ -174,11 +178,13 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
             unit_pin[u] = pins[0]
     used = used_splits(val_ratio, test_ratio)
 
-    n_cls = max([len(classes), *(c + 1 for _i, c, *_ in snap["boxes"])])
+    # 클래스 번호가 정수가 아닌 박스는 클래스 줄을 만들지 않는다 — 아래에서 odd 로만 센다(x-1, 머리말)
+    n_cls = max([len(classes), *(c + 1 for _i, c, *_ in snap["boxes"] if is_class_number(c))])
     cls = [{"boxes": 0, "images": set(), "cams": Counter(), "units": Counter(), "split": _zero_splits(),
             "sizes": [0] * (len(SIZE_EDGES) + 1), "px": [], "masked_out": 0} for _ in range(n_cls)]
     cam: dict[str | None, dict] = {}
     per_image: Counter = Counter()
+    odd: Counter = Counter()                            # 클래스 번호가 정수가 아닌 박스 {이미지 id: 수} — 어느 수치에도 넣지 않는다
     split_boxes = _zero_splits()
     size_all = [0] * (len(SIZE_EDGES) + 1)
     n_boxes = n_gone = 0
@@ -204,6 +210,9 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
     for (image_id, c, _cx, _cy, w, h), out in zip(snap["boxes"], gone):
         im = by_id.get(image_id)
         if im is None:
+            continue
+        if not is_class_number(c):                      # 앱 밖에서 쓴 2.5·'car' — 전에는 cls[c] 가 TypeError(x-1)
+            odd[image_id] += 1
             continue
         st = cls[c]
         row = cam[im["camera"]]
@@ -297,18 +306,29 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
         "sizes": [{"w": w, "h": h, "n": n} for (w, h), n in sizes[:8]], "sizes_more": max(0, len(sizes) - 8),
         "domains": dict(domains),
         "masks": {"images": len(rects), "rects": len(snap["masks"]), "dropped": n_gone, "test_images": n_test_masked},
+        # 클래스 번호가 정수가 아닌 박스 — 위의 어느 수치에도 없다(x-1). images 는 그 박스가 든 이미지 수
+        "odd_cls": {"boxes": sum(odd.values()), "images": len(odd)},
         "tags": snap["tags"], "untagged": snap["untagged"],
         "notes": _notes(class_rows, split_images, len(images), n_gone, drop_masked, val_ratio, test_ratio,
-                        n_test_masked),
+                        n_test_masked, odd),
     }
 
 
 def _notes(class_rows: list[dict], split_images: dict, n_images: int, n_gone: int, drop_masked: bool,
-           val_ratio: float, test_ratio: float, n_test_masked: int = 0) -> list[dict]:
-    """눈여겨볼 것 — 숫자로 확인되는 것만 적는다(많다·적다 같은 판단은 넣지 않는다)."""
+           val_ratio: float, test_ratio: float, n_test_masked: int = 0, odd: dict | None = None) -> list[dict]:
+    """눈여겨볼 것 — 숫자로 확인되는 것만 적는다(많다·적다 같은 판단은 넣지 않는다). odd 는 클래스 번호가 정수가 아닌 박스
+    {이미지 id: 수}(x-1)."""
     out: list[dict] = []
     if not n_images:
         return [{"level": "info", "text": "이 범위에 이미지가 없습니다."}]
+    if odd:
+        # 학습 세트·내보내기가 멈추는 까닭이라 맨 앞에 — 그 박스가 든 이미지 id 와 찾는 SQL 을 함께(2026-12-05 5935117 독립 검증 x-1)
+        ids = sorted(odd)
+        more = f" 외 {len(ids) - 20}장" if len(ids) > 20 else ""
+        out.append({"level": "warn", "text": (
+            f"클래스 번호가 정수가 아닌 박스 {sum(odd.values()):,}개(이미지 {len(ids):,}장 — id {', '.join(map(str, ids[:20]))}{more})는 "
+            "어느 수치에도 넣지 않았습니다 — 앱 밖(sqlite3 등)에서 쓴 줄이라, 그 장이 승인돼 있으면 학습 세트·내보내기가 고칠 때까지 "
+            f"멈춥니다. 검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 지우세요.")})
     assigned = n_images - split_images["none"]
     if split_images["none"]:
         out.append({"level": "info", "text": (
@@ -358,13 +378,14 @@ def _notes(class_rows: list[dict], split_images: dict, n_images: int, n_gone: in
 
 
 def _centres(snap: dict, cls: int | None, camera: str | None):
-    """cls·camera(출처 없음은 `store.NO_CAMERA`)로 거른 박스마다 (snap["boxes"] 에서의 순번, 칸 x, 칸 y, 박스 줄)."""
+    """cls·camera(출처 없음은 `store.NO_CAMERA`)로 거른 박스마다 (snap["boxes"] 에서의 순번, 칸 x, 칸 y, 박스 줄). 클래스 번호가
+    정수가 아닌 박스는 늘 뺀다 — report 의 수치와 같게(x-1, 머리말. 전에는 거르지 않은 히트맵만 그 박스를 셌다)."""
     gw, gh = GRID
     by_id = {im["id"]: im for im in snap["images"]}
     for k, box in enumerate(snap["boxes"]):
         image_id, c, cx, cy = box[:4]
         im = by_id.get(image_id)
-        if im is None or (cls is not None and c != cls):
+        if im is None or not is_class_number(c) or (cls is not None and c != cls):
             continue
         if camera is not None and (im["camera"] or NO_CAMERA) != camera:
             continue

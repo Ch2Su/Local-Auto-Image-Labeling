@@ -58,6 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config, resolve
 from autolabel.masks import drops, from_row
 from autolabel.predictor import build_class_map
+from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number
 
 _Box = namedtuple("_Box", "cx cy w h")      # masks.drops 가 읽는 꼴(정규화)
 
@@ -92,10 +93,19 @@ def load_db(db: Path):
     images = [dict(r) for r in con.execute(
         "SELECT id, path, name, width, height, split FROM images WHERE status='approved' ORDER BY id")]
     gt = defaultdict(list)
+    odd = 0
     for r in con.execute(
             "SELECT b.image_id, b.cls, b.cx, b.cy, b.w, b.h FROM boxes b "
             "JOIN images i ON i.id = b.image_id WHERE i.status='approved'"):
+        if not is_class_number(r["cls"]):
+            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 어느 클래스도 아니라 견주지 않는다(2026-12-05 5935117 독립
+            # 검증 x-1: 전에는 2.5 를 np.array(dtype=int) 가 클래스 2 로 잘라 견줬고, 'car' 는 ValueError 로 분석이 멈췄다)
+            odd += 1
+            continue
         gt[r["image_id"]].append((r["cls"], r["cx"], r["cy"], r["w"], r["h"]))
+    if odd:
+        print(f"  [경고] 클래스 번호가 정수가 아닌 박스 {odd}개는 견주지 않습니다 — 앱 밖(sqlite3 등)에서 쓴 줄입니다. "
+              f"\"{ODD_CLASS_SQL}\" 로 찾아 고칠 것")
     masks = defaultdict(list)
     try:
         # 다각형 꼭짓점 열(poly, 2026-11-19)이 생기기 전의 DB 는 읽기 전용이라 열을 더하지 않고 NULL(사각형)로 읽는다

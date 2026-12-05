@@ -73,6 +73,30 @@ def test_merge_class_dry_run_never_opens_the_real_db_for_writing(tmp_path, monke
     assert before
 
 
+def test_merge_class_counts_boxes_whose_class_number_is_not_an_integer_apart(tmp_path, monkeypatch, capsys):
+    """보기만 해도 '승인 박스 수' 를 찍다 names[2.5]·'car' < 정수 의 TypeError 로 멈췄다 — 앱 밖에서 클래스 번호에 정수가 아닌 값을
+    쓴 박스(2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 한 칸('정수가 아닌 번호')에 모아 센다."""
+    import yaml
+
+    import merge_class
+
+    db = tmp_path / "data" / "labeling.db"
+    s = Store(db)
+    s.set_classes(["car", "van"])
+    s.ingest_batch([{"path": str(tmp_path / "img" / "a.jpg"), "source": "legacy", "width": 64, "height": 48,
+                     "status": "approved", "boxes": [box(0), box(1)], "camera": None}])
+    with s.connect() as con:
+        for literal in ("2.5", "'car'", "x'01'"):
+            con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) SELECT id, {literal}, 0.5, 0.5, 0.2, 0.2,"
+                        " 'human' FROM images")
+    assert merge_class.approved_counts(s, ["car", "van"]) == {"car": 1, "van": 1, "정수가 아닌 번호": 3}
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"data": {"db": str(db)}, "classes": ["car"]}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg)])
+    assert merge_class.main() == 0
+    assert "'정수가 아닌 번호': 3" in capsys.readouterr().out
+
+
 def test_label_qa_reads_a_db_whose_path_has_a_hash(tmp_path):
     import label_qa
 
@@ -158,6 +182,36 @@ def test_build_split_clears_only_folders_it_made(tmp_path, monkeypatch):
     (below / "old.txt").write_text("x", encoding="utf-8")                # 이 기능 전에 만든 기본 자리 폴더(표식 없음)
     tb.build_split(cfg, "test", below)
     assert not (below / "old.txt").exists() and (own / "history.jsonl").is_file()
+
+
+@pytest.mark.parametrize("literal", ["2.5", "'car'"])
+def test_build_split_stops_before_clearing_when_a_box_class_number_is_not_an_integer(tmp_path, monkeypatch, literal):
+    """test 세트도 학습 세트와 같다 — 앱 밖에서 클래스 번호에 정수가 아닌 값을 쓴 박스를, 전에는 결과 폴더를 비운 뒤 2.5 는 test
+    라벨에 '2.5 …' 줄로 그대로 쓰고, 글자는 도중의 TypeError 로 반쯤 쓴 폴더를 남겼다(2026-12-05 5935117 독립 검증 x-1). 이제
+    비우기 전에 그 이미지 id 와 찾는 SQL 을 말하고 멈춘다."""
+    from PIL import Image
+
+    import test_baseline as tb
+
+    monkeypatch.setattr(tb, "OWN_ROOTS", (str(tmp_path / "runs_tb"),))
+    cfg = _split_cfg(tmp_path)
+    s = Store(cfg.db)
+    img = tmp_path / "img" / "a.jpg"
+    img.parent.mkdir(parents=True)
+    Image.new("RGB", (64, 48), (30, 160, 90)).save(img, quality=90)
+    s.ingest_batch([{"path": str(img), "source": "legacy", "width": 64, "height": 48, "status": "approved",
+                     "boxes": [box(0)], "camera": None}])
+    with s.connect() as con:
+        i = int(con.execute("SELECT id FROM images").fetchone()[0])
+    s.set_splits([(i, "test")])
+    out = tmp_path / "made"
+    assert len(tb.build_split(cfg, "test", out)) == 1                       # 지난번 결과 — 이 도구의 표식이 있다
+    before = {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    with s.connect() as con:
+        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')", (i,))
+    with pytest.raises(SystemExit, match=rf"\[중단\] 클래스 번호가 정수가 아닌 박스가 1개 있어 test 세트를 만들지 않고 멈췄습니다.*id: {i}\."):
+        tb.build_split(cfg, "test", out)
+    assert {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
 
 
 def test_probe_vram_needs_two_steps(monkeypatch):

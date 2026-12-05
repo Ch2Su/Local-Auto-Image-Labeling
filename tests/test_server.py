@@ -94,6 +94,63 @@ def test_class_checks_and_writes_run_under_one_lock(client, store, monkeypatch):
     assert store.get_classes() == [*CLASSES, "vest", "helmet"]
 
 
+@pytest.mark.parametrize("where", ["set_classes", "classes_txt"])
+def test_class_list_writes_stay_under_the_lock(client, cfg, store, monkeypatch, where):
+    """목록 바꾸기의 쓰기 — DB 의 목록(`Store.set_classes`)과 classes.txt(처리기가 부르는 `server.write_classes_txt_file`) — 도 클래스
+    더하기와 한 잠금 안이다. 위 테스트는 검사에만 대역을 걸고 DB 의 목록만 봐서, 쓰기만 잠금 밖으로 옮겨도(검사 뒤에 풀고 쓴 뒤에 다시
+    쥐기 · classes.txt 를 잠금을 놓은 뒤에 쓰기 — 12-01 전의 모양) 통과했다. 그러면 그 사이에 끼인 더하기가 classes.txt 에서 빠졌다(DB 끝
+    ['vest', 'helmet'], classes.txt 끝 ['cone', 'vest'] — 2026-12-05 5935117 독립 검증 store-4). 쓰기에서 멈춰 있는 동안 더하기가 끝나지
+    않아야 하고, 끝난 뒤 DB 와 classes.txt 가 같아야 한다."""
+    import autolabel.server as server_mod
+    from autolabel.store import Store
+
+    inside, release = threading.Event(), threading.Event()
+
+    def pause():
+        if not inside.is_set():                                           # 첫 부름 = 목록 바꾸기(더하기는 그 뒤에 보낸다)
+            inside.set()
+            release.wait(5)
+
+    if where == "set_classes":
+        real_set = Store.set_classes
+
+        def slow_set(self, names, **kw):                                  # 서버는 제 Store 를 따로 연다 — 클래스에 건다
+            if kw.get("drop_extra"):                                      # 목록 바꾸기의 쓰기만(더하기는 add_class 다)
+                pause()
+            return real_set(self, names, **kw)
+
+        monkeypatch.setattr(Store, "set_classes", slow_set)
+    else:
+        real_txt = server_mod.write_classes_txt_file
+
+        def slow_txt(c, names):
+            pause()
+            return real_txt(c, names)
+
+        monkeypatch.setattr(server_mod, "write_classes_txt_file", slow_txt)
+    out = {}
+    put = threading.Thread(daemon=True,
+                           target=lambda: out.setdefault("put", client.put("/api/classes", json={"names": [*CLASSES, "vest"]})))
+    post = threading.Thread(daemon=True,
+                            target=lambda: out.setdefault("post", client.post("/api/classes", json={"name": "helmet"})))
+    put.start()
+    try:
+        assert inside.wait(5)
+        post.start()
+        post.join(0.5)
+        waited = post.is_alive() and "post" not in out                   # 잠금을 기다린다
+    finally:                                                              # 실패해도 요청을 풀어 준다(안 풀면 클라이언트를 닫다 멈춘다)
+        release.set()
+        put.join(10)
+        if post.is_alive() or post.ident:
+            post.join(10)
+    assert waited
+    assert out["put"].status_code == 200 and out["post"].status_code == 200
+    want = [*CLASSES, "vest", "helmet"]
+    assert store.get_classes() == want
+    assert cfg.classes_txt.read_text(encoding="utf-8").splitlines() == want
+
+
 # ----------------------------------------------------------------- 박스 저장
 
 def test_save_boxes(client, store, add_image):

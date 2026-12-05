@@ -1811,17 +1811,21 @@ def test_heal_says_it_appended_even_when_classes_txt_cannot_be_written(cfg, stor
 def test_heal_names_duplicate_config_classes_instead_of_retrying_every_start(cfg, store, monkeypatch):
     """설정의 classes 에 같은 이름이 두 번 있으면 DB 에 붙일 수 없다(클래스 이름은 하나씩 — UNIQUE) — 전에는 켤 때마다 붙이다 실패해
     '다음에 서버를 켤 때 다시 해 봅니다' 였다(2026-12-04 8c34aa0 검증 B2). 이제 그 이름을 말하고 붙여 보지 않는다. DB 의 목록을 못 읽은
-    때도 '붙이지 못했습니다' 가 아니라 견주지 못했다고 말한다."""
+    때도 '붙이지 못했습니다' 가 아니라 견주지 못했다고 말한다. 대소문자·앞뒤 빈칸만 다른 이름도 같은 이름이다 — 이름 목록이 아닌
+    classes 의 글(`classes_problem`)로 몇 번째와 몇 번째인지 말한다(2026-12-05 5935117 독립 검증 seed-4: 따로 된 검사가 글자 그대로만
+    견줘 'helmet'·'Helmet ' 은 둘 다 DB 에 붙였다 — 이름을 그렇게 견주어 잇는 시드·자동 라벨링의 helmet 박스가 두 번호로 갈렸다)."""
     from autolabel import ingest
     from helpers import CLASSES
 
-    cfg.raw["classes"] = [*CLASSES, "helmet", "helmet"]
     calls = []
     real = Store.set_classes
     monkeypatch.setattr(Store, "set_classes", lambda self, *a, **kw: calls.append(a) or real(self, *a, **kw))
-    (line,) = ingest.heal_config_classes(cfg, store)
-    assert calls == [] and store.get_classes() == CLASSES
-    assert line.startswith("[경고] 설정의 classes 에 같은 이름이 두 번 이상 있습니다('helmet')") and "다시 해 봅니다" not in line
+    for second in ("Helmet ", "helmet"):
+        cfg.raw["classes"] = [*CLASSES, "helmet", second]
+        (line,) = ingest.heal_config_classes(cfg, store)
+        assert calls == [] and store.get_classes() == CLASSES
+        assert line == f"[경고] {ingest.classes_problem(cfg)} — 고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다", line
+        assert f"같은 이름이 두 번 이상 있습니다(11번째 'helmet' = 12번째 {second!r})" in line and "다시 해 봅니다" not in line
 
     cfg.raw["classes"] = list(CLASSES)
     monkeypatch.setattr(ingest, "append_config_classes", lambda c, s: [])
@@ -2095,6 +2099,7 @@ def test_server_starts_when_the_config_classes_is_not_a_list(cfg, store, capsys,
     클래스는 전부 잠기고(지울 수 없다) 시작 모델 창은 그 까닭을 띄운다(500 이 아니다)."""
     from fastapi.testclient import TestClient
 
+    from autolabel.ingest import classes_problem
     from autolabel.server import create_app
     from helpers import CLASSES
 
@@ -2108,7 +2113,8 @@ def test_server_starts_when_the_config_classes_is_not_a_list(cfg, store, capsys,
     assert r.status_code == 200 and "classes 가 목록이 아닙니다" in (r.json()["class_map_error"] or ""), r.text
     assert client.get("/api/state").status_code == 200
     gone = client.post("/api/classes/remove", json={"index": len(CLASSES) - 1, "name": CLASSES[-1], "dry_run": True})
-    assert gone.status_code == 409 and "목록이 아니라" in gone.text, gone.text
+    # 지우기 잠금의 까닭도 켤 때의 경고와 같은 글이다(2026-12-05 5935117 독립 검증 store-5 — 전에는 '목록이 아니라(int)' 로 따로 지었다)
+    assert gone.status_code == 409 and classes_problem(cfg) in gone.json()["detail"], gone.text
 
 
 def test_one_project_with_a_bad_classes_setting_does_not_stop_the_others(root, template, monkeypatch, capsys):
@@ -2186,3 +2192,125 @@ def test_the_model_dialog_names_a_class_item_that_is_not_a_name(cfg, store):
     cfg.raw["classes"] = [*CLASSES[:-1], None]
     with pytest.raises(ValueError, match=rf"classes 의 {len(CLASSES)}번째 항목이 클래스 이름\(글자\)이 아닙니다\(NoneType: None\)"):
         projects.current_classes(cfg, store)
+
+
+# ----------------------------------------------------------------- 5935117 독립 검증 (2026-12-05)
+
+
+@pytest.mark.parametrize("bad", [False, None, 5, {"name": "x"}, "  "])
+def test_heal_appends_nothing_when_an_extra_config_item_is_not_a_name(cfg, store, bad):
+    """설정의 classes 의 뒤쪽(DB 에 아직 없는 자리) 항목이 이름이 아니면(`- no` → 거짓, 빈 `-` 줄 → None, `- 5` → 수, `- name: x` →
+    사전, 빈칸뿐인 글자) 켤 때의 맞추기는 그 한 줄만 말하고 아무것도 붙이지 않는다. 붙이기(`append_config_classes`)가 항목을 str() 로
+    읽고 맨 위가 목록인지만 보게 되돌려도 전체 테스트가 통과했다(2026-12-05 5935117 독립 검증 seed-2 — 그러면 맞추기가 이름이 아니라고
+    말한 바로 그 항목을 'False'·'None' 이라는 클래스로 DB 뒤에 붙이고 classes.txt 도 그렇게 썼다)."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = [*CLASSES, bad]
+    lines = ingest.heal_config_classes(cfg, store)
+    assert lines == [f"[경고] {ingest.classes_problem(cfg)} — 고칠 때까지 설정과 DB 의 클래스를 맞추지 않습니다"], lines
+    assert f"classes 의 {len(CLASSES) + 1}번째 항목이" in lines[0]
+    assert store.get_classes() == CLASSES and not cfg.classes_txt.exists()
+
+
+def test_set_classes_refuses_a_name_clash_without_writing(tmp_path):
+    """set_classes 는 쓸 목록에 같은 이름이 두 번 있거나(글자 그대로) 목록보다 뒤라 그대로 두는 줄과 같은 이름이 있으면 아무것도 쓰지
+    않고 `ClassNameClash`(.problem 에 겹친 이름·자리·DB 의 번호) — 전에는 classes.name 의 UNIQUE 에 걸린 sqlite3.IntegrityError 가 그대로
+    나가, 설정에서 가운데 클래스를 지운 목록이면 폴더 스캔이 미라벨 이미지까지 한 장도 못 넣고 멈췄다(2026-12-05 5935117 독립 검증
+    seed-3). 뒤에 붙이기만 하는 쓰기(refuse_rename)도 같다. 통째로 다시 쓰는 drop_extra 에는 그대로 둘 뒤쪽 줄이 없다."""
+    from autolabel.store import ClassNameClash
+
+    store = Store(tmp_path / "x.db")
+    store.set_classes(["a", "b", "c", "d"])
+    for names, kw, says in [
+        (["a", "b", "a"], {}, "쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·3번째 — DB 에서는 번호 0)"),
+        (["a", "c", "d"], {}, "쓰려는 클래스 목록의 3번째 'd' 이 DB 에는 번호 3 로 있습니다"),      # 가운데 b 를 뺐다 — d 는 그대로 둘 줄
+        (["a", "c", "d"], {"refuse_rename": True}, "쓰려는 클래스 목록의 3번째 'd' 이 DB 에는 번호 3 로 있습니다"),
+        (["a", "a"], {"drop_extra": True}, "쓰려는 클래스 목록에 'a' 이 두 번 있습니다(1번째·2번째)"),
+    ]:
+        with pytest.raises(ClassNameClash) as err:
+            store.set_classes(names, **kw)
+        assert err.value.problem.startswith(says) and str(err.value) == err.value.problem, (names, err.value.problem)
+        assert store.get_classes() == ["a", "b", "c", "d"]                   # 아무것도 안 바꿨다
+    store.set_classes(["a", "c", "d"], drop_extra=True)                     # 통째로 다시 쓰면 겹칠 뒤쪽 줄이 없다
+    assert store.get_classes() == ["a", "c", "d"]
+
+
+def test_change_model_says_changed_when_another_process_adds_the_class_it_appends(root, template, monkeypatch, tmp_path):
+    """시작 모델 바꾸기가 설정 파일을 쓰는 사이 다른 프로세스가 클래스 둘(bike, 그리고 붙이려던 cone)을 더하면 붙일 cone 이 그대로 둘 DB
+    의 뒤쪽 줄과 같은 이름이라 set_classes 가 `ClassNameClash` 로 막는다(2026-12-05 5935117 독립 검증 seed-3 — 전에는 UNIQUE 의
+    sqlite3.IntegrityError). 그것도 클래스 목록이 그사이 바뀐 것이다 — ConfigChanged(409)이고 설정 파일·classes.txt·복사한 가중치는 옛
+    그대로다('클래스를 DB 에 붙이지 못했습니다 — 잠시 뒤 다시' 의 ConfigWriteFailed(500) 가 아니다 — 다시 해도 안 된다)."""
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    before = (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), start_copies(cfg))
+    real = projects._write_text
+    seen = []
+
+    def write_while_another_process_adds(path, text):
+        if Path(path) == cfg.path and not seen:
+            other = Store(cfg.db)                                            # 다른 프로세스의 연결
+            seen.extend([other.add_class("bike"), other.add_class("cone")])
+        return real(path, text)
+
+    monkeypatch.setattr(projects, "_write_text", write_while_another_process_adds)
+    with pytest.raises(projects.ConfigChanged, match="그사이 바뀌었습니다"):
+        projects.change_model(cfg, store, weights=str(o365),
+                              picks=[{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}])
+    assert seen == [2, 3] and store.get_classes() == ["walker", "car", "bike", "cone"]
+    assert (cfg.path.read_bytes(), cfg.classes_txt.read_bytes(), start_copies(cfg)) == before
+
+
+def test_heal_names_the_difference_when_another_process_adds_the_class_it_appends(cfg, store, monkeypatch):
+    """켤 때의 맞추기가 DB 를 읽은 바로 뒤 다른 프로세스가 클래스 둘(vest, 그리고 붙이려던 helmet)을 더하면 붙일 helmet 이 그대로 둘 DB
+    의 뒤쪽 줄과 같은 이름이라 set_classes 가 `ClassNameClash` 로 막는다(2026-12-05 5935117 독립 검증 seed-3 — 전에는 UNIQUE 의
+    sqlite3.IntegrityError). 그것도 '그새 바뀌었다' 이다 — 붙이기는 아무것도 붙이지 않고, 맞추기는 앞부분이 갈린 것을 말한다('붙이지
+    못했습니다 — 다음에 서버를 켤 때 다시 해 봅니다' 가 아니다 — 다시 해도 안 된다)."""
+    from autolabel import ingest
+    from helpers import CLASSES
+
+    cfg.raw["classes"] = [*CLASSES, "helmet"]
+    real, reads = store.get_classes, []
+
+    def stale_once():                                                        # 붙이기가 읽은 목록 — 그 바로 뒤에 다른 프로세스가 더한다
+        reads.append(1)
+        got = real()
+        if len(reads) == 1:
+            other = Store(cfg.db)
+            other.add_class("vest")
+            other.add_class("helmet")
+        return got
+
+    monkeypatch.setattr(store, "get_classes", stale_once)
+    (line,) = ingest.heal_config_classes(cfg, store)
+    assert line.startswith("[경고] 설정의 classes 와 DB 의 클래스 목록이 앞에서부터 다릅니다(설정 'helmet' ↔ DB 'vest')"), line
+    assert real() == [*CLASSES, "vest", "helmet"] and not cfg.classes_txt.exists()
+
+
+def test_config_snippet_class_names_read_back_as_written(cfg):
+    """시작 모델 바꾸기가 손으로 쓰는 설정 파일에 적으라고 내주는 글(`config_snippet`)의 붙일 클래스 이름은 주석을 풀어 classes 아래에
+    붙이면 적은 이름 그대로 읽혀야 한다 — 전에는 `#   - no` 처럼 따옴표 없이 적어, 안내대로 붙이면 YAML 이 거짓·참·수·None·날짜로 읽어
+    classes 전체가 이름 목록이 아닌 것이 됐다(앱이 내준 글을 앱 스스로 거부했다 — 2026-12-05 5935117 독립 검증 seed-5). 이름 하나가 한
+    줄이다(긴 이름도 접지 않는다 — 주석을 한 줄씩 푼다). '- 이름' 을 들여 쓴 설정(`  - person`)에 붙여도 같다."""
+    from autolabel import ingest, projects
+    from autolabel.classmap import name_problem, norm
+
+    names = ["no", "on", "yes", "off", "true", "False", "y", "1", "1.5", "null", "~", "2026-01-01", "2026-01-01 10:00:00", "12:30:45",
+             "0x1F", "0o17", "017", "1:20", "1e3", "+1", "1_000", ".inf", "-.inf", ".nan", "=", "<<", "!x", "&x", "*x", "a: b", "a #b",
+             "[a]", "{a}", "'x", '"x', "%x", "@x", "`x", "|", ">", "-", "?", "- a", "? a", ",x", " lead", "trail ", "사람", "a　",
+             "x " * 31 + "x", "' " * 32]                                    # 끝의 둘은 64자 — 따옴표를 두 겹으로 적으면 80자를 넘는다
+    assert [n for n in names if name_problem(n)] == []                       # 화면이 받는 이름들이다
+    assert len({norm(n) for n in ["person", *names]}) == len(names) + 1      # 서로 다른 클래스다
+    snippet = projects.config_snippet(cfg, "weights/x.pt", {"aliases": {}, "added": names, "classes": ["person", *names]})
+    _, mark, tail = snippet.partition("# classes 목록 끝에 붙인다(번호 1부터 — 중간에 끼우지 말 것):\n")
+    lines = tail.splitlines()
+    assert mark and len(lines) == len(names) and all(line.startswith("#   - ") for line in lines), snippet
+    assert "#   - 사람" in lines                                             # 한글은 그대로 보인다(사 꼴로 적지 않는다)
+    for block, cut in (("classes:\n- person\n", "#   "), ("classes:\n  - person\n", "# ")):
+        text = block + "".join(line[len(cut):] + "\n" for line in lines)
+        listed = yaml.safe_load(text)["classes"]
+        assert listed == ["person", *names], text
+        assert ingest.listed_names(listed) == ["person", *names]

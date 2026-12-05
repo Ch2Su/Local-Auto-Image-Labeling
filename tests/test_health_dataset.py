@@ -187,6 +187,95 @@ def test_an_image_too_large_to_open_stops_the_training_set_by_name(cfg, store, m
         build_dataset(cfg, store)
 
 
+# ------------------------------------------- 클래스 번호가 정수가 아닌 박스 (2026-12-05 5935117 독립 검증 x-1)
+
+ODD_CLASSES = ["2.5", "12.5", "1e400", "'car'", "x'01'"]       # SQL 글자 그대로 — 실수·목록 밖 실수·무한대·글자·BLOB
+
+
+def put_odd_box(db, image_id: int, literal: str) -> None:
+    """앱 밖의 손(sqlite3 셸)으로 클래스 번호에 정수가 아닌 값을 쓴 박스 — INTEGER 친화성이 정수로 못 바꾼 값은 그 타입 그대로 남는다."""
+    import sqlite3
+
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, {literal}, 0.5, 0.5, 0.2, 0.2, 'human')",
+                        (image_id,))
+    finally:
+        con.close()
+
+
+def old_set(cfg) -> None:
+    """지난번 학습 세트 — data.yaml 과 라벨 한 장, 학습이 남긴 캐시(.npy·.cache)까지."""
+    for rel, data in (("data.yaml", b"path: old\n"), ("labels/train/old.txt", b"0 0.5 0.5 0.1 0.1\n"),
+                      ("images/train/old.npy", b"cache"), ("labels/train.cache", b"cache")):
+        p = cfg.dataset / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+
+def tree(folder: Path) -> dict[str, bytes]:
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+@pytest.mark.parametrize("literal", ODD_CLASSES)
+def test_a_box_whose_class_number_is_not_an_integer_stops_the_training_set_before_anything(cfg, store, masked, add_image,
+                                                                                            literal):
+    """앱 밖에서 승인 이미지 박스의 클래스 번호에 정수가 아닌 값을 쓰면 학습 세트가 — 2.5 는 분할을 배정하고 라벨에 '2.5 …' 줄을 쓰다
+    클래스 이름 셈의 TypeError 로 멈추고, 12.5 는 끝까지 가 라벨에 '12.5 …' 줄을 남기고, 글자·BLOB·무한대는 분할 셈의 ValueError·
+    OverflowError 로 멈췄다. 어느 쪽이든 옛 세트의 학습 캐시는 이미 지운 뒤였다(2026-12-05 5935117 독립 검증 x-1). 이제 아무것도
+    쓰기 전에(분할 배정·캐시 지우기보다 앞) 박스 수·이미지 id·찾는 SQL 을 말하고 멈춘다."""
+    old_set(cfg)
+    before = tree(cfg.dataset)
+    late = add_image("late.jpg", camera="cam-9", boxes=[box(CAR)], dhash=far_hashes(6, seed=9)[5])   # 분할이 아직 없는 승인 장
+    put_odd_box(cfg.db, masked["plain"], literal)
+    with pytest.raises(RuntimeError) as err:
+        build_dataset(cfg, store)
+    why = str(err.value)
+    assert "클래스 번호가 정수가 아닌 박스가 1개 있어 학습 세트를 만들지 않고 멈췄습니다" in why, why
+    assert f"이미지 1장의 id: {masked['plain']}." in why and "typeof(cls) <> 'integer'" in why, why
+    assert tree(cfg.dataset) == before                                      # 옛 세트·캐시 그대로
+    assert not cfg.dataset.with_name(f"{cfg.dataset.name}.building").exists()
+    assert store.get_image(late)["split"] is None                           # 분할도 배정하지 않았다
+
+
+def test_a_box_written_while_the_split_runs_still_stops_the_training_set(cfg, store, masked, monkeypatch):
+    """build_dataset 이 본 뒤(분할을 배정하는 사이) 앱 밖에서 쓴 정수가 아닌 번호도 세트를 쓰기 전에 같은 글로 멈춘다 — 행·박스는 분할
+    뒤에 한 번 더 읽는다(`_write_dataset`). 옛 세트는 그대로다(캐시는 그 앞에서 지웠다, x-1)."""
+    import autolabel.trainer as trainer
+
+    old_set(cfg)
+    before = tree(cfg.dataset)
+    real = trainer.ensure_splits
+
+    def split_then_write(*a, **k):
+        out = real(*a, **k)
+        put_odd_box(cfg.db, masked["plain"], "2.5")
+        return out
+
+    monkeypatch.setattr(trainer, "ensure_splits", split_then_write)
+    with pytest.raises(RuntimeError, match=rf"정수가 아닌 박스가 1개 있어 학습 세트를 만들지 않고 멈췄습니다.*id: {masked['plain']}\."):
+        build_dataset(cfg, store)
+    assert tree(cfg.dataset) == {k: v for k, v in before.items() if not k.endswith((".npy", ".cache"))}
+    assert not cfg.dataset.with_name(f"{cfg.dataset.name}.building").exists()
+
+
+@pytest.mark.parametrize("literal", ODD_CLASSES)
+def test_a_box_whose_class_number_is_not_an_integer_stops_an_export_before_it_clears_the_last_one(cfg, store, masked, tmp_path,
+                                                                                                  literal):
+    """내보내기도 같다 — 전에는 지난번 내보내기를 비운 뒤 2.5·12.5·무한대는 라벨에 '2.5 …'·'inf …' 줄로 그대로 내보내고, 글자·BLOB 은
+    TypeError 로 도중에 멈춰 반쯤 쓴 폴더가 남았다(x-1). 이제 비우기 전에 멈춘다."""
+    out = tmp_path / "exported"
+    export_yolo(cfg, store, out, with_images=True)
+    before = tree(out)
+    put_odd_box(cfg.db, masked["plain"], literal)
+    with pytest.raises(RuntimeError) as err:
+        export_yolo(cfg, store, out, with_images=True)
+    why = str(err.value)
+    assert "클래스 번호가 정수가 아닌 박스가 1개 있어 내보내지 않고 멈췄습니다" in why and f"id: {masked['plain']}." in why, why
+    assert tree(out) == before                                              # 지난번 내보내기 그대로(표식까지)
+
+
 # ------------------------------------------- 학습을 시작할 때의 알림 (trainer.BuildReport.class_gaps, 2026-11-16)
 
 def test_the_training_log_names_the_classes_a_split_has_no_boxes_for(cfg, store, masked, add_image):

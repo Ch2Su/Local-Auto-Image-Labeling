@@ -158,6 +158,69 @@ def test_the_rare_order_does_not_score_boxes_under_a_masking_region(store, add_i
     assert store.list_images(status="pending", order="rare", limit=1, offset=1)[0]["id"] == plain
 
 
+# 클래스 번호가 정수가 아닌 박스 (2026-12-05 5935117 독립 검증 x-1) — SQL 글자 그대로: 실수·목록 밖 실수·무한대·글자·BLOB
+ODD_CLASSES = ["2.5", "12.5", "1e400", "'car'", "x'01'"]
+
+
+def put_odd_box(store, image_id: int, literal: str, *, cx: float = 0.5, conf: float | None = None) -> None:
+    """앱 밖(sqlite3 등)에서 클래스 번호에 정수가 아닌 값을 쓴 박스 — boxes.cls 의 INTEGER 친화성이 정수로 바꾸지 못하는 값은 그 타입
+    그대로 남고, store 는 Box 를 int() 없이 만든다."""
+    with store.connect() as con:
+        con.execute(f"INSERT INTO boxes(image_id, cls, cx, cy, w, h, conf, origin) VALUES (?, {literal}, ?, 0.5, 0.2, 0.2, ?, 'human')",
+                    (image_id, cx, conf))
+
+
+@pytest.mark.parametrize("literal", ODD_CLASSES)
+def test_the_split_input_and_rarity_leave_out_boxes_whose_class_number_is_not_an_integer(store, add_image, literal):
+    """분할의 클래스 셈(`approved_class_counts`)과 희소도(`class_rarity`)는 박스의 클래스 번호를 int() 로 셌다 — 글자·BLOB 은
+    ValueError, 무한대는 OverflowError 로 분할·학습·'드문 클래스 먼저' 목록을 멈추고, 2.5 는 클래스 2, 12.5 는 목록 밖 12 로 셌다
+    (2026-12-05 5935117 독립 검증 x-1). 이제 그 박스는 어느 클래스로도 세지 않고 분할의 셈에는 몇 개인지만(`odd`) 남는다."""
+    for k in range(4):
+        add_image(f"car{k}.jpg", boxes=[box(cls=CAR)])
+    mixed = add_image("mixed.jpg", boxes=[box(cls=CAR), box(cls=PICKUP, cx=0.25)])
+    only = add_image("only.jpg")
+    put_odd_box(store, mixed, literal)
+    put_odd_box(store, only, literal)
+    put_odd_box(store, only, literal, cx=0.25)
+    with store.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer'").fetchone()[0] == 3
+    items = {it["id"]: it for it in store.approved_class_counts()}
+    assert items[mixed]["counts"] == {CAR: 1, PICKUP: 1} and items[only]["counts"] == {}   # 정수가 아닌 번호만 있는 장은 배경처럼
+    assert (items[mixed]["odd"], items[only]["odd"]) == (1, 2)
+    rarity = store.class_rarity()
+    assert sorted(rarity) == list(range(len(CLASSES)))
+    assert (rarity[CAR]["groups"], rarity[PICKUP]["groups"]) == (5, 1)
+
+
+@pytest.mark.parametrize("literal", ODD_CLASSES)
+def test_the_rare_order_does_not_score_boxes_whose_class_number_is_not_an_integer(store, add_image, literal):
+    """'드문 클래스 먼저' 의 이미지 점수 — 전에는 정수가 아닌 번호의 박스를 희소도 표에 없는 클래스로 보고 무게 1 로 매겨, 그 박스
+    하나(신뢰도 0.99)로 그 장이 맨 앞에 오고 `rare_cls` 로 2.5·'car' 가 화면에 갔다(x-1). 이제 그 박스는 점수에 넣지 않는다."""
+    for k in range(4):
+        add_image(f"car{k}.jpg", boxes=[box(cls=CAR)])
+    add_image("pickup.jpg", boxes=[box(cls=PICKUP)])
+    odd = add_image("odd.jpg", status="pending", boxes=[box(cls=CAR, cx=0.75, conf=0.5)])
+    plain = add_image("plain.jpg", status="pending", boxes=[box(cls=CAR, conf=0.9)])
+    put_odd_box(store, odd, literal, cx=0.25, conf=0.99)
+    assert store.class_rarity()[CAR]["weight"] == 0.25
+    got = {d["id"]: (d["rare_score"], d["rare_cls"]) for d in store.list_images(status="pending", order="rare")}
+    assert got == {odd: (0.125, CAR), plain: (0.225, CAR)}
+    assert [d["id"] for d in store.list_images(status="pending", order="rare")] == [plain, odd]
+
+
+def test_class_numbers_the_column_turns_into_integers_still_count(store, add_image):
+    """boxes.cls 는 INTEGER 친화성이라 앱 밖에서 쓴 5.0·'5' 는 정수 5 로 들어간다 — 정수가 아닌 번호로 보지 않고 그대로 센다(x-1 의
+    판정 `typeof(cls) <> 'integer'` 가 기대는 것. 고치기 전과 같다)."""
+    i = add_image("a.jpg", boxes=[box(cls=CAR)])
+    put_odd_box(store, i, "5.0")
+    put_odd_box(store, i, "'5'")
+    with store.connect() as con:
+        assert [r[0] for r in con.execute("SELECT typeof(cls) FROM boxes WHERE image_id=? ORDER BY id", (i,))] == ["integer"] * 3
+    (it,) = store.approved_class_counts()
+    assert it["counts"] == {CAR: 1, 5: 2} and it.get("odd", 0) == 0
+    assert store.class_rarity()[5]["groups"] == 1
+
+
 # ----------------------------------------------------------------- 박스 저장과 변경 이력
 
 def test_first_save_on_an_empty_image_leaves_no_history(store, add_image):

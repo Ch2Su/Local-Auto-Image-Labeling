@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Iterator
@@ -14,6 +15,44 @@ from PIL import Image
 # .heic·.heif 는 Ultralytics 목록엔 있지만 이 Pillow 에 HEIF 코덱이 없어서 뺐다 —
 # 넣으려면 `pillow-heif` 를 먼저 깔 것. 여기 없는 확장자는 scan 이 **조용히 건너뛴다.**
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".avif"}
+
+# 클래스 번호가 정수가 아닌 박스를 찾는 SQL — 고칠 곳을 알리는 글마다 이것을 싣는다(클래스 칸의 경고·서버의 클래스 지우기와 같은 글)
+ODD_CLASS_SQL = "SELECT id, image_id, cls FROM boxes WHERE typeof(cls) <> 'integer'"
+
+
+def is_class_number(cls) -> bool:
+    """클래스 번호로 쓸 수 있는 값인가 — 정수만(bool 은 뺀다).
+
+    DB 의 boxes.cls 는 INTEGER 친화성이라 10.0·'5' 는 정수로 들어가지만, 앱 밖(sqlite3 등)에서 쓴 정수가 아닌 실수(2.5)·글자
+    ('car')·BLOB 은 그 타입 그대로 남고 store 는 Box 를 int() 없이 만든다. 그 박스는 어느 클래스도 가리키지 않는다 — 읽기만 하는
+    셈(클래스 칸 `store.class_box_counts`·데이터 점검·분할·희소도)은 빼고 세고, 라벨 파일을 쓰는 쪽은 쓰기 전에 멈춘다
+    (`refuse_odd_classes`·`write_yolo_txt`). 2026-12-05 5935117 독립 검증 x-1 — 전에는 데이터 점검·학습 세트가 TypeError·
+    ValueError 로 죽거나, 2.5 를 라벨 파일에 '2.5 …' 줄로 쓰거나 분할·희소도가 클래스 2 로 셌다.
+    """
+    return isinstance(cls, numbers.Integral) and not isinstance(cls, bool)
+
+
+def odd_class_why(n_boxes: int, ids: list[int], what: str) -> str:
+    """클래스 번호가 정수가 아닌 박스 n_boxes 개(그 박스가 든 이미지 ids — 작은 번호부터) 때문에 `what` 멈췄다는 글 — 박스 수·이미지
+    id(앞의 20장, 넘으면 '외 N장')·찾는 SQL. 학습 세트·내보내기·test 세트를 만드는 쪽이 함께 쓴다(x-1)."""
+    more = f" 외 {len(ids) - 20}장" if len(ids) > 20 else ""
+    return (f"클래스 번호가 정수가 아닌 박스가 {n_boxes}개 있어 {what} 멈췄습니다 — 앱 밖(sqlite3 등)에서 쓴 줄(정수가 아닌 실수·"
+            f"글자·BLOB)이라 라벨 파일의 클래스 번호로 쓸 수 없습니다. 그 박스가 든 이미지 {len(ids)}장의 id: "
+            f"{', '.join(map(str, ids[:20]))}{more}. 검수 서버를 끈 뒤 sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 정수 번호로 고치거나 "
+            "지운 뒤에 다시 하세요")
+
+
+def refuse_odd_classes(records, what: str) -> None:
+    """records(`[(이미지 행, [Box])]` — `store.approved_with_boxes`·`approved_snapshot` 의 꼴)에 클래스 번호가 정수가 아닌 박스가
+    있으면 RuntimeError(`odd_class_why`) — 라벨 파일을 쓰는 쪽이 **아무것도 쓰기 전에** 부른다(x-1). 가릴 영역에 덮여 라벨에서
+    빠질 박스도 센다 — 어느 쪽이든 DB 를 고쳐야 하고, 데이터 점검의 알림도 같은 수를 센다."""
+    per: dict[int, int] = {}
+    for row, boxes in records:
+        n = sum(1 for b in boxes if not is_class_number(b.cls))
+        if n:
+            per[int(row["id"])] = n
+    if per:
+        raise RuntimeError(odd_class_why(sum(per.values()), sorted(per), what))
 
 
 @dataclass
@@ -109,7 +148,16 @@ def read_yolo_txt(path: Path, origin: str = "seed") -> list[Box]:
 
 
 def write_yolo_txt(path: Path, boxes: list[Box]) -> None:
-    """YOLO .txt 로 저장. 박스가 없으면 빈 파일(=배경 샘플)로 남긴다."""
+    """YOLO .txt 로 저장. 박스가 없으면 빈 파일(=배경 샘플)로 남긴다.
+
+    클래스 번호가 정수가 아닌 박스(`is_class_number`)가 있으면 **파일을 만들기 전에** ValueError — 전에는 2.5 를 '2.5 …' 줄로
+    그대로 쓰고, 글자 'car' 는 `is_valid` 의 견주기가 TypeError 를 냈다(2026-12-05 5935117 독립 검증 x-1). 세트를 만드는 쪽은 그
+    전에 `refuse_odd_classes` 로 통째로 멈춘다 — 이것은 그 뒤의 마지막 막이다.
+    """
+    odd = [b.cls for b in boxes if not is_class_number(b.cls)]
+    if odd:
+        raise ValueError(f"클래스 번호가 정수가 아닌 박스 {len(odd)}개({', '.join(map(repr, odd[:3]))}) — {path.name} 을 쓰지 "
+                         f"않았습니다. sqlite3 로 \"{ODD_CLASS_SQL}\" 로 찾아 고치세요")
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         f"{b.cls} {b.cx:.6f} {b.cy:.6f} {b.w:.6f} {b.h:.6f}"

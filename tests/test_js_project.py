@@ -405,8 +405,8 @@ const mark = (id, mname) => (MC.mine instanceof Map ? MC.mine.set(id, mname) : M
 function setMC(o) {
   const { mine = [], ...rest } = o;
   Object.assign(MC, { weights: 'weights/y.pt', names: NAMES, fixed: new Set([0]), sel: new Map(), drop: new Set(),
-                      plan: null, planFor: '', pending: false, reading: '', keep: false, chosen: false, typed: false, rekeep: '',
-                      busy: false }, rest);
+                      plan: null, planFor: '', pending: false, reading: '', keep: false, chosen: false, filled: new Set(),
+                      typed: false, rekeep: '', busy: false }, rest);
   MC.mine = mineOf(mine);
 }
 
@@ -604,6 +604,80 @@ async function keepFailsTwice() {
            ...btn() };
 }
 
+// ---- 5935117 독립 검증 (2026-12-05) — 코드가 채운 지금 시작 모델을 다시 읽는 것은 고른 것이 아니다(mp-1)·실패한 다시 얹기 뒤(mp-2·mp-4)
+const OLD = 'weights/old.pt';
+// 읽기 요청(고른 것 없이 경로만)의 경로들
+const reads = () => calls.filter((c) => c[0] === 'api' && c[1] === '/api/model/plan' && !('picks' in (c[3] ?? {})))
+                         .map((c) => c[3].weights);
+const at = (path, picks = [], names = NAMES) => ({ ...READ(picks), names, path, file: path.split('/').pop() });
+
+async function chosenOf(path, answered, before = {}) {
+  // 코드가 지금 시작 모델(old.pt)을 채워 읽은 창에서 경로 칸의 path 를 사람이 읽는다(mcReadChosen) — 읽기 전·답을 받은 뒤 고른 모델인가
+  fresh();
+  setMC({ filled: new Set([OLD]), weights: OLD, ...before });
+  ELS['#mc-path'].value = path;
+  const r = mcReadChosen();
+  const during = MC.chosen;
+  if (answered) res(0, at(answered));
+  await r;
+  return { during, after: MC.chosen, reads: reads(), toasts: toasts() };
+}
+
+async function chosenNameOnly() {
+  // 설정의 시작 모델이 이름만 적혔다(model.base: yolo26m.pt) — 코드가 그 글자로 읽으면 서버는 weights/yolo26m.pt 로 돌려준다. 그 뒤 목록에서
+  // 그 파일을 골라도(글자가 다르다) 고른 모델이 아니다
+  fresh();
+  setMC({ filled: new Set(['yolo26m.pt']), weights: '' });
+  const code = mcRead('yolo26m.pt');
+  res(0, at('weights/yolo26m.pt'));
+  await code;
+  ELS['#mc-path'].value = 'weights/yolo26m.pt';
+  const r = mcReadChosen();
+  const during = MC.chosen;
+  res(1, at('weights/yolo26m.pt'));
+  await r;
+  return { during, after: MC.chosen, filled: [...(MC.filled ?? [])].sort(), reads: reads() };
+}
+
+async function failNewBase(path = 'weights/z.pt', o = {}) {
+  // 코드가 채운 옛 시작 모델(old.pt)에서 줄 3 을 고치고 별칭 하나를 지우기로 고른 창 — 바꾸기가 끝나 바꾼 시작 모델(x.pt)을 다시 얹는 읽기로
+  // 읽다 실패한다. 실패한 파일(x.pt)과 지금 목록의 가중치(MC.weights = old.pt)가 다르다. 경로 칸은 path(사람이 적어 둔 다른 경로 —
+  // mcRefresh 는 적은 글을 덮지 않는다)
+  fresh();
+  setMC({ weights: OLD, names: VAN, sel: new Map([[3, 'cone2'], [9, 'car']]), mine: [[3, 'cone']], drop: new Set(['pylon']),
+          plan: PLAN('앞'), filled: new Set([OLD]), ...o });
+  MC.planFor = JSON.stringify(mcBody());
+  ELS['#mc-path'].value = path;
+  const r = mcRead('weights/x.pt', true);
+  if (PENDING[0]) PENDING[0].reject(new Error('연결이 끊겼습니다'));
+  await r;
+  return { weights: MC.weights, rekeep: MC.rekeep ?? null, info: ELS['#mc-info'].innerHTML, sel: bySel(), mine: mineIds(),
+           drop: [...MC.drop], hidden: ELS['#mc-cols'].classList.contains('hidden'), ...btn() };
+}
+
+async function failNewBaseThenEdit() {
+  // 실패한 뒤 줄 5 를 고른다 — 실패한 그 파일(x.pt)을 다시 얹는 읽기로 읽는다. 지금 목록의 옛 시작 모델(old.pt)을 읽으면 그리로 되돌리는
+  // '바꾸기' 가 켜진다(mp-4)
+  const failed = await failNewBase();
+  MC.sel.set(5, 'bus'); mark(5, 'bus'); mcSchedule();
+  const asked = reads();
+  res(1, at('weights/x.pt', [{ model: 9, name: 'vehicle' }], VAN));
+  await tick(); await tick(); await tick();
+  const read = { weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop], rekeep: MC.rekeep ?? null };
+  await wait(250);
+  return { failed, asked, read, asks: asks() };
+}
+
+async function failNewBaseThenReadOther(o = {}) {
+  // 실패한 뒤 '클래스 읽기' — 경로 칸의 다른 파일(z.pt)을 읽는다. 고친 것은 버리지만 무엇을 몇 개 버렸는지 창에 적는다(mp-2)
+  const failed = await failNewBase('weights/z.pt', o);
+  const r = mcReadChosen();
+  res(1, at('weights/z.pt', [{ model: 9, name: 'vehicle' }], VAN));
+  await r;
+  return { failed, asked: reads(), weights: MC.weights, sel: bySel(), mine: mineIds(), drop: [...MC.drop],
+           rekeep: MC.rekeep ?? null, info: ELS['#mc-info'].innerHTML, toasts: toasts(), ...btn() };
+}
+
 (async () => {
   const out = {};
   out.staleAnswer = await guard(staleAnswer);
@@ -619,6 +693,18 @@ async function keepFailsTwice() {
   out.keepFailsSpelled = await guard(() => keepFailsThenRead('./weights/y.pt', 'weights/y.pt'));
   out.keepFailsOther = await guard(() => keepFailsThenRead('weights/z.pt', 'weights/z.pt'));
   out.keepFailsTwice = await guard(keepFailsTwice);
+  out.chosen = {};
+  for (const [name, path, answered, before] of [['same', OLD, OLD], ['spelled', './weights/old.pt', OLD],
+                                                ['other', 'weights/y.pt', 'weights/y.pt'], ['empty', '', null],
+                                                ['emptyAfterPick', '', null, { chosen: true, weights: 'weights/y.pt' }],
+                                                ['backToFilled', OLD, OLD, { chosen: true, weights: 'weights/y.pt' }]]) {
+    out.chosen[name] = await guard(() => chosenOf(path, answered, before));
+  }
+  out.chosenNameOnly = await guard(chosenNameOnly);
+  out.failNewBaseThenEdit = await guard(failNewBaseThenEdit);
+  out.failNewBaseThenReadOther = await guard(failNewBaseThenReadOther);
+  // 고친 것 없이(고른 모델만) 다시 읽다 실패한 창 — 다른 파일을 읽어도 버린 것이 없으니 적지 않는다
+  out.failNoEditsThenReadOther = await guard(() => failNewBaseThenReadOther({ mine: [], drop: new Set(), chosen: true }));
   console.log(JSON.stringify(out));
 })();
 """
@@ -775,3 +861,70 @@ def test_model_change_failed_file_failing_again_still_keeps_the_edits(flow):
     assert s["sel"] == [[3, "cone2"], [9, "car"]] and s["mine"] == [3] and s["drop"] == ["pylon"]
     assert (s["pending"], s["disabled"], s["plan"]) == (False, True, None)
     assert "다시 읽지 못했습니다: 또 끊겼습니다" in s["info"]
+
+
+# ---- 5935117 독립 검증 (2026-12-05)
+
+def test_model_change_rereading_the_code_filled_model_is_not_a_pick(flow):
+    """사람이 시작한 읽기(`mcReadChosen`)는 코드가 창을 열 때 채워 읽은 지금 시작 모델(MC.filled)이면 고른 모델이 아니다 — 경로 글자가
+    같으면 읽기 전에, 다른 글자로 적은 같은 파일('./…', 이름만 적힌 시작 모델을 목록의 경로로)은 서버가 돌려준 경로로 안다. 다른 모델은
+    고른 것이고, 고른 뒤 그 모델로 돌아가면 다시 고른 것이 아니다(2026-12-05 5935117 독립 검증 mp-1: 전에는 경로 칸이 비지 않았으면 늘
+    고른 모델이라, 바꾸기가 끝난 뒤 옛 시작 모델을 다시 얹는 읽기로 읽고 그리로 되돌리는 '바꾸기' 를 켰다)."""
+    c = flow["chosen"]
+    assert (c["same"]["during"], c["same"]["after"], c["same"]["reads"]) == (False, False, ["weights/old.pt"])
+    # 다른 글자로 적은 같은 파일 — 읽기 전에는 모른다(그동안 바꾸기가 끝나면 그 읽기를 그대로 다시 읽는다), 답이 오면 고른 것이 아니다
+    assert (c["spelled"]["during"], c["spelled"]["after"]) == (True, False)
+    assert (c["other"]["during"], c["other"]["after"], c["other"]["reads"]) == (True, True, ["weights/y.pt"])
+    assert (c["backToFilled"]["during"], c["backToFilled"]["after"]) == (False, False)
+    n = flow["chosenNameOnly"]
+    assert n["filled"] == ["weights/yolo26m.pt", "yolo26m.pt"] and n["reads"] == ["yolo26m.pt", "weights/yolo26m.pt"]
+    assert (n["during"], n["after"]) == (False, False)
+
+
+def test_model_change_empty_path_read_keeps_whether_a_model_was_picked(flow):
+    """경로 칸이 빈 '클래스 읽기' 는 아무것도 읽지 않고(알림만) 고른 모델인지도 바꾸지 않는다 — 빈 칸은 고른 것이 아니고, 이미 고른 모델은
+    그대로다(2026-12-05 5935117 독립 검증 mp-5: 경로 칸이 빈 읽기를 아무 테스트도 하지 않았다)."""
+    c = flow["chosen"]
+    empty = [["가중치 파일 경로를 적거나 목록에서 고르세요", True]]
+    assert c["empty"] == {"during": False, "after": False, "reads": [], "toasts": empty}
+    assert c["emptyAfterPick"] == {"during": True, "after": True, "reads": [], "toasts": empty}
+
+
+def _x_body(*picks, drop=()):
+    return {"weights": "weights/x.pt", "picks": [{"model": m, "name": n} for m, n in picks], "drop_aliases": list(drop)}
+
+
+def test_model_change_failed_reread_of_the_new_base_rereads_that_file(flow):
+    """코드가 채운 옛 시작 모델에서 고친 창이 바꾼 시작 모델(x.pt)을 다시 얹는 읽기로 읽다 실패하면 그 파일(x.pt)을 기억하고 — 지금 목록의
+    가중치(MC.weights = old.pt)가 아니라 — 줄을 고치면 그 파일을 다시 읽어 고친 것을 얹는다(2026-12-05 5935117 독립 검증 mp-4: 실패한
+    경로와 MC.weights 가 늘 같은 경우만 시험해, 둘을 바꿔 쓰는 돌연변이가 살았다 — 그 판은 옛 시작 모델을 읽어 그리로 되돌리는 '바꾸기' 를
+    켰다)."""
+    s = flow["failNewBaseThenEdit"]
+    f = s["failed"]
+    assert (f["weights"], f["rekeep"], f["hidden"]) == ("weights/old.pt", "weights/x.pt", False)
+    assert f["sel"] == [[3, "cone2"], [9, "car"]] and f["mine"] == [3] and f["drop"] == ["pylon"]
+    assert s["asked"] == ["weights/x.pt", "weights/x.pt"]                    # 실패한 읽기, 줄을 고친 뒤의 다시 읽기 — 둘 다 x.pt
+    r = s["read"]
+    assert r["weights"] == "weights/x.pt" and r["rekeep"] == ""
+    assert r["sel"] == [[3, "cone2"], [5, "bus"], [9, "vehicle"]] and r["mine"] == [3, 5] and r["drop"] == ["pylon"]
+    assert s["asks"] == [_x_body((3, "cone2"), (5, "bus"), (9, "vehicle"), drop=["pylon"])]
+
+
+def test_model_change_failed_reread_names_the_file_and_reports_dropped_edits(flow):
+    """다시 얹는 읽기가 실패한 안내는 실패한 파일을 적고 그 파일을 다시 읽는 길(줄 고치기·경로 칸을 그 파일로 두고 '클래스 읽기')만
+    권한다 — 경로 칸에는 사람이 적은 다른 경로가 있을 수 있다. 그래도 '클래스 읽기' 로 경로 칸의 다른 파일을 읽으면 고친 것은 버리되
+    무엇을 몇 개 버렸는지 창에 적는다. 버린 것이 없으면 적지 않는다(2026-12-05 5935117 독립 검증 mp-2: 전에는 안내가 파일 이름 없이
+    '같은 파일을 클래스 읽기로' 를 권해, 그 단추가 경로 칸의 다른 파일을 읽고 고친 줄·이름을 알림 없이 버렸다)."""
+    s = flow["failNewBaseThenReadOther"]
+    info = s["failed"]["info"]
+    assert "다시 읽지 못했습니다: 연결이 끊겼습니다" in info and "<b>weights/x.pt</b>" in info
+    assert "경로 칸을 이 파일로 두고 '클래스 읽기'" in info and "경로 칸의 다른 파일을 읽으면 고친 것은 버립니다" in info
+    assert "같은 파일을 '클래스 읽기' 로 다시 읽거나" not in info               # 경로 칸이 무엇이든 '클래스 읽기' 를 권하던 글
+    assert s["asked"] == ["weights/x.pt", "weights/z.pt"]
+    assert (s["weights"], s["sel"], s["mine"], s["drop"], s["rekeep"]) == ("weights/z.pt", [[9, "vehicle"]], [], [], "")
+    assert (s["pending"], s["disabled"], s["plan"]) == (False, False, "읽기")
+    assert ('<div class="err">다시 읽지 못한 weights/x.pt 에서 고친 것(고친 줄 1개·지울 별칭 1개)은 버렸습니다 — 다른 파일을 읽어 이 모델에서 '
+            '서버가 처음 고른 것으로 시작합니다</div>') in s["info"]
+    n = flow["failNoEditsThenReadOther"]
+    assert n["failed"]["rekeep"] == "weights/x.pt" and n["weights"] == "weights/z.pt"
+    assert "버렸습니다" not in n["info"]

@@ -51,7 +51,7 @@ from .health import cell_images as health_cell_images
 from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
-from .ingest import CLASS_ITEM_HINT, bad_class_item, discover_classes, heal_config_classes, listed_names
+from .ingest import classes_problem, discover_classes, heal_config_classes, listed_names
 from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
@@ -61,8 +61,8 @@ from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
-from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassChanged,
-                    ClassInUse, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
+from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
+                    ClassChanged, ClassInUse, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -187,10 +187,14 @@ class BulkCameraIn(BaseModel):
 
 class ClassIn(BaseModel):
     name: str
+    # 새 번호를 이미 쓰는 박스(목록 밖 번호)를 새 클래스 박스로 두고 더한다 — 없으면(기본) 그런 박스가 있을 때 409 와 `adopt` 로
+    # 묻는다(2026-12-05 5935117 독립 검증 store-6, server.adopt_reply)
+    adopt: bool = False
 
 
 class ClassesIn(BaseModel):
     names: list[str]
+    adopt: bool = False                 # ClassIn 과 같다 — 목록을 늘려 새로 생기는 번호마다
 
 
 class ClassRemoveIn(BaseModel):
@@ -1532,9 +1536,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             class_name_block([name], store.get_classes())
             alias_key_block([name])
             try:
-                idx = store.add_class(name)
+                idx = store.add_class(name, adopt=payload.adopt)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+            except ClassAdopts as exc:          # 새 번호를 이미 쓰는 박스가 있다 — 아무것도 안 더했다. 화면은 묻고 adopt 로 다시 보낸다
+                return adopt_reply({k: name for k in exc.held}, exc.held)
             classes = store.get_classes()
             warn = write_classes_txt(classes)
         return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
@@ -1545,20 +1551,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다). raw 는 볼 설정 — 기본은 서버를 켤 때 읽은 `cfg.raw`, 지우기는 디스크의
         설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2]). classes 가 이름 목록이 아니면(손으로 고친 숫자·
         참·글자, 빈 `-` 줄 같은 이름 아닌 항목 — `ingest.listed_names`) 전부 잠근다 — 전에는 len() 의 TypeError 로 지우기·미리 보기가
-        409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3, 항목은 3988424 독립 검증 seed-2)."""
+        409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3, 항목은 3988424 독립 검증 seed-2). 까닭은 켤 때·스캔의 경고와 같은 글이다
+        (`ingest.classes_problem` — 2026-12-05 5935117 독립 검증 store-5: 전에는 글을 따로 지어 빈칸뿐인 항목을 '클래스 이름이 아니라(str)'
+        라고 했고, 같은 이름이 두 번인 목록(이것도 이름 목록이 아니다 — seed-3·seed-4)에는 '1번째 항목이 …(NoneType)' 이라고 할 뻔했다)."""
         raw = cfg.raw if raw is None else raw
         listed = raw.get("classes")
         names = listed_names(listed)
         if names is None:
-            if isinstance(listed, list):
-                pos, item = bad_class_item(listed) or (0, None)
-                what = f"classes 의 {pos + 1}번째 항목이 클래스 이름이 아니라({type(item).__name__})"
-                fix = CLASS_ITEM_HINT
-            else:
-                what = f"classes 가 목록이 아니라({type(listed).__name__})"
-                fix = "설정 파일의 classes 를 '- 이름' 줄로 고치세요"
-            return {i: f"설정 파일({cfg.path.name})의 {what} 어느 클래스를 가리키는지 몰라 지울 수 없습니다 — {fix}"
-                    for i in range(len(classes))}
+            why = classes_problem(cfg, raw)
+            return {i: f"설정의 classes 가 어느 클래스를 가리키는지 몰라 지울 수 없습니다 — {why}" for i in range(len(classes))}
         n_cfg = len(names)
         out = {i: f"설정 파일({cfg.path.name})의 classes 에 적힌 클래스라 화면에서 지울 수 없습니다 — 다음 폴더 스캔이 되살립니다"
                for i in range(min(n_cfg, len(classes)))}
@@ -1615,14 +1616,24 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 "지울 수 없습니다. 실수로 지웠으면 DB 를 하루 사본(DB 옆 backups/)으로 되돌리고, 버릴 박스면 검수 서버를 끈 뒤 sqlite3 로 "
                 "'DELETE FROM boxes WHERE image_id NOT IN (SELECT id FROM images)' 를 돌리세요")
 
-    def shrink_why(n_names: int) -> str | None:
-        """목록을 n_names 개로 줄이면 목록 밖이 될 박스(그 번호 이상 — 정수와 실수, 이미지 행이 없는 것도: `set_classes(refuse_used=True)`
+    def list_change_words(n_names: int, n_now: int) -> tuple[str, str]:
+        """목록 바꾸기(`PUT /api/classes`)를 막는 글의 머리와 고친 뒤에 할 수 있는 일 — **줄이는 요청(n_names < 지금 길이 n_now)만**
+        '줄일' 이라 하고, 같은 길이·늘리기·이름만 바꾸기는 '이 목록(N개)으로 바꿀' 이라 한다(2026-12-05 5935117 독립 검증 store-3 — 전에는
+        어느 거절이든 'N개로 줄일 수 없습니다 … 줄일 수 있습니다' 라 늘리는 요청에도 줄인다고 하고 줄이라고 안내했다)."""
+        if n_names < n_now:
+            return f"{n_names}개로 줄일 수 없습니다", "줄일 수 있습니다"
+        return f"이 목록({n_names}개)으로 바꿀 수 없습니다", "바꿀 수 있습니다"
+
+    def shrink_why(n_names: int, n_now: int) -> str | None:
+        """목록을 n_names 개로 바꾸면 목록 밖이 될 박스(그 번호 이상 — 정수와 실수, 이미지 행이 없는 것도: `set_classes(refuse_used=True)`
         와 같은 셈)를 고칠 곳으로 말하는 글, 없으면 None — `PUT /api/classes` 가 쓴다. 전에는 정수 번호만 보는 `max_class_id` 로 먼저 보고,
         실수 번호의 박스는 쓰기 트랜잭션이 막은 뒤 '클래스 10 번 이상을 쓰는 박스' 라고 해 어디에서도 찾을 수 없었다(2026-12-05 3988424
-        독립 검증 store-1). 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다)."""
+        독립 검증 store-1). 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다). n_now 는 같은 잠금
+        안에서 읽은 지금 목록의 길이 — 줄이는 요청인지로 글을 고른다(`list_change_words`)."""
         held = store.boxes_from_class_detail(n_names)
         if not held:
             return None
+        head, then = list_change_words(n_names, n_now)
         ints = {k: n - lost for k, (n, lost) in held.items() if k is not None and n > lost}
         odd_n, odd_lost = held.get(None, (0, 0))
         lost = sum(gone for _n, gone in held.values())
@@ -1631,12 +1642,39 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             ids, n_img = store.images_with_boxes_from(n_names)
             more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
             why.append(f"클래스 {min(ints)} 번 이상을 쓰는 박스가 {sum(ints.values())}개 있습니다(휴지통·가려진 박스 포함) — 그 박스가 든 "
-                       f"이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 다른 클래스로 바꾸거나 지운 뒤에 줄일 수 있습니다")
+                       f"이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more}. 다른 클래스로 바꾸거나 지운 뒤에 {then}")
         if odd_n > odd_lost:
-            why.append(odd_boxes_why(n_names, odd_n - odd_lost, "줄일 수 있습니다"))
+            why.append(odd_boxes_why(n_names, odd_n - odd_lost, then))
         if lost:
             why.append(lost_boxes_why(lost))
-        return f"{n_names}개로 줄일 수 없습니다 — " + " · ".join(why)
+        return f"{head} — " + " · ".join(why)
+
+    def adopt_reply(new: dict[int, str], held: dict[int, int], act: str = "더하") -> JSONResponse:
+        """클래스(new — {새 번호: 이름})를 더하면 그 번호를 이미 쓰는 박스(held — `store.ClassAdopts`. 목록 밖 번호라 클래스 칸·필터에
+        안 나온다 — 앱 밖에서 쓴 줄이거나 이름을 잃은 클래스의 박스)가 말없이 새 클래스 박스가 된다 — 409 와 그 글·`adopt`(화면이 묻는 데
+        쓰는 값)로 답한다. 요청에 adopt: true 를 실어 다시 보내면 그대로 더한다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는
+        같은 박스 때문에 막으면서 더하기·목록 늘리기는 200 으로 그 박스를 새 클래스에 넘겼다: 승인 장이면 아무도 그 클래스로 그리지 않은
+        박스가 학습에 들어간다). 그 박스가 든 이미지는 지우기의 '목록에 없는 번호' 와 같이 id 로 말하고(앞 20장 — 'id 로 열기'), 이미지
+        행이 없는 박스는 따로 센다(어느 화면에도 없다). act 는 요청의 말(더하기 '더하' · 목록 바꾸기 '바꾸')."""
+        lo, hi = min(held), max(held) + 1
+        ids, n_img = store.images_with_boxes_from(lo, below=hi)
+        gone = sum(lost for k, (_n, lost) in store.boxes_from_class_detail(lo).items() if k is not None and k < hi)
+        total = sum(held.values())
+        each = " · ".join(f"번호 {k} → '{new[k]}' {n}개" for k, n in sorted(held.items()))
+        what = f"'{new[lo]}' 박스" if len(held) == 1 else "새 클래스 박스"
+        msg = (f"새 클래스의 번호를 이미 쓰는 박스가 {total}개 있습니다({each} — 휴지통·가려진 박스 포함, 목록에 없는 번호라 클래스 칸·"
+               f"필터에는 나오지 않습니다) — {act}면 그 박스가 {what}가 됩니다")
+        if n_img:
+            more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
+            msg += (f". 그 박스가 든 이미지 {n_img}장의 id: {', '.join(map(str, ids))}{more} — 왼쪽 목록 위 'id 로 열기' 칸에 넣고 Enter 를 "
+                    "누르면 열립니다(휴지통에 든 것도)")
+        if gone:
+            msg += f". 그 가운데 {gone}개는 이미지 행이 없는 박스입니다(앱 밖에서 이미지 행을 지운 흔적 — 어느 화면에도 나오지 않습니다)"
+        msg += f". 그대로 둘 것이면 확인한 뒤 다시 {act}고(요청의 adopt: true), 아니면 그 박스의 클래스를 먼저 고치세요"
+        return JSONResponse(status_code=409, content={
+            "detail": msg,
+            "adopt": {"total": total, "images": n_img, "ids": ids,
+                      "boxes": [{"index": k, "name": new[k], "n": n} for k, n in sorted(held.items())]}})
 
     @app.post("/api/classes/remove")
     def remove_class(payload: ClassRemoveIn) -> dict:
@@ -1746,15 +1784,20 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 numbering = store.class_numbering_problem()
                 if numbering:
                     raise HTTPException(409, numbering)
-                why = shrink_why(len(names))        # 정수·실수 번호, 이미지 행이 없는 박스까지 — 쓰기 트랜잭션과 같은 셈
+                n_now = len(store.get_classes())    # 줄이는 요청인지 — 막는 글을 고른다(store-3, list_change_words)
+                why = shrink_why(len(names), n_now)     # 정수·실수 번호, 이미지 행이 없는 박스까지 — 쓰기 트랜잭션과 같은 셈
                 if why:
                     raise HTTPException(400, why)
                 try:
-                    # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰)
-                    store.set_classes(names, drop_extra=True, refuse_used=True)
+                    # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰).
+                    # 늘려서 새로 생기는 번호를 이미 쓰는 박스도 같은 트랜잭션이 막는다(adopt — store-6)
+                    store.set_classes(names, drop_extra=True, refuse_used=True, adopt=payload.adopt)
                 except ClassInUse as exc:
-                    raise HTTPException(400, shrink_why(len(names)) or f"클래스 {exc.index} 번 이상을 쓰는 박스가 {exc.n}개 있어 "
-                                             f"{len(names)}개로 줄일 수 없습니다.") from exc
+                    head, _then = list_change_words(len(names), n_now)
+                    raise HTTPException(400, shrink_why(len(names), n_now) or f"클래스 {exc.index} 번 이상을 쓰는 박스가 "
+                                             f"{exc.n}개 있어 {head}.") from exc
+                except ClassAdopts as exc:          # 아무것도 안 바꿨다 — adopt: true 로 다시 보내면 그대로 바꾼다
+                    return adopt_reply({k: names[k] for k in exc.held}, exc.held, "바꾸")
                 except ClassNumbering as exc:
                     # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05
                     # 264755c 독립 검증 S2 — store.set_classes 가 막는다. 전에는 500)

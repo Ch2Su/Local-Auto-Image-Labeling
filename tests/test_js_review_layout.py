@@ -171,8 +171,9 @@ def test_the_plus_buttons_and_name_rows_are_wired(app):
     assert re.search(r'for \(const kind of Object\.keys\(ADD_ROWS\)\) \{\s*\$\(ADD_ROWS\[kind\]\.btn\)\.onclick = \(e\) => \{\s*'
                      r'e\.currentTarget\.blur\(\);\s*openAddRow\(kind, \$\(ADD_ROWS\[kind\]\.row\)\.classList\.contains\("hidden"\)\);',
                      app)
-    add_class = app[app.index('$("#btn-add-class").onclick'):]
-    add_class = add_class[:add_class.index("\n};")]
+    # 클래스 더하기의 몸통은 addClass(2026-12-05 5935117 독립 검증 store-6 에 처리기에서 뺐다 — test_js_classes.add_class_handler)
+    assert '$("#btn-add-class").onclick = () => addClass();' in app
+    add_class = js_function(app, "addClass")
     assert add_class.index("setClass(res.index);") < add_class.index('openAddRow("class", false);')
     assert re.search(r'\$\("#new-class"\)\.addEventListener\("keydown", \(e\) => \{[^}]*e\.key === "Escape"\) \{ '
                      r'e\.preventDefault\(\); openAddRow\("class", false\); \}', app)
