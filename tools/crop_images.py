@@ -43,9 +43,7 @@ import argparse
 import collections
 import re
 import shutil
-import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
@@ -57,7 +55,7 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.masks import clean as clean_masks  # noqa: E402
 from autolabel.masks import clip_poly, is_poly  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import Store  # noqa: E402
+from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
 from autolabel.yolo_io import ODD_CLASS_SQL, Box, display_size, is_class_number, write_yolo_txt  # noqa: E402
 
 KEEP = 0.3                                   # 영역에 원래 넓이의 이만큼도 안 남는 박스는 버린다
@@ -154,11 +152,15 @@ def tidied_label(cfg, image: Path) -> Path | None:
     return cfg.labeled / "labels" / rel.with_suffix(".txt")
 
 
-def backup_db(db: Path, stamp: str) -> Path:
-    bak = db.with_name(f"{db.name}.bak_crop_{stamp}")
-    with sqlite3.connect(db) as src, sqlite3.connect(bak) as dst:
-        src.backup(dst)
-    return bak
+def backup_db(db: Path) -> tuple[Path, Path]:
+    """옛 파일을 옮길 폴더(backups/crop_<꼬리>)를 먼저 배타적으로 만들고 DB 를 떠 둔다 — 같은 초에 두 번 돌려도 앞 실행의 사본을 덮지
+    않고(`free_backup_path`), 폴더가 이미 있으면 아무것도 쓰기 전에 멈춘다(2026-12-06 ef1a63c 재검증 D — 전에는 사본을 덮은 뒤
+    폴더 만들기에서 FileExistsError 로 죽었다)."""
+    bak = free_backup_path(db, "crop")
+    keep_dir = db.parent / "backups" / ("crop_" + bak.name.split(".bak_crop_", 1)[1])
+    keep_dir.mkdir(parents=True, exist_ok=False)
+    copy_db(db, bak)
+    return bak, keep_dir
 
 
 def main() -> int:
@@ -238,7 +240,7 @@ def main() -> int:
         print(f"  {r['id']} {r['status']:8s} {r['name']}: 박스 {len(before)} → {len(after)}"
               f" (줄어듦 {what['clipped']} · 잃음 {what['lost']})"
               + (f" · 가릴 영역 {len(old_masks)} → {len(new_masks)}" if old_masks else ""))
-    print(f"\n{len(rows)}장 · {img_w}×{img_h} → {rect[2] - rect[0]}×{rect[3] - rect[1]} (영역 {list(rect)})")
+    print(f"\n{len(plan)}장 · {img_w}×{img_h} → {rect[2] - rect[0]}×{rect[3] - rect[1]} (영역 {list(rect)})")
     for st in sorted({k[0] for k in tally}):
         print(f"  {st}: 그대로 {tally[st, 'kept']} · 줄어듦 {tally[st, 'clipped']} · 잃음 {tally[st, 'lost']}"
               f" — 잃는 것 {dict(sorted((c, n) for (s, c), n in lost_cls.items() if s == st))}")
@@ -255,10 +257,8 @@ def main() -> int:
         print("\n자를 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
         return 1
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    print(f"\nDB 를 떠 두었다: {backup_db(cfg.db, stamp)}")
-    keep_dir = cfg.db.parent / "backups" / f"crop_{stamp}"
-    keep_dir.mkdir(parents=True, exist_ok=False)
+    bak, keep_dir = backup_db(cfg.db)
+    print(f"\nDB 를 떠 두었다: {bak}")
     done, changed, stuck = 0, [], []
     lines = ["id\tstatus\told_name\tnew_name\tsize\tn_before\tn_after"]
     for r, before, after, new_masks in plan:

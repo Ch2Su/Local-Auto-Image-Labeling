@@ -629,8 +629,27 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         "total": held["total"], "images": held["images"], "ids": held["ids"], "lost": held["lost"],
         "boxes": [{"index": k, "name": str(out["classes"][k]), "n": n} for k, n in sorted(held["boxes"].items())]}
     if why:
-        out["snippet"] = config_snippet(cfg, base or rel or str(src), plan)
+        out["snippet"] = config_snippet(cfg, base or rel or str(src), plan) + adopt_note(out["adopt"])
     return out
+
+
+def adopt_note(adopt: dict) -> str:
+    """손으로 쓰는 설정의 조각 끝에 붙이는 알림 — 새로 붙는 번호를 이미 쓰는 박스(미리 보기의 adopt). 그 설정은 화면이 바꾸지 않으니
+    확인 창(묻기)이 없고, 적은 뒤 서버를 켜면 `ingest.heal_config_classes` 가 묻지 않고 붙여 그 박스가 새 클래스 박스가 된다 — 그래서
+    적기 전에 알린다(2026-12-06 ef1a63c 재검증 aa-1: 전에는 미리 보기·조각·안내 어디에도 그 박스가 없었다). 없으면 빈 글."""
+    if not adopt or not adopt.get("boxes"):
+        return ""
+    each = ", ".join(f"번호 {b['index']}({b['name']}) {b['n']}개" for b in adopt["boxes"])
+    ids = adopt.get("ids") or []
+    lines = [f"# 주의: 새로 붙는 번호를 이미 쓰는 박스가 있습니다 — {each}. 위대로 적고 서버를 다시 켜면 묻지 않고 그 박스가 새 클래스"
+             " 박스가 됩니다 — 그러면 안 되면 적기 전에 그 박스를 고치세요."]
+    if adopt.get("images"):
+        more = adopt["images"] - len(ids)
+        lines.append(f"# 그 박스가 든 이미지 {adopt['images']}장의 id: {', '.join(str(i) for i in ids)}"
+                     + (f" 외 {more}장" if more > 0 else ""))
+    if adopt.get("lost"):
+        lines.append(f"# 그 가운데 {adopt['lost']}개는 이미지 행이 없는 박스입니다(어느 화면에도 보이지 않습니다)")
+    return "\n".join(lines) + "\n"
 
 
 def config_snippet(cfg: Config, base: str, plan: dict) -> str:
@@ -659,30 +678,37 @@ def _classes_snippet(path: Path, want: list[str], start: int) -> str:
     고쳤다 — 서버가 읽은 목록은 늘 want 의 앞부분이다: `current_classes`) 통째로 바꿀 줄이 그 고친 것을 덮으니 그것도 알린다.
     목록에 단 앵커·태그('&names'·'!!seq')는 통째로 바꿀 줄에도 그대로 적는다 — 빼고 적으면 다른 키가 별칭(*names)으로 그 목록을 가져다
     쓰는 설정은 안내대로 바꾼 뒤 'found undefined alias' 로 설정 파일 전체를 못 읽는다(같은 재검증 cc-6 의 리뷰 R5)."""
-    col, have, props = _file_classes(path)
+    col, have, props, item_anchor = _file_classes(path)
     if col is not None and have is not None and len(have) < len(want) and want[:len(have)] == have:
         items = yaml.safe_dump(want[len(have):], allow_unicode=True, default_flow_style=False, width=10**9)
         return (f"# classes 목록 끝에 붙인다(번호 {len(have)}부터 — 중간에 끼우지 말 것. 줄마다 맨 앞의 '#   ' 를 뗀다):\n"
                 + "\n".join(f"#   {' ' * col}{line}" for line in items.splitlines()))
-    line = ("classes: " + (f"{props} " if props else "")
-            + yaml.safe_dump(want, allow_unicode=True, default_flow_style=True, width=10**9).strip())
-    out = (f"# classes 를 이 한 줄로 바꾼다(맨 앞의 '#   ' 를 떼고, 지금의 classes 를 — 그 아래 '- 이름' 줄이나 닫는 ']' 까지 — 지운 "
-           f"자리에 둔다. classes 가 없으면 더한다. 번호 {start}부터가 새 클래스):\n#   {line}")
+    if item_anchor:                                             # 바꿀 줄이 항목 앵커를 버린다 — 손으로 더하게 한다(sn-1)
+        names = yaml.safe_dump(want[start:], allow_unicode=True, default_flow_style=True, width=10**9).strip()
+        out = (f"# classes 의 항목에 앵커(&…)가 있어 통째로 바꿀 줄을 만들지 않았습니다 — 다른 키가 그 앵커를 별칭(*…)으로 쓰면 "
+               f"앵커를 지운 순간 설정 파일 전체를 못 읽습니다. 앵커는 그대로 두고 classes 끝(번호 {start}부터)에 이 이름들을 차례로 "
+               f"더하세요: {names}")
+    else:
+        line = ("classes: " + (f"{props} " if props else "")
+                + yaml.safe_dump(want, allow_unicode=True, default_flow_style=True, width=10**9).strip())
+        out = (f"# classes 를 이 한 줄로 바꾼다(맨 앞의 '#   ' 를 떼고, 지금의 classes 를 — 그 아래 '- 이름' 줄이나 닫는 ']' 까지 — 지운 "
+               f"자리에 둔다. classes 가 없으면 더한다. 번호 {start}부터가 새 클래스):\n#   {line}")
     if have is not None and (len(have) >= len(want) or want[:len(have)] != have):
-        out += ("\n# (지금 설정 파일의 classes 가 서버가 읽은 것과 다릅니다 — 이 줄은 서버가 읽은 목록에 붙인 것이라 그 뒤 고친 것은 "
-                "이 줄로 바뀝니다. 서버를 다시 켠 뒤 다시 보세요)")
+        out += ("\n# (지금 설정 파일의 classes 가 서버가 읽은 것과 다릅니다 — 위 안내는 서버가 읽은 목록에 붙인 것이라 그 뒤 고친 것과 "
+                "맞지 않습니다. 서버를 다시 켠 뒤 다시 보세요)")
     return out
 
 
-def _file_classes(path: Path) -> tuple[int | None, list[str] | None, str]:
+def _file_classes(path: Path) -> tuple[int | None, list[str] | None, str, bool]:
     """설정 파일(path)의 글에 적힌 classes — ('- 이름' 줄로 적은 목록이면 그 '-' 의 칸 위치 아니면 None, 이름 목록이면 그 이름들 — 없으면
     [] — 아니면 None, 목록에 단 앵커·태그의 글 — 없으면 ''). 꼴은 글을 `yaml.compose` 로 읽은 노드로 본다(글을 패턴으로 찾지 않는다) —
     [ ] 목록은 `SequenceNode.flow_style` 이 참이다. '- 이름' 줄 목록의 노드는 첫 '-' 에서 시작하니 그 칸이 '-' 의 칸이다 — 앵커·태그를
     단 목록은 '&'·'!' 에서 시작해 칸 위치가 None 이고(통째로 바꿀 한 줄을 보인다 — 드물어서 '-' 의 칸을 따로 찾지 않았다), 그 앵커·
     태그는 그 자리의 토큰(`yaml.scan`)에서 적힌 글 그대로 가져와 그 줄에 함께 적게 한다(2026-12-05 0937f1a 독립 재검증 cc-6 의 리뷰 R5 —
     다른 키가 별칭으로 그 목록을 쓴다). 별칭(*이름)이 가리키는 목록은 classes 키보다 앞의 앵커에서 시작하니 그것으로 가려 칸 위치도
-    앵커도 주지 않는다(그 앵커를 옮겨 적으면 같은 앵커가 둘이 되어 읽지 못한다 — 별칭 줄만 바꾸면 된다). 못 읽으면(없는 파일·UTF-8
-    아님·깨진 YAML·'이름: 값' 꼴이 아닌 문서) (None, None, '')."""
+    앵커도 주지 않는다(그 앵커를 옮겨 적으면 같은 앵커가 둘이 되어 읽지 못한다 — 별칭 줄만 바꾸면 된다). 넷째 값은 항목에 단 앵커
+    (`- &p person`)가 있는가다 — 통째로 바꿀 줄은 그 앵커를 살리지 못해 다른 키의 `*p` 가 깨진다(2026-12-06 ef1a63c 재검증 sn-1).
+    못 읽으면(없는 파일·UTF-8 아님·깨진 YAML·'이름: 값' 꼴이 아닌 문서) (None, None, '', False)."""
     from .ingest import listed_names
 
     try:
@@ -690,31 +716,38 @@ def _file_classes(path: Path) -> tuple[int | None, list[str] | None, str]:
         root = yaml.compose(text, Loader=yaml.SafeLoader)
         loaded = yaml.safe_load(text)
     except (OSError, ValueError, yaml.YAMLError):              # UnicodeDecodeError 는 ValueError 다
-        return None, None, ""
+        return None, None, "", False
     if not isinstance(root, yaml.MappingNode) or not isinstance(loaded, dict):
-        return None, None, ""
+        return None, None, "", False
     have = listed_names(loaded.get("classes"))
     key = node = None
     for k, v in root.value:
         if isinstance(k, yaml.ScalarNode) and k.value == "classes":
             key, node = k, v                                    # 같은 키가 둘이면 뒤의 것(safe_load 처럼)
     if not isinstance(node, yaml.SequenceNode):                 # 목록이 아니다·classes 가 없다
-        return None, have, ""
+        return None, have, "", False
     at = node.start_mark.index
     if at < key.end_mark.index:                                 # 별칭 — 앞에서 앵커를 단 목록이다
-        return None, have, ""
-    if text[at:at + 1] in ("&", "!"):                           # 앵커·태그를 단 목록 — [ ] 목록이든 '- 이름' 줄이든
-        props = []
-        for tok in yaml.scan(text, Loader=yaml.SafeLoader):     # 위에서 읽은 글이라 오류가 나지 않는다
-            if tok.start_mark.index < at:
-                continue
-            if not isinstance(tok, (yaml.AnchorToken, yaml.TagToken)):
-                break                                           # 목록이 시작됐다('['·'-')
-            props.append(text[tok.start_mark.index:tok.end_mark.index])
-        return None, have, " ".join(props)
+        return None, have, "", False
+    props, body, item_anchor = [], None, False
+    for tok in yaml.scan(text, Loader=yaml.SafeLoader):         # 위에서 읽은 글이라 오류가 나지 않는다
+        if tok.start_mark.index < at:
+            continue
+        if body is None and isinstance(tok, (yaml.AnchorToken, yaml.TagToken)):
+            props.append(text[tok.start_mark.index:tok.end_mark.index])   # 목록에 단 앵커·태그
+            continue
+        if body is None:
+            body = tok.start_mark.index                         # 목록이 시작됐다('['·'-')
+        if tok.start_mark.index >= node.end_mark.index:
+            break
+        if isinstance(tok, yaml.AnchorToken):                   # 항목에 단 앵커(- &p person) — 끝에 붙이는 줄은 괜찮다
+            item_anchor = True
+            break
+    if props:                                                   # 앵커·태그를 단 목록 — [ ] 목록이든 '- 이름' 줄이든
+        return None, have, " ".join(props), item_anchor
     if node.flow_style:                                         # [ ] 목록
-        return None, have, ""
-    return node.start_mark.column, have, ""
+        return None, have, "", item_anchor
+    return node.start_mark.column, have, "", item_anchor
 
 
 def _hash_is(path: Path, sha: str) -> bool:

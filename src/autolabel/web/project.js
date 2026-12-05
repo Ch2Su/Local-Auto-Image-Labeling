@@ -499,6 +499,9 @@ async function openModelChange(typed = "") {
     const v = $("#mc-weights").value;
     if (!v) return;
     $("#mc-path").value = v;
+    // 목록이 넣은 글은 사람이 적은 글이 아니다 — 친 뒤 목록에서 지금 시작 모델을 고르면, 바꾸기가 끝나 다시 연 창이 그 옛 경로를 '적어 둔
+    // 글' 로 넘겨받아 '클래스 읽기' 한 번에 되돌리는 '바꾸기' 가 켜졌다(2026-12-06 ef1a63c 재검증 smd-1). 다른 모델이면 읽은 뒤 고른 모델이다
+    MC.typed = false;
     mcReadChosen();
   };
   $("#mc-read").onclick = () => mcReadChosen();

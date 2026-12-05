@@ -416,11 +416,15 @@ async function mcFillCase(how) {
     if (how === "read_same") $("#mc-read").onclick();
     else if (how === "enter_same") { const n = mcReads(); pressKey("Enter"); entered = mcReads() - n; }
     else if (how === "pick_same") { w.value = "weights/old.pt"; w.onchange(); bubble("change", w); }
+    else if (how === "typed_pick_same") {    // 경로 칸에 다른 경로를 적은 뒤 목록에서 지금 시작 모델을 골랐다(목록이 경로 칸을 채운다)
+      p.value = "weights/z.pt"; fire("#mc-path", "input", p);
+      w.value = "weights/old.pt"; w.onchange(); bubble("change", w);
+    }
     else if (how === "typed_same") { p.value = "weights/old.pt"; fire("#mc-path", "input", p); pressKey("Enter"); }
     else if (how === "empty") { p.value = ""; fire("#mc-path", "input", p); $("#mc-read").onclick(); }
     else if (how === "alias") fire("#mc-aliases", "change", Object.assign(mkEl(""), { checked: true, dataset: { alias: "k" } }));
     else if (how === "pick_other") { w.value = "weights/y.pt"; w.onchange(); bubble("change", w); }
-    if (["read_same", "enter_same", "pick_same", "typed_same"].includes(how)) mcReadDone("weights/old.pt");   // 그 다시 읽기가 끝났다
+    if (["read_same", "enter_same", "pick_same", "typed_same", "typed_pick_same"].includes(how)) mcReadDone("weights/old.pt");   // 그 다시 읽기가 끝났다
     if (how === "pick_other") mcReadDone("weights/y.pt");
   }
   const before = mcShot();
@@ -1216,7 +1220,8 @@ async function auditStale(lateA = { batches: [], entries: [entry(1)] }) {   // l
   }
   out.mcLateFirst = await settle(mcLateFirst());
   out.mcFill = {};
-  for (const how of ["untouched", "read_same", "enter_same", "pick_same", "enter_reading", "typed_same", "empty", "alias",
+  for (const how of ["untouched", "read_same", "enter_same", "pick_same", "typed_pick_same", "enter_reading", "typed_same",
+                     "empty", "alias",
                      "pick_other", "pick_reading_other", "pick_reading_same", "pick_reading_spelled", "pick_failed_spelled",
                      "nobase_pick"]) {
     out.mcFill[how] = await settle(mcFillCase(how));
@@ -1981,3 +1986,14 @@ def test_no_late_answer_ends_in_an_unhandled_error(got):
     """어느 경우에도 기다리지 않은 비동기 함수가 예외로 끝나지 않는다 — 늦은 답이 닫힌 창·다른 창의 없는 칸을 만지면 브라우저에서는
     콘솔 오류뿐이라 화면으로는 안 보인다(하네스는 멈추지 않고 모은다)."""
     assert got["unhandled"] == []
+
+
+def test_model_change_list_fill_after_typing_is_not_typed_text(got):
+    """경로 칸에 다른 경로를 적은 뒤 목록에서 지금 시작 모델을 고르면 경로 칸의 글은 목록이 넣은 것이다 — 사람이 적은 글(typed)이 아니니
+    바꾸기가 끝나 다시 연 창은 새 설정으로 열고 바꾼 시작 모델(x.pt)을 채워 읽는다(2026-12-06 ef1a63c 재검증 smd-1: 전에는 typed 가 참으로
+    남아 다시 연 창이 옛 시작 모델(old.pt)을 '적어 둔 글' 로 넘겨받아, '클래스 읽기' 한 번에 그리로 되돌리는 '바꾸기' 가 켜졌다)."""
+    case = got["mcFill"]["typed_pick_same"]
+    _fill_opened(case, "typed_pick_same")
+    b = case["before"]
+    assert b["path"] == "weights/old.pt" and b["typed"] is False and b["chosen"] is False
+    _reopened_on_the_new_start_model(case, "typed_pick_same")

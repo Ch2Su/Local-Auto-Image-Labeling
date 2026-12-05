@@ -37,9 +37,7 @@ from __future__ import annotations
 
 import argparse
 import collections
-import sqlite3
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
@@ -49,7 +47,7 @@ import numpy as np  # noqa: E402
 
 from autolabel.config import Config  # noqa: E402
 from autolabel.masks import DROP, MAX_MASKS, bbox, clean, covered, paint_array  # noqa: E402
-from autolabel.store import Store  # noqa: E402
+from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
 from autolabel.yolo_io import ODD_CLASS_SQL, is_class_number  # noqa: E402
 
 Rect = tuple[int, int, int, int]
@@ -219,10 +217,7 @@ def main() -> int:
         print("\n넣을 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
         return 1
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    bak = cfg.db.with_name(f"{cfg.db.name}.bak_mask_{stamp}")
-    with sqlite3.connect(cfg.db) as src, sqlite3.connect(bak) as dst:
-        src.backup(dst)
+    bak = copy_db(cfg.db, free_backup_path(cfg.db, "mask"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다(2026-12-06 재검증 D)
     print(f"\nDB 를 떠 두었다: {bak}")
     done, changed = 0, []
     for r, new in plan:

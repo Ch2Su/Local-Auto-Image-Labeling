@@ -48,7 +48,6 @@ from __future__ import annotations
 import argparse
 import collections
 import json
-import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -59,7 +58,7 @@ from autolabel.classmap import norm  # noqa: E402
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import ClassAdopts, ClassNameClash, Store  # noqa: E402
+from autolabel.store import ClassAdopts, ClassNameClash, Store, copy_db, free_backup_path  # noqa: E402
 from autolabel.yolo_io import ODD_CLASS_SQL, Box, is_class_number  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
@@ -252,11 +251,9 @@ def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | 
     return {n: i for i, n in enumerate(names)}
 
 
-def backup(cfg: Config, stamp: str) -> Path:
-    bak = cfg.db.with_name(f"{cfg.db.name}.bak_owl_{stamp}")
-    with sqlite3.connect(cfg.db) as src, sqlite3.connect(bak) as dst:
-        src.backup(dst)
-    return bak
+def backup(cfg: Config) -> Path:
+    """DB 사본 — 같은 초에 두 번 돌려도 앞 사본을 덮지 않는 이름으로(`free_backup_path`, 2026-12-06 ef1a63c 재검증 D)."""
+    return copy_db(cfg.db, free_backup_path(cfg.db, "owl"))
 
 
 def cmd_apply(cfg: Config, store: Store, a) -> int:
@@ -315,8 +312,9 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
             print("\n넣을 이미지가 없다 — 아무것도 바꾸지 않았다(DB 도 뜨지 않았다)")
             return 1
         return 0
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    print(f"DB 를 떠 두었다: {backup(cfg, stamp)}")
+    bak = backup(cfg)
+    stamp = bak.name.split(".bak_owl_", 1)[1]
+    print(f"DB 를 떠 두었다: {bak}")
     idx = class_index(cfg, store, write=True, adopt=a.adopt_boxes)
     if idx is None:
         return 2

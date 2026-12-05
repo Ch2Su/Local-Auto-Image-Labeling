@@ -485,3 +485,18 @@ def test_path_map_rules_apply_once_and_fill_rel(source, tmp_path):
     assert all(bsd.map_path(str(source["root"] / "img" / "a.jpg"), rules) == str(moved / "a.jpg") for _ in range(1))
     info = bsd.build(source["db"], tmp_path / "exp", path_map=rules)
     assert info["train"] == 2
+
+
+def test_a_negative_class_number_is_not_counted_as_the_last_class(source):
+    """앱 밖에서 쓴 -1 을 보기(survey)가 names[-1] 로 읽어 맨 끝 클래스로 셌다 — 이 세트에 없는 클래스의 박스로 보였다(2026-12-06
+    ef1a63c 재검증 C). 목록 안의 번호만 이름으로, 그 밖은 cls_<번호> 로 센다."""
+    ids = source["ids"]
+    with source["store"].connect() as con:
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, -1, 0.5, 0.5, 0.2, 0.2, 'human')", (ids["b"],))
+    con = bsd.open_readonly(source["db"])
+    try:
+        names = bsd.class_names(con)
+        info = bsd.survey(con, bsd.select_ids(con), names, [])
+    finally:
+        con.close()
+    assert info["boxes"]["cls_-1"] == 1 and names[-1] not in info["boxes"], dict(info["boxes"])

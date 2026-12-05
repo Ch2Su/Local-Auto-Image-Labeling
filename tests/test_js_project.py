@@ -361,12 +361,15 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
                "data": {"adopt": {**adopt, "total": 4, "boxes": [{"index": 1, "name": "cone", "n": 4}]}}}
     busy_text = "학습 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요"       # 서버 JobBusy — adopt 가 없는 409
     busy = {"status": 409, "detail": busy_text, "data": {"detail": busy_text}}
+    two = {"total": 3, "images": 2, "ids": [4, 5], "lost": 0,          # 두 번호 — 번호마다 싣는다(ef1a63c 재검증 aa-3)
+           "boxes": [{"index": 1, "name": "cone", "n": 2}, {"index": 2, "name": "bus", "n": 1}]}
     scenes = {
         "adopt": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": done},
         "plain": {"plan": {**base, "adopt": {}}, "yes": True, "answer": done},
         "changed": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": changed},
         "busy": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": busy},
         "declined": {"plan": {**base, "adopt": adopt}, "yes": False, "answer": done},
+        "two": {"plan": {**base, "adopt": two}, "yes": True, "answer": done},
     }
     script = "\n".join([
         "let calls = [], SCENE = null, MC = null;",
@@ -438,6 +441,11 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
 
     d = got["declined"]["calls"]                                                       # 아니오 — 보내지 않는다
     assert [x[0] for x in d] == ["confirm"], d
+
+    t = got["two"]["calls"]                    # 두 번호의 박스 — 번호마다 본 수를 싣는다(2026-12-06 ef1a63c 재검증 aa-3: 박스가 한 번호뿐인
+    ask = next(c[1] for c in t if c[0] == "confirm")                  # 장면만 있어 첫 번호만 싣는 돌연변이가 살아남았다)
+    assert "번호 1 → 'cone' 2개" in ask and "번호 2 → 'bus' 1개" in ask, ask
+    assert ["api", "/api/model", "PUT", {**body, "adopt": {"1": 2, "2": 1}}] in t, t
 
 
 # ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다

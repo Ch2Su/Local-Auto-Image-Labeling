@@ -2783,6 +2783,7 @@ SNIPPET_CLASSES = {
     "flow_anchor_used": ("classes: &names [person, car]\nreport:\n  names: *names\n", "classes: &names [person, car]"),
     "block_tag": ("classes: !!seq\n- person\n- car\n", "classes: !!seq\n- person\n- car"),
     "block_alias": ("classes: *names\n", "classes: *names"),                 # 앞의 names 키(&names)를 가져온다
+    "block_item_anchored": ("classes:\n- &p person\n- car\n", None),        # 항목 앵커 — 끝에 붙이는 줄은 앵커를 건드리지 않는다
     "edited_after_read": ("classes:\n- person\n- truck\n", "classes:\n- person\n- truck"),       # 서버가 읽은 뒤 손으로 고쳤다
     "block_already_added": ("", ""),                                         # 아래에서 계획한 목록 전체를 '- 이름' 줄로 적는다
     "block_panel_added": ("classes:\n- person\n- car\n", None),              # 서버가 읽은 목록에는 화면에서 더한 'Van' 이 있다
@@ -2791,7 +2792,8 @@ SNIPPET_CLASSES = {
     "missing": (None, None),
     "broken": (None, None),
 }
-SNIPPET_APPENDS = {"block_0", "block_2", "block_4_comments", "block_after_a_same_key", "block_panel_added"}    # 끝에 붙인다
+SNIPPET_APPENDS = {"block_0", "block_2", "block_4_comments", "block_after_a_same_key", "block_panel_added",
+                   "block_item_anchored"}                                    # 끝에 붙인다
 SNIPPET_PROPS = {"block_anchor": "&names", "block_anchor_used": "&names", "flow_anchor_used": "&names", "block_tag": "!!seq"}
 SNIPPET_NOTES = {"edited_after_read", "block_already_added"}               # 손으로 고친 것이 이 줄로 바뀐다고 알린다
 
@@ -2860,3 +2862,78 @@ def test_config_snippet_classes_follow_the_file_and_read_back_as_written(cfg, st
         props = SNIPPET_PROPS.get(style)
         assert len(body) == 1 and body[0].startswith(f"classes: {props} [" if props else "classes: ["), snippet
     assert bool(notes) == (style in SNIPPET_NOTES), snippet
+
+
+@pytest.mark.parametrize("style", ["flow", "block_edited"])
+def test_config_snippet_does_not_drop_an_anchor_on_a_classes_item(cfg, style):
+    """classes 의 한 항목에 앵커(`&p person`)가 있고 다른 키가 그 별칭(`*p`)을 쓰면, classes 를 통째로 바꿀 한 줄은 그 앵커를 버려 안내대로
+    바꾼 뒤 'found undefined alias' 로 설정 파일 전체를 못 읽었다(2026-12-06 ef1a63c 재검증 sn-1 — [ ] 목록이거나 서버가 읽은 뒤 손으로
+    고친 '- 이름' 줄 목록). 이제 바꿀 줄을 내주지 않고 앵커를 둔 채 끝에 더할 이름들을 보인다 — 그대로 더하면 별칭도 읽힌다."""
+    from autolabel import projects
+
+    classes = "classes: [&p person, car]\n" if style == "flow" else "classes:\n- &p person\n- truck\n"
+    text = "data:\n  db: data/x.db\n" + classes + "report:\n  first: *p\n"
+    cfg.path.write_text(text, encoding="utf-8")
+    want = ["person", "car", "cone", "no"]
+    snippet = projects.config_snippet(cfg, "weights/x.pt", {"aliases": {}, "added": ["cone", "no"], "classes": want})
+    assert "항목에 앵커(&…)가 있어 통째로 바꿀 줄을 만들지 않았습니다" in snippet and "classes: [" not in snippet, snippet
+    added = snippet.split("이 이름들을 차례로 더하세요: ", 1)[1].split("\n", 1)[0]
+    assert added == "[cone, 'no']", added                                   # 'no' 는 따옴표째 — 적은 그대로 읽힌다
+    assert ("서버가 읽은 것과 다릅니다" in snippet) == (style == "block_edited"), snippet
+    if style == "flow":
+        done = text.replace("car]", "car, " + added[1:-1] + "]")
+    else:
+        done = text.replace("- truck\n", "- truck\n- cone\n- 'no'\n")
+    loaded = yaml.safe_load(done)                                            # 앵커가 남아 별칭이 읽힌다
+    assert loaded["report"] == {"first": "person"} and loaded["classes"][-2:] == ["cone", "no"], done
+
+
+def test_hand_written_config_snippet_warns_about_boxes_the_new_class_takes(root, template, monkeypatch, tmp_path):
+    """손으로 쓰는 config.yaml 의 시작 모델 바꾸기는 화면이 묻지 않는다(설정 파일에 직접 적으라는 조각만) — 조각대로 적고 서버를 다시 켜면
+    heal_config_classes 가 묻지 않고 붙여, 새로 붙는 번호(2 — truck)를 이미 쓰는 박스가 말없이 truck 박스가 됐다. 이제 조각 끝에 그 박스의
+    번호·이름·수·이미지 id 를 적는다(2026-12-06 ef1a63c 재검증 aa-1: 전에는 미리 보기·조각·안내 어디에도 그 박스가 없었다). 박스가 없으면
+    조각은 전과 같다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    coco_project(root, template, monkeypatch, tmp_path)               # 가짜 가중치(weights/yolo26n.pt — COCO)만 쓴다
+    tstore = Store(template.cfg.db)
+    tstore.set_classes(["car", "person"])
+    picks = [{"model": 7, "name": "truck"}]
+    plain = projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt", picks=picks)
+    assert "주의" not in plain["snippet"] and projects.adopt_note(plain["adopt"]) == ""
+    a = new_image(tstore, root, "a.jpg")
+    tstore.set_boxes(a, [Box(2, 0.5, 0.5, 0.2, 0.2, None, "human")])
+    plan = projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt", picks=picks)
+    assert not plan["editable"] and plan["adopt"]["boxes"] == [{"index": 2, "name": "truck", "n": 1}]
+    assert plan["snippet"].startswith(plain["snippet"])
+    note = plan["snippet"][len(plain["snippet"]):]
+    assert "번호 2(truck) 1개" in note and f"이미지 1장의 id: {a}" in note and "묻지 않고" in note
+    assert all(line.startswith("#") for line in note.splitlines())      # 붙여 넣어도 YAML 이 읽지 않는 주석 줄이다
+
+
+def test_change_model_counts_boxes_on_the_model_class_after_a_config_only_class(root, template, monkeypatch, tmp_path):
+    """설정에만 있는 뒤쪽 클래스(bus — 번호 2)와 이 모델이 붙이는 클래스(cone — 번호 3)가 함께 붙을 때 cone 의 번호를 이미 쓰는 박스도
+    미리 보기의 adopt 가 센다 — 세는 범위의 끝은 새 목록 길이다. 2026-12-06 ef1a63c 재검증 aa-2: 끝을 'DB 길이 + 새로 붙는 수' 로 줄이는
+    돌연변이(번호 2 까지만 센다)가 살아남았다 — 그러면 미리 보기가 이 박스를 빼고, 바꾸기는 쓰기 트랜잭션에서야 막혀 확인할 수가 없었다."""
+    from autolabel import projects
+    from autolabel.yolo_io import Box
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    store = Store(project.cfg.db)
+    a = new_image(store, root, "a.jpg")
+    store.set_boxes(a, [Box(3, 0.5, 0.5, 0.2, 0.2, None, "human")])
+    raw = yaml.safe_load(project.cfg.path.read_text(encoding="utf-8"))
+    raw["classes"] = ["walker", "car", "bus"]                               # 손으로 더했다 — DB 에는 아직 없다
+    project.cfg.path.write_text(yaml.safe_dump(raw, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    cfg = Config.load(project.cfg.path)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    plan = projects.plan_change(cfg, store, weights=str(o365), picks=picks)
+    assert plan["classes"] == ["walker", "car", "bus", "cone"] and plan["added"] == ["cone"], plan
+    assert plan["adopt"] == {"total": 1, "images": 1, "ids": [a], "lost": 0, "boxes": [{"index": 3, "name": "cone", "n": 1}]}
+    with pytest.raises(projects.ModelAdopts) as err:
+        projects.change_model(cfg, store, weights=str(o365), picks=picks)
+    assert err.value.held == {3: 1}
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, adopt={3: 1})
+    assert out["added"] == ["cone"] and store.get_classes() == ["walker", "car", "bus", "cone"]
+    assert [x.cls for x in store.get_boxes(a)] == [3]

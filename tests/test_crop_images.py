@@ -127,6 +127,7 @@ def test_an_image_with_an_odd_class_box_is_skipped_and_the_run_goes_on(cfg, stor
 
     code, out = run("--ids", f"{ids[0]},{ids[1]}", "--box", "0,0,50,60", "--apply")
     assert code == 1 and "잘라 바꿈 1장" in out and f"자르지 않은 것 [{ids[0]}]" in out, out
+    assert "\n1장 · 100×60 → 50×60" in out, out             # 요약은 자를 장만(2026-12-06 ef1a63c 재검증 A — 전에는 건너뛴 장까지 2장)
     assert [Path(store.get_image(i)["path"]).name for i in ids] == ["a.jpg", "b_c0-0-50-60.jpg"]
     assert keys(store.get_boxes(ids[0])) == a_boxes and (cfg.labeled / "images" / "cam-1" / "a.jpg").is_file()
     assert sorted(p.name for p in labels.iterdir()) == ["a.txt", "b_c0-0-50-60.txt"]
@@ -156,3 +157,36 @@ def test_a_lost_box_with_a_negative_class_number_is_not_named_as_the_last_class(
         con.execute("UPDATE boxes SET cls = -1 WHERE image_id = ? AND cls = 0", (i,))
     code, out = run("--ids", str(i), "--box", "0,0,50,60")
     assert code == 0 and "잃는 것 {'-1': 1}" in out, out
+
+
+def test_two_runs_in_one_second_keep_both_backups(cfg, store, run, monkeypatch):
+    """같은 초에 다른 장을 두 번 자르면 둘째가 첫 실행 전 DB 사본을 덮고 보관 폴더 mkdir 에서 죽었다 — 남은 사본에는 이미 자른 첫 장이
+    들어 있었다(2026-12-06 ef1a63c 재검증 D). 이제 사본·보관 폴더가 둘이고 첫 사본은 첫 실행 전 그대로다."""
+    from test_tools_edges import freeze_store_clock
+
+    from autolabel.store import Store
+
+    stamp = freeze_store_clock(monkeypatch)
+    a = put(store, cfg.unlabeled / "cam-1" / "a.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    b = put(store, cfg.unlabeled / "cam-1" / "b.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    for i in (a, b):
+        code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+        assert code == 0 and "잘라 바꿈 1장" in out, out
+    baks = sorted(p.name for p in cfg.db.parent.glob("labeling.db.bak_crop_*"))
+    assert baks == [f"labeling.db.bak_crop_{stamp}", f"labeling.db.bak_crop_{stamp}_2"], baks
+    assert sorted(p.name for p in (cfg.db.parent / "backups").glob("crop_*")) == [f"crop_{stamp}", f"crop_{stamp}_2"]
+    first = Store(cfg.db.parent / baks[0])
+    assert Path(first.get_image(a)["path"]).name == "a.jpg"                 # 첫 실행 전 그대로
+
+
+def test_an_existing_keep_folder_stops_before_the_backup(cfg, store, run, monkeypatch):
+    """보관 폴더 이름이 이미 있으면(같은 초의 다른 실행이 만들었다) DB 사본을 뜨기 전에 멈춘다 — 그림·DB 그대로(재검증 D)."""
+    from test_tools_edges import freeze_store_clock
+
+    stamp = freeze_store_clock(monkeypatch)
+    i = put(store, cfg.unlabeled / "cam-1" / "a.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    (cfg.db.parent / "backups" / f"crop_{stamp}").mkdir(parents=True)
+    with pytest.raises(FileExistsError):
+        run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert not list(cfg.db.parent.glob("labeling.db.bak_crop_*"))
+    assert Path(store.get_image(i)["path"]).name == "a.jpg"

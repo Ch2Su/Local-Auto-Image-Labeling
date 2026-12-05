@@ -501,6 +501,20 @@ def copy_db(src: Path, dst: Path) -> Path:
     return dst
 
 
+def free_backup_path(db: Path, tag: str) -> Path:
+    """도구가 DB 를 바꾸기 전에 뜨는 사본의 이름 — `<db 이름>.bak_<tag>_<초 단위 시각>`, 그 이름(이나 뜨는 중의 `.tmp`)이 이미 있으면
+    `_2`·`_3` … 을 붙인 첫 빈 이름. 2026-12-06 ef1a63c 재검증 D: 시각만으로 지어 같은 초에 두 번 돌리면 두 번째 실행이 첫 실행 전의
+    사본을 말없이 덮었다(crop_images·mask_images — merge_class·import_proposals 도 같은 꼴). 같은 초에 같은 DB 로 두 도구를 동시에
+    시작하는 일까지는 막지 않는다(이름은 `copy_db` 가 다 뜬 뒤에야 생긴다)."""
+    db = Path(db)
+    base = db.with_name(f"{db.name}.bak_{tag}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
+    path, n = base, 1
+    while path.exists() or path.with_name(path.name + ".tmp").exists():
+        n += 1
+        path = base.with_name(f"{base.name}_{n}")
+    return path
+
+
 # DB 스키마 버전 — SQLite 머리의 `PRAGMA user_version` 에 적는다 (2026-11-28, 포터블 앱 5단계 — docs/portable/m01-survey.md).
 # 그 전에는 버전이 없었고(0), 열을 더하는 일은 `Store.__init__` 이 '없으면 더한다'(ALTER TABLE ADD COLUMN)로 맞췄다. 그것으로
 # 열 하나는 충분했지만, 이미지 경로처럼 **값을 바꾸는** 마이그레이션(계획 6단계)은 '어디까지 했나' 를 알아야 한다.

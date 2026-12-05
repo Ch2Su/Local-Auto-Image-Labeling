@@ -143,7 +143,8 @@ def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: 
         # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 클래스로 세지 않고 아래에서 따로 센다(--apply 는 멈춘다).
         # 2026-12-05 5935117 독립 검증 x-1 — 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
         if r["image_id"] in chosen and is_class_number(r["cls"]):
-            out["boxes"][names[r["cls"]] if r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
+            # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다(2026-12-06 ef1a63c 재검증 C) — 목록 안의 번호만 이름으로
+            out["boxes"][names[r["cls"]] if 0 <= r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
     odd = odd_class_boxes(con, ids)          # 그 박스가 든 이미지 id 도 — --apply 가 멈출 때 고칠 곳으로 말한다(0937f1a 독립 검증 F1)
     out["odd"], out["odd_ids"] = sum(odd.values()), sorted(odd)
     out["masked"] = len({r[0] for r in con.execute("SELECT DISTINCT image_id FROM masks")} & chosen)

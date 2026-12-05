@@ -36,14 +36,13 @@ import sqlite3
 import sys
 import tempfile
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
-from autolabel.store import Store, _iou_xywh, _now, _write_lock  # noqa: E402
+from autolabel.store import Store, _iou_xywh, _now, _write_lock, copy_db, free_backup_path  # noqa: E402
 from autolabel.yolo_io import ODD_CLASS_SQL, Box, is_class_number  # noqa: E402
 
 OVERLAP = 0.85   # 합친 뒤 같은 자리에 겹치는 박스 — label_qa 의 duplicate 와 같은 기준
@@ -77,7 +76,8 @@ def approved_counts(store: Store, names: list[str]) -> dict[str, int]:
     for c, n in rows:
         # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 한 칸에 모은다 — 2026-12-05 5935117 독립 검증 x-1: 전에는
         # names[2.5]·'car' < 정수 의 TypeError 로 보기만 하는 것부터 멈췄다
-        key = (names[c] if c < len(names) else f"cls_{c}") if is_class_number(c) else "정수가 아닌 번호"
+        # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다(2026-12-06 ef1a63c 재검증 C) — 목록 안의 번호만 이름으로
+        key = (names[c] if 0 <= c < len(names) else f"cls_{c}") if is_class_number(c) else "정수가 아닌 번호"
         out[key] = out.get(key, 0) + n
     return out
 
@@ -130,6 +130,10 @@ def main() -> int:
         moving = [r for r in rows if r["cls"] == si]
         images = sorted({r["image_id"] for r in moving})
         odd = odd_boxes(con, images)        # 합치기가 다시 쓸 박스에 정수가 아닌 번호 — 보기·--apply 둘 다 알린다(머리말)
+        # 이미지 행이 없는 src 박스 — 합치기는 이미지째 다시 써서 못 옮기니, 전에는 사본을 뜬 뒤 '남아 되돌렸습니다' 로 멈췄다
+        # (2026-12-06 ef1a63c 재검증 B). 보기·--apply 둘 다 알리고 --apply 는 뜨기 전에 멈춘다
+        orphans = [r[0] for r in con.execute("SELECT id FROM boxes WHERE cls=? AND image_id NOT IN (SELECT id FROM images)"
+                                             " ORDER BY id", (si,))]
     # 합친 뒤 같은 자리에 dst 가 둘이 되는 곳 — 원래 src 박스와 dst 박스가 크게 겹친 것
     staying: dict[int, list] = {}
     for r in rows:
@@ -146,24 +150,28 @@ def main() -> int:
     print("  origin 별 박스:", dict(Counter(r["origin"] for r in moving)))
     print(f"  합치면 같은 자리에 {args.dst} 가 둘이 되는 곳 (IoU ≥ {OVERLAP}): {len(dups)}곳", sorted(dups))
     print("  승인 박스 수:", approved_counts(store, names))
+    orphan_why = ""
+    if orphans:
+        more = f" 외 {len(orphans) - 20}개" if len(orphans) > 20 else ""
+        orphan_why = (f"이미지 행이 없는 {args.src} 박스 {len(orphans)}개(박스 id {', '.join(map(str, orphans[:20]))}{more} — 앱 밖에서 "
+                      f"이미지 행을 지운 흔적)는 합치기가 옮기지 못합니다. 검수 서버를 끈 뒤 sqlite3 로 \"SELECT id, image_id FROM boxes "
+                      f"WHERE cls={si} AND image_id NOT IN (SELECT id FROM images)\" 로 찾아 지운 뒤")
     if not args.apply:
         if odd:
             print(f"\n[경고] {odd_why(odd, '--apply 하세요')} (지금 --apply 하면 DB 를 뜨기 전에 멈춥니다)")
+        if orphans:
+            print(f"\n[경고] {orphan_why} --apply 하세요 (지금 --apply 하면 DB 를 뜨기 전에 멈춥니다)")
         print("\n보기만 했습니다. 바꾸려면 --apply")
         return 0
     if odd:
         # DB 를 뜨기 전에, 아무것도 바꾸지 않고 멈춘다 — 전에는 사본을 뜬 뒤 트랜잭션 안의 _box_key 에서 ValueError traceback 이었다
         # (2026-12-05 0937f1a 독립 검증 rv-docs-1)
         sys.exit(f"{odd_why(odd, '다시 돌리세요')} (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
+    if orphans:
+        sys.exit(f"{orphan_why} 다시 돌리세요 (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
 
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    bak = cfg.db.with_name(f"{cfg.db.name}.bak_merge_{stamp}")
-    src_con, bak_con = sqlite3.connect(cfg.db), sqlite3.connect(bak)
-    try:
-        src_con.backup(bak_con)
-    finally:
-        bak_con.close()
-        src_con.close()
+    bak = copy_db(cfg.db, free_backup_path(cfg.db, "merge"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다(재검증 D)
+    stamp = bak.name.split(".bak_merge_", 1)[1]
     print(f"\nDB 를 떠 두었습니다: {bak}")
 
     batch = f"클래스 합침: {args.src} → {args.dst} {stamp}"

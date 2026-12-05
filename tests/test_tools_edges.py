@@ -654,3 +654,83 @@ def test_auto_capture_stops_when_the_config_classes_is_not_a_name_list(tmp_path,
         assert ac.main() == 1, bad
         out = capsys.readouterr().out
         assert "설정 파일(c.yaml)의 classes" in out and "DB 에 클래스가 아직 없어 설정의 classes 를 쓰려 했습니다" in out, out
+
+
+def freeze_store_clock(monkeypatch) -> str:
+    """같은 초에 두 번 돌린 것처럼 — store 의 시각(사본 이름 `free_backup_path` 도 이것을 읽는다)을 한 초로 묶는다. 묶은 시각 글자."""
+    from datetime import datetime
+
+    import autolabel.store as st
+
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 6, 1, 2, 3, tzinfo=tz)
+
+    monkeypatch.setattr(st, "datetime", Frozen)
+    return "20261206_010203"
+
+
+def test_free_backup_path_never_names_an_existing_backup(tmp_path, monkeypatch):
+    """같은 초에 두 번 뜨면 둘째는 `_2` 를 붙인다 — 뜨는 중의 `.tmp` 가 있는 이름도 피한다(2026-12-06 ef1a63c 재검증 D: 전에는 시각만으로
+    지어 같은 초의 둘째 실행이 첫 실행 전 사본을 덮었다)."""
+    import autolabel.store as st
+
+    freeze_store_clock(monkeypatch)
+    db = tmp_path / "labeling.db"
+    first = st.free_backup_path(db, "mask")
+    assert first.name == "labeling.db.bak_mask_20261206_010203"
+    first.write_bytes(b"1")
+    second = st.free_backup_path(db, "mask")
+    assert second.name == "labeling.db.bak_mask_20261206_010203_2"
+    (tmp_path / (second.name + ".tmp")).write_bytes(b"")
+    assert st.free_backup_path(db, "mask").name == "labeling.db.bak_mask_20261206_010203_3"
+
+
+def test_mask_images_twice_in_one_second_keeps_both_backups(tmp_path, monkeypatch, capsys):
+    """같은 초에 mask_images --apply 를 두 번(이미지 1, 이미지 2) 돌리면 둘째가 첫 실행 전 사본을 덮어, 남은 사본에 첫 영역이 이미
+    들어 있었다(2026-12-06 ef1a63c 재검증 D). 이제 사본이 둘이고 첫 사본에는 영역이 없다."""
+    import mask_images
+
+    s, cfg, ids = _mask_db(tmp_path)
+    stamp = freeze_store_clock(monkeypatch)
+    for i in ids[:2]:
+        monkeypatch.setattr(sys, "argv", ["mask_images.py", "--config", str(cfg), "--mask", f"{i}:0,0,10,10", "--apply"])
+        assert mask_images.main() == 0
+    baks = sorted(p.name for p in s.db_path.parent.glob("labeling.db.bak_mask_*"))
+    assert baks == [f"labeling.db.bak_mask_{stamp}", f"labeling.db.bak_mask_{stamp}_2"], baks
+    first = Store(s.db_path.parent / baks[0])
+    assert [len(first.get_masks(i)) for i in ids] == [0, 0, 0]               # 첫 실행 전 그대로
+
+
+def test_merge_class_stops_before_the_backup_on_a_box_without_an_image_row(tmp_path, monkeypatch, capsys):
+    """앱 밖에서 이미지 행만 지워 src 박스가 이미지 없이 남으면 합치기가 그 박스를 못 옮긴다 — 전에는 보기는 아무 말이 없고, --apply 가
+    DB 를 뜬 뒤 'van 박스가 1개 남아 되돌렸습니다' 로 멈춰 쓸모없는 사본만 남겼다(2026-12-06 ef1a63c 재검증 B). 이제 보기가 그 박스
+    id 로 `[경고]` 하고 --apply 는 뜨기 전에 멈춘다."""
+    import merge_class
+
+    s, cfg, a, b, c = _merge_db(tmp_path)
+    with sqlite3.connect(s.db_path) as con:                                  # foreign_keys 꺼진 sqlite3 — 앱 밖
+        con.execute("DELETE FROM images WHERE id = ?", (b,))
+        orphan = con.execute("SELECT id FROM boxes WHERE image_id = ? AND cls = 2", (b,)).fetchone()[0]
+    con.close()
+    before = s.get_classes()
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg)])
+    assert merge_class.main() == 0
+    out = capsys.readouterr().out
+    assert f"[경고] 이미지 행이 없는 van 박스 1개(박스 id {orphan} " in out and "DB 를 뜨기 전에 멈춥니다" in out, out
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg), "--apply"])
+    with pytest.raises(SystemExit, match=rf"박스 id {orphan} .*DB 사본도 뜨지 않았습니다\)$"):
+        merge_class.main()
+    assert s.get_classes() == before and [x.cls for x in s.get_boxes(a)] == [2]
+    assert not list(s.db_path.parent.glob("labeling.db.bak_merge_*"))
+
+
+def test_merge_class_does_not_count_a_negative_class_number_as_the_last_class(tmp_path):
+    """승인 박스 수가 앱 밖에서 쓴 -1 을 names[-1] 로 읽어 맨 끝 클래스(van)로 셌다(2026-12-06 ef1a63c 재검증 C)."""
+    import merge_class
+
+    s, cfg, a, b, c = _merge_db(tmp_path)
+    with s.connect() as con:
+        con.execute("UPDATE boxes SET cls = -1 WHERE image_id = ?", (c,))       # c 는 승인 — truck 이던 박스
+    assert merge_class.approved_counts(s, ["car", "truck", "van"]) == {"van": 1, "cls_-1": 1}
