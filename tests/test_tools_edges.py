@@ -473,6 +473,9 @@ TOOL_RUNS = {
     "merge_class --apply": lambda c, i, o: ["merge_class.py", "cone", "car", "--config", c, "--apply"],
     "label_qa": lambda c, i, o: ["label_qa.py", "--config", c, "--weights", "none.pt", "--dup-only", "--out", str(o / "qa")],
     "label_qa_claude": lambda c, i, o: ["label_qa_claude.py", "--config", c, "--qa-dir", str(o / "qa"), "--dry-run"],
+    "work_batch": lambda c, i, o: ["work_batch.py", "--config", c, "--ids", str(i)],
+    "work_batch --apply": lambda c, i, o: ["work_batch.py", "--config", c, "--ids", str(i), "--apply"],
+    "build_vehicle_crops": lambda c, i, o: ["build_vehicle_crops.py", "--config", c],
 }
 
 
@@ -523,7 +526,31 @@ def test_tools_refuse_a_damaged_db_before_writing_anything(tmp_path, monkeypatch
         module.main()
     said = str(caught.value.code)
     assert "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스 1개" in said and "labeler.py" in said and "repair" in said, said
+    assert f": {db}\n" in said, said           # 고칠 DB 를 가리킨다 — 보기만의 임시 사본이 아니라
     assert state() == before
+
+
+def test_import_aihub_and_domain_review_refuse_a_damaged_db(tmp_path):
+    """AI Hub 넣기 도구(둘 다 `import_aihub_pm.open_store` 로 연다 — 보기도 넣기도)와 domain_review 도 같은 글로 멈춘다."""
+    import domain_review
+    import import_aihub_pm
+
+    from autolabel.config import Config
+    from helpers import as_old_db
+
+    db = tmp_path / "data" / "labeling.db"
+    s = Store(db)
+    s.set_classes(["car"])
+    s.ingest_batch([{"path": str(tmp_path / "a.jpg"), "source": "legacy", "width": 64, "height": 48, "status": "approved",
+                     "boxes": [box(0)], "camera": None}])
+    with s.connect() as con:
+        as_old_db(con)
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) SELECT id, 'car', 0.5, 0.5, 0.2, 0.2, 'human' FROM images")
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    for call in (lambda: import_aihub_pm.open_store(cfg, write=False), lambda: import_aihub_pm.open_store(cfg, write=True),
+                 lambda: domain_review.load(cfg)):
+        with pytest.raises(SystemExit, match=r"(?s)^\[중단\] .*정수가 아니거나 좌표가 숫자가 아닌 박스 1개.*repair"):
+            call()
 
 
 def test_test_baseline_refuses_a_damaged_db_before_clearing_its_folder(tmp_path, monkeypatch):

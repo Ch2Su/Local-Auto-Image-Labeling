@@ -66,6 +66,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, pretrained_path, resolve
 from autolabel.grouping import base_name, group_images
+from autolabel.integrity import DamagedDB, open_readonly
 from autolabel.yolo_io import plain_image_open
 
 
@@ -129,7 +130,10 @@ SHEET_COLS = 6
 
 
 def load(cfg: Config) -> tuple[list[dict], dict[int, str], list[str]]:
-    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩
+    try:
+        con = open_readonly(cfg.db)    # 읽기 전용 — 앱 밖에서 쓴 꼴의 줄이 든 DB 는 열지 않는다(integrity.py)
+    except DamagedDB as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute(
         "SELECT id, name, path, source, split, grp, dhash, width, height, camera, domain"

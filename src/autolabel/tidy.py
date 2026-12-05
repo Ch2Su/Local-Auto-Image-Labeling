@@ -446,9 +446,9 @@ def tidy_approved(
                 shutil.move(str(dst), str(src))
             except Exception as exc2:
                 # 되돌리지도 못했다 — 파일은 dst, DB 는 옛 경로다. 라벨을 파일 옆에 남기고 여기서
-                # 멈춘다(예외가 나가면 웹 UI 작업의 뒤이은 prune 도 돌지 않는다). ValueError 는 클래스 번호가 정수가 아닌 박스 —
-                # 그 라벨은 못 남겨도 아래의 알림(DB 경로를 고칠 것)이 묻히면 안 된다
-                with contextlib.suppress(OSError, ValueError):
+                # 멈춘다(예외가 나가면 웹 UI 작업의 뒤이은 prune 도 돌지 않는다). 그 라벨을 못 남겨도 아래의 알림(DB 경로를 고칠 것)이
+                # 묻히면 안 된다
+                with contextlib.suppress(OSError):
                     write_yolo_txt(lbl, boxes)
                 raise RuntimeError(
                     f"{src.name}: DB 경로 갱신({exc})과 되돌리기({exc2})가 모두 실패했습니다. 파일은 "
@@ -468,10 +468,5 @@ def tidy_approved(
         except OSError as exc:
             # 라벨 .txt 는 DB 의 사본이라 못 써도 라벨은 남는다. 정리 전체를 멈추지는 않는다.
             report.errors.append(f"{src.name}: 라벨 파일을 못 썼습니다 ({exc})")
-        except ValueError as exc:
-            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄) — write_yolo_txt 가 파일을 만들기 전에 막는다. 그림은 옮겼고 박스는 DB 에
-            # 그대로다(위와 같이 정리는 이어 간다). 전에는 2.5 를 '2.5 …' 줄로 그대로 쓰고, 글자
-            # 'car' 는 TypeError 로 정리 전체가 그 장에서 멈춰 뒤이은 prune 도 돌지 않았다
-            report.errors.append(f"{src.name} (id {row['id']}): 라벨 파일을 쓰지 않았습니다 — {exc}")
 
     return report

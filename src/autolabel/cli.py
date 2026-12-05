@@ -154,7 +154,7 @@ def cmd_review(args) -> int:
     # 줄 조각을 명령으로 실행해 버린다 (run.bat 주석 참고).
     print(f"검수 UI: http://{host}:{port}   (Ctrl+C 로 종료)")
     if projects:
-        for p in projects:
+        for p in app.state.projects:           # 손상된 DB 라 띄우지 않은 프로젝트는 빠진다(create_multi_app 이 알린다)
             print(f"  - {p.title}: http://{host}:{port}/p/{p.name}/   ({p.config_path.name})")
     print("브라우저에서 위 주소를 여세요. 이 창을 닫으면 진행 중인 작업도 함께 종료됩니다.")
     uvicorn.run(app, host=host, port=port, log_level="warning")

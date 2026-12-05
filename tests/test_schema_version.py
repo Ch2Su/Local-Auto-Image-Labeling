@@ -7,7 +7,7 @@
     상대경로를 쓰는 규칙(옮긴 DB 의 경로 다시 찾기)은 `tests/test_image_relpath.py`.
   2 → 3 (2026-11-29) 열 `images.rev`(편집 버전 — 트리거가 올린다)를 더한다 — 더하기 전에 사본, 기존 행은 0 에서.
     버전을 견주는 규칙(두 탭의 저장·자동 라벨링)은 `tests/test_edit_version.py`.
-  3 → 4 (2026-12-06) 무결성 트리거(`integrity.TRIGGERS`)를 더한다 — 이미지가 든 DB 는 더하기 전에 사본, 값은 그대로.
+  3 → 4 (2026-12-06) 무결성 트리거(`integrity.install`)를 더한다 — 이미지가 든 DB 는 더하기 전에 사본, 값은 그대로.
     트리거가 막는 쓰기·열 때 검사는 `tests/test_integrity.py`.
 """
 

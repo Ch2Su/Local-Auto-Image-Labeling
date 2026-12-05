@@ -1756,7 +1756,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if numbering:
                     raise HTTPException(409, numbering)
                 n_now = len(store.get_classes())    # 줄이는 요청인지 — 막는 글을 고른다(store-3, list_change_words)
-                why = shrink_why(len(names), n_now)     # 정수·실수 번호, 이미지 행이 없는 박스까지 — 쓰기 트랜잭션과 같은 셈
+                why = shrink_why(len(names), n_now)     # 쓰기 트랜잭션과 같은 셈
                 if why:
                     raise HTTPException(400, why)
                 try:
@@ -2667,8 +2667,22 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
     def home() -> RedirectResponse:
         return RedirectResponse(f"/p/{projects[0].name}/")
 
+    # 손상된 DB(integrity.py — 앱 밖에서 쓴 꼴의 줄)인 프로젝트는 빼고 나머지를 띄운다 — 한 프로젝트 때문에 다른 프로젝트까지 검수를
+    # 못 하게 하지 않는다. 모두 손상이면 처음 것의 글로 멈춘다(cli 가 '오류:' 로 알린다).
+    from .integrity import DamagedDB
+    apps, damaged = [], []
     for p in projects:
-        root.mount(f"/p/{p.name}", create_app(p.cfg, label=p.title, guard=False))
+        try:
+            apps.append((p, create_app(p.cfg, label=p.title, guard=False)))
+        except DamagedDB as exc:
+            damaged.append(exc)
+            print(f"[경고] 프로젝트 '{p.title}' ({p.name}) 는 띄우지 않았습니다 — {exc}")
+    if not apps:
+        raise damaged[0]
+    projects[:] = [p for p, _app in apps]
+    root.state.projects = projects    # 띄운 프로젝트(cli 의 안내가 이 목록을 찍는다)
+    for p, app in apps:
+        root.mount(f"/p/{p.name}", app)
     return root
 
 

@@ -33,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
+from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
 from autolabel.store import STATUSES, WORK_KINDS, Store, clean_work_name  # noqa: E402
 from autolabel.workbatch import KIND_NAMES  # noqa: E402
 
@@ -60,10 +61,14 @@ def parse_ids(text: str) -> list[int]:
 
 
 def read_only(db: Path) -> sqlite3.Connection:
-    """DB 를 읽기 전용으로 — 보기만 할 때는 열·표를 더하지도, 사본을 뜨지도 않는다."""
+    """DB 를 읽기 전용으로 — 보기만 할 때는 열·표를 더하지도, 사본을 뜨지도 않는다. 앱 밖에서 쓴 꼴의 줄이 든 DB 는 열지 않고 멈춘다
+    (integrity.py — 보기도 `--apply` 처럼 멈춰야 보기가 '문제없음' 을 보이고 --apply 가 죽는 일이 없다)."""
     if not db.is_file():
         sys.exit(f"DB 가 없습니다: {db}")
-    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+    try:
+        con = open_readonly(db)
+    except DamagedDB as exc:
+        sys.exit(f"[중단] {exc}")
     con.row_factory = sqlite3.Row
     return con
 
@@ -180,7 +185,10 @@ def main() -> int:
         print("\n보기만 했습니다 — 실제로 바꾸려면 --apply.")
         return 0
 
-    store = Store(cfg.db)            # 열·표가 없으면 여기서 더한다(직전에 사본 — store.migrated_from)
+    try:
+        store = Store(cfg.db)        # 열·표가 없으면 여기서 더한다(직전에 사본 — store.migrated_from)
+    except DamagedDB as exc:         # 보기와 --apply 사이에 앱 밖에서 쓴 줄
+        sys.exit(f"[중단] {exc}")
     for line in store.open_notes():      # 열을 더함(직전 사본)·옮긴 DB 의 이미지 경로 다시 찾기
         print(line)
     if args.dissolve is not None:

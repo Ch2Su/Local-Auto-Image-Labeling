@@ -528,7 +528,7 @@ def free_backup_path(db: Path, tag: str) -> Path:
 #       UPDATE · 그 이미지의 boxes·masks 행이 바뀔 때) 트리거가 1씩 올린다(`_REV_TRIGGERS`). updated_at 은 초 단위라 같은 초의
 #       두 수정을 못 가렸다 — 두 탭의 자동 저장(`set_boxes_rev` 의 expect_rev → 409)과 자동 라벨링의 '시작 때 본 그대로인가'
 #       (`apply_prediction`)가 이것을 견준다. 값의 크기에는 뜻이 없고 같은지만 본다. 더하기 전에 사본(`<이름>_before_rev_<시각>.db`).
-#   4 — 2026-12-06 (사용자 결정, docs/db-integrity-design.md): 무결성 트리거(`integrity.TRIGGERS`) — 앱 밖 sqlite3 의 쓰기도
+#   4 — 2026-12-06 (사용자 결정, docs/db-integrity-design.md): 무결성 트리거(`integrity.install`) — 앱 밖 sqlite3 의 쓰기도
 #       정수가 아닌 클래스 번호·숫자가 아닌 좌표·이미지 행이 없는 박스와 영역·읽을 수 없는 영역을 넣지 못한다. 값은 바꾸지
 #       않지만 이미지가 든 DB 는 더하기 전에 사본(`<이름>_before_integrity_<시각>.db`). 열 때 그런 줄이 이미 있으면
 #       아무것도 쓰기 전에 `integrity.DamagedDB` 로 열지 않는다(고치기는 `labeler.py repair`).
@@ -876,7 +876,7 @@ def needs_rel_migration(db_path: Path) -> bool:
 
 
 def needs_integrity_migration(db_path: Path) -> bool:
-    """이미지가 든 DB 인데 무결성 트리거(스키마 4 — `integrity.TRIGGERS`)가 아직 없는가 — 읽기 전용으로만 본다. 새 DB 는 False."""
+    """이미지가 든 DB 인데 무결성 트리거(스키마 4 — `integrity.TRIGGER_NAMES`)가 아직 없는가 — 읽기 전용으로만 본다. 새 DB 는 False."""
     db_path = Path(db_path)
     try:
         if not db_path.is_file() or db_path.stat().st_size == 0:
@@ -1025,7 +1025,7 @@ class Store:
             if "rev" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
             con.executescript(_REV_TRIGGERS)
-            con.executescript(integrity.TRIGGERS)           # 스키마 4 — 열이 다 생긴 뒤에(트리거가 열을 가리킨다)
+            integrity.install(con)                          # 스키마 4 — 열이 다 생긴 뒤에(트리거가 열을 가리킨다). 정의가 바뀐 것은 바꿔 단다
         # 폴더를 옮긴 DB 면 이미지 경로를 다시 찾는다(바꿀 것이 있으면 그 전에 사본) → rel 을 지금 경로에 맞춘다 → 번호.
         self._relocate()
         with _write_lock, self.connect() as con:

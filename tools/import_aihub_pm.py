@@ -120,6 +120,7 @@ from autolabel import tiling  # noqa: E402
 from autolabel.config import Config, resolve  # noqa: E402
 from autolabel.dupcheck import DupIndex  # noqa: E402
 from autolabel.grouping import base_name  # noqa: E402
+from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
 from autolabel.predictor import build_class_map  # noqa: E402
 from autolabel.provenance import add_camera, load_cameras, remove_cameras, set_splits  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
@@ -1268,7 +1269,11 @@ def open_store(cfg: Config, *, write: bool) -> Store:
     주면 빈 DB 와 견줘 '전부 새 것' 이라고 했다). DB 에 쓰는 것은 넣기(`--apply`)뿐이라 그때만 `Store`, 나머지는 읽기 전용."""
     if not cfg.db.is_file():
         raise SystemExit(f"DB 가 없습니다: {cfg.db} — --config 를 확인할 것(이 도구는 DB 를 새로 만들지 않는다)")
-    return Store(cfg.db) if write else ReadOnlyStore(cfg.db)
+    try:                               # 앱 밖에서 쓴 꼴의 줄이 든 DB 는 보기도 넣기도 하지 않는다(integrity.py)
+        open_readonly(cfg.db).close()
+        return Store(cfg.db) if write else ReadOnlyStore(cfg.db)
+    except DamagedDB as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
 
 
 def main() -> int:

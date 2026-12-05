@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
-from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
 from autolabel.store import Store, _iou_xywh, _now, _write_lock, copy_db, free_backup_path  # noqa: E402
 from autolabel.yolo_io import Box  # noqa: E402
 
@@ -71,6 +71,7 @@ def main() -> int:
 
 
 def run(args, cfg: Config) -> int:
+    open_readonly(cfg.db).close()      # 실제 DB 를 먼저 본다 — 보기만의 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다(DamagedDB → main)
     if args.apply:
         store = Store(cfg.db)
     else:

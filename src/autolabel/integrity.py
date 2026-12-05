@@ -5,7 +5,7 @@
 - D1 `boxes` — 클래스 번호는 정수, 좌표(cx·cy·w·h)는 숫자다(INTEGER·REAL 친화성이 `1.0`·`'1'` 을 먼저 바꾼다 — 남는 것은
   2.5·'car'·BLOB 같은 줄뿐이다).
 - D3 `boxes`·`masks` — 그 이미지 행이 있다(외래 키를 끈 연결이 images 를 지워도 `gone_images` 트리거가 함께 지운다).
-- D5 `masks` — 좌표는 숫자, `poly` 는 NULL(사각형)이거나 [x, y] 숫자 쌍 3개 이상의 JSON 배열(`masks.from_row` 가 읽는 꼴).
+- D5 `masks` — 좌표는 숫자, `poly` 는 NULL(사각형)이거나 float 범위의 [x, y] 숫자 쌍 3개 이상을 담은 TEXT 의 JSON 배열(앱이 쓰는 꼴 — `masks.from_row` 가 늘 읽는다).
 
 그래서 이 아래의 코드(store·health·split·export·trainer·도구)는 그런 줄이 없다고 보고 쓴다 — 쓰는 곳마다 다시 막지 않는다.
 
@@ -26,6 +26,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 _NUM = "IN ('integer', 'real')"
+# float 로 읽히는 가장 큰 값 — 다각형 JSON 의 숫자는 json_type 이 'integer' 여도 400자리일 수 있다(SQLite 는 inf 로 읽는다). 그런 수는
+# `masks.from_row` 의 float() 가 OverflowError(4300자리가 넘으면 json.loads 의 ValueError)로 멈추고, 1e999 는 inf 가 된다.
+_MAX = "1.7976931348623157e308"
 
 
 def box_ok(p: str = "") -> str:
@@ -36,6 +39,8 @@ def box_ok(p: str = "") -> str:
 
 def mask_ok(p: str = "", poly: bool = True) -> str:
     """가릴 영역 줄을 읽을 수 있는가(D5)의 SQL 식. CASE 로 차례를 못 박는다 — json_* 함수는 깨진 JSON 에서 오류를 낸다.
+    꼭짓점은 유한한 float 범위의 숫자여야 한다(`_MAX`). poly 는 앱이 쓰는 꼴(TEXT 의 JSON 배열)만 받는다 — 앱 밖에서 쓴 BLOB·빈 글자는
+    `masks.from_row` 가 읽더라도 손상으로 센다(repair 가 영역째 지우니 그 아래 박스가 학습 라벨로 돌아온다 — README 'repair').
     poly=False 는 poly 열이 아직 없는 옛 DB(열 때 더하기 전에 본다) — 좌표만 본다."""
     coords = f"typeof({p}x1) {_NUM} AND typeof({p}y1) {_NUM} AND typeof({p}x2) {_NUM} AND typeof({p}y2) {_NUM}"
     if not poly:
@@ -44,7 +49,8 @@ def mask_ok(p: str = "", poly: bool = True) -> str:
             f"(CASE WHEN {p}poly IS NULL THEN 1 WHEN typeof({p}poly) <> 'text' THEN 0 WHEN NOT json_valid({p}poly) THEN 0 "
             f"WHEN json_type({p}poly) <> 'array' THEN 0 WHEN json_array_length({p}poly) < 3 THEN 0 "
             f"ELSE NOT EXISTS (SELECT 1 FROM json_each({p}poly) e WHERE e.type <> 'array' OR json_array_length(e.value) <> 2"
-            f" OR json_type(e.value, '$[0]') NOT {_NUM} OR json_type(e.value, '$[1]') NOT {_NUM}) END)")
+            f" OR json_type(e.value, '$[0]') NOT {_NUM} OR json_type(e.value, '$[1]') NOT {_NUM}"
+            f" OR abs(json_extract(e.value, '$[0]')) > {_MAX} OR abs(json_extract(e.value, '$[1]')) > {_MAX}) END)")
 
 
 # (키, 사람이 읽을 이름, 그 줄의 (id, image_id) 를 고르는 SQL, 그 줄을 찾는 SQL(사람에게 보일 것))
@@ -60,33 +66,51 @@ _CHECKS = (
 )
 _TABLE = {"odd_boxes": "boxes", "orphan_boxes": "boxes", "bad_masks": "masks", "orphan_masks": "masks"}
 
-# 스키마 4 의 트리거(Store.__init__ 이 만든다). 트리거는 DB 파일에 들어 있어 앱 밖 sqlite3 의 쓰기도 막고, 외래 키 설정과 상관없이 돈다.
-TRIGGERS = f"""
-CREATE TRIGGER IF NOT EXISTS ok_boxes_ins BEFORE INSERT ON boxes
-WHEN NOT ({box_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)
-BEGIN SELECT RAISE(ABORT, 'boxes: 클래스 번호는 정수, 좌표는 숫자, image_id 는 있는 이미지여야 합니다'); END;
-CREATE TRIGGER IF NOT EXISTS ok_boxes_upd BEFORE UPDATE ON boxes
-WHEN NOT ({box_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)
-BEGIN SELECT RAISE(ABORT, 'boxes: 클래스 번호는 정수, 좌표는 숫자, image_id 는 있는 이미지여야 합니다'); END;
-CREATE TRIGGER IF NOT EXISTS ok_masks_ins BEFORE INSERT ON masks
-WHEN NOT ({mask_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)
-BEGIN SELECT RAISE(ABORT, 'masks: 좌표는 숫자, poly 는 [x, y] 3개 이상의 JSON 배열, image_id 는 있는 이미지여야 합니다'); END;
-CREATE TRIGGER IF NOT EXISTS ok_masks_upd BEFORE UPDATE ON masks
-WHEN NOT ({mask_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)
-BEGIN SELECT RAISE(ABORT, 'masks: 좌표는 숫자, poly 는 [x, y] 3개 이상의 JSON 배열, image_id 는 있는 이미지여야 합니다'); END;
-CREATE TRIGGER IF NOT EXISTS ok_images_id BEFORE UPDATE OF id ON images
-WHEN OLD.id <> NEW.id AND (EXISTS (SELECT 1 FROM boxes WHERE image_id = OLD.id)
-                           OR EXISTS (SELECT 1 FROM masks WHERE image_id = OLD.id))
-BEGIN SELECT RAISE(ABORT, 'images: 박스·가릴 영역이 있는 이미지의 id 는 바꿀 수 없습니다'); END;
-CREATE TRIGGER IF NOT EXISTS gone_images AFTER DELETE ON images
-BEGIN DELETE FROM boxes WHERE image_id = OLD.id; DELETE FROM masks WHERE image_id = OLD.id; END;
-"""
-TRIGGER_NAMES = ("ok_boxes_ins", "ok_boxes_upd", "ok_masks_ins", "ok_masks_upd", "ok_images_id", "gone_images")
+# 스키마 4 의 트리거(Store.__init__ 이 `install` 로 만든다). 트리거는 DB 파일에 들어 있어 앱 밖 sqlite3 의 쓰기도 막고, 외래 키 설정과
+# 상관없이 돈다. ok_images_id 는 열 목록(`UPDATE OF id`) 없이 건다 — 있으면 `SET rowid=…`(id 의 다른 이름)가 트리거를 비켜 간다.
+_BOX_MSG = "'boxes: 클래스 번호는 정수, 좌표는 숫자, image_id 는 있는 이미지여야 합니다'"
+_MASK_MSG = "'masks: 좌표는 유한한 숫자, poly 는 [x, y] 3개 이상의 JSON 배열, image_id 는 있는 이미지여야 합니다'"
+_TRIGGER_DEFS = (
+    ("ok_boxes_ins", f"CREATE TRIGGER ok_boxes_ins BEFORE INSERT ON boxes\n"
+                     f"WHEN NOT ({box_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)\n"
+                     f"BEGIN SELECT RAISE(ABORT, {_BOX_MSG}); END"),
+    ("ok_boxes_upd", f"CREATE TRIGGER ok_boxes_upd BEFORE UPDATE ON boxes\n"
+                     f"WHEN NOT ({box_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)\n"
+                     f"BEGIN SELECT RAISE(ABORT, {_BOX_MSG}); END"),
+    ("ok_masks_ins", f"CREATE TRIGGER ok_masks_ins BEFORE INSERT ON masks\n"
+                     f"WHEN NOT ({mask_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)\n"
+                     f"BEGIN SELECT RAISE(ABORT, {_MASK_MSG}); END"),
+    ("ok_masks_upd", f"CREATE TRIGGER ok_masks_upd BEFORE UPDATE ON masks\n"
+                     f"WHEN NOT ({mask_ok('NEW.')}) OR NOT EXISTS (SELECT 1 FROM images WHERE id = NEW.image_id)\n"
+                     f"BEGIN SELECT RAISE(ABORT, {_MASK_MSG}); END"),
+    ("ok_images_id", "CREATE TRIGGER ok_images_id BEFORE UPDATE ON images\n"
+                     "WHEN OLD.id <> NEW.id AND (EXISTS (SELECT 1 FROM boxes WHERE image_id = OLD.id)\n"
+                     "                           OR EXISTS (SELECT 1 FROM masks WHERE image_id = OLD.id))\n"
+                     "BEGIN SELECT RAISE(ABORT, 'images: 박스·가릴 영역이 있는 이미지의 id 는 바꿀 수 없습니다'); END"),
+    ("gone_images", "CREATE TRIGGER gone_images AFTER DELETE ON images\n"
+                    "BEGIN DELETE FROM boxes WHERE image_id = OLD.id; DELETE FROM masks WHERE image_id = OLD.id; END"),
+)
+TRIGGER_NAMES = tuple(name for name, _sql in _TRIGGER_DEFS)
+
+
+def install(con: sqlite3.Connection) -> list[str]:
+    """트리거를 만들거나, 이름은 같은데 정의가 다른 것(앞 판의 코드가 만든 것)을 바꿔 단다 — 바꾼 이름을 돌려준다. 열 때마다 부른다
+    (같으면 아무것도 쓰지 않는다). 트리거만 바꾸니 DB 의 행은 그대로다 — 사본을 뜰 일이 아니다."""
+    have = dict(con.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall())
+    changed = []
+    for name, sql in _TRIGGER_DEFS:
+        if have.get(name) == sql:
+            continue
+        if name in have:
+            con.execute(f"DROP TRIGGER {name}")
+            changed.append(name)
+        con.execute(sql)
+    return changed
 
 
 @dataclass
 class Found:
-    """열 때 본 손상 — {키: [(줄 id, image_id)]}. 비었으면 손상이 없다."""
+    """열 때 본 손상 — {키: [(줄 id, image_id)]}. 비었으면 손상이 없다. 한 줄은 한 키에만 든다(`check`)."""
     rows: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
@@ -97,15 +121,19 @@ class Found:
 
 
 def check(con: sqlite3.Connection) -> Found:
-    """D1·D3·D5 를 센다 — 읽기만 한다. 표가 없는 DB(새 DB)는 그 검사를 건너뛴다."""
+    """D1·D3·D5 를 센다 — 읽기만 한다. 표가 없는 DB(새 DB)는 그 검사를 건너뛴다. 두 가지에 걸린 줄(정수가 아니면서 이미지 행도 없는
+    박스)은 앞의 키에만 센다 — 알림·repair 의 수가 실제 줄 수와 같게."""
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     out = Found()
+    seen: dict[str, set[int]] = {"boxes": set(), "masks": set()}
     for key, _what, sql in _CHECKS:
         if _TABLE[key] not in tables or (key.startswith("orphan") and "images" not in tables):
             continue
         if key == "bad_masks" and "poly" not in {r[1] for r in con.execute("PRAGMA table_info(masks)")}:
             sql = f"SELECT id, image_id FROM masks WHERE NOT ({mask_ok(poly=False)})"
-        out.rows[key] = [(int(r[0]), int(r[1]) if isinstance(r[1], int) else r[1]) for r in con.execute(sql)]
+        rows = [(int(r[0]), int(r[1]) if isinstance(r[1], int) else r[1]) for r in con.execute(sql)]
+        out.rows[key] = [r for r in rows if r[0] not in seen[_TABLE[key]]]
+        seen[_TABLE[key]].update(r[0] for r in rows)
     return out
 
 
@@ -197,8 +225,8 @@ def repair(db: Path | str, apply: bool = False) -> dict:
                 cur = con.execute(f"SELECT * FROM {table} WHERE id IN ({marks})", part)
                 cols = [d[0] for d in cur.description]
                 for row in cur.fetchall():
-                    lines.append("  " + json.dumps({c: (v.hex() if isinstance(v, bytes) else v) for c, v in zip(cols, row)},
-                                                   ensure_ascii=False))
+                    lines.append("  " + json.dumps({c: ({"blob_hex": v.hex()} if isinstance(v, bytes) else v)   # 글자와 갈리게
+                                                    for c, v in zip(cols, row)}, ensure_ascii=False))
                 con.execute(f"DELETE FROM {table} WHERE id IN ({marks})", part)
         con.commit()
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")
