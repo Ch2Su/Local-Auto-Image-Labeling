@@ -1,4 +1,4 @@
-"""영상에 운영 검출기 + Ultralytics 트래커를 돌려 트랙이 얼마나 이어지는지 정답 없이 잰다 (2026-12-02 — docs/tracking.md 1단계).
+"""영상에 운영 검출기 + Ultralytics 트래커를 돌려 트랙이 얼마나 이어지는지 정답 없이 잰다 (docs/tracking.md 1단계).
 
 **읽기만 한다** — DB·라벨·가중치를 바꾸지 않는다(클래스 이름만 DB 에서 `mode=ro` 로 읽는다). 결과는 git 밖
 `data/visible/its/track/<태그>/` 에 둔다: ITS·ROAD PLUS 그림에서 나온 수치라서다(docs/provenance.md ITS '이용 조건'). **Claude 는 그
@@ -397,8 +397,7 @@ def find_videos(paths: list[str]) -> list[Path]:
 
 
 def project_classes(cfg: Config) -> list[str]:
-    """프로젝트 클래스 — DB 를 읽기 전용으로(검수 UI 에서 더한 클래스까지), 없으면 설정(이름 목록이 아니면 멈춘다 — 3988424 독립 검증
-    seed-6: 전에는 'abc' 를 ['a','b','c'] 로 읽어 모델 클래스를 하나도 잇지 못했다)."""
+    """프로젝트 클래스 — DB 를 읽기 전용으로(검수 UI 에서 더한 클래스까지), 없으면 설정(이름 목록이 아니면 멈춘다 — 전에는 'abc' 를 ['a','b','c'] 로 읽어 모델 클래스를 하나도 잇지 못했다)."""
     db = Path(cfg.db)
     if db.is_file():
         con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)

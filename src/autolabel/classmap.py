@@ -1,4 +1,4 @@
-"""모델의 클래스(출력 번호·이름)와 프로젝트의 클래스(박스가 가리키는 번호)를 잇는 규칙 (2026-11-29, 새 프로젝트를 시작 모델에서 만들기).
+"""모델의 클래스(출력 번호·이름)와 프로젝트의 클래스(박스가 가리키는 번호)를 잇는 규칙 (새 프로젝트를 시작 모델에서 만들기).
 
 **두 번호는 다른 것이다.** 프로젝트 클래스 번호는 config 의 `classes` 순서(= DB `classes` 표)이고 박스가 그 번호를 들고 있다 —
 뒤에만 붙인다. 모델의 출력 번호는 가중치마다 다르다(COCO 의 car 는 2, 우리가 학습한 모델의 car 는 그 프로젝트의 순서). 그래서
@@ -187,7 +187,7 @@ def plan_classes(model_names: Any, picks: list[dict]) -> tuple[list[str], dict[s
                 )
     # class_map 의 키(모델 클래스 이름)는 대소문자·빈칸을 가리지 않고 하나여야 한다(check_class_map) — 모델에 'Car'·'car' 처럼만 다른
     # 이름이 둘 있어 서로 다른 프로젝트 이름으로 바꿔 가져오거나, 이름이 빈 모델 클래스를 바꿔 가져오면 저장 직후 설정이 깨졌다
-    # (2026-11-29, Gemini 리뷰 — plan_model_change 는 이미 막는다)
+    # (plan_model_change 는 이미 막는다)
     seen_alias: dict[str, str] = {}
     for mid, t in sorted(target.items()):
         k = norm(names[mid])
@@ -229,7 +229,7 @@ def default_picks(model_names: Any, classes: list[str], aliases: Mapping[str, st
 
 def plan_model_change(model_names: Any, classes: list[str], aliases: Mapping[str, str] | None,
                       picks: list[dict], drop_aliases: Iterable[str] = ()) -> dict:
-    """이미 있는 프로젝트의 시작 모델을 바꿀 때의 클래스와 `class_map` (2026-11-29). 틀린 곳은 raise 하지 않고 problems 에 모은다
+    """이미 있는 프로젝트의 시작 모델을 바꿀 때의 클래스와 `class_map`. 틀린 곳은 raise 하지 않고 problems 에 모은다
     (화면이 고르는 동안 미리 보려고 — 쓰는 쪽 `projects.change_model` 이 problems 가 있으면 멈춘다).
 
     - **지금 클래스의 번호는 그대로다** — 박스가 그 번호를 든다. 새 모델에서 받을 새 클래스만 뒤에 붙인다.
@@ -277,7 +277,7 @@ def plan_model_change(model_names: Any, classes: list[str], aliases: Mapping[str
         mkey = norm(names[mid])
         if not mkey:
             # 이름이 빈 모델 클래스는 별칭 키가 될 수 없다(check_class_map) — 전에는 받아 두었다가 project.yaml 을 쓴 뒤 설정을 읽을
-            # 때마다 ValueError 가 났다 (2026-12-01, Gemini 리뷰 묶음 10 — plan_classes 와 같은 규칙)
+            # 때마다 ValueError 가 났다 (plan_classes 와 같은 규칙)
             problems.append(f"모델의 {mid}번 클래스 이름이 비어 있어 '{name}' 로 받을 수 없습니다")
             continue
         if mkey in have:

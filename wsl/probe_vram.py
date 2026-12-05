@@ -53,7 +53,7 @@ def parse_args():
     p.add_argument("--out", default=str(PROJECT / "runs/vram_probe/results.jsonl"))
     p.add_argument("--one", nargs=3, metavar=("MODEL", "IMGSZ", "BATCH"), help=argparse.SUPPRESS)
     args = p.parse_args()
-    if args.steps < 2:                   # 시간을 재려면 배치 사이가 하나는 있어야 한다(1 이면 0 나누기였다, Gemini 리뷰)
+    if args.steps < 2:                   # 시간을 재려면 배치 사이가 하나는 있어야 한다(1 이면 0 나누기였다)
         p.error("--steps 는 2 이상이어야 합니다")
     return args
 

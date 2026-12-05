@@ -1,4 +1,4 @@
-"""영상에서 학습할 프레임을 자동으로 골라 '영상 캡처' 로 넣는다 (2026-11-12, 사용자 요청 — 녹화부터 자동화의 첫 단계).
+"""영상에서 학습할 프레임을 자동으로 골라 '영상 캡처' 로 넣는다 (사용자 요청 — 녹화부터 자동화의 첫 단계).
 
 지금은 검수 UI '영상 캡처' 탭에서 사람이 간격을 정해 뽑고 눈으로 고른다. 이 도구는 그 탭의 서버 API 를 그대로 쓰고
 **고르기만 대신한다**:
@@ -201,7 +201,7 @@ class Detector:
         # 빈 이미지로 예열 — 첫 추론의 CUDA 초기화가 NMS 시간 제한을 넘겨 검출이 잘리는 일을 막는다(LiveDetector 와 같다)
         model.predict(np.zeros((64, 64, 3), np.uint8), device=want, verbose=False)
         self.model, self.device = model, want
-        self.cmap = build_class_map(dict(model.names), self.classes, self.cfg.class_map)   # 이름을 바꿔 가져온 클래스도(2026-11-29)
+        self.cmap = build_class_map(dict(model.names), self.classes, self.cfg.class_map)   # 이름을 바꿔 가져온 클래스도
         if not self.cmap:
             raise SystemExit(f"가중치 {self.weights} 의 클래스가 프로젝트 클래스와 하나도 겹치지 않습니다.")
 
@@ -752,7 +752,7 @@ def main() -> int:
             raise SystemExit(f"projects.yaml 에 '{name}' 이 없습니다 — --config 로 설정을 주세요.")
 
     state = srv.api("GET", "state")
-    # DB 클래스(첫 스캔 전이면 비어 있다 — 그때는 스캔이 정할 config 의 classes, 이름 목록이 아니면 멈춘다 — 3988424 독립 검증 seed-6)
+    # DB 클래스(첫 스캔 전이면 비어 있다 — 그때는 스캔이 정할 config 의 classes, 이름 목록이 아니면 멈춘다)
     classes: list[str] = state["classes"]
     if not classes:
         conf = config_classes(cfg)

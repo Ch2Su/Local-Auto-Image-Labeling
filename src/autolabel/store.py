@@ -3,7 +3,7 @@
 이미지 한 장의 상태는 다음 중 하나:
   unlabeled : 아직 모델 추론을 돌리지 않음
   pending   : 자동 라벨이 붙었고 사람 검수 대기
-  reviewed  : 검수 끝 — 사람이 봤지만 아직 데이터셋에 넣지 않음 (2026-11-23, 작업 배치의 '모아서 한꺼번에')
+  reviewed  : 검수 끝 — 사람이 봤지만 아직 데이터셋에 넣지 않음 (작업 배치의 '모아서 한꺼번에')
   approved  : 검수 완료 -> 학습 데이터로 사용 ('데이터셋' 은 이 상태 하나뿐이다)
   skipped   : 사람이 보류/제외
   trashed   : 휴지통. 학습에서 빠지며, 비우기 전까지는 되돌릴 수 있다
@@ -206,7 +206,7 @@ def _box_key(b) -> tuple:
 
 
 def _boxes_json(rows) -> str:
-    """박스 목록의 이력 모양. 좌표는 7자리·conf 는 6자리로 반올림하고 빈칸 없이 쓴다(2026-11-11 — 글자가 반쯤으로
+    """박스 목록의 이력 모양. 좌표는 7자리·conf 는 6자리로 반올림하고 빈칸 없이 쓴다(글자가 반쯤으로
     준다). _box_key 와 같은 자리라 이력에서 되돌린 박스도 '바뀌었나' 판정에서는 원래 박스와 같다(반올림을 두 번 해도
     값이 그대로다). 차이는 정규화 5e-8 — 2560px 그림에서 0.0001px 이다."""
     out = []
@@ -223,8 +223,8 @@ def _boxes_from_json(text: str) -> list[Box]:
 
 
 def _masks_json(rects) -> str:
-    """가릴 영역 목록의 이력 모양: 사각형 [x1, y1, x2, y2], 다각형 [[x, y], …](2026-11-19)의 목록 — 7자리로 반올림, 빈칸
-    없이(2026-11-11). 반올림으로 생기는 차(5e-8 까지)는 masks.SAME 안이라, 이력에서 되읽은 영역은 원래 영역과 같은 자리로
+    """가릴 영역 목록의 이력 모양: 사각형 [x1, y1, x2, y2], 다각형 [[x, y], …]의 목록 — 7자리로 반올림, 빈칸
+    없이. 반올림으로 생기는 차(5e-8 까지)는 masks.SAME 안이라, 이력에서 되읽은 영역은 원래 영역과 같은 자리로
     본다(자릿수를 줄이면 SAME 도 볼 것)."""
     return json.dumps([[[round(float(p[0]), 7), round(float(p[1]), 7)] for p in r] if is_poly(r)
                        else [round(float(v), 7) for v in r] for r in rects], separators=(",", ":"))
@@ -267,7 +267,7 @@ def _masked_out(row: sqlite3.Row, rects: dict[int, list], *, key: str = "image_i
     return bool(mine) and drops(Box(int(row["cls"]), row["cx"], row["cy"], row["w"], row["h"]), mine)
 
 
-# 변경 이력의 목록 (2026-11-11 — 위 hist_lists). 새 줄은 '#id', 그 전 줄은 JSON 글자 그대로다.
+# 변경 이력의 목록 (위 hist_lists). 새 줄은 '#id', 그 전 줄은 JSON 글자 그대로다.
 
 def _hist_put(con: sqlite3.Connection, body: str | None) -> str | None:
     """목록 글자를 hist_lists 에 (같은 글자가 있으면 그것을) 두고 '#id' 를 돌려준다. None 은 None(영역이 그대로인 줄).
@@ -333,7 +333,7 @@ DOMAINS = ("cctv", "noncctv", "drone")   # images.domain 에 넣을 수 있는 �
 NO_DOMAIN = "__none__"   # 도메인 필터에서 '미분류' 를 뜻하는 값
 NO_SPLIT = "__none__"    # 분할 필터에서 '미배정'(다음 학습·split 때 배정)을 뜻하는 값
 NO_TAG = "__none__"      # 태그 필터에서 '태그 없음' 을 뜻하는 값
-NO_WORK = "__none__"     # 작업 배치 필터에서 '배치 없음' 을 뜻하는 값 (2026-11-23)
+NO_WORK = "__none__"     # 작업 배치 필터에서 '배치 없음' 을 뜻하는 값
 LIVE = "live"            # 목록의 상태 필터에서 '휴지통만 뺀 전부' — 'all' 은 휴지통도 넣는다 (데이터 점검의 범위 all, 2026-11-15)
 TAG_NAME_MAX = 40
 TEMPLATE_NAME_MAX = 40   # 가릴 영역 템플릿 이름
@@ -472,7 +472,7 @@ def _now() -> str:
 
 def copy_db(src: Path, dst: Path) -> Path:
     """DB 를 dst 로 뜬다(sqlite backup — 다른 연결이 쓰는 중이어도 일관된 사본). **다 뜬 뒤에야 dst 이름이 생긴다**
-    (2026-11-23 Gemini 리뷰): 같은 폴더의 `<dst 이름>.tmp` 에 뜨고 연결을 닫은 뒤 바꿔 끼우고, 도중에 실패하면(디스크가 참·
+   : 같은 폴더의 `<dst 이름>.tmp` 에 뜨고 연결을 닫은 뒤 바꿔 끼우고, 도중에 실패하면(디스크가 참·
     잠금) 그 임시 파일을 지운다. 전에는 dst 에 바로 떠서 덜 뜬(0바이트일 수도 있는) 파일이 남았다 — 하루 사본이면 그날의
     사본으로 쳐져 그날은 다시 뜨지 않았고, 보관 개수(keep)도 한 칸 차지했다. src 가 없으면 FileNotFoundError(빈 DB 를 만들지
     않는다). 임시 파일 이름(`….db.tmp`)은 하루 사본의 이름 꼴(`….db`)에 걸리지 않는다."""
@@ -503,7 +503,7 @@ def copy_db(src: Path, dst: Path) -> Path:
 
 def free_backup_path(db: Path, tag: str) -> Path:
     """도구가 DB 를 바꾸기 전에 뜨는 사본의 이름 — `<db 이름>.bak_<tag>_<초 단위 시각>`, 그 이름(이나 뜨는 중의 `.tmp`)이 이미 있으면
-    `_2`·`_3` … 을 붙인 첫 빈 이름. 2026-12-06 ef1a63c 재검증 D: 시각만으로 지어 같은 초에 두 번 돌리면 두 번째 실행이 첫 실행 전의
+    `_2`·`_3` … 을 붙인 첫 빈 이름. 시각만으로 지어 같은 초에 두 번 돌리면 두 번째 실행이 첫 실행 전의
     사본을 말없이 덮었다(crop_images·mask_images — merge_class·import_proposals 도 같은 꼴). 같은 초에 같은 DB 로 두 도구를 동시에
     시작하는 일까지는 막지 않는다(이름은 `copy_db` 가 다 뜬 뒤에야 생긴다)."""
     db = Path(db)
@@ -515,7 +515,7 @@ def free_backup_path(db: Path, tag: str) -> Path:
     return path
 
 
-# DB 스키마 버전 — SQLite 머리의 `PRAGMA user_version` 에 적는다 (2026-11-28, 포터블 앱 5단계 — docs/portable/m01-survey.md).
+# DB 스키마 버전 — SQLite 머리의 `PRAGMA user_version` 에 적는다 (포터블 앱 5단계 — docs/portable/m01-survey.md).
 # 그 전에는 버전이 없었고(0), 열을 더하는 일은 `Store.__init__` 이 '없으면 더한다'(ALTER TABLE ADD COLUMN)로 맞췄다. 그것으로
 # 열 하나는 충분했지만, 이미지 경로처럼 **값을 바꾸는** 마이그레이션(계획 6단계)은 '어디까지 했나' 를 알아야 한다.
 #   1 — 2026-11-28 의 스키마 그대로(표 11개: images·boxes·box_history·hist_lists·masks·mask_templates·tags·image_tags·
@@ -588,10 +588,9 @@ class ClassInUse(RuntimeError):
 
 class ClassAdopts(RuntimeError):
     """add_class·set_classes(adopt=False) — 이 쓰기가 새로 만들 클래스 번호를 이미 쓰는 박스가 있다(목록에 없는 번호 — 앱 밖에서 쓴
-    줄이거나 이름을 잃은 클래스의 박스). 그대로 더하면 그 박스가 말없이 새 클래스 박스가 되므로 아무것도 바꾸지 않았다(2026-12-05
-    5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 그 박스 때문에 막으면서 더하기·목록 늘리기는 묻지 않고 새 클래스에 넘겼다:
+    줄이거나 이름을 잃은 클래스의 박스). 그대로 더하면 그 박스가 말없이 새 클래스 박스가 되므로 아무것도 바꾸지 않았다(전에는 맨 끝 지우기는 그 박스 때문에 막으면서 더하기·목록 늘리기는 묻지 않고 새 클래스에 넘겼다:
     `UnknownClass` 머리말이 결함이라고 한 그 결과다). held 는 {새 번호: 그 번호를 쓰는 박스 수}(`_adopted`) — adopt 로 확인한 수를
-    실어 왔는데 센 것과 달라도 이것이다(지금 센 수 — `_adopt_check`, 2026-12-05 0937f1a 독립 재검증 ce-2)."""
+    실어 왔는데 센 것과 달라도 이것이다(지금 센 수 — `_adopt_check`)."""
 
     def __init__(self, held: dict[int, int]):
         super().__init__("새 클래스 번호를 이미 쓰는 박스가 있습니다: "
@@ -613,7 +612,7 @@ class ClassNumbering(RuntimeError):
     """classes 표의 번호(idx)가 0 부터 빈 자리 없이 이어지지 않는다 — 글은 `_numbering_problem`. 아무것도 바꾸지 않았다.
     앱은 목록의 자리를 클래스 번호로 쓰는데(`get_classes`) 맨 끝 클래스 지우기·뒤에 붙이기의 확인은 표의 번호를 본다 — 그대로 두면
     지우기 미리 보기는 통과하고 묻고 난 뒤의 진짜 지우기만 '목록이 바뀌었습니다' 로 막혔고(새로 고쳐도 같았다), 클래스를 더하는
-    시작 모델 바꾸기는 '그사이 다른 프로그램이 더했다' 로 막혔고, 서버를 켤 때의 맞추기는 말없이 멈췄다(2026-12-04 독립 검증 V6[2])."""
+    시작 모델 바꾸기는 '그사이 다른 프로그램이 더했다' 로 막혔고, 서버를 켤 때의 맞추기는 말없이 멈췄다."""
 
     def __init__(self, problem: str):
         super().__init__(problem)
@@ -622,7 +621,7 @@ class ClassNumbering(RuntimeError):
 
 class ClassNameClash(RuntimeError):
     """set_classes — 쓰려는 목록에 같은 이름이 두 번 있거나, 목록보다 뒤라 그대로 두는 줄과 같은 이름이 있다(classes.name 은 UNIQUE).
-    글은 `_name_clash`(어느 항목이 DB 의 몇 번과 겹치는지·고칠 것). 아무것도 바꾸지 않았다. 2026-12-05 5935117 독립 검증 seed-3: 전에는
+    글은 `_name_clash`(어느 항목이 DB 의 몇 번과 겹치는지·고칠 것). 아무것도 바꾸지 않았다. 전에는
     INSERT 가 sqlite3.IntegrityError(UNIQUE constraint failed)를 냈고 잡는 곳이 없어, 설정에서 가운데 클래스를 지운 목록이면 폴더
     스캔이 미라벨 이미지까지 한 장도 못 넣고 멈췄다."""
 
@@ -635,7 +634,7 @@ class UnknownClass(ValueError):
     """박스를 쓰려는 트랜잭션 안에서 보니 그 클래스 번호가 클래스 목록에 없다 — 아무것도 쓰지 않았다(set_boxes_rev 의
     check_classes·set_class_bulk). 서버는 요청을 받을 때 번호를 보지만, 그 확인과 쓰기 사이에 다른 요청이 맨 끝 클래스를 지우면
     (`remove_last_class`) 목록에 없는 번호의 박스가 남아, 나중에 더한 클래스가 그 번호를 이어받아 그 박스를 말없이 가져갔다
-    (2026-12-04 코드 리뷰). missing 은 없는 번호들."""
+   . missing 은 없는 번호들."""
 
     def __init__(self, missing: list[int]):
         super().__init__(f"클래스 목록에 없는 번호입니다: {', '.join(map(str, missing))}")
@@ -644,7 +643,7 @@ class UnknownClass(ValueError):
 
 # 클래스 번호로 견줄 박스 — 정수와 실수(앱 밖에서 쓴 10.5 등)만. SQLite 는 글자·BLOB 을 어느 수보다도 크게 정렬해서 `cls >= ?` 가 그
 # 줄을 늘 세었다 — 글자('car')·BLOB 번호는 어느 클래스 번호도 가리키지 않으니 맨 끝 클래스를 지우거나 목록을 줄여도 뜻이 바뀌지 않는데,
-# 그 박스 하나가 모든 지우기를 막았다(2026-12-05 77be829 독립 검증 server-2). 실수는 정수처럼 자리로 견준다(10.5 는 10 번을 지우면 목록
+# 그 박스 하나가 모든 지우기를 막았다. 실수는 정수처럼 자리로 견준다(10.5 는 10 번을 지우면 목록
 # 밖이 된다 — INTEGER 친화성이 10.0·'5' 는 정수로 넣으니 남은 실수는 늘 정수가 아니다). 클래스 칸의 수(`class_box_counts`)는 정수만 센다
 _NUMERIC_CLS = "typeof(cls) IN ('integer', 'real')"
 
@@ -673,7 +672,7 @@ def _adopt_check(con: sqlite3.Connection, lo: int, hi: int, adopt: bool | Mappin
     """이 쓰기가 새로 만들 번호(lo 이상 hi 미만)를 이미 쓰는 박스(`_adopted`)를 adopt 대로 본다 — 쓰기 트랜잭션 안에서 부른다.
     True 면 보지 않는다(잃은 이름을 되살리는 길 — `Store.set_classes` 의 adopt). False·None 이면 그런 박스가 하나라도 있으면
     `ClassAdopts`. {번호: 개수} 면 지금 센 것이 그것과 꼭 같을 때만 지나가고(그런 박스가 이제 없어도 지나간다 — 넘길 박스가 없다),
-    다르면 지금 센 수로 `ClassAdopts`. 2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 409 에서 확인한 뒤 다시 보낸 요청이 adopt: true
+    다르면 지금 센 수로 `ClassAdopts`. 전에는 409 에서 확인한 뒤 다시 보낸 요청이 adopt: true
     하나라, 확인한 뒤 그새 폴더 스캔·다른 탭이 그 번호로 넣은 박스까지 묻지 않고 새 클래스에 넘겼다 — 사람이 본 수를 실어 보내게 해
     같은 트랜잭션 안에서 견준다."""
     if adopt is True:
@@ -688,8 +687,7 @@ def _adopt_check(con: sqlite3.Connection, lo: int, hi: int, adopt: bool | Mappin
 def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) -> tuple[list[int], list[int]]:
     """used(클래스 번호들) 가운데 지금 classes 표에 없는 번호(missing)와, 있지만 이름이 expect(부르는 쪽이 번호를 이을 때 읽은
     {번호: 이름})와 다른 번호(renamed) — 쓰기 트랜잭션 안에서 부른다. expect 에 없는 번호도 renamed 다(무엇으로 이었는지 모른다).
-    번호만 보면 다른 프로세스가 맨 끝 클래스를 지우고 새 클래스를 더한 사이에 이은 박스가 그 새 클래스로 들어갔다(2026-12-05
-    264755c 독립 검증 B3·D1 — `ingest_batch(check_classes=)`)."""
+    번호만 보면 다른 프로세스가 맨 끝 클래스를 지우고 새 클래스를 더한 사이에 이은 박스가 그 새 클래스로 들어갔다(`ingest_batch(check_classes=)`)."""
     used = {int(c) for c in used}
     if not used:
         return [], []
@@ -700,13 +698,11 @@ def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) ->
 
 
 def _numbering_problem(rows) -> str | None:
-    """classes 표의 (idx, name) 줄(번호 순)이 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글, 이어지면 None (2026-12-04 독립 검증
-    V6[2]). 빈 자리는 앱 밖(sqlite3 등)에서 classes 줄을 지웠거나 예전 판(B1 검증 전)의 다른 프로세스 더하기·지우기가 겹친 흔적이다.
+    """classes 표의 (idx, name) 줄(번호 순)이 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글, 이어지면 None. 빈 자리는 앱 밖(sqlite3 등)에서 classes 줄을 지웠거나 예전 판(B1 검증 전)의 다른 프로세스 더하기·지우기가 겹친 흔적이다.
     무엇이 빈 이름이었는지는 DB 가 모른다 — 고치는 것은 사람이다(하루 사본으로 되돌리기·빈 번호에 이름 넣기). 지우기·뒤에 붙이기는
     트랜잭션 안에서 이것으로 막고(`ClassNumbering`), 서버의 클래스 더하기·지우기·클래스를 붙이는 시작 모델 바꾸기의 미리 보기·서버를
     켤 때의 맞추기·시드 COCO 넣기는 먼저 이 글을 낸다(`Store.class_numbering_problem`). 붙이지 않는 시작 모델 바꾸기는 그대로 된다
-    (같은 목록은 쓰지 않는다 — 8c34aa0 검증 A2). 폴더 스캔의 클래스 목록 쓰기(`set_classes`)도 빈 자리 위로는 쓰지 않는다(2026-12-05
-    264755c 독립 검증 S2 — 전에는 설정의 목록을 빈 자리에 써 그 뒤 클래스의 번호를 옮겼다).
+    (같은 목록은 쓰지 않는다 — 8c34aa0 검증 A2). 폴더 스캔의 클래스 목록 쓰기(`set_classes`)도 빈 자리 위로는 쓰지 않는다(전에는 설정의 목록을 빈 자리에 써 그 뒤 클래스의 번호를 옮겼다).
     빈 번호는 셈으로 센다 — 0 부터 가장 큰 번호까지 다 늘어놓으면 앱 밖에서 큰 번호(10억)를 쓴 DB 에서 한 번에 수십 초·수십 GB 를
     썼다(쓰기 잠금 안에서도 — 같은 검증 B2). 늘어놓는 것은 앞의 다섯뿐이다."""
     pairs = [(int(r[0]), str(r[1])) for r in rows]
@@ -733,7 +729,7 @@ def _numbering_problem(rows) -> str | None:
         what.append(f"0 보다 작은 번호 {', '.join(low[:5])}")
     if n_gaps and low_rows:
         # 0 보다 작은 줄이 빈 자리에서 옮겨 간 것이면 INSERT 로는 못 고친다 — 이름은 UNIQUE 라 같은 이름을 못 넣고, 다른 이름을
-        # 넣으면 0 보다 작은 줄이 그대로 남는다(2026-12-05 264755c 독립 검증 B9)
+        # 넣으면 0 보다 작은 줄이 그대로 남는다
         fix = (f"0 보다 작은 번호의 줄을 빈 번호로 옮기세요 — 검수 서버를 끈 뒤 sqlite3 로 예: \"UPDATE classes SET idx = {gaps[0]} "
                f"WHERE idx = {low_rows[0][0]}\"(그 이름의 박스가 쓰는 번호인지 먼저 보세요)")
     elif n_gaps:
@@ -750,7 +746,7 @@ def _numbering_problem(rows) -> str | None:
 
 # 같은 이름이 두 번인 클래스 목록을 고치는 법 — 이 모듈의 `_name_clash`(DB 에 쓰는 마지막 관문 — classes.txt 의 목록은 이것만
 # 거친다)와 설정의 classes 의 같은 이름 글(`ingest.class_list_problem`)이 함께 쓴다. 겹친 이름이 목록의 어디에 있든 맞고 DB 를 몰라도
-# 맞아야 한다. 2026-12-05 0937f1a 독립 재검증 cc-1: 전에는 설정 쪽 글이 'DB 의 클래스 목록과 같은 자리의 줄을 남기고 다른 줄을
+# 맞아야 한다. 전에는 설정 쪽 글이 'DB 의 클래스 목록과 같은 자리의 줄을 남기고 다른 줄을
 # 지웁니다', 이 모듈의 글이 '한 줄만 남기세요' 라고 해, 5번째 줄(bus)을 'car' 로 잘못 적고 끝에 새 클래스(vest)를 더한 사람이 그 줄을
 # 지우면 그 뒤 클래스가 한 칸씩 당겨진 목록이 검사를 지나 폴더 스캔이 DB 의 4번 bus 를 truck 으로 … 9번 cone 을 vest 로 경고 없이
 # 바꿨다(옳은 고침은 5번째 줄을 bus 로 되돌리기)
@@ -762,10 +758,9 @@ SAME_NAME_FIX = ("잘못 적은 이름을 원래 이름으로 되돌리세요 �
 def _name_clash(names, held: Mapping[int, str]) -> str | None:
     """set_classes 가 쓸 목록(names)이 classes 표의 UNIQUE(name)에 걸리는 까닭, 안 걸리면 None — 같은 이름이 목록에 두 번 있거나,
     목록보다 뒤라 그대로 두는 줄(held 의 번호 >= len(names) — 목록을 줄이는 쓰기는 부르는 쪽이 그 줄을 held 에 넣지 않는다)과 같은
-    이름이다. 설정에서 가운데 클래스를 지운 목록이면 DB 의 뒤쪽 이름이 앞 번호에 와서 그렇다(2026-12-05 5935117 독립 검증 seed-3 —
-    `ClassNameClash`).
+    이름이다. 설정에서 가운데 클래스를 지운 목록이면 DB 의 뒤쪽 이름이 앞 번호에 와서 그렇다(`ClassNameClash`).
     이름은 `classmap.norm`(대소문자·앞뒤 빈칸 무시)으로 견준다 — 모델 예측(`classmap.build_class_map`)과 시드 COCO 카테고리를 그렇게
-    견주어 이으니, 그렇게만 다른 두 이름이 표에 함께 들면 그 이름의 박스가 뒤의 번호로 갔다(2026-12-05 0937f1a 독립 재검증 cc-2: 전에는
+    견주어 이으니, 그렇게만 다른 두 이름이 표에 함께 들면 그 이름의 박스가 뒤의 번호로 갔다(전에는
     글자 그대로 견줘, 화면에서 더한 'Van'(10)이 있는 DB 에 설정의 5번째를 'van' 으로 바꾼 폴더 스캔이 'van'(4)·'Van'(10)을 함께 두었다 —
     UNIQUE 는 글자 그대로라 막지 않는다). 목록 안 번호의 이름을 대소문자·빈칸만 바꾸는 쓰기(4번 'Van' → 'van')는 그 줄의 이름
     바꾸기라 겹침이 아니다(그 줄은 그대로 두는 줄이 아니다). 이 쓰기가 만들지 않는 겹침도 막지 않는다 — 두 줄 다 DB 의 그 번호에 그
@@ -774,7 +769,7 @@ def _name_clash(names, held: Mapping[int, str]) -> str | None:
     안의 이름을 고친 설정의 classes)과 클래스를 붙이는 시작 모델 바꾸기(DB 의 목록 뒤에 붙인다)가 늘 막힌다. 시작 모델 바꾸기는 그
     목록을 설정 파일에도 적어, 다음에 켤 때 설정의 같은 이름 검사(`ingest.class_list_problem`)가 그 설정의 classes 를 받지 않는다(예전
     판부터 그렇다). 서버를 켤 때의 맞추기는 DB 의 목록을 앞부분으로 품은 설정만 DB 뒤에 붙이니 겹친 두 줄이 다 그 설정에 들어 그
-    검사에서 먼저 걸린다 — 이 면제에 닿지 않는다(2026-12-05 0937f1a 독립 재검증 cc-2 의 리뷰 R6).
+    검사에서 먼저 걸린다 — 이 면제에 닿지 않는다.
     held 에 없는 번호는 이 쓰기가 새로 적는 것으로 본다 — held 가 {} 면 견줄 DB 줄이 없으니 목록 안의 겹침을 다 막는다. 같은 이름 글의
     고칠 것은 `SAME_NAME_FIX`(줄을 지우라고 하지 않는다 — cc-1)."""
     from .classmap import norm
@@ -912,20 +907,20 @@ class Store:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        # 이미지 경로의 기준 — DB 폴더 (2026-11-28, 포터블 앱 6단계 — 아래 '이미지 경로'). 이미지 경로는 resolve() 로 적으니 같게 푼다.
+        # 이미지 경로의 기준 — DB 폴더 (포터블 앱 6단계 — 아래 '이미지 경로'). 이미지 경로는 resolve() 로 적으니 같게 푼다.
         self.base = self.db_path.resolve().parent
         self._base_prefix = os.path.normcase(str(self.base))
         if not self._base_prefix.endswith(os.sep):
             self._base_prefix += os.sep
         self.migrated: str | None = None       # 열 때 더한 것(사람이 읽을 글) — migrated_from 과 짝
         # 클래스 칸의 '가려진 박스' 판정 캐시 {이미지 id: ((rev, updated_at, 박스 줄 수, 영역 줄 수), {클래스: 수})} — class_box_counts
-        # (2026-12-03, 줄 수는 12-04 독립 검증 V5[3] — `_hidden_counts`)
+        # (줄 수는 12-04 독립 검증 V5[3] — `_hidden_counts`)
         self._hidden_cache: dict[int, tuple[tuple, dict[int, int]]] = {}
         self._hidden_lock = threading.Lock()
         self._hidden_bad: set[int] = set()     # 영역 줄을 못 읽었다고 이미 알린 이미지 — _readable_mask
         self._bad_cls_warned = False            # 정수가 아닌 클래스 번호의 박스를 이미 알렸다 — class_box_counts
         self.relocated: dict | None = None     # 열 때 다시 찾은 이미지 경로 — _relocate
-        # 작업 배치 (2026-11-23, 사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
+        # 작업 배치 (사용자 결정 — '서버를 새 코드로 켤 때 자동으로, 직전에 사본'). 표 work_batches 와 열
         # images.work_batch 를 더하기 **전에** DB 를 통째로 떠 둔다(`<DB 폴더>/backups/<이름>_before_workbatch_<시각>.db` —
         # 하루 사본의 이름 꼴이 아니라 keep 정리에 지워지지 않는다). 사본을 못 뜨면 DB 를 바꾸지 않고 멈춘다.
         # 이미지가 없는 DB(새 DB·테스트)는 뜨지 않는다. 그 사본의 경로를 migrated_from 에 남긴다(서버가 알린다).
@@ -961,26 +956,26 @@ class Store:
             for col in ("split", "grp", "dhash", "camera", "captured_at", "domain"):
                 if col not in cols:
                     con.execute(f"ALTER TABLE images ADD COLUMN {col} TEXT")
-            # 작업 배치 (2026-11-23). 옛 코드는 이 열과 work_batches 표를 모르고 지나간다(넣는 이미지는 배치 없음).
+            # 작업 배치. 옛 코드는 이 열과 work_batches 표를 모르고 지나간다(넣는 이미지는 배치 없음).
             # 참조가 붙은 열은 기본값이 NULL 일 때만 더할 수 있다 — 그래서 NULL = 배치 없음이다.
             if "work_batch" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN work_batch INTEGER"
                             " REFERENCES work_batches(id) ON DELETE SET NULL")
             # 열이 생긴 뒤에야 만들 수 있어 _SCHEMA 밖에 둔다 (옛 DB 는 executescript 때 아직 열이 없다)
             con.execute("CREATE INDEX IF NOT EXISTS idx_images_work ON images(work_batch)")
-            # 가릴 영역의 전후 (2026-11-09). NULL = 그 저장에서 영역은 그대로였다.
+            # 가릴 영역의 전후. NULL = 그 저장에서 영역은 그대로였다.
             hcols = {r["name"] for r in con.execute("PRAGMA table_info(box_history)")}
             for col in ("masks_before", "masks_after"):
                 if col not in hcols:
                     con.execute(f"ALTER TABLE box_history ADD COLUMN {col} TEXT")
-            # 가릴 영역의 다각형 꼭짓점 (2026-11-19, 사용자 결정 — 열 때 더한다). NULL = 사각형. 옛 코드는 이 열을 모르고
+            # 가릴 영역의 다각형 꼭짓점 (사용자 결정 — 열 때 더한다). NULL = 사각형. 옛 코드는 이 열을 모르고
             # x1~y2(바깥 사각형)만 읽는다 — 옛 코드로 그 장의 영역을 다시 저장하면 다각형이 바깥 사각형으로 바뀐다.
             if "poly" not in {r["name"] for r in con.execute("PRAGMA table_info(masks)")}:
                 con.execute("ALTER TABLE masks ADD COLUMN poly TEXT")
-            # 이미지 경로의 DB 폴더 기준 상대경로 (2026-11-28, 스키마 2 — 아래 '이미지 경로'). 옛 코드는 이 열을 모르고 지나간다.
+            # 이미지 경로의 DB 폴더 기준 상대경로 (스키마 2 — 아래 '이미지 경로'). 옛 코드는 이 열을 모르고 지나간다.
             if "rel" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN rel TEXT")
-            # 편집 버전 (2026-11-29, 스키마 3 — 위 SCHEMA_VERSION·_REV_TRIGGERS). 기존 행은 0 에서 시작한다(값의 크기는 뜻이 없다).
+            # 편집 버전 (스키마 3 — 위 SCHEMA_VERSION·_REV_TRIGGERS). 기존 행은 0 에서 시작한다(값의 크기는 뜻이 없다).
             # 옛 코드는 이 열을 모르지만 트리거는 DB 에 있어 옛 코드의 저장도 버전을 올린다.
             if "rev" not in cols:
                 con.execute("ALTER TABLE images ADD COLUMN rev INTEGER NOT NULL DEFAULT 0")
@@ -993,7 +988,7 @@ class Store:
             if int(con.execute("PRAGMA user_version").fetchone()[0]) < SCHEMA_VERSION:
                 con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
-    # ------------------------------------------------------------------ 이미지 경로 (2026-11-28, 포터블 앱 6단계)
+    # ------------------------------------------------------------------ 이미지 경로 (포터블 앱 6단계)
     # `images.path` 는 절대경로 그대로다 — 패키지·도구 백여 곳이 그것을 읽고, 이 PC 에서는 값이 바뀌지 않는다. 그 옆의 `rel` 은
     # DB 폴더(`self.base`) 기준 상대경로('/' 로 잇는다, DB 폴더 밖이면 NULL)로, path 를 쓰는 길(넣기·정리·카메라 키 바꾸기·
     # 몇 장 옮기기·파일 바꾸기)이 함께 적고, 열 때마다 `_refresh_rel` 이 다시 맞춘다(옛 코드가 path 만 바꾼 행을 고친다).
@@ -1048,7 +1043,7 @@ class Store:
                 continue                        # 지금 경로에 파일이 있다 — 건드리지 않는다
             target = self._rel_target(r["rel"])
             if target is None:
-                bad += 1                        # DB 폴더 밖을 가리키는 rel — 손상·조작된 DB(Gemini 리뷰 묶음 9)
+                bad += 1                        # DB 폴더 밖을 가리키는 rel — 손상·조작된 DB
                 continue
             if os.path.normcase(str(target)) == os.path.normcase(r["path"]):
                 continue                        # 제자리다
@@ -1079,7 +1074,7 @@ class Store:
         self.relocated = {"moved": moved, "missing": missing, "taken": taken, "bad": bad, "backup": backup}
 
     def _rel_target(self, rel: str) -> Path | None:
-        """rel 이 가리키는 DB 폴더 안의 자리(링크를 푼 절대경로) — 그 자리가 DB 폴더 밖이면 None (2026-11-29, Gemini 리뷰 묶음 9).
+        """rel 이 가리키는 DB 폴더 안의 자리(링크를 푼 절대경로) — 그 자리가 DB 폴더 밖이면 None.
         rel 은 이 코드가 DB 폴더 아래 경로로만 적지만(rel_path) DB 는 다른 PC·사람에게서 올 수 있다: 손상·조작된 DB 의 rel 이
         `../밖` 이나 절대경로·드라이브(`C:`)면 전에는 path 를 DB 폴더 밖 파일로 고쳤다 — 그 뒤 `/api/images/{id}/file` 이 그 파일을
         내주고, 휴지통 비우기가 지울 수 있었다. 빈 조각·`.`·`..`·`\\`·`:`(드라이브·NTFS 스트림)가 든 조각을 받지 않고, 풀어 본
@@ -1087,7 +1082,7 @@ class Store:
         parts = rel.split("/")
         if any(p in ("", ".", "..") or "\\" in p or ":" in p or "\x00" in p for p in parts):
             return None
-        # 그림 확장자만 (2026-11-29, Gemini 리뷰 #2) — rel 이 `cameras.yaml`·`labeling.db`·`backups/…` 처럼 DB 폴더의 메타 파일을
+        # 그림 확장자만 — rel 이 `cameras.yaml`·`labeling.db`·`backups/…` 처럼 DB 폴더의 메타 파일을
         # 가리키면 그 자리로 path 를 고쳐 원본 보기·휴지통 비우기가 닿았다
         if Path(parts[-1]).suffix.lower() not in IMG_EXTS:
             return None
@@ -1095,8 +1090,7 @@ class Store:
             resolved = self.base.joinpath(*parts).resolve()
         except (OSError, RuntimeError, ValueError):
             return None
-        # 풀어 본 자리도 그림 확장자이고 DB 폴더의 메타 자리(백업·썸네일·캡처·올리기 임시)가 아니어야 한다 (2026-12-01, Gemini 리뷰
-        # 묶음 10 — 적힌 이름만 보던 때는 `unlabeled/c01/evil.jpg -> ../../cameras.yaml` 링크와 `thumbs/1_256.jpg` 를 받았다)
+        # 풀어 본 자리도 그림 확장자이고 DB 폴더의 메타 자리(백업·썸네일·캡처·올리기 임시)가 아니어야 한다 (적힌 이름만 보던 때는 `unlabeled/c01/evil.jpg -> ../../cameras.yaml` 링크와 `thumbs/1_256.jpg` 를 받았다)
         from .config import META_DIRS
 
         rel = self.rel_path(resolved)
@@ -1166,8 +1160,7 @@ class Store:
     def class_numbering_problem(self) -> str | None:
         """클래스 번호(idx)가 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글(`_numbering_problem`), 이어지면 None — 서버의 클래스
         더하기·지우기, 클래스를 붙이는 시작 모델 바꾸기의 미리 보기(`projects.plan_change`), 서버를 켤 때의 맞추기
-        (`ingest.heal_config_classes`), 시드 COCO 넣기(넣을 새 시드가 있을 때 — 목록을 쓰기 전에)가 먼저 본다(2026-12-04 독립 검증
-        V6[2], 12-05 264755c 독립 검증 A1·S1). 폴더 스캔의 목록 쓰기는 `set_classes` 가 트랜잭션 안에서 막는다."""
+        (`ingest.heal_config_classes`), 시드 COCO 넣기(넣을 새 시드가 있을 때 — 목록을 쓰기 전에)가 먼저 본다(12-05). 폴더 스캔의 목록 쓰기는 `set_classes` 가 트랜잭션 안에서 막는다."""
         with self.connect() as con:
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
         return _numbering_problem(rows)
@@ -1181,27 +1174,24 @@ class Store:
         덮어써서 추가한 클래스가 조용히 사라졌다 — 박스는 남아 UI 에 'cls_8' 로 보였다
         (2026-09-20 실제로 겪음). 목록을 진짜로 줄이려면 `drop_extra=True`.
         쓸 목록에 같은 이름이 두 번 있거나 그대로 둘 뒤쪽 줄과 같은 이름이 있으면 아무것도 쓰지 않고 `ClassNameClash`(전에는
-        sqlite3.IntegrityError — 2026-12-05 5935117 독립 검증 seed-3).
+        sqlite3.IntegrityError).
         refuse_used 면(drop_extra 와 함께) 같은 쓰기 트랜잭션 안에서 새 목록 밖의 번호를 쓰는 박스를 세어, 있으면 아무것도 바꾸지
-        않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게(2026-12-04 코드 리뷰).
+        않고 `ClassInUse` — 서버의 목록 바꾸기가 확인한 뒤 그새 저장된 박스를 목록 밖에 남기지 않게.
         adopt=False 면 같은 트랜잭션 안에서 이 쓰기가 새로 만들 번호(지금 목록 길이 이상 names 길이 미만)를 이미 쓰는 박스를 세어, 있으면
-        아무것도 바꾸지 않고 `ClassAdopts` — 서버의 목록 바꾸기가 그 박스(목록 밖 번호)를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05
-        5935117 독립 검증 store-6). adopt 가 {번호: 개수}(409 에서 사람이 확인한 수)면 같은 트랜잭션 안에서 센 것이 꼭 같을 때만
-        쓰고(그 번호를 쓰는 박스가 이제 없으면 그대로 쓴다 — 넘길 박스가 없다), 다르면 지금 센 수로 `ClassAdopts`(`_adopt_check` —
-        2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 확인한 뒤 그새 생긴 박스까지 넘겼다). 기본(True)은 전과 같다 — 폴더
+        아무것도 바꾸지 않고 `ClassAdopts` — 서버의 목록 바꾸기가 그 박스(목록 밖 번호)를 묻지 않고 새 클래스에 넘기지 않게. adopt 가 {번호: 개수}(409 에서 사람이 확인한 수)면 같은 트랜잭션 안에서 센 것이 꼭 같을 때만
+        쓰고(그 번호를 쓰는 박스가 이제 없으면 그대로 쓴다 — 넘길 박스가 없다), 다르면 지금 센 수로 `ClassAdopts`(`_adopt_check` — 전에는 확인한 뒤 그새 생긴 박스까지 넘겼다). 기본(True)은 전과 같다 — 폴더
         스캔(`ingest.discover_classes`)·서버를 켤 때의 맞추기
         (`append_config_classes`)·시드 COCO 잇기는 잃은 이름을 설정·classes.txt 에서 되살려 그 번호의 박스를 되찾는 길이라(루트 CLAUDE.md
         함정 12) 이 확인을 거치지 않는다.
         refuse_rename 면 같은 트랜잭션 안에서 바꿀 번호(목록 길이 안)에 이미 다른 이름이 있는지 보고, 있으면 아무것도 바꾸지 않고
         `ClassesChanged` — 뒤에 붙이기만 하는 쓰기(시작 모델 바꾸기·설정의 클래스 맞추기)가 읽은 뒤 다른 프로세스가 더한 클래스를
         덮지 않게(2026-12-04 세 번째 리뷰 검증). 목록보다 뒤의 클래스는 그대로라 보지 않는다. 번호(idx)에 빈 자리가 있으면 그 전에
-        `ClassNumbering` — 빈 자리면 위의 확인이 늘 걸려 '그사이 다른 프로그램이 더했다' 로 잘못 말했다(2026-12-04 독립 검증 V6[2]).
+        `ClassNumbering` — 빈 자리면 위의 확인이 늘 걸려 '그사이 다른 프로그램이 더했다' 로 잘못 말했다.
         뒤에 붙이기만 하는 쓰기(drop_extra 가 아닌 때)는 같은 트랜잭션 안에서 지금 목록(번호 순 이름)이 names 와 같으면 아무것도 쓰지
         않는다 — 번호에 빈 자리가 있는 DB(앱 밖 SQL·예전의 더하기·지우기 경합)에서는 같은 행을 다시 넣다 UNIQUE 로 실패해, 시작 모델
         바꾸기가 늘 DB 를 쓰게 된 뒤로 클래스를 더하지 않는 바꾸기까지 늘 500 이었다(2026-12-04 8c34aa0 검증 A2).
         **번호에 빈 자리가 있으면 어느 쓰기든 줄을 바꿀 때는 `ClassNumbering`** — 앞에서부터 교체하면 빈 자리에 이름이 들어가 그 뒤
-        클래스의 번호가 옮겨 가고(박스는 옛 번호 그대로라 다른 클래스가 된다), drop_extra 는 번호를 통째로 다시 매긴다(2026-12-05
-        264755c 독립 검증 S1·S2 — 폴더 스캔·시드 COCO 넣기의 목록 쓰기가 빈 자리를 메워 'vest' 박스가 'helmet' 이 됐다). 바꿀 줄이
+        클래스의 번호가 옮겨 가고(박스는 옛 번호 그대로라 다른 클래스가 된다), drop_extra 는 번호를 통째로 다시 매긴다(폴더 스캔·시드 COCO 넣기의 목록 쓰기가 빈 자리를 메워 'vest' 박스가 'helmet' 이 됐다). 바꿀 줄이
         없으면(목록 길이 안의 번호마다 같은 이름 — 빈 자리가 목록 뒤에 있다) 아무것도 쓰지 않고 돌아간다. refuse_rename 은 전처럼
         같은 목록이 아니면 늘 `ClassNumbering` 이다.
         """
@@ -1218,7 +1208,7 @@ class Store:
                 return                          # 바꿀 줄이 없다 — 빈 자리는 목록 뒤에 있고 그대로 둔다
             # UNIQUE(name) 에 걸릴 쓰기 — 5935117 독립 검증 seed-3. drop_extra 는 목록보다 뒤의 줄을 지우니 그 줄은 견주지 않는다 —
             # 목록 안 번호의 지금 이름은 넘겨, 이 쓰기가 만들지 않는 겹침(예전 판이 남긴 'car'·'Car' 를 같은 자리에 그대로 옮겨 적는
-            # tools/build_subset_dataset.py 의 사본)을 막지 않는다(2026-12-05 0937f1a 독립 재검증 cc-2 의 리뷰 R1 — 전에는 {} 를 넘겨 그런
+            # tools/build_subset_dataset.py 의 사본)을 막지 않는다(전에는 {} 를 넘겨 그런
             # DB 의 사본에서 ClassNameClash 로 멈췄다. 새로 만드는 겹침은 그대로 막는다)
             clash = _name_clash(names, {i: n for i, n in held.items() if i < len(names)} if drop_extra else held)
             if clash:
@@ -1244,9 +1234,8 @@ class Store:
     def add_class(self, name: str, *, adopt: bool | Mapping[int, int] = True) -> int:
         """새 클래스를 맨 뒤에 추가하고 인덱스를 돌려준다. 이미 있으면 기존 인덱스.
         adopt=False 면 같은 쓰기 트랜잭션 안에서 새 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)를 세어, 있으면
-        아무것도 더하지 않고 `ClassAdopts` — 서버의 클래스 더하기가 그 박스를 묻지 않고 새 클래스에 넘기지 않게(2026-12-05 5935117 독립
-        검증 store-6). {번호: 개수}(사람이 확인한 수)면 센 것이 꼭 같을 때만 더한다(그 박스가 이제 없으면 그대로 더한다 — 넘길 박스가
-        없다. `_adopt_check` — 0937f1a 독립 재검증 ce-2). 기본(True)은 전과 같다(이 확인을 거치지 않는 까닭은 `set_classes` 의 adopt).
+        아무것도 더하지 않고 `ClassAdopts` — 서버의 클래스 더하기가 그 박스를 묻지 않고 새 클래스에 넘기지 않게. {번호: 개수}(사람이 확인한 수)면 센 것이 꼭 같을 때만 더한다(그 박스가 이제 없으면 그대로 더한다 — 넘길 박스가
+        없다. `_adopt_check`). 기본(True)은 전과 같다(이 확인을 거치지 않는 까닭은 `set_classes` 의 adopt).
         이미 있는 이름과 대소문자·앞뒤 빈칸만 다르면(`classmap.norm` — 'cone' 을 더하는데 'Cone' 이 있다) 아무것도 더하지 않고
         `ClassNameClash` — 그렇게만 다른 두 이름이 함께 들면 모델 예측·시드가 그 이름의 박스를 뒤의 번호로 보낸다(set_classes 의
         `_name_clash` 와 같은 견주기. 2026-12-05 0937f1a 독립 재검증 cc-2 를 고친 뒤 — 전에는 글자 그대로 찾아, 서버의 확인
@@ -1310,7 +1299,7 @@ class Store:
 
     # 파일을 지우거나 옮기는 작업(휴지통 비우기·정리)은 시작할 때 목록을 한 번 읽고 한참 돈다 — 그사이 사람이 그 이미지를
     # 휴지통에서 되살리거나 승인을 풀 수 있다. 아래 둘은 **쓰기 잠금 안에서** 그 행이 아직 그 상태·그 경로인지 보고, 맞을 때만
-    # 파일 일(부르는 쪽이 준 함수)과 DB 일을 함께 한다 (2026-11-27, Gemini 리뷰 묶음 8). 파일 일이 도는 동안 다른 쓰기(상태
+    # 파일 일(부르는 쪽이 준 함수)과 DB 일을 함께 한다. 파일 일이 도는 동안 다른 쓰기(상태
     # 바꾸기 포함)는 기다린다 — 한 장의 지우기·옮기기만큼이다.
 
     def purge_row(self, image_id: int, path: str, unlink: Callable[[], None]) -> bool:
@@ -1383,13 +1372,13 @@ class Store:
 
     def set_status(self, image_id: int, status: str, *, expect_rev: int | None = None) -> int:
         """상태를 바꾸고 바꾼 뒤의 편집 버전을 돌려준다(없는 id 면 0). expect_rev 를 주면 지금 버전과 다를 때 아무것도 안 쓰고
-        `EditConflict` — 화면이 본 뒤에 다른 탭·작업이 바꾼 이미지를 보지 않고 승인하지 않게(2026-11-29)."""
+        `EditConflict` — 화면이 본 뒤에 다른 탭·작업이 바꾼 이미지를 보지 않고 승인하지 않게."""
         if status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}")
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
-            if cur is None:                      # 그새 지워졌다 — 전에는 '200, rev 0' 으로 성공한 척했다 (Gemini 리뷰 #9)
+            if cur is None:                      # 그새 지워졌다 — 전에는 '200, rev 0' 으로 성공한 척했다
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
@@ -1472,12 +1461,12 @@ class Store:
         """클래스마다 **승인 이미지에서 나온 장면 묶음 수**와 그걸로 만든 희소도(0~1].
 
         박스 수가 아니라 묶음 수로 센다. van 은 박스가 1,966개로 많아 보이지만 83% 가 고정
-        카메라 한 대의 같은 두 대라, 묶음으로는 233개로 가장 적다(2026-09-23).
+        카메라 한 대의 같은 두 대라, 묶음으로는 233개로 가장 적다.
         희소도 = (가장 드문 클래스의 묶음 수) / (이 클래스의 묶음 수). 가장 드문 것이 1 이다.
         아직 승인 박스가 없는 클래스는 1 로 둔다. 묶음이 없는 이미지는 한 장을 한 묶음으로 센다.
-        **가릴 영역이 반 이상 덮은 박스는 세지 않는다 (2026-11-25)** — 라벨 파일에 없는 박스다(`approved_class_counts`
+        **가릴 영역이 반 이상 덮은 박스는 세지 않는다** — 라벨 파일에 없는 박스다(`approved_class_counts`
         와 같은 판정 `masks.drops`). 넣고 세면 대부분이 영역 아래에 있는 클래스가 실제보다 흔해 보인다.
-        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 세지 않는다(2026-12-05 5935117 독립 검증 x-1 — 전에는 int() 가
+        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 세지 않는다(전에는 int() 가
         'car' 에서 ValueError 로 '드문 클래스 먼저' 목록을 통째로 500 으로 만들고, 2.5 는 클래스 2 의 묶음으로 셌다).
         """
         with self.connect() as con:
@@ -1510,11 +1499,10 @@ class Store:
         이미지가 많을 때 **다른 장면의 드문 클래스**부터 채우려는 것이다. 사람이 그린 박스
         (conf 없음)는 신뢰도 1 로 본다. 점수가 같으면 불확실한 순.
         목록 묶음(100개씩…)과 맞도록 같은 조건의 전체를 점수로 줄 세운 뒤 잘라 준다.
-        **가릴 영역이 반 이상 덮은 박스는 점수에 넣지 않는다 (2026-11-27, Gemini 리뷰 묶음 7)** — 라벨 파일에 없을 박스다
+        **가릴 영역이 반 이상 덮은 박스는 점수에 넣지 않는다** — 라벨 파일에 없을 박스다
         (희소도 `class_rarity` 와 같은 판정). 넣고 매기면 템플릿으로 덮어 둔 자리의 헛 박스 하나로 그 이미지가 맨 앞에 온다.
         이미지·박스·영역은 한 시점으로 읽는다(희소도는 그 앞에 따로 읽는다 — 가중치일 뿐이라 어긋나도 순서만 조금 다르다).
-        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 점수에 넣지 않는다 — 어느 클래스도 아니다(2026-12-05 5935117
-        독립 검증 x-1: 전에는 그 박스 하나로 그 장이 희소도 1 로 맨 앞에 오고 `rare_cls` 로 2.5·'car' 가 화면에 갔다).
+        클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 점수에 넣지 않는다 — 어느 클래스도 아니다(전에는 그 박스 하나로 그 장이 희소도 1 로 맨 앞에 오고 `rare_cls` 로 2.5·'car' 가 화면에 갔다).
         """
         rarity = self.class_rarity()
         where, args = _list_where(status, classes, empty, camera, domain, split, tag, work)
@@ -1606,7 +1594,7 @@ class Store:
             ).fetchall()
         return {r["split"]: int(r["n"]) for r in rows}
 
-    # ── 태그 (2026-11-03) ── 라벨이 아니라 updated_at·변경 이력은 건드리지 않는다
+    # ── 태그 ── 라벨이 아니라 updated_at·변경 이력은 건드리지 않는다
 
     def list_tags(self) -> list[dict]:
         """태그 목록(이름순)과 붙은 이미지 수(휴지통 제외)."""
@@ -1661,7 +1649,7 @@ class Store:
     def set_image_tag(self, image_ids: list[int], tag_id: int, on: bool) -> int:
         """이미지들에 태그를 붙이거나(on) 뗀다. 실제로 바뀐 이미지 수. 없는 태그면 ValueError.
 
-        없는 이미지 id(다른 창에서 지운 것 등)는 건너뛴다 (2026-11-05) — `INSERT OR IGNORE` 는 FK 위반을 무시하지
+        없는 이미지 id(다른 창에서 지운 것 등)는 건너뛴다 — `INSERT OR IGNORE` 는 FK 위반을 무시하지
         않아서, 예전에는 한 장만 없어도 통째로 롤백되고 /api/bulk/tag 가 500 이었다. 그래서 있는 이미지에서만 붙인다.
         """
         if not image_ids:
@@ -1688,14 +1676,14 @@ class Store:
 
     def camera_counts(self, with_trashed: bool = False) -> dict[str | None, int]:
         """카메라별 이미지 수(기본은 휴지통 제외). 출처 없는 이미지는 키 None.
-        with_trashed — 카메라 등록을 지워도 되는지 볼 때(2026-11-10): 휴지통 이미지도 그 카메라를 가리킨다."""
+        with_trashed — 카메라 등록을 지워도 되는지 볼 때: 휴지통 이미지도 그 카메라를 가리킨다."""
         where = "" if with_trashed else "WHERE status != 'trashed'"
         with self.connect() as con:
             rows = con.execute(f"SELECT camera, COUNT(*) AS n FROM images {where} GROUP BY camera").fetchall()
         return {r["camera"]: int(r["n"]) for r in rows}
 
     def camera_image_stats(self) -> dict[str, dict]:
-        """카메라 등록을 고치거나 지울 때 보는 수 (2026-11-10, 휴지통 포함): {카메라: {db 이미지 수, assigned 분할이 정해진
+        """카메라 등록을 고치거나 지울 때 보는 수 (휴지통 포함): {카메라: {db 이미지 수, assigned 분할이 정해진
         수, masked 가릴 영역이 있는 수}}. 분할이 정해진 이미지가 있으면 고정 분할을 바꿀 수 없다(split.py 는 정한 분할을
         옮기지 않아 같은 카메라가 두 분할로 갈린다)."""
         with self.connect() as con:
@@ -1728,7 +1716,7 @@ class Store:
             return [(int(r[0]), r[1], r[2]) for r in con.execute("SELECT id, path, camera FROM images ORDER BY id")]
 
     def rename_camera_rows(self, moves: list[tuple[int, str, str]], old: str, new: str) -> dict:
-        """카메라 키 바꾸기 (2026-11-11, camera_rename.py) — 한 트랜잭션: moves (id, 지금 경로, 새 경로)의 path·name,
+        """카메라 키 바꾸기 (camera_rename.py) — 한 트랜잭션: moves (id, 지금 경로, 새 경로)의 path·name,
         camera=old 인 행과 가릴 영역 템플릿의 camera. 지금 경로가 그사이 바뀐 행이 하나라도 있으면 아무것도 안 바꾸고
         RuntimeError. updated_at 은 그대로다 — 라벨·그림이 아니라 이름만 바뀐다(set_captured_at 과 같은 이유: 최근 수정순·
         자동 라벨링의 (상태, updated_at) 확인을 흔들지 않는다. 썸네일 캐시는 파일의 수정 시각·크기로 맞춘다).
@@ -1777,7 +1765,7 @@ class Store:
         return {r["split"]: int(r["n"]) for r in rows}
 
     def move_camera_rows(self, rows: list[tuple[int, str, str, str, str, str | None]]) -> int:
-        """고른 이미지를 다른 카메라로 (2026-11-15, camera_move.py) — 한 트랜잭션: (id, 지금 경로, 새 경로, 지금 카메라,
+        """고른 이미지를 다른 카메라로 (camera_move.py) — 한 트랜잭션: (id, 지금 경로, 새 경로, 지금 카메라,
         새 카메라, 새 촬영 시각)마다 path·name·camera·captured_at 을 바꾸고 **grp 를 비운다**(묶음은 카메라째라 옛 카메라의
         묶음 키를 달고 가면 안 된다 — 비워 두면 다음 분할이 묶음을 다시 센다). 지금 경로·카메라가 그사이 바뀐 행이 하나라도
         있으면 아무것도 안 바꾸고 RuntimeError. updated_at 은 그대로다(rename_camera_rows 와 같은 이유). 그 이미지에서 만든
@@ -1827,7 +1815,7 @@ class Store:
         return int(row["id"]) if row else None
 
     # ------------------------------------------------------------ 작업 배치
-    # 한 번에 넣은 묶음 (2026-11-23, 사용자 요청 — workbatch.py 머리말). 표 work_batches + images.work_batch.
+    # 한 번에 넣은 묶음 (사용자 요청 — workbatch.py 머리말). 표 work_batches + images.work_batch.
     # '일괄 수정 묶음'(box_history.batch·아래 batches())과는 다른 것이다 — 그래서 이름을 work 로 쓴다.
 
     def create_work_batch(self, kind: str, *, name: str | None = None, note: str | None = None,
@@ -1995,7 +1983,7 @@ class Store:
         """
         rects = clean_masks(masks)
         with _write_lock, self.connect() as con:
-            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게(2026-11-29, Gemini 리뷰 #10)
+            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
             row = con.execute("SELECT status, updated_at, rev FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or (expect is not None and not _as_expected(row, expect)):
                 return False
@@ -2005,7 +1993,7 @@ class Store:
             con.execute("UPDATE images SET updated_at=? WHERE id=?", (_now(), image_id))
         return True
 
-    # ------------------------------------------------- 가릴 영역 템플릿 (2026-11-10)
+    # ------------------------------------------------- 가릴 영역 템플릿
 
     @staticmethod
     def _template_row(r: sqlite3.Row) -> dict:
@@ -2082,7 +2070,7 @@ class Store:
         rects = clean_masks(rects)
         out = {"changed": 0, "unchanged": 0, "full": 0, "missing": 0}
         with _write_lock, self.connect() as con:
-            con.execute("BEGIN IMMEDIATE")      # 읽은 박스·영역으로 쓰는 사이 다른 프로세스가 끼지 않게(Gemini 리뷰 #10)
+            con.execute("BEGIN IMMEDIATE")      # 읽은 박스·영역으로 쓰는 사이 다른 프로세스가 끼지 않게
             now = _now()
             for image_id in dict.fromkeys(image_ids):          # 같은 id 가 두 번 와도 한 번만
                 row = con.execute("SELECT split, camera FROM images WHERE id=?", (image_id,)).fetchone()
@@ -2140,17 +2128,16 @@ class Store:
         check_classes: bool = False,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
-        안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(2026-11-29,
-        GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
+        안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
         돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다. check_classes 면 같은 트랜잭션 안에서 박스의 클래스 번호가 지금
-        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기(2026-12-04 코드 리뷰)."""
+        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기."""
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
             cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
             if cur is None:
                 # 그새 지워졌다(휴지통 비우기·prune) — 전에는 박스가 있으면 FOREIGN KEY 오류(500), 없으면 거짓 성공이었다
-                # (2026-11-29, Gemini 리뷰 #9). 부르는 쪽(서버)이 404 로
+                #. 부르는 쪽(서버)이 404 로
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
@@ -2175,7 +2162,7 @@ class Store:
 
     def predict_snapshot(self, *, statuses: tuple[str, ...] | None = None, work_batch: int | None = None,
                          ids: list[int] | None = None) -> list[dict]:
-        """자동 라벨링의 대상과 **그 순간의** (상태, 편집 버전) — 고르기와 뜨기를 한 읽기 트랜잭션에서 한다(2026-11-29, GPT-6.2
+        """자동 라벨링의 대상과 **그 순간의** (상태, 편집 버전) — 고르기와 뜨기를 한 읽기 트랜잭션에서 한다(GPT-6.2
         Astra 리뷰: 전에는 작업 배치의 대상 id 를 먼저 고르고 실행이 행을 다시 읽어, 그 사이 승인한 이미지의 승인 상태를 '시작 때
         본 값' 으로 삼고 예측으로 덮었다). [{id, path, status, rev}] — ids 를 주면 그 순서(없는 id 는 빠짐), 아니면 id 순.
         statuses 를 주면 그 상태만, work_batch 를 주면 그 배치만."""
@@ -2214,7 +2201,7 @@ class Store:
         model_version: str,
     ) -> bool:
         """자동 라벨링 결과로 박스를 바꾸고 검수 대기(pending)로 둔다 — **작업을 시작할 때 본 뒤로 아무도 손대지
-        않았을 때만** (2026-11-05). expect 는 대상을 고를 때의 (status, rev — 편집 버전, `predict_snapshot`). 지금 값이
+        않았을 때만**. expect 는 대상을 고를 때의 (status, rev — 편집 버전, `predict_snapshot`). 지금 값이
         다르면 아무것도 쓰지 않고 False 를 돌려준다. 박스의 클래스 번호가 지금 목록에 없어도 같다(시작할 때 읽은 클래스 목록이
         그새 줄었다 — 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle` 로 막히지만 다른 프로세스의 지우기와는 겹친다, 2026-12-04 다시 리뷰).
 
@@ -2254,7 +2241,7 @@ class Store:
         masks: list | None = None,
     ) -> bool:
         """같은 이미지 행이 다른 파일(새 경로·크기)을 가리키게 하고 박스를 그 파일 기준으로 바꾼다 — 검수 대기로 둔다
-        (2026-11-07, VIRAT 장면을 잘라 다시 쓸 때 `tools/import_virat.py --recrop`. id·태그·도메인·카메라는 그대로).
+        (VIRAT 장면을 잘라 다시 쓸 때 `tools/import_virat.py --recrop`. id·태그·도메인·카메라는 그대로).
 
         apply_prediction 처럼 expect(시작 때의 status, updated_at)가 지금과 다르면 아무것도 쓰지 않고 False. 박스는
         `_replace_boxes` 로 바꿔 이전 박스가 이력(source)에 남는다. 파일 쓰기·옛 파일 지우기는 부르는 쪽이 한다(이 함수는 DB 만).
@@ -2263,11 +2250,11 @@ class Store:
         (2026-11-09 `tools/crop_images.py`, source='crop' — 그 전 이력은 좌표가 달라 서버가 되돌리기를 막는다.
         `tools/mask_images.py` 는 source='mask' — 크기가 같아 그 전 이력도 좌표는 맞는다).
         **가릴 영역이 있는 이미지는 masks(새 그림 기준으로 옮긴 영역)를 함께 줘야 한다** — 안 주면 ValueError(아무것도
-        쓰지 않는다). 옛 그림 좌표의 영역이 새 그림의 엉뚱한 자리를 칠하지 않게 (2026-11-09).
+        쓰지 않는다). 옛 그림 좌표의 영역이 새 그림의 엉뚱한 자리를 칠하지 않게.
         """
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
-            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게(Gemini 리뷰 #10)
+            con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
             row = con.execute("SELECT status, updated_at, rev FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or not _as_expected(row, expect):
                 return False
@@ -2305,7 +2292,7 @@ class Store:
             if not same_rects(cur, masks):
                 old_m = cur
         if boxes_changed or old_m is not None:
-            # 목록은 hist_lists 에 한 번만 — 앞 줄의 '후' 와 같은 '전', 영역만 바꾼 저장의 박스 전후는 같은 #id 다 (2026-11-11)
+            # 목록은 hist_lists 에 한 번만 — 앞 줄의 '후' 와 같은 '전', 영역만 바꾼 저장의 박스 전후는 같은 #id 다
             con.execute(
                 "INSERT INTO box_history(image_id, at, source, batch, before, after,"
                 " n_before, n_after, masks_before, masks_after) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -2372,14 +2359,14 @@ class Store:
         같다). 이미지마다 이력(source='bulk', 같은 batch)을 남기므로 묶음째 되돌릴 수 있다.
         바뀐 이미지 수를 돌려준다.
 
-        박스 행 id 는 **그 이미지의 것만** 바꾼다 (2026-11-05) — 예전에는 `WHERE id=?` 뿐이라 다른 이미지의 박스 id 가
+        박스 행 id 는 **그 이미지의 것만** 바꾼다 — 예전에는 `WHERE id=?` 뿐이라 다른 이미지의 박스 id 가
         섞이면 그 이미지가 이력 없이 바뀌었다. score 를 주면 바뀐 이미지의 검수 우선순위(uncertainty)를 새 박스로
         다시 매긴다 — 서버의 `save_boxes` 와 같은 식(scoring)을 서버가 넘긴다(설정값이 서버에 있다).
 
         expect 를 주면({박스 행 id: (cls, cx, cy, w, h)} — 찾을 때 본 값) **같은 트랜잭션 안에서** 그 박스가 아직 그 이미지에 그 값
-        그대로인지 보고, 하나라도 다르면 아무것도 바꾸지 않고 `BulkChanged` (2026-11-29, Gemini 리뷰 #9 — boxes.id 는
+        그대로인지 보고, 하나라도 다르면 아무것도 바꾸지 않고 `BulkChanged` (boxes.id 는
         AUTOINCREMENT 가 아니라, 찾은 뒤 다른 탭이 그 박스를 지우고 새 박스를 그리면 같은 id 가 다른 물체에 붙어 그 클래스를 바꿨다).
-        to_cls 가 같은 트랜잭션 안에서 클래스 목록에 없으면 아무것도 바꾸지 않고 `UnknownClass`(2026-12-04 코드 리뷰 — 서버가 번호를
+        to_cls 가 같은 트랜잭션 안에서 클래스 목록에 없으면 아무것도 바꾸지 않고 `UnknownClass`(서버가 번호를
         확인한 뒤 그새 그 클래스를 지웠다).
         """
         now = _now()
@@ -2430,7 +2417,7 @@ class Store:
         때만 그 전으로 돌린다. 되돌린 것도 이력(source='revert', batch='취소: …')에 남는다.
         되돌릴 박스가 클래스 목록에 없는 번호를 쓰면 아무것도 바꾸지 않고 ValueError — 클래스를 합쳐
         뺀 묶음(tools/merge_class.py, 2026-11-02 van → car)은 그 클래스를 먼저 되살려야 되돌린다.
-        score 는 `set_class_bulk` 와 같다 — 되돌린 박스로 uncertainty 를 다시 매긴다 (2026-11-05).
+        score 는 `set_class_bulk` 와 같다 — 되돌린 박스로 uncertainty 를 다시 매긴다.
         가릴 영역도 바꾼 묶음(가릴 영역 템플릿 적용, 2026-11-10 — 이력에 masks_after 가 있음)은 지금 영역도 적용 직후와
         같을 때만 되돌리고, 영역도 그 전으로 돌린다. **영역만 바꾼 줄(박스 전후가 같음)은 박스를 견주지 않고 지금 박스를
         그대로 둔다** — 템플릿을 넣은 뒤 박스를 검수한 이미지도 영역은 되돌릴 수 있어야 한다(test 이미지도 — 2026-11-24 부터
@@ -2438,7 +2425,7 @@ class Store:
         """
         skipped = 0
         with _write_lock, self.connect() as con:
-            con.execute("BEGIN IMMEDIATE")      # 그 뒤 고친 것을 보는 확인과 되돌리기 사이(Gemini 리뷰 #10)
+            con.execute("BEGIN IMMEDIATE")      # 그 뒤 고친 것을 보는 확인과 되돌리기 사이
             rows = con.execute(
                 "SELECT image_id, before, after, masks_before, masks_after FROM box_history"
                 " WHERE batch=? AND source='bulk' ORDER BY id", (batch,),
@@ -2487,7 +2474,7 @@ class Store:
         """이력 한 줄 → 화면·되돌리기가 쓰는 모양. bodies 는 _hist_bodies(그 줄들이 가리키는 목록)."""
         out = {k: r[k] for k in ("id", "image_id", "at", "source", "batch", "n_before", "n_after")}
         keys = r.keys()
-        # 가릴 영역의 전후 — 그 저장에서 영역이 바뀌었을 때만 목록, 아니면 None (2026-11-09)
+        # 가릴 영역의 전후 — 그 저장에서 영역이 바뀌었을 때만 목록, 아니면 None
         for k in ("masks_before", "masks_after"):
             out[k] = _masks_from_json(_hist_text(bodies, r[k])) if k in keys else None
         if with_boxes:
@@ -2507,7 +2494,7 @@ class Store:
 
     def crop_entries(self, image_id: int) -> list[int]:
         """이 이미지를 잘라 바꾼 이력(source='crop')의 id. 그보다 앞선 이력의 박스는 자르기 전 화면 좌표라
-        지금 그림에 되돌리면 어긋난다 (2026-11-09, `tools/crop_images.py`)."""
+        지금 그림에 되돌리면 어긋난다 (`tools/crop_images.py`)."""
         with self.connect() as con:
             return [int(r[0]) for r in con.execute(
                 "SELECT id FROM box_history WHERE image_id=? AND source='crop' ORDER BY id", (image_id,))]
@@ -2636,7 +2623,7 @@ class Store:
             con.execute("BEGIN")                # 박스·영역·상태를 같은 시점으로 읽는다
             rows = con.execute(
                 # 클래스 번호가 정수가 아닌 줄(앱 밖에서 쓴 'car'·2.5·BLOB)은 NULL 로 꺼내 빼고 알린다 — int() 로 바꾸다 /api/state 가
-                # 늘 500 이었다(2026-12-05 264755c 독립 검증 B7 — 좌표·rev·updated_at·영역 줄은 이미 그렇게 읽는다)
+                # 늘 500 이었다(좌표·rev·updated_at·영역 줄은 이미 그렇게 읽는다)
                 "SELECT CASE WHEN typeof(b.cls) = 'integer' THEN b.cls END AS cls, i.status AS status, COUNT(*) AS n"
                 " FROM boxes b JOIN images i ON i.id = b.image_id"
                 " GROUP BY b.cls, i.status"
@@ -2655,7 +2642,7 @@ class Store:
             if not _hidden_fits(out, hidden):
                 # 가려진 박스는 위의 GROUP BY 가 센 박스여야 한다 — 아니면 캐시가 낡았다(트리거를 거치지 않은 바꾸기: 앱 밖의 INSERT OR
                 # REPLACE 는 지운 줄의 DELETE 트리거를 부르지 않는다 — `_hidden_counts` 의 표시가 줄 수까지 보지만 그것도 비켜 가면).
-                # 캐시를 비우고 같은 읽기 시점으로 다시 잰다(2026-12-04 독립 검증 V5[3] — 전에는 out[cls]·bucket[status] 의 KeyError 로
+                # 캐시를 비우고 같은 읽기 시점으로 다시 잰다(전에는 out[cls]·bucket[status] 의 KeyError 로
                 # /api/state 가 서버를 다시 켜거나 그 장을 고칠 때까지 늘 500 이었다)
                 with self._hidden_lock:
                     self._hidden_cache.clear()
@@ -2682,10 +2669,9 @@ class Store:
 
         영역이 있는 이미지마다 {클래스: 가려진 수} 를 (편집 버전 rev, updated_at, 박스·영역 줄 수) 로 캐시해 바뀐 이미지만 다시 잰다 —
         박스·영역의 행이 바뀌면 트리거가 rev 를 올린다(`_REV_TRIGGERS`). 줄 수는 트리거를 비켜 가는 바꾸기 때문이다 — 앱 밖의 INSERT
-        OR REPLACE 로 줄을 다른 이미지로 옮기면 옛 이미지의 줄은 DELETE 트리거 없이 지워져 그 장의 rev 가 그대로였다(2026-12-04 독립
-        검증 V5[3]). 그래도 어긋나면 `class_box_counts` 가 캐시를 비우고 다시 잰다. 상태는 캐시하지 않는다(늘 지금 상태로 더한다).
+        OR REPLACE 로 줄을 다른 이미지로 옮기면 옛 이미지의 줄은 DELETE 트리거 없이 지워져 그 장의 rev 가 그대로였다. 그래도 어긋나면 `class_box_counts` 가 캐시를 비우고 다시 잰다. 상태는 캐시하지 않는다(늘 지금 상태로 더한다).
 
-        **잠금(`_hidden_lock`) 안에서는 캐시를 보고 바꾸기만 하고, 다시 재는 SQL·판정은 잠금 밖에서 한다**(2026-12-04 코드 리뷰 — 전에는
+        **잠금(`_hidden_lock`) 안에서는 캐시를 보고 바꾸기만 하고, 다시 재는 SQL·판정은 잠금 밖에서 한다**(전에는
         다시 재는 동안 다른 /api/state 가 모두 줄을 섰다). 답은 이 읽기 시점에 맞는 값(`have`)으로만 만든다 — 그사이 다른 요청이 캐시에
         더 새 값을 넣어도 섞이지 않는다. 두 요청이 같은 장을 함께 다시 재거나 서로의 값을 덮어도 다음 요청이 (rev, updated_at) 을 다시
         견주니 틀린 값이 남지 않는다(표시 전체 — rev·updated_at·줄 수). 영역 한 줄을 못 읽으면(다각형 JSON 이 깨졌다) 그 줄만 빼고 세고 알린다(같은 리뷰 — 전에는
@@ -2783,7 +2769,7 @@ class Store:
         return None
 
     def class_history_refs(self, cls: int) -> int:
-        """변경 이력 줄 가운데 박스 목록(전·후)에 이 클래스 번호의 박스가 든 줄 수 — 클래스를 지우기 전에 알린다(2026-12-03).
+        """변경 이력 줄 가운데 박스 목록(전·후)에 이 클래스 번호의 박스가 든 줄 수 — 클래스를 지우기 전에 알린다.
         지운 뒤 그 줄로 되돌리기는 서버가 막고('지금 없는 클래스 번호'), 나중에 새 클래스를 더하면 그 번호를 이어받아 그 박스가
         새 클래스로 되돌아온다. 같은 목록은 한 번만 읽는다(이력의 목록은 hist_lists 에 한 번만 있다)."""
         with self.connect() as con:
@@ -2812,7 +2798,7 @@ class Store:
         `ClassInUse` — 둘 다 아무것도 바꾸지 않는다. 변경 이력은 건드리지 않는다(`class_history_refs`). 설정 파일·class_map 은
         부르는 쪽(서버)이 본다 — 여기는 DB 만. 번호(idx)에 빈 자리가 있으면 먼저 `ClassNumbering`. dry_run 이면 같은 트랜잭션의 같은
         확인만 하고 지우지 않는다 — 서버의 미리 보기가 이것을 거쳐, 미리 보기는 통과하는데 묻고 난 뒤의 진짜 지우기만 막히는 일이 확인을
-        더해도 다시 생기지 않는다(2026-12-04 독립 검증 V6[2] — 빈 자리가 그랬다)."""
+        더해도 다시 생기지 않는다(빈 자리가 그랬다)."""
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
@@ -2838,11 +2824,10 @@ class Store:
     def boxes_from_class_detail(self, index: int) -> dict[int | None, tuple[int, int]]:
         """`boxes_from_class` 와 같은 셈에 그 가운데 **이미지 행이 없는 박스** 수를 붙인 {클래스 번호: (n, 이미지 행 없음)} — 한 읽기.
         이미지 행이 없는 박스는 앱 밖(외래 키를 끈 sqlite3 등)에서 images 행을 지운 흔적이라 어느 화면(클래스 칸·목록·데이터 점검 —
-        모두 images 를 잇는다)에도 나오지 않고 앱으로는 지울 수 없다. 서버의 지우기가 그 박스를 따로 말한다(2026-12-04 독립 검증 V6 —
-        전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다).
+        모두 images 를 잇는다)에도 나오지 않고 앱으로는 지울 수 없다. 서버의 지우기가 그 박스를 따로 말한다(전에는 '휴지통·가려진 박스 포함 … 바꾸거나 지운 뒤에' 나 데이터 점검의 cls_N 으로 보내, 따라 할 수 없는 안내였다).
         클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄 — `class_box_counts` 가 칸의 수에서 빼는 것)는 `remove_last_class` 와 같이
         견준다(`_NUMERIC_CLS`): 그 번호 이상의 실수(10.5 등)는 None 키 하나에 모으고(클래스 칸·필터에 안 나오니 서버가 따로 말한다),
-        글자·BLOB 은 세지 않는다(2026-12-05 77be829 독립 검증 server-2 — 전에는 int() 로 바꾸다 'car' 에서 지우기가 500 이었고, 10.5 는
+        글자·BLOB 은 세지 않는다(전에는 int() 로 바꾸다 'car' 에서 지우기가 500 이었고, 10.5 는
         10 번 클래스의 박스로 세어 칸의 수(0)와 '이 클래스 박스가 1개' 가 어긋났다)."""
         with self.connect() as con:
             rows = con.execute(
@@ -2857,8 +2842,7 @@ class Store:
         모두 몇 장인지. 서버의 클래스 지우기가 목록 밖 번호의 박스를 고칠 곳으로 말한다 — 화면의 'id 로 열기' 는 상태를 가리지 않고
         연다(2026-12-04 8c34aa0 검증 B3: 전에는 데이터 점검의 '박스 위치' 로만 보내, 휴지통에 든 이미지의 박스는 어디에도 안 나왔다).
         정수 번호의 박스만 본다 — odd 면 그 번호 이상의 실수 번호(정수가 아닌 — `boxes_from_class_detail` 의 None 키)의 박스만.
-        below 를 주면 그 번호 미만만 — 클래스 더하기·목록 늘리기가 새 번호를 이미 쓰는 박스를 말할 때(2026-12-05 5935117 독립 검증
-        store-6 — 그 뒤 번호의 박스는 새 클래스가 가져가지 않는다)."""
+        below 를 주면 그 번호 미만만 — 클래스 더하기·목록 늘리기가 새 번호를 이미 쓰는 박스를 말할 때(그 뒤 번호의 박스는 새 클래스가 가져가지 않는다)."""
         with self.connect() as con:
             rows = con.execute(
                 "SELECT DISTINCT b.image_id AS id FROM boxes b JOIN images i ON i.id = b.image_id "
@@ -2869,12 +2853,10 @@ class Store:
 
     def adopt_info(self, lo: int, hi: int, limit: int = 20) -> dict:
         """번호 lo 이상 hi 미만(새로 만들 클래스 번호)을 이미 쓰는 박스를 한데 모은 것 — 클래스 더하기·목록 늘리기의 409
-        (`server.adopt_reply`)와 시작 모델 바꾸기의 미리 보기(`projects.plan_change`)·바꾸기 전 확인이 같은 셈으로 말하게(2026-12-05
-        0937f1a 독립 재검증 ce-1 — 전에는 시작 모델 바꾸기만 이 박스를 보지 않고 새 클래스에 넘겼다). 읽기만 한다.
+        (`server.adopt_reply`)와 시작 모델 바꾸기의 미리 보기(`projects.plan_change`)·바꾸기 전 확인이 같은 셈으로 말하게(전에는 시작 모델 바꾸기만 이 박스를 보지 않고 새 클래스에 넘겼다). 읽기만 한다.
         {"boxes": {번호: n} — `_adopted` 와 같은 셈(휴지통·이미지 행이 없는 박스 포함, 정수 번호만), "total": 그 합, "ids": 그 박스가 든
         이미지(행이 있는 것) id 를 작은 것부터 limit 개, "images": 그런 이미지 수, "lost": 그 가운데 이미지 행이 없는 박스 수}.
-        lost 는 이 범위의 정수 번호만 센다 — 범위 밖 번호(hi 이상)·실수 번호의 박스는 새 클래스가 가져가지 않는다(0937f1a 독립 재검증
-        ce-4: 전에는 이것을 지키는 테스트가 없어, 그런 박스의 이미지 행 없는 수까지 세는 돌연변이가 살아남았다)."""
+        lost 는 이 범위의 정수 번호만 센다 — 범위 밖 번호(hi 이상)·실수 번호의 박스는 새 클래스가 가져가지 않는다(전에는 이것을 지키는 테스트가 없어, 그런 박스의 이미지 행 없는 수까지 세는 돌연변이가 살아남았다)."""
         with self.connect() as con:
             boxes = _adopted(con, lo, hi)
         if not boxes:
@@ -2885,7 +2867,7 @@ class Store:
 
     def max_class_id(self) -> int:
         """등록된 박스에서 가장 큰 클래스 ID. 박스가 없으면 -1. 정수 번호만 본다 — 앱 밖에서 쓴 정수가 아닌 번호는 클래스 칸의 수처럼
-        보지 않는다(2026-12-05 77be829 독립 검증 server-2 — 전에는 MAX 가 글자 'car' 를 골라 int() 로 바꾸다 목록 바꾸기가 500 이었다.
+        보지 않는다(전에는 MAX 가 글자 'car' 를 골라 int() 로 바꾸다 목록 바꾸기가 500 이었다.
         실수 번호는 목록을 줄이는 쓰기 트랜잭션이 센다 — `set_classes(refuse_used=True)`)."""
         with self.connect() as con:
             row = con.execute("SELECT COALESCE(MAX(cls), -1) AS m FROM boxes WHERE typeof(cls) = 'integer'").fetchone()
@@ -2922,15 +2904,14 @@ class Store:
         work_batch 는 작업 배치 번호(work_batches.id) — 없는 번호면 FOREIGN KEY 로 통째로 실패한다.
         domain 은 DOMAINS 가운데 하나 — 행과 함께 넣어, 따로 set_domain 을 부르다 실패해 반만 들어가는 일이 없게)
 
-        **adopt — 그림을 미라벨 폴더에 쓴 뒤 넣는 도구용 (2026-12-01, GPT-6.2 Astra 리뷰).** 그림을 쓴 뒤 이 함수를 부르기
+        **adopt — 그림을 미라벨 폴더에 쓴 뒤 넣는 도구용 (GPT-6.2 Astra 리뷰).** 그림을 쓴 뒤 이 함수를 부르기
         전에 폴더 스캔(검수 서버의 스캔·`labeler.py scan` — 다른 프로세스라 서버의 ingest_lock 으로 막을 수 없다)이 그 파일을
         먼저 등록하면, 전에는 아래 `ON CONFLICT DO NOTHING` 으로 박스·상태 없이 '넣었다' 가 됐다. adopt 면 그 행이
         **폴더 스캔이 막 넣은 빈 행**(미라벨·박스·영역 없음)일 때 이 항목의 출처·상태·박스·불확실도·모델 판·카메라·촬영
         시각·도메인으로 채운다(작업 배치는 스캔이 넣은 그대로). 손댄 흔적이 있는 행이면 아무것도 쓰지 않고 IngestConflict.
 
         **check_classes — 번호를 이을 때 읽은 {번호: 이름}. 박스의 클래스 번호가 쓰는 순간에도 목록에 있고 같은 이름인지 같은
-        트랜잭션 안에서 본다**(없으면 `UnknownClass`, 이름이 다르면 `ClassesChanged` — 둘 다 아무것도 쓰지 않는다. 2026-12-04 독립 검증
-        V6[3], 이름은 2026-12-05 264755c 독립 검증 B3·D1). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이
+        트랜잭션 안에서 본다**(없으면 `UnknownClass`, 이름이 다르면 `ClassesChanged` — 둘 다 아무것도 쓰지 않는다). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이
         다른 프로세스(CLI 스캔과 검수 서버)가 맨 끝 클래스를 지우면 그 번호의 박스가 목록 밖에 남아 다음에 더한 클래스가 말없이
         가져갔고, 지우고 새 클래스까지 더했으면 번호만 보는 확인을 지나 그 새 클래스로 승인됐다(같은 서버 안은 class_lock 이 막는다).
         YOLO 시드는 보지 않는다 — 그 번호는 넣은 뒤 `discover_classes` 가 목록을 늘린다.
@@ -2945,8 +2926,7 @@ class Store:
         now = _now()
         conflicts: list[str] = []
         with _write_lock, self.connect() as con:
-            # 처음부터 쓰기 잠금 — 다른 프로세스의 폴더 스캔과 줄을 세운다(_adopt_scanned 의 '빈 행인가' 가 그 사이 바뀌지 않게,
-            # 2026-12-01 Gemini 리뷰 묶음 10)
+            # 처음부터 쓰기 잠금 — 다른 프로세스의 폴더 스캔과 줄을 세운다(_adopt_scanned 의 '빈 행인가' 가 그 사이 바뀌지 않게)
             con.execute("BEGIN IMMEDIATE")
             if check_classes is not None:
                 missing, renamed = _class_mismatch(
@@ -2990,7 +2970,7 @@ class Store:
                             conflicts.append(it["path"])
                             continue
                     else:
-                        # 크기만 맞추고 **출처는 그대로 둔다** (2026-12-01, 리뷰) — 스캔은 아는 경로를 넣지 않으니 여기 오는 것은 스캔이
+                        # 크기만 맞추고 **출처는 그대로 둔다** (리뷰) — 스캔은 아는 경로를 넣지 않으니 여기 오는 것은 스캔이
                         # 목록을 읽은 뒤 가져오기 도구(adopt)가 먼저 넣은 경우뿐이다. 전에는 늦게 끝난 스캔이 그 행의 출처(aihub_mv 등)를
                         # collected 로 덮어, 출처로 가르는 '밖으로 보내지 않는 그림'·AI Hub 판정에서 빠질 수 있었다
                         con.execute(
@@ -3021,7 +3001,7 @@ class Store:
         같은 트랜잭션(BEGIN IMMEDIATE) 안이라 그 사이 다른 쓰기가 끼지 않는다.
 
         '막 넣은 빈 행' = 미라벨 · 박스·영역 없음 · 편집 버전 0(라벨·상태를 한 번도 안 바꿈) · 도메인 없음(스캔은 안 정한다) ·
-        변경 이력·태그 없음 — 사람이 열어 도메인·태그만 정했거나 박스를 그렸다 지운 행도 손댄 것으로 본다(2026-12-01, Gemini 리뷰 묶음 10)."""
+        변경 이력·태그 없음 — 사람이 열어 도메인·태그만 정했거나 박스를 그렸다 지운 행도 손댄 것으로 본다."""
         row = con.execute(
             "SELECT id, status FROM images WHERE path = ? AND rev = 0 AND domain IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM boxes WHERE image_id = images.id)"
@@ -3049,14 +3029,13 @@ class Store:
         width·height 는 이름이 숫자뿐인 파일을 묶을 때 쓴다 (grouping.name_series).
         camera 는 같은 카메라를 한 묶음으로 합칠 때 쓴다 (grouping.group_images, 2026-11-03).
 
-        **counts 는 라벨 파일에 실제로 들어가는 박스만 센다 (2026-11-25, Gemini 리뷰 묶음 6).** 가릴 영역이 반 이상 덮은
+        **counts 는 라벨 파일에 실제로 들어가는 박스만 센다.** 가릴 영역이 반 이상 덮은
         박스(`masks.drops` — 학습 세트·내보내기·데이터 점검과 같은 판정)는 DB 에 남아 있어도 뺀다. 전에는 DB 의 박스를
         그대로 세어 계층화가 라벨에 없는 박스로 클래스 비중을 맞췄다 — 그날 DB 는 승인 박스 3,186개 가운데 1,630개가 그런
         박스였고, 사본의 첫 분할에서 val 에 bicycle·scooter 라벨이 하나도 없었다(docs/experiments.md). 영역만 있고 남는
         박스가 없는 이미지는 배경 이미지처럼 counts 가 빈다. drop_masked=False 면 DB 의 박스 전부.
 
-        **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 counts 에 넣지 않고 `odd` 로 센다**(가려졌든 아니든 —
-        2026-12-05 5935117 독립 검증 x-1: 전에는 int() 가 'car' 에서 분할·학습을 ValueError 로 멈추고, 2.5 는 클래스 2 로 셌다).
+        **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)는 counts 에 넣지 않고 `odd` 로 센다**(가려졌든 아니든 — 전에는 int() 가 'car' 에서 분할·학습을 ValueError 로 멈추고, 2.5 는 클래스 2 로 셌다).
         분할 보고가 그 수를 알린다(`split.SplitReport.odd_cls`) — 학습 세트·내보내기는 그 박스가 있으면 쓰기 전에 멈춘다.
         """
         with self.connect() as con:
@@ -3115,7 +3094,7 @@ class Store:
 
     def clear_unapproved_splits(self) -> int:
         """승인이 아닌 이미지의 분할·묶음을 비운다(분할 다시 나누기 `--reset` 때) — 남겨 두면 나중에 다시 승인할 때 리셋 전 분할이
-        섞였다(Gemini 리뷰 #6). 비운 장수."""
+        섞였다. 비운 장수."""
         with _write_lock, self.connect() as con:
             return con.execute("UPDATE images SET split=NULL, grp=NULL WHERE status <> 'approved'"
                                " AND (split IS NOT NULL OR grp IS NOT NULL)").rowcount
@@ -3126,7 +3105,7 @@ class Store:
 
     def approved_with_boxes(self, statuses: tuple[str, ...] = ("approved",)) -> list[tuple[dict, list[Box]]]:
         """학습 데이터셋 빌드·내보내기용: 승인된 이미지(statuses 를 주면 그 상태들) + 그 박스 전체(이미지마다 `get_boxes` 와 같은
-        순서 — 박스 id 순). 연결 하나·질의 둘로 같은 시점을 읽는다(2026-11-29 — 전에는 이미지마다 박스를 따로 물었다)."""
+        순서 — 박스 id 순). 연결 하나·질의 둘로 같은 시점을 읽는다(전에는 이미지마다 박스를 따로 물었다)."""
         if not statuses:
             return []
         marks = ",".join("?" * len(statuses))
@@ -3148,7 +3127,7 @@ class Store:
 
     def approved_snapshot(self, statuses: tuple[str, ...] = ("approved",)) -> tuple[list[tuple[dict, list[Box]]], dict[int, list]]:
         """(`approved_with_boxes` 의 행·박스, 그 이미지들의 가릴 영역 {id: [영역]}) — **한 읽기 트랜잭션에서** 같은 시점으로
-        (2026-11-29, Gemini 리뷰 #15: 학습 세트가 행·박스와 영역을 따로 읽어, 그 사이 고친 이미지는 옛 박스 + 새 영역으로 들어갔다)."""
+        (학습 세트가 행·박스와 영역을 따로 읽어, 그 사이 고친 이미지는 옛 박스 + 새 영역으로 들어갔다)."""
         if not statuses:
             return [], {}
         marks = ",".join("?" * len(statuses))

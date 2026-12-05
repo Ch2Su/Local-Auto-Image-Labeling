@@ -5,7 +5,7 @@
 #   bash <저장소>/wsl/sync_dataset.sh <원본 dataset> <WSL 폴더>   # 다른 프로젝트
 #
 # <저장소> 는 이 저장소를 WSL 에서 보는 경로다(노트북 /mnt/e/local_auto_labeling, 집 데스크탑 /mnt/c/local_auto_labeling).
-# 인자 없이 돌리면 이 스크립트가 있는 저장소의 data/visible/dataset 을 쓴다(2026-11-28 — 전에는 /mnt/e 로 박혀 있었다).
+# 인자 없이 돌리면 이 스크립트가 있는 저장소의 data/visible/dataset 을 쓴다(전에는 /mnt/e 로 박혀 있었다).
 #
 # 왜 복사하나
 #   - /mnt/<드라이브> 는 Windows 드라이브를 거쳐 읽어서 느리다. WSL 자체 파일시스템이 빠르다.
@@ -46,7 +46,7 @@ for sub in images labels; do
         "$SRC/$sub"/ "$DST/$sub"/
 done
 # ignore/ — test 의 가릴 영역(채점에서 뺄 자리 그림, 2026-11-24). wsl/eval_test.py 가 라벨 폴더 옆의 이 폴더를 읽는다.
-# 안 가져오면 WSL 사본으로 잰 test 는 그 자리의 예측을 에러 없이 전부 헛 박스로 센다(2026-11-25 Gemini 리뷰 — 전에는
+# 안 가져오면 WSL 사본으로 잰 test 는 그 자리의 예측을 에러 없이 전부 헛 박스로 센다(전에는
 # images·labels 만 맞췄다). 원본에 없으면(영역이 있는 test 이미지가 없다) 사본의 것도 비운다 — 옛 그림이 남으면
 # 영역을 지운 뒤에도 그 자리를 빼고 잰다. 위와 같이 --delete 는 이 하위 폴더에만 건다.
 mkdir -p "$DST/ignore"
@@ -59,8 +59,8 @@ cp "$SRC/data.yaml" "$DST/data.yaml"
 
 # data.yaml 의 path 는 Windows 절대경로(E:\...)로 적혀 있다. WSL 경로로 바꾼다 — YAML 작은따옴표로 감싸고(안의 ' 는 '') 경로는
 # 환경 변수로 awk 에 넘긴다. 전에는 sed 의 바꿀 글자에 그대로 넣어 `&`·`|`·`\` 가 든 경로에서 다른 글자가 들어가거나 sed 가 깨졌고,
-# `:`·`#` 가 든 경로는 YAML 로 다르게 읽혔다(2026-11-29, Gemini 리뷰 #14). 적는 것은 푼 절대경로다 — DST 를 상대경로로 주면
-# Ultralytics 가 path 를 제 datasets_dir 기준으로 읽는다(2026-12-01, Gemini 리뷰 묶음 10). 상대경로면 지금 폴더를 앞에 붙인다(글자는
+# `:`·`#` 가 든 경로는 YAML 로 다르게 읽혔다. 적는 것은 푼 절대경로다 — DST 를 상대경로로 주면
+# Ultralytics 가 path 를 제 datasets_dir 기준으로 읽는다. 상대경로면 지금 폴더를 앞에 붙인다(글자는
 # 그대로 — realpath 는 Git Bash 에서 역슬래시를 폴더 구분으로 읽는다).
 dst_abs="$DST"
 case "$DST" in /*) ;; *) dst_abs="$PWD/$DST" ;; esac

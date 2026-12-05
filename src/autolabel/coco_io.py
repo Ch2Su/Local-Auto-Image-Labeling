@@ -104,7 +104,7 @@ def _resolve_image(base: Path, file_name: str) -> Path | None:
     for d in _image_dirs(base):
         for name in names:
             path = d / name
-            # 그 폴더 아래의 **파일**만 (2026-11-29, Gemini 리뷰 #3-3) — file_name 이 `../../밖`·절대경로(C:/…)면 시드 폴더 밖 파일을,
+            # 그 폴더 아래의 **파일**만 — file_name 이 `../../밖`·절대경로(C:/…)면 시드 폴더 밖 파일을,
             # 빈 이름·`.` 이면 폴더를 승인 이미지로 넣었다
             if path.is_file() and _below(path, d):
                 return path

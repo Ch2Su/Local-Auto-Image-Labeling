@@ -77,7 +77,7 @@ DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cros
 VERIFY_IMGSZ = 640   # 확대 확인의 입력 크기 — 잰 그대로(640 학습·1280 학습 모델 둘 다 이 크기로 쟀다)
 VERIFY_IOU = 0.3     # 확대해서 본 검출이 조각 박스와 이만큼 겹치면 같은 자리
 VERIFY_BATCH = 16    # 한 번에 넣는 크롭 수
-# config.yaml 의 predict.class_iou 가 없을 때 — 통째 자동 라벨링의 차량 겹침 정리(2026-11-20, cross_class_keep)
+# config.yaml 의 predict.class_iou 가 없을 때 — 통째 자동 라벨링의 차량 겹침 정리(cross_class_keep)
 PLAIN_CLASS_IOU = 0.6
 
 # 클래스가 달라도 같은 물체일 수 있는 묶음 — 차량 판정(car·pickup·truck·bus·responder)은 모델이 자주 헷갈린다.
@@ -88,7 +88,7 @@ VEHICLES = ("car", "truck", "bus", "pickup", "responder")
 def vehicle_ids(names) -> frozenset[int]:
     """모델의 클래스 이름(dict 번호→이름 또는 list)에서 VEHICLES 에 든 번호."""
     items = names.items() if hasattr(names, "items") else enumerate(names or [])
-    # 대소문자·앞뒤 빈칸은 가리지 않는다 — 프로젝트 클래스를 'Car' 로 적으면 차량 겹침 정리가 꺼졌다(2026-11-29, Gemini 리뷰)
+    # 대소문자·앞뒤 빈칸은 가리지 않는다 — 프로젝트 클래스를 'Car' 로 적으면 차량 겹침 정리가 꺼졌다
     return frozenset(int(i) for i, n in items if str(n).strip().lower() in VEHICLES)
 
 
@@ -186,7 +186,7 @@ def merge_cross(d: np.ndarray, iou_same: float, iou_cross: float, max_det: int, 
 
 
 def cross_class_keep(xyxy, conf, cls, group: frozenset[int], iou_class: float) -> np.ndarray:
-    """통째 추론(성분 하나)의 검출에서 남길 것 — 원래 순서의 bool 배열 (2026-11-20, 통째 자동 라벨링).
+    """통째 추론(성분 하나)의 검출에서 남길 것 — 원래 순서의 bool 배열 (통째 자동 라벨링).
 
     `group`(차량 클래스 번호 — vehicle_ids) 안에서 **클래스가 다른** 두 박스의 IoU 가 iou_class 이상이면 신뢰도 높은 쪽만
     남긴다. merge_cross(group=, iou_class=)의 차량 규칙과 같은 순서다: 신뢰도 내림차순(같으면 앞의 것이 먼저)으로 남기고,
@@ -249,7 +249,7 @@ def settings(cfg) -> dict:
         raise ValueError(f"predict.tiles.class_iou 는 0(끔)~1 이어야 합니다: {out['class_iou']}")
     if out["grid"] < 2:
         raise ValueError(f"predict.tiles.grid 는 2 이상이어야 합니다: {out['grid']}")
-    # 겹침은 타일 한 변의 몫(0 이상 1 미만) — 백분율(20)·2.0 을 적으면 빈 크롭·0 나누기로 죽었다(2026-11-29, Gemini 리뷰)
+    # 겹침은 타일 한 변의 몫(0 이상 1 미만) — 백분율(20)·2.0 을 적으면 빈 크롭·0 나누기로 죽었다
     if not 0 <= out["overlap"] < 1:
         raise ValueError(f"predict.tiles.overlap 은 0 이상 1 미만(타일 한 변의 몫, 예 0.2)이어야 합니다: {out['overlap']}")
     if not 0 < out["cross_iou"] <= 1:
@@ -260,7 +260,7 @@ def settings(cfg) -> dict:
 
 
 def tile_imgsz(cfg, fallback: int) -> int:
-    """타일 모드에서 **조각 하나**의 입력 크기 — `predict.tiles.imgsz`, 없으면 `fallback`(통째의 predict.imgsz) (2026-12-02).
+    """타일 모드에서 **조각 하나**의 입력 크기 — `predict.tiles.imgsz`, 없으면 `fallback`(통째의 predict.imgsz).
 
     같은 날 두 번 바뀌었다: 처음에는 통째를 1280 으로 올리며 타일 모드를 옛 측정 조합(통째 성분·조각 모두 640)에 묶으려고 뒀고,
     '작은 박스만' 으로 바꾼 뒤로는 조각에만 쓴다 — 타일 모드의 통째 성분은 보통 자동 라벨링과 같은 predict.imgsz 다(모듈 머리말).
@@ -326,7 +326,7 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
     통째를 뒤에 이어 붙이고(같은 신뢰도에서는 앞의 것이 남는다), 잘린 타일 박스를 버린 뒤 합친다.
     `class_iou` 가 0 보다 크면 차량 클래스끼리의 겹침도 지운다(`names` 는 모델의 클래스 이름 — 기본은 model.names).
     통째 성분은 `imgsz`, 조각은 `tile_imgsz`(없으면 imgsz)로 돈다. `small_px` 가 0 보다 크면 조각 박스는 긴 변(이미지 긴 변을 imgsz 로
-    줄였을 때의 px)이 그 미만인 것만 받는다(2026-12-02 — 모듈 머리말, runs/tile_size_1202 의 G 와 같은 길).
+    줄였을 때의 px)이 그 미만인 것만 받는다(모듈 머리말, runs/tile_size_1202 의 G 와 같은 길).
     `verify_px` 가 0 보다 크면 그렇게 남은 조각 박스 가운데 conf 이상인 것을 확대해 다시 보고(`zoom_conf`) 같은 자리 신뢰도가
     `verify_conf` 미만인 것을 버린다 — 통째 박스는 건드리지 않는다. `stats` 사전을 주면 'checked'(다시 본 조각 박스)·'rejected'
     (그중 버린 것)를 더해 준다.

@@ -1,4 +1,4 @@
-"""옛 학습 데이터와 새 데이터가 **같은 장소**를 찍었는지 — 이미지 임베딩으로 견준다 (2026-11-29, DB 읽기 전용).
+"""옛 학습 데이터와 새 데이터가 **같은 장소**를 찍었는지 — 이미지 임베딩으로 견준다 (DB 읽기 전용).
 
 왜: 실험마다 '운영 m(옛 데이터 3,725장으로 학습)에서 출발한 것이 가장 낫다' 가 나왔는데(docs/experiments.md 11-18·11-25·
 11-28), 운영 m 이 학습한 옛 이미지에 새 데이터와 같은 카메라·장소가 있었는지는 확인한 적이 없다(이미지가 다르다는 것만).
@@ -70,9 +70,9 @@ KEEP_KEYS = ("ah-", "vid-", "virat-", "hw-")   # 이미 git 에 있는 키 꼴 �
 
 def ro(path) -> sqlite3.Connection:
     """읽기 전용. 주소는 `as_uri`(경로의 `#`·`?`·`%` 를 이스케이프) — `file:{as_posix()}` 로 이어 붙이던 때는 `dir#1/test.db` 의 `#`
-    뒤가 잘려 `mode=ro` 가 빠지고 빈 파일 `dir` 을 새로 만들었다(2026-12-01, Gemini 리뷰 묶음 10). 없는 파일이면 sqlite3 가 오류를 낸다.
+    뒤가 잘려 `mode=ro` 가 빠지고 빈 파일 `dir` 을 새로 만들었다. 없는 파일이면 sqlite3 가 오류를 낸다.
 
-    **옆에 `-wal` 이 있으면 `mode=ro` 로 WAL 까지 읽는다**(2026-12-01, 리뷰) — 이 DB 는 WAL 이라 검수 서버가 켜져 있으면 최근 커밋이
+    **옆에 `-wal` 이 있으면 `mode=ro` 로 WAL 까지 읽는다**(리뷰) — 이 DB 는 WAL 이라 검수 서버가 켜져 있으면 최근 커밋이
     아직 `-wal` 에만 있다. `immutable=1` 은 본 파일만 읽어 그것을 놓쳤다(쓰는 도중의 본 파일을 읽을 수도 있었다). `-wal` 이 없으면
     모든 커밋이 본 파일에 있으니 전처럼 `immutable=1`(파일을 아예 건드리지 않는다 — 보관 폴더의 옛 DB)."""
     p = Path(path).resolve()
@@ -211,7 +211,7 @@ def model_id(features: str, args) -> str:
 def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, dict[str, np.ndarray]]:
     """{key: {'global', 'grid'}} — 캐시는 **같은 모델**(`model_id`)이고 그림의 경로·크기·수정 시각이 같을 때만 다시 쓴다.
     캐시 이름은 특징 종류·긴 변뿐이라, 모델을 적어 두지 않던 때는 `--weights` 를 바꿔도 옛 모델의 임베딩을 그대로 썼다
-    (2026-12-01, 리뷰). 모델이 다르거나 적혀 있지 않은 옛 캐시는 버리고 새로 만든다."""
+    (리뷰). 모델이 다르거나 적혀 있지 않은 옛 캐시는 버리고 새로 만든다."""
     def stamp(p):
         st = os.stat(p)
         return f"{p}|{st.st_size}|{int(st.st_mtime)}"
@@ -219,7 +219,7 @@ def embed_all(items: list[dict], features: str, args, cache: Path) -> dict[str, 
     mid = model_id(features, args)
     have: dict[str, dict[str, np.ndarray]] = {}
     if cache.exists():
-        # 다 읽고 닫는다 — 열어 둔 채 같은 파일에 다시 쓰면 Windows 가 막는다(2026-12-01, Gemini 리뷰 묶음 10)
+        # 다 읽고 닫는다 — 열어 둔 채 같은 파일에 다시 쓰면 Windows 가 막는다
         with np.load(cache, allow_pickle=False) as z:
             was = str(z["model"]) if "model" in z.files else None
             if was == mid:

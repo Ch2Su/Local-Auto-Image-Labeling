@@ -1,7 +1,7 @@
 """AI Hub '다각도 CCTV 생활안전 데이터'(MV) 영상의 키프레임을 **검수 대기(pending)** 로 넣는다 — 운영 모델 예측 + AI Hub 의
 주인공 박스를 단서로 보탠 후보.
 
-**사용자 결정(2026-11-30).** 장소 번호(`cctv_distribution`) 하나 = 카메라 키 하나, 새 도구, 시범 120장(장소 15곳 × 8장) — 먼저
+**사용자 결정.** 장소 번호(`cctv_distribution`) 하나 = 카메라 키 하나, 새 도구, 시범 120장(장소 15곳 × 8장) — 먼저
 보기만으로 대조 시트를 만들어 사용자가 박스 뜻·비식별화·야간을 본 뒤 넣는다. 조사 수치는 docs/provenance.md '공개 데이터셋' 의
 같은 이름 항목.
 
@@ -534,7 +534,7 @@ def apply(cfg: Config, store: Store, picks: list[Pick], new_places: list[str], v
 
     DB 는 `import_aihub_pm.apply` 와 같이 `ingest_batch(adopt=True)`·도메인을 같은 트랜잭션으로 — 그림을 쓴 뒤 넣기 전에 폴더
     스캔이 먼저 등록한 그림도 박스·검수 대기로 채우고, 도메인만 빠진 채 들어가 그 사건이 다시 고르기에서 빠지는 일이 없게
-    (2026-12-01, GPT-6.2 Astra 리뷰). 되돌릴 때 DB 가 가리키는 그림·그 카메라 등록은 남긴다(`pm.undo_written`)."""
+    (GPT-6.2 Astra 리뷰). 되돌릴 때 DB 가 가리키는 그림·그 카메라 등록은 남긴다(`pm.undo_written`)."""
     backup_dir = cfg.db.parent / "backups"
     keys = {p.place: p.camera for p in picks}
     sizes = {p.place: f"{p.w}x{p.h}" for p in picks}

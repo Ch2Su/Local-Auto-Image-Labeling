@@ -26,7 +26,7 @@ def is_class_number(cls) -> bool:
     DB 의 boxes.cls 는 INTEGER 친화성이라 10.0·'5' 는 정수로 들어가지만, 앱 밖(sqlite3 등)에서 쓴 정수가 아닌 실수(2.5)·글자
     ('car')·BLOB 은 그 타입 그대로 남고 store 는 Box 를 int() 없이 만든다. 그 박스는 어느 클래스도 가리키지 않는다 — 읽기만 하는
     셈(클래스 칸 `store.class_box_counts`·데이터 점검·분할·희소도)은 빼고 세고, 라벨 파일을 쓰는 쪽은 쓰기 전에 멈춘다
-    (`refuse_odd_classes`·`write_yolo_txt`). 2026-12-05 5935117 독립 검증 x-1 — 전에는 데이터 점검·학습 세트가 TypeError·
+    (`refuse_odd_classes`·`write_yolo_txt`). 전에는 데이터 점검·학습 세트가 TypeError·
     ValueError 로 죽거나, 2.5 를 라벨 파일에 '2.5 …' 줄로 쓰거나 분할·희소도가 클래스 2 로 셌다.
     """
     return isinstance(cls, numbers.Integral) and not isinstance(cls, bool)
@@ -70,7 +70,7 @@ class Box:
     def clamped(self) -> "Box":
         """이미지 밖으로 나간 박스를 [0,1] 안으로 잘라 넣는다.
 
-        좌표에 NaN·무한대가 있으면 자르지 않고 그대로 돌려준다 (2026-11-05) — max/min 이 NaN 을 0·1 로, 무한한 폭을
+        좌표에 NaN·무한대가 있으면 자르지 않고 그대로 돌려준다 — max/min 이 NaN 을 0·1 로, 무한한 폭을
         이미지 너비로 바꿔 '이미지 전체' 박스가 is_valid() 를 통과했다. 그대로 두면 is_valid() 가 거른다.
         """
         if not all(math.isfinite(v) for v in (self.cx, self.cy, self.w, self.h)):
@@ -90,7 +90,7 @@ class Box:
         )
 
     def is_valid(self, min_side: float = 1e-4) -> bool:
-        # NaN·무한대는 받지 않는다 (2026-11-05, clamped 참고). conf 도 있으면 본다 — NaN 이면 DB 에 NULL(사람 박스)로 들어간다.
+        # NaN·무한대는 받지 않는다 (clamped 참고). conf 도 있으면 본다 — NaN 이면 DB 에 NULL(사람 박스)로 들어간다.
         vals = (self.cx, self.cy, self.w, self.h) if self.conf is None else (self.cx, self.cy, self.w, self.h, self.conf)
         return (all(math.isfinite(v) for v in vals)
                 and self.w > min_side and self.h > min_side and self.cls >= 0)
@@ -151,7 +151,7 @@ def write_yolo_txt(path: Path, boxes: list[Box]) -> None:
     """YOLO .txt 로 저장. 박스가 없으면 빈 파일(=배경 샘플)로 남긴다.
 
     클래스 번호가 정수가 아닌 박스(`is_class_number`)가 있으면 **파일을 만들기 전에** ValueError — 전에는 2.5 를 '2.5 …' 줄로
-    그대로 쓰고, 글자 'car' 는 `is_valid` 의 견주기가 TypeError 를 냈다(2026-12-05 5935117 독립 검증 x-1). 세트를 만드는 쪽은 그
+    그대로 쓰고, 글자 'car' 는 `is_valid` 의 견주기가 TypeError 를 냈다. 세트를 만드는 쪽은 그
     전에 `refuse_odd_classes` 로 통째로 멈춘다 — 이것은 그 뒤의 마지막 막이다.
     """
     odd = [b.cls for b in boxes if not is_class_number(b.cls)]
@@ -177,7 +177,7 @@ def iter_images(root: Path) -> Iterator[Path]:
 
 
 def plain_image_open():
-    """PIL 의 **원래** `Image.open` — Ultralytics 가 갈아 끼운 것을 거치지 않는다 (2026-11-23).
+    """PIL 의 **원래** `Image.open` — Ultralytics 가 갈아 끼운 것을 거치지 않는다.
 
     Ultralytics(8.4.212 에서 확인 — `ultralytics/utils/patches.py`)는 import 될 때 `PIL.Image.open` 을 제 함수로 바꾼다:
     Pillow 가 파일을 못 알아보면(`UnidentifiedImageError`) **`pi-heif` 를 지금 쓰는 파이썬 환경에 자동으로 설치하려 들고**
@@ -186,7 +186,7 @@ def plain_image_open():
     웹 이미지 올리기의 테스트(이름만 .jpg 인 글자 파일)가 그렇게 실패했다. `.venv` 는 다른 프로젝트도 쓴다.
     원래 함수는 그 모듈이 `_image_open` 으로 들고 있다. 모듈이 없거나 그 이름이 없어지면 지금의 `Image.open` 그대로다.
 
-    **이 패키지(src/autolabel)에서 그림 파일을 여는 곳은 전부 이것으로 연다 (2026-11-25, Gemini 리뷰 묶음 6)** — 썸네일·
+    **이 패키지(src/autolabel)에서 그림 파일을 여는 곳은 전부 이것으로 연다** — 썸네일·
     `display_size`·dHash·정리의 점검·EXIF 시각·칠한 사본. 그 전에는 `image_size` 만 이랬고, 깨진 그림의 썸네일을 한 번
     받는 것으로도 설치가 돌 수 있었다. `Image.open` 을 직접 부르는 줄이 다시 생기면 tests/test_yolo_io.py 가 막는다.
     패키지를 import 할 때 `YOLO_AUTOINSTALL=false` 도 기본으로 둔다(`autolabel/__init__.py`) — 설치는 안 돌지만 그것만으로는
@@ -219,7 +219,7 @@ def display_size(path: Path) -> tuple[int, int]:
     EXIF Orientation 이 5~8(90도 회전)이면 원시 크기와 가로·세로가 뒤바뀐다. 이 데이터에
     49장이 있고 그중 정사각이 아닌 4장(id 1050·1126·1692·3181)에서 DB 크기(원시)와
     어긋난다. 라벨은 회전을 적용한 화면 기준 정규화 좌표다 (2026-09-23 확인).
-    `image_size` 처럼 `plain_image_open` 으로 연다(2026-11-25 — 이 패키지에서 그림을 여는 곳은 전부 그렇다).
+    `image_size` 처럼 `plain_image_open` 으로 연다(이 패키지에서 그림을 여는 곳은 전부 그렇다).
     """
     with plain_image_open()(path) as im:
         w, h = im.size

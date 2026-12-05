@@ -1,4 +1,4 @@
-"""두 추적 실행(`tools/track_eval.py` 의 결과 폴더)을 같은 프레임에서 견줘, 한쪽만 이은 곳(ID 바뀜 후보)을 센다 (2026-12-02).
+"""두 추적 실행(`tools/track_eval.py` 의 결과 폴더)을 같은 프레임에서 견줘, 한쪽만 이은 곳(ID 바뀜 후보)을 센다.
 
 docs/tracking.md '정할 것' 2 — bytetrack 의 짝짓기를 풀면(`fuse_score=false`·`match_thresh=0.9`) 끊김이 절반이 되는데, 그 대가로
 이웃 차끼리 ID 가 바뀌는지는 정답 없는 끊김 수치로 안 보인다. 그래서 기준 실행(`--base`)과 푼 실행(`--other`)을 맞대어, 푼 쪽이

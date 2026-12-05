@@ -136,11 +136,11 @@ def purge_trashed(
         src = Path(row["path"])
         if progress:
             progress(n, total, src.name)
-        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님(Config.image_file_ok — Gemini 리뷰 #2: DB 폴더의 cameras.yaml·
+        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님(Config.image_file_ok — DB 폴더의 cameras.yaml·
         # labeling.db·backups 를 가리키는 행도 막는다). 폴더를 가리키는 행도 지우지 않는다
         if delete_files and (not cfg.image_file_ok(src) or src.is_dir()):
             # 받은 DB 의 path 는 프로젝트 밖의 아무 파일이나 가리킬 수 있다 — 우리 파일이 아니니 지우지 않고, 원본과 함께 지우는
-            # 것이 휴지통 비우기라 행도 남긴다(2026-11-29, GPT-6.2 Astra 리뷰)
+            # 것이 휴지통 비우기라 행도 남긴다(GPT-6.2 Astra 리뷰)
             report.outside.append(str(src))
             continue
         did: dict[str, bool] = {}
@@ -154,7 +154,7 @@ def purge_trashed(
             else:
                 did["gone"] = True
             # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
-            # 영영 막혔다(2026-11-29, Gemini 리뷰)
+            # 영영 막혔다
             lbl = _tidy_label(cfg, src)
             if lbl is not None:
                 lbl.unlink(missing_ok=True)
@@ -271,7 +271,7 @@ def check_images(cfg: Config, store: Store, *, fix_size: bool = False) -> CheckR
       그대로여도 검수 UI 가 그리는 위치가 어긋난다(app.js 가 DB 의 width/height 로
       화면 좌표를 계산한다). 종횡비까지 달라지면 박스 자체가 틀어진다.
     - **파일 손상**: 저장이 깨지면 학습 중에야 드러난다.
-    - **경로 표기** (2026-11-01): 파일은 열리는데 DB 경로가 디스크의 실제 경로와 다르게 적힌 것
+    - **경로 표기**: 파일은 열리는데 DB 경로가 디스크의 실제 경로와 다르게 적힌 것
       (연결 폴더·다른 드라이브 이름 등). 스캔은 `resolve()` 한 경로로 '이미 등록됐나' 를 보므로
       같은 사진을 새 행으로 다시 넣는다. 대소문자·`/` 차이는 스캔도 가리지 않아 여기서도 넘어간다.
 
@@ -394,7 +394,7 @@ def tidy_approved(
             except ValueError:
                 continue  # 자동 라벨링 폴더 밖(시드 등)은 그대로 둔다
             if not inside(path, [unlabeled_root]):
-                report.outside.append(str(path))    # 글자로는 아래인데 `..`·링크를 풀면 밖 — 남의 파일을 옮기지 않는다(2026-11-29)
+                report.outside.append(str(path))    # 글자로는 아래인데 `..`·링크를 풀면 밖 — 남의 파일을 옮기지 않는다
                 continue
             targets.append(row)
 
@@ -447,7 +447,7 @@ def tidy_approved(
             except Exception as exc2:
                 # 되돌리지도 못했다 — 파일은 dst, DB 는 옛 경로다. 라벨을 파일 옆에 남기고 여기서
                 # 멈춘다(예외가 나가면 웹 UI 작업의 뒤이은 prune 도 돌지 않는다). ValueError 는 클래스 번호가 정수가 아닌 박스 —
-                # 그 라벨은 못 남겨도 아래의 알림(DB 경로를 고칠 것)이 묻히면 안 된다(2026-12-05 5935117 독립 검증 x-1)
+                # 그 라벨은 못 남겨도 아래의 알림(DB 경로를 고칠 것)이 묻히면 안 된다
                 with contextlib.suppress(OSError, ValueError):
                     write_yolo_txt(lbl, boxes)
                 raise RuntimeError(
@@ -470,7 +470,7 @@ def tidy_approved(
             report.errors.append(f"{src.name}: 라벨 파일을 못 썼습니다 ({exc})")
         except ValueError as exc:
             # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄) — write_yolo_txt 가 파일을 만들기 전에 막는다. 그림은 옮겼고 박스는 DB 에
-            # 그대로다(위와 같이 정리는 이어 간다). 2026-12-05 5935117 독립 검증 x-1 — 전에는 2.5 를 '2.5 …' 줄로 그대로 쓰고, 글자
+            # 그대로다(위와 같이 정리는 이어 간다). 전에는 2.5 를 '2.5 …' 줄로 그대로 쓰고, 글자
             # 'car' 는 TypeError 로 정리 전체가 그 장에서 멈춰 뒤이은 prune 도 돌지 않았다
             report.errors.append(f"{src.name} (id {row['id']}): 라벨 파일을 쓰지 않았습니다 — {exc}")
 

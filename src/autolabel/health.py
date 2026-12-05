@@ -24,7 +24,7 @@ Roboflow 의 'Dataset Health Check' 에서 가져온 것: 이미지·박스 수,
   화면을 열 때는 /api/health 가 같은 스냅샷·같은 판정(`gone=`)으로 히트맵까지 함께 주고(`heat=1`), 조건을 바꿔 히트맵만
   다시 받을 때는 거른 뒤 남은 박스만, 칸을 누를 때는 그 칸의 박스만 잰다(`cell_images`).
 - **클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)는 어느 수치·히트맵에도 넣지 않고**
-  몇 개인지만 `odd_cls` 와 '눈여겨볼 것' 으로 알린다(2026-12-05 5935117 독립 검증 x-1 — 전에는 클래스 줄을 만들다 TypeError 로
+  몇 개인지만 `odd_cls` 와 '눈여겨볼 것' 으로 알린다(전에는 클래스 줄을 만들다 TypeError 로
   화면이 통째로 500 이었다). 학습 세트·내보내기는 그 박스가 있으면 쓰기 전에 멈춘다(`yolo_io.refuse_odd_classes`).
 """
 
@@ -250,7 +250,7 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
         pinned = Counter(unit_pin[u] for u in st["units"] if u in unit_pin)
         class_rows.append({
             # listed: 클래스 목록 안의 번호인가 — 밖이면(손상된 박스 — cls_N) 화면은 이미지 보기 필터 대신 박스 위치로 보낸다
-            # (목록이 없는 클래스 번호를 400 으로 막는다 — 2026-12-04 독립 검증 V6)
+            # (목록이 없는 클래스 번호를 400 으로 막는다)
             "idx": i, "name": classes[i] if i < len(classes) else f"cls_{i}", "listed": i < len(classes),
             "boxes": st["boxes"], "images": len(st["images"]),
             "cameras": sum(1 for k in st["cams"] if k), "no_camera_boxes": st["cams"].get(None, 0),
@@ -322,7 +322,7 @@ def _notes(class_rows: list[dict], split_images: dict, n_images: int, n_gone: in
     if not n_images:
         return [{"level": "info", "text": "이 범위에 이미지가 없습니다."}]
     if odd:
-        # 학습 세트·내보내기가 멈추는 까닭이라 맨 앞에 — 그 박스가 든 이미지 id 와 찾는 SQL 을 함께(2026-12-05 5935117 독립 검증 x-1)
+        # 학습 세트·내보내기가 멈추는 까닭이라 맨 앞에 — 그 박스가 든 이미지 id 와 찾는 SQL 을 함께
         ids = sorted(odd)
         more = f" 외 {len(ids) - 20}장" if len(ids) > 20 else ""
         out.append({"level": "warn", "text": (
@@ -344,7 +344,7 @@ def _notes(class_rows: list[dict], split_images: dict, n_images: int, n_gone: in
         out.append({"level": "warn", "text": (
             f"카메라(묶음)가 {len(used)}곳 미만인 클래스: {_names(few, lambda r: r['units'])} — 분할이 카메라째라 "
             f"{'·'.join(used)} 에 모두 들어갈 수 없습니다.")})
-    # 묶음 수는 넉넉해도 대부분이 고정 분할 카메라면 모자랄 수 있다 (2026-11-25, Gemini 리뷰 묶음 6): 고정 카메라는 그
+    # 묶음 수는 넉넉해도 대부분이 고정 분할 카메라면 모자랄 수 있다: 고정 카메라는 그
     # 분할로만 가므로, 고정 묶음이 하나도 없는 분할(lack)은 고정 없는 묶음(free_units)이 하나씩 채워야 한다. 그날 DB 는
     # scooter 라벨 41개 가운데 37개가 train 고정 카메라(AI Hub)에 있고 나머지는 한 묶음이라 val·test 둘 다에는 못 들어갔는데,
     # 묶음 수(31)만 보는 위의 줄은 이것을 알리지 않았다. 고정이 없으면 위의 줄과 같은 조건이다

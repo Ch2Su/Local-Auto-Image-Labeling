@@ -1,4 +1,4 @@
-"""웹 이미지 올리기 (2026-11-23, 사용자 요청 — 작업 배치) — 브라우저에서 고른 이미지(한 장·여러 장)를 `unlabeled/<카메라>/` 에
+"""웹 이미지 올리기 (사용자 요청 — 작업 배치) — 브라우저에서 고른 이미지(한 장·여러 장)를 `unlabeled/<카메라>/` 에
 넣어 작업 배치 하나로 등록한다. 화면은 `작업 배치` 보기의 `＋ 이미지 넣기`(`web/work.js`).
 
 흐름:
@@ -18,9 +18,9 @@
   영상 캡처의 자동 카메라와 같은 번호줄, 장소 '모름 — 이미지 묶음 …'). 묶음 하나가 카메라 하나라, 서로 다른 장소의 그림을
   한 묶음으로 올리면 한 카메라로 묶인다(같은 분할로 간다 — 새는 쪽이 아니라 안전한 쪽). 알게 되면 이미지 보기의
   '옮기기'·영상 캡처 탭의 '고치기…' 로 나눈다. 등록한 키는 그 묶음(`Session.camera`)에 적어 두어, 옮기다 멈춘 넣기를
-  다시 하면 같은 키로 잇는다(2026-11-29 — 전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서
+  다시 하면 같은 키로 잇는다(전에는 다음 번호를 또 등록해 앞에서 옮긴 그림이 옛 번호 폴더에 남은 채 스캔에서
   빠졌다). 한 장도 못 옮겨 등록을 되돌리면 다시 None 이다 — 되돌리기가 실패하면(등록 파일을 못 씀) 그 키를 그대로 든다
-  (2026-11-29, GPT-6.2 Astra 리뷰 — 늘 비우던 때는 다시 넣을 때 다음 번호를 또 등록하거나 같은 새 키에 409 로 막혔다).
+  (GPT-6.2 Astra 리뷰 — 늘 비우던 때는 다시 넣을 때 다음 번호를 또 등록하거나 같은 새 키에 409 로 막혔다).
 - **새 카메라를 키와 함께 적어 넣을 수도 있다 (2026-11-29 사용자 요청 — 자동 `vid-NN` 은 그대로).** `begin(new_camera={key,
   place, kind, …})` 은 영상 캡처의 '＋ 새로' 와 같은 검사(`provenance.check_new_camera` — 키 꼴·`ah-` 규칙·값 규칙·이미 등록된
   키)에 더해, 등록에는 없지만 DB 이미지·카메라 폴더의 파일이 쓰는 키와 넣기를 기다리는 다른 묶음의 새 키를 파일을 받기 전에
@@ -85,8 +85,7 @@ def clean_name(name: str) -> str:
     if not dot or ("." + ext.lower()) not in IMG_EXTS:
         raise UploadError(415, f"받지 않는 형식입니다: {base[:80] or '(이름 없음)'} — 이미지({' '.join(sorted(IMG_EXTS))})만 넣을 수 있습니다.")
     stem = stem.strip().rstrip(". ")[:NAME_MAX].rstrip(". ") or "image"
-    # Windows 장치 이름은 첫 점 앞(끝 빈칸 뗌)으로 본다 — 'CON.foo.jpg'·'AUX .bar.jpg' 도 못 쓰는 이름이다(2026-11-29, Gemini 리뷰 —
-    # 전에는 점 앞 전체만 보고 놓쳐 쓰기가 실패했다)
+    # Windows 장치 이름은 첫 점 앞(끝 빈칸 뗌)으로 본다 — 'CON.foo.jpg'·'AUX .bar.jpg' 도 못 쓰는 이름이다(전에는 점 앞 전체만 보고 놓쳐 쓰기가 실패했다)
     if stem.split(".")[0].rstrip(" ").lower() in _RESERVED:
         stem = "_" + stem
     return f"{stem}.{ext}"
@@ -95,7 +94,7 @@ def clean_name(name: str) -> str:
 def _bundle_dir(sid: str) -> str:
     """묶음을 넣을 카메라 폴더 아래의 폴더 이름 — 묶음 번호 **전체**(`up<시각>_<난수 4자>`). 전에는 시각까지만(`sid[:15]`) 써서 같은 초에
     같은 카메라로 연 두 묶음이 한 폴더로 합쳐졌고, 이름이 같고 내용이 다른 파일이 '이미 있음' 으로 건너뛰어진 뒤 버려졌다
-    (2026-11-29, Gemini 리뷰)."""
+   ."""
     return f"up{sid}"
 
 
@@ -105,7 +104,7 @@ class Session:
         self.dir = root / sid
         self.files_dir = self.dir / "files"
         self.camera = camera               # None = 넣을 때 카메라를 등록한다(new_camera 가 있으면 그것, 없으면 자동 vid-NN)
-        # 넣을 때 등록할 새 카메라 {"key", "attrs"} (2026-11-29) — 등록하면 camera 가 그 키가 되고 이것은 그대로 둔다
+        # 넣을 때 등록할 새 카메라 {"key", "attrs"} — 등록하면 camera 가 그 키가 되고 이것은 그대로 둔다
         self.new_camera = new_camera
         self.name = name                   # 작업 배치 이름 (없으면 화면이 종류·시각으로 적는다)
         self.files: list[dict] = []        # 받은 것 [{name, size, width, height}]
@@ -175,7 +174,7 @@ class UploadManager:
         return s
 
     def rename_camera(self, old: str, new: str) -> int:
-        """등록에서 키를 바꾼 카메라를 골라 둔 묶음은 새 키로 (2026-11-27, Gemini 리뷰 묶음 8 — 영상 캡처의 세션과 같다).
+        """등록에서 키를 바꾼 카메라를 골라 둔 묶음은 새 키로 (영상 캡처의 세션과 같다).
         전에는 올리기 묶음만 옛 키로 남아, 넣을 때 '카메라가 없습니다' 로 막히고 묶음을 버려야 했다(묶음의 카메라를
         바꾸는 길이 없다). 바꾼 묶음 수."""
         with self._lock:
@@ -210,7 +209,7 @@ class UploadManager:
     def begin(self, camera: str | None, name: str | None = None, new_camera: dict | None = None) -> dict:
         """묶음 하나를 시작한다. camera 는 등록된 키이거나 None(자동 카메라 — 등록은 넣을 때 한다: 버린 묶음이 빈 등록을
         남기지 않게). new_camera({key, place, kind, …} — 영상 캡처의 '＋ 새로' 와 같은 칸)를 주면 넣을 때 그 키로 새 카메라를
-        등록한다(2026-11-29 — camera 와 함께 줄 수 없다). 넣을 수 없는 때(정리 중·없는 카메라·쓸 수 없는 새 키)는 파일을 받기
+        등록한다(camera 와 함께 줄 수 없다). 넣을 수 없는 때(정리 중·없는 카메라·쓸 수 없는 새 키)는 파일을 받기
         전에 여기서 알린다."""
         from .store import clean_work_name
 
@@ -245,7 +244,7 @@ class UploadManager:
             return {**s.summary(), "limits": {"max_files": MAX_FILES, "max_bytes": MAX_FILE_BYTES}}
         raise UploadError(500, "묶음 폴더를 만들지 못했습니다 — 다시 해 보세요.")
 
-    # ----------------------------------------------------------------- 새 카메라 (2026-11-29)
+    # ----------------------------------------------------------------- 새 카메라
 
     def _check_new(self, new_camera: dict) -> dict:
         """화면이 준 새 카메라 칸을 확인해 {"key", "attrs"} 로 — 영상 캡처의 '＋ 새로'(POST /api/cameras)와 같은 검사
@@ -285,7 +284,7 @@ class UploadManager:
 
     def waiting_keys(self) -> set[str]:
         """넣기를 기다리는 묶음들이 넣을 때 등록하려는 새 카메라 키 — 자동 카메라 번호(이 파일의 `_auto_camera`·영상 캡처의 자동
-        카메라 — 서버가 `CaptureManager(reserved_keys=)` 로 넘긴다)가 피한다 (2026-11-29, Gemini 리뷰 묶음 9: `vid-01` 을 적어 둔 묶음이
+        카메라 — 서버가 `CaptureManager(reserved_keys=)` 로 넘긴다)가 피한다 (`vid-01` 을 적어 둔 묶음이
         기다리는 사이 다른 넣기의 자동 카메라가 vid-01 을 먼저 등록해, 그 묶음의 넣기가 409 로 깨졌다)."""
         with self._lock:
             items = list(self.sessions.values())
@@ -311,7 +310,7 @@ class UploadManager:
         if key in used:
             raise UploadError(409, f"그사이 DB 이미지가 카메라 '{key}' 를 쓰기 시작했습니다 — 이 묶음을 버리고 다른 키로 다시 넣으세요.")
         # 묶음을 시작할 때(_key_in_use) 본 카메라 폴더의 파일도 한 번 더 — 그사이 들어온 파일이 새 카메라 것으로 읽혀 같은 스캔에
-        # 흡수됐다 (2026-11-29, Gemini 리뷰 묶음 9)
+        # 흡수됐다
         d = self._folder_with_files(key)
         if d is not None:
             raise UploadError(409, f"그사이 {d} 에 파일이 생겼습니다 — 새 카메라 '{key}' 로 등록하면 그 파일도 이 카메라 것으로 "
@@ -416,7 +415,7 @@ class UploadManager:
         """이 묶음용 카메라를 다음 번호 `vid-NN` 으로 등록한다(영상 캡처의 자동 카메라와 같은 번호줄). 넣기 잠금을 쥔 채 부른다."""
         fields = camera_fields(self.cfg.cameras)
         taken = taken_camera_keys(self.cfg, cams, fields, self.used_cameras() if self.used_cameras else ())
-        taken |= self.waiting_keys()        # 다른 묶음이 넣을 때 등록하려고 적어 둔 새 키 (2026-11-29, Gemini 리뷰 묶음 9)
+        taken |= self.waiting_keys()        # 다른 묶음이 넣을 때 등록하려고 적어 둔 새 키
         first = re.sub(r"[\x00-\x1f\x7f]", " ", first).strip()[:80] or "?"
         attrs = {"kind": "cctv", "place": f"모름 — 이미지 묶음 {first}" + (f" 외 {n - 1}장" if n > 1 else ""),
                  "note": f"이미지 올리기 자동 등록 — 묶음 {s.sid}"}
@@ -449,7 +448,7 @@ class UploadManager:
         옮기기 **전에** 전부 본다(DupIndex 는 견줄 때 그 경로의 파일을 읽는다).
 
         `prior` 는 이 묶음이 옮겨 갈 폴더다. 옮기다 멈춘 넣기를 다시 하면 앞에서 옮긴 파일(임시 폴더에 없고 prior 에 있는
-        것 — commit 이 `mine` 으로 치는 것과 같은 판정)도 짝으로 넣는다 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 임시 폴더만
+        것 — commit 이 `mine` 으로 치는 것과 같은 판정)도 짝으로 넣는다 (GPT-6.2 Astra 리뷰 — 전에는 임시 폴더만
         읽어, 첫 넣기에서 그 파일과 같다고 건너뛴 파일이 다시 넣을 때는 짝을 못 찾고 unlabeled 로 갔다). 옮긴 파일 자신은
         견주지 않는다 — 이미 unlabeled 에 있어 여기서 빼면 등록 안 된 사본으로 남는다(그사이 같은 그림이 등록됐으면 스캔이
         알린다). 순서와 상관없게 옮긴 파일을 먼저 넣는다."""
@@ -478,7 +477,7 @@ class UploadManager:
         s = self.get(sid)
 
         def receiving() -> None:
-            """쓰는 중인 파일이 있으면 넣지 않는다 (2026-11-25, Gemini 리뷰 묶음 6). 전에는 다 받은 것만 옮기고 세션 폴더를
+            """쓰는 중인 파일이 있으면 넣지 않는다. 전에는 다 받은 것만 옮기고 세션 폴더를
             지웠다 — 쓰던 파일은 묶음에서 빠지고(그 요청은 409), Windows 에서는 열린 파일 때문에 폴더도 다 못 지웠다.
             s.lock 을 쥔 채 부른다."""
             if s.inflight:
@@ -546,8 +545,7 @@ class UploadManager:
 
             def drop_created() -> bool:
                 """등록을 되돌린다. **되돌렸을 때만** 묶음의 키를 비운다 — 다시 넣으면 새로 등록한다. 못 되돌렸으면 등록이
-                남았으니 키를 그대로 두어 다시 넣을 때 그 키를 쓴다(그동안 그 카메라는 지울 수 없다 — `using`) (2026-11-29,
-                GPT-6.2 Astra 리뷰 — 전에는 늘 비워, 자동 카메라는 다음 번호를 또 등록해 빈 등록을 하나 더 남겼고 적어 준
+                남았으니 키를 그대로 두어 다시 넣을 때 그 키를 쓴다(그동안 그 카메라는 지울 수 없다 — `using`) (GPT-6.2 Astra 리뷰 — 전에는 늘 비워, 자동 카메라는 다음 번호를 또 등록해 빈 등록을 하나 더 남겼고 적어 준
                 새 키는 같은 키를 또 등록하려다 409 로 막혀 묶음을 버려야 했다)."""
                 if not self._drop_auto(camera):
                     return False

@@ -6,13 +6,13 @@
    파일을 옮기면 배정이 뒤집혔다. 이제 경로가 바뀌어도 그대로다.
 2. **계층화.** 해시·무작위 분할은 클래스별 비중이 20% ±0.7~1.9%p 로 흔들린다(무작위
    200회 실측). 계층화하면 ±0.5%p 안에 든다. 희소 클래스(scooter·bus)의 점수가 덜 흔들린다.
-   **비중은 라벨 파일에 들어갈 박스로 센다 (2026-11-25)** — 가릴 영역이 반 이상 덮은 박스는 DB 에 있어도 뺀다
+   **비중은 라벨 파일에 들어갈 박스로 센다** — 가릴 영역이 반 이상 덮은 박스는 DB 에 있어도 뺀다
    (`store.approved_class_counts` — 학습 세트·데이터 점검과 같은 `masks.drops`). 전에는 DB 의 박스를 그대로 세어, 그날
    DB(승인 박스의 51% 가 영역 아래)의 사본에서 첫 분할의 val 에 사람 라벨이 433개 중 6개였다(고친 뒤 110개 —
    docs/experiments.md). 보고의 '클래스 비중' 도 같은 수다.
 3. **묶음 단위 분할.** 같은 영상·같은 연사·내용이 같은 이미지는 통째로 한쪽에만 넣는다
    (`grouping.py`). 인접 프레임이 train 과 val 로 갈리면 점수가 부풀려지기 때문이다.
-   출처를 기록한 이미지는 **카메라째** 한 묶음이고(2026-11-03, docs/provenance.md), `cameras.yaml` 에
+   출처를 기록한 이미지는 **카메라째** 한 묶음이고(docs/provenance.md), `cameras.yaml` 에
    `split:` 을 적은 카메라는 그 분할로 고정한다. 그래서 test 점수가 '처음 보는 카메라' 성능을 잰다.
 
 **test 는 학습에도, best.pt 고르기에도 쓰지 않는다.** val 은 학습 중 best 를 고르는 데
@@ -58,7 +58,7 @@ class SplitReport:
     # cameras.yaml 의 split: 고정과 다른 분할에 이미 있어 그대로 둔 이미지 {묶음: {split: 장수}}
     pin_kept: dict[str, dict[str, int]] = field(default_factory=dict)
     reset: bool = False
-    cleared: int = 0         # reset 때 분할·묶음을 비운 승인 아닌 이미지 (Gemini 리뷰 #6)
+    cleared: int = 0         # reset 때 분할·묶음을 비운 승인 아닌 이미지
     odd_cls: int = 0         # 클래스 번호가 정수가 아닌 박스 — 클래스 비중에 넣지 않았다(store.approved_class_counts, x-1)
     ratios: dict[str, float] = field(default_factory=dict)
     shares: dict[str, dict[str, float]] = field(default_factory=dict)  # split -> 클래스 -> 비중
@@ -127,7 +127,7 @@ class SplitReport:
 # ------------------------------------------------------------------ 내부 계산
 
 def _ratios(cfg: Config) -> dict[str, float]:
-    """쓰는 분할과 비율. 비율이 0 인 val·test 는 뺀다 — 데이터 점검(`health.used_splits`)과 같다 (2026-11-29, Gemini 리뷰: 전에는
+    """쓰는 분할과 비율. 비율이 0 인 val·test 는 뺀다 — 데이터 점검(`health.used_splits`)과 같다 (전에는
     val 은 0 이어도 남아, `split: val` 로 고정한 카메라가 비율 0 인 val 로 들어가고 val 이미지가 있는 채 val_ratio 를 0 으로 바꿔도
     test 와 달리 멈추지 않았다). 음수·숫자가 아닌 비율은 멈춘다(전에는 train 이 1 을 넘는 비율로 돌았다)."""
     try:
@@ -247,7 +247,7 @@ def _stratify_groups(groups: dict[str, list[dict]], ratios: dict[str, float],
             out += after - before
         before_n = abs(got_n[s] / n_all - r)
         after_n = abs((got_n[s] + size) / n_all - r)
-        # 장수도 클래스들만큼 무겁게 — 박스가 하나도 없으면(배경만·전부 가려짐) 장수만으로 나눈다(전에는 0 을 곱해 전부 train, Gemini 리뷰)
+        # 장수도 클래스들만큼 무겁게 — 박스가 하나도 없으면(배경만·전부 가려짐) 장수만으로 나눈다(전에는 0 을 곱해 전부 train)
         return out + (after_n - before_n) * max(1, len(totals))
 
     rng = random.Random(jitter)
@@ -318,7 +318,7 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
                          odd_cls=sum(it.get("odd", 0) for it in items))     # 클래스 비중에서 뺀 박스(x-1)
     if not items:
         return {}, report
-    # 이미 배정된 분할이 지금 비율 설정에 없으면 **아무것도 쓰기 전에** 멈춘다 (2026-11-05). test_ratio 를 0 으로
+    # 이미 배정된 분할이 지금 비율 설정에 없으면 **아무것도 쓰기 전에** 멈춘다. test_ratio 를 0 으로
     # 바꾸면 _ratios 가 test 를 빼서, 예전에는 test 이미지가 경고 없이('새로 배정' 으로 세어) train·val 로 다시
     # 배정됐다 — 학습한 적 없는 test 기준선이 사라지고 다음 학습이 그 이미지를 쓴다.
     if not reset:
@@ -350,14 +350,14 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     # 이미 배정된 이미지가 **하나라도** 있는 묶음은 그 split 을 유지한다(다수결) — 새로 들어온
     # 이미지는 그쪽을 따라간다. (전부 배정된 묶음만 고정했더니, 새 이미지가 낀 묶음이 통째로
     # 재배정돼 기존 이미지 7장이 따라 움직였다 — 2026-09-16 시험에서 잡았다.)
-    # **기존 이미지 자체는 묶음의 다수결과 상관없이 제자리다** (2026-10-25). 새 이미지가 dHash 로
+    # **기존 이미지 자체는 묶음의 다수결과 상관없이 제자리다**. 새 이미지가 dHash 로
     # train 묶음과 test 묶음을 이어 붙이면, 예전에는 소수 쪽 기존 이미지가 다수결로 옮겨졌다 —
     # test 기준선이 바뀌거나 학습한 이미지가 test 로 들어갈 수 있었다. 이제는 옮기지 않고
     # 그 묶음을 `report.mixed` 로 알린다(그 장면은 두 분할에 걸친다).
     fixed: dict[str, str] = {}
     pinned: dict[int, str] = {}
     if not reset:
-        # 승인을 잠시 푼 이미지의 분할도 그 카메라의 것이다 (2026-11-29, Gemini 리뷰 #6) — 승인 이미지만 보던 때는 카메라의 유일한 승인
+        # 승인을 잠시 푼 이미지의 분할도 그 카메라의 것이다 — 승인 이미지만 보던 때는 카메라의 유일한 승인
         # 이미지를 내린 사이 같은 카메라의 새 이미지가 다른 분할로 가고, 다시 승인하면 한 카메라가 두 분할로 갈렸다(묶음 키가 이미 있어
         # mixed 알림도 없었다). 승인 이미지에 분할이 없는 묶음은 그 카메라들의 남은 분할을 따르고, 둘이 다르면 mixed 로 알린다.
         held = store.unapproved_camera_splits()
@@ -376,7 +376,7 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
         pinned = {it["id"]: it["split"] for it in items if it["split"] in ratios}
     else:
         # 다시 나누면 승인이 아닌 이미지의 옛 분할·묶음도 비운다 — 남으면 나중에 승인할 때 리셋 전 분할이 섞이고, 없앤 분할(test_ratio 0)이
-        # 남아 있으면 그 뒤 학습·분할이 위의 '비율 설정에 없는 분할' 로 멈췄다(Gemini 리뷰 #6)
+        # 남아 있으면 그 뒤 학습·분할이 위의 '비율 설정에 없는 분할' 로 멈췄다
         report.cleared = store.clear_unapproved_splits()
     # cameras.yaml 의 split: 은 다수결보다 앞선다 — 새 이미지는 그리로 간다. 이미 다른 분할에 있던 이미지는
     # 위의 pinned 규칙대로 제자리에 두고 알리기만 한다.

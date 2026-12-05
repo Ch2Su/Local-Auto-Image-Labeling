@@ -14,7 +14,7 @@ missing 후보는 '모델은 확신하는데 라벨이 없는 곳'이다. 눈으
 을 만든다. 크기는 후보의 짧은 변 분포를 따른다. Claude 는 어느 것이 대조군인지 모른다.
 대조군 성적이 곧 이 필터를 믿어도 되는지에 대한 근거다. (음성 대조가 우연히 라벨 없는
 객체에 떨어질 수 있어서, 대조군 오답은 시트로 눈으로 확인할 것.)
-**가릴 영역(M — 사람이 '애매해서 라벨하지 않는다' 고 덮은 자리)은 대조군에서 뺀다 (2026-11-23 Gemini 리뷰).** 영역이 반 이상
+**가릴 영역(M — 사람이 '애매해서 라벨하지 않는다' 고 덮은 자리)은 대조군에서 뺀다.** 영역이 반 이상
 덮은 라벨(학습 라벨에서 빠지는 것 — `masks.covered` ≥ `DROP`)은 양성으로 쓰지 않고, 음성은 영역이 `NEG_MASK` 도 덮지 않는
 곳에만 둔다 — 그 자리의 애매한 물체를 Claude 가 'missing' 이라고 해도 틀린 답이 아니라, 대조군 성적을 흐린다. 분할과 상관없이
 모든 영역을 본다(학습 세트가 test 에 영역을 적용하지 않는 것과 달리, 여기서는 '애매한 자리' 라는 표시로 쓴다).
@@ -29,7 +29,7 @@ missing 후보는 '모델은 확신하는데 라벨이 없는 곳'이다. 눈으
 **`ANTHROPIC_BASE_URL` 을 따르지 않는다.** Claude Code 안에서 실행하면 이 변수가 앱 쪽
 주소로 잡혀 있어, SDK 기본 동작대로면 API 키가 그쪽으로 간다. `--base-url` 로만 바꾼다.
 
-**밖으로 보내면 안 되는 그림은 뺀다 (2026-11-23).** 이 도구는 그림을 PC 밖(Claude API)으로 보낸다.
+**밖으로 보내면 안 되는 그림은 뺀다.** 이 도구는 그림을 PC 밖(Claude API)으로 보낸다.
 AI Hub 에서 받은 그림(source `aihub_pm`, 카메라 키 `ah-*`)은 약관이 승인 없는 제3자 제공을 막고
 국외 반출에 합의를 요구해서(docs/provenance.md '공개 데이터셋') 사용자가 'Claude 는 AI Hub 그림을
 열지 않는다' 고 정했다. 그래서 그 그림의 후보는 건너뛰고 대조군으로도 쓰지 않는다 — `--dry-run` 도
@@ -91,7 +91,7 @@ Label classes: {classes}.
 Every real instance of these classes should have its own box. Riders get their own person box separate from the vehicle."""
 
 # 이름만으로 뜻이 갈리지 않는 클래스의 설명. 차량 셋은 CLAUDE.md '차량 클래스 판정 순서' 를, responder·cone(11-09)은
-# docs/label-rules.md '출동 차량·라바콘' 을 따른다(2026-11-23 Gemini 리뷰 — 둘을 붙인 뒤로 설명이 없었다).
+# docs/label-rules.md '출동 차량·라바콘' 을 따른다(둘을 붙인 뒤로 설명이 없었다).
 CLASS_NOTES = {
     "scooter": "stand-up e-scooter / kick scooter",
     "pickup": "open cargo bed separate from the cab, up to 1-ton class",
@@ -232,8 +232,7 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
         if im is None:              # 밖으로 보내지 않는 그림의 라벨
             continue
         if not is_class_number(c):
-            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 이름이 없어 그리지 않는다(2026-12-05 5935117 독립 검증 x-1:
-            # 전에는 names[2.5]·names['car'] 의 KeyError 로 후보를 만들다 멈췄다)
+            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 이름이 없어 그리지 않는다(전에는 names[2.5]·names['car'] 의 KeyError 로 후보를 만들다 멈췄다)
             odd += 1
             continue
         gt[iid].append((names[c], [(cx - w / 2) * im["W"], (cy - h / 2) * im["H"],

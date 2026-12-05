@@ -22,14 +22,14 @@ DB 는 읽기 전용으로 열고(`mode=ro`) 아무것도 고치지 않는다. �
   모델 없이도 잰다(`--dup-only`). 이 행의 `pred_cls`·`pred_box` 는 예측이 아니라 **짝이 된 다른
   라벨**이고 `iou` 가 두 라벨의 IoU 다. 오토바이와 탄 사람처럼 진짜로 겹친 것도 걸린다.
 
-**가릴 영역(검수 화면 `M`)이 덮은 자리는 견주지 않는다 (2026-11-16).** 영역이 넓이의 반 이상을 덮은 라벨은 학습 라벨에서
+**가릴 영역(검수 화면 `M`)이 덮은 자리는 견주지 않는다.** 영역이 넓이의 반 이상을 덮은 라벨은 학습 라벨에서
 빠지는 박스이고(`masks.drops` — 학습 세트와 같은 판정), 그 자리의 예측은 사람이 '애매해서 안 그린다' 고 덮어 둔 물체다. 전에는
 영역을 몰라서 덮어 둔 자리의 남은 자동 라벨 박스가 `unseen` 으로, 모델이 거기서 찾은 물체가 `missing` 으로 쏟아졌다(2026-11-15 의
-DB 는 승인 박스 1,277개 중 619개가 가려진 박스였다). **test 분할도 같다**(2026-11-24 — test 의 영역은 칠하지 않고 채점에서 빼는
+DB 는 승인 박스 1,277개 중 619개가 가려진 박스였다). **test 분할도 같다**(test 의 영역은 칠하지 않고 채점에서 빼는
 자리다, masks.py. 그 전에는 test 는 영역을 적용하지 않아 그대로 견줬다).
 전부 견주려면 `--keep-masked`.
 
-**모델이 모르는 클래스의 라벨은 견주지 않는다 (2026-11-16).** 검수 화면의 예측 비교(P, app.js `computeFindings`)와 같은 규칙이다 —
+**모델이 모르는 클래스의 라벨은 견주지 않는다.** 검수 화면의 예측 비교(P, app.js `computeFindings`)와 같은 규칙이다 —
 그 라벨은 어느 클래스의 예측과도 짝이 되고(그 자리의 예측을 `missing` 으로 띄우지 않게), `class`·`unseen` 후보로 내지 않는다.
 전에는 이 도구만 그 규칙이 없어서, 운영 모델(8클래스)이 모르는 responder·cone 을 그린 뒤로 responder 라벨마다
 'responder → car/truck' 이, cone 라벨마다 `unseen` 이 나왔다(그날 실제 DB 로 재 보니 후보 81건 가운데 28건). 모델이 아는
@@ -87,7 +87,7 @@ def parse_args():
 
 
 def load_db(db: Path):
-    con = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩(Gemini 리뷰)
+    con = sqlite3.connect(f"{Path(db).resolve().as_uri()}?mode=ro", uri=True)    # as_uri — 경로의 #·? 를 인코딩
     con.row_factory = sqlite3.Row
     classes = [r["name"] for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
     images = [dict(r) for r in con.execute(
@@ -98,8 +98,7 @@ def load_db(db: Path):
             "SELECT b.image_id, b.cls, b.cx, b.cy, b.w, b.h FROM boxes b "
             "JOIN images i ON i.id = b.image_id WHERE i.status='approved'"):
         if not is_class_number(r["cls"]):
-            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 어느 클래스도 아니라 견주지 않는다(2026-12-05 5935117 독립
-            # 검증 x-1: 전에는 2.5 를 np.array(dtype=int) 가 클래스 2 로 잘라 견줬고, 'car' 는 ValueError 로 분석이 멈췄다)
+            # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car') — 어느 클래스도 아니라 견주지 않는다(전에는 2.5 를 np.array(dtype=int) 가 클래스 2 로 잘라 견줬고, 'car' 는 ValueError 로 분석이 멈췄다)
             odd += 1
             continue
         gt[r["image_id"]].append((r["cls"], r["cx"], r["cy"], r["w"], r["h"]))
@@ -115,7 +114,7 @@ def load_db(db: Path):
                 f"SELECT m.image_id, m.x1, m.y1, m.x2, m.y2, {poly} FROM masks m "
                 "JOIN images i ON i.id = m.image_id WHERE i.status='approved' ORDER BY m.image_id, m.id"):
             masks[r[0]].append(from_row(*tuple(r)[1:]))       # 사각형 (x1, y1, x2, y2)·다각형 ((x, y), …) — masks.py
-    except sqlite3.OperationalError:    # masks 표가 생기기 전(2026-11-09)의 DB — 보관해 둔 옛 DB 도 읽을 수 있게
+    except sqlite3.OperationalError:    # masks 표가 생기기 전의 DB — 보관해 둔 옛 DB 도 읽을 수 있게
         pass
     con.close()
     return classes, images, gt, masks
@@ -142,8 +141,8 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
     from ultralytics import YOLO
 
     model = YOLO(weights)
-    cmap = build_class_map(model.names, classes, cfg.class_map)     # 이름을 바꿔 가져온 클래스도(2026-11-29)
-    if not cmap:                     # 이어지는 클래스가 없으면 0건으로 끝내지 않고 멈춘다(Gemini 리뷰)
+    cmap = build_class_map(model.names, classes, cfg.class_map)     # 이름을 바꿔 가져온 클래스도
+    if not cmap:                     # 이어지는 클래스가 없으면 0건으로 끝내지 않고 멈춘다
         raise SystemExit(f"[중단] 가중치 {weights} 의 클래스와 프로젝트 클래스가 하나도 이어지지 않습니다 — 가중치·class_map 을 볼 것")
     imgsz = args.imgsz or int(cfg.get("predict.imgsz") or cfg.imgsz)
     todo = [im for im in images if Path(im["path"]).exists()]
@@ -210,7 +209,7 @@ def analyze_image(gt_rows, rec, high, min_side, known=None):
     p_matched = np.zeros(len(p), bool)
     for i in range(len(p)):
         # 같은 클래스 라벨을 먼저 — 모르는 클래스 라벨이 더 많이 겹친다고 같은 클래스 짝을 가로채면 정상 라벨이 '못 봄' 으로 떴다
-        # (2026-11-29, Gemini 리뷰). 같은 클래스 짝이 없을 때만 모르는 클래스 라벨과 짝짓는다
+        #. 같은 클래스 짝이 없을 때만 모르는 클래스 라벨과 짝짓는다
         cand = []
         if len(g):
             cand = np.where((gc == pc[i]) & ~g_matched & (ious[i] >= MATCH_IOU))[0]

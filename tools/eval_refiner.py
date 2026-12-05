@@ -1,4 +1,4 @@
-"""VehicleRefiner 1단계 평가 — 기준선(A0)과 지표 (2026-11-28, 사용자 '학습 도구 만들기'. 설계는 docs/vehicle-refiner.md '4.2').
+"""VehicleRefiner 1단계 평가 — 기준선(A0)과 지표 (사용자 '학습 도구 만들기'. 설계는 docs/vehicle-refiner.md '4.2').
 
 두 하위 명령:
 
@@ -14,7 +14,7 @@
   (검출기가 찾은 박스 — 분류기가 실제로 손댈 곳) 가운데 A0 모델이 아는 클래스만으로 견주고 설계의 **미리 정한 통과 기준** 셋을
   판정한다. `--compare a:b` 는 두 실행의 같은 크롭에 McNemar 정확 검정과 카메라 그룹째 부트스트랩 신뢰구간. 한 실행마다 지표를
   `--jsonl`(기본 `runs/refiner/results.jsonl` — 수치만, 그림·카메라 키 없음)에 한 줄씩 덧붙인다.
-- **`ensemble`**(2026-11-29, 사용자 — B2·B5f 가 잘 맞히는 클래스가 달라서) — 여러 실행의 OOF 를 크롭마다 **softmax 평균**(같은 가중 —
+- **`ensemble`**(사용자 — B2·B5f 가 잘 맞히는 클래스가 달라서) — 여러 실행의 OOF 를 크롭마다 **softmax 평균**(같은 가중 —
   결과를 보고 가중을 고르면 OOF 가 낙관적이 된다)으로 합쳐 `<crops>/runs/<tag>/oof.csv`·`config.json` 을 쓴다. `report` 가 보통 실행처럼
   읽는다. 같은 크롭 세트(`crops_made_at`)·같은 크롭·fold·정답이어야 하고(아니면 멈춤), 클래스는 이름으로 맞춘다. OOF 만 합친다.
 
@@ -254,8 +254,7 @@ def versus_a0(rows: list[dict], a0: dict[str, dict], a0_classes: list[str]) -> d
     car_ref = sum(ref_pred[i] == "car" for i in cars) / len(cars) if cars else None
     car_det = sum(det_pred[i] == "car" for i in cars) / len(cars) if cars else None
     mc = mcnemar(s_ref, s_det)
-    # 놓친 수는 A0 가 아는 클래스 안에서만 센다 — 모르는 클래스(responder 등)까지 넣으면 n_compared 와 모수가 어긋났다(2026-11-29,
-    # Gemini 리뷰). 그 밖의 크롭 수는 따로 적는다
+    # 놓친 수는 A0 가 아는 클래스 안에서만 센다 — 모르는 클래스(responder 등)까지 넣으면 n_compared 와 모수가 어긋났다. 그 밖의 크롭 수는 따로 적는다
     scope = [r for r in rows if r["cls"] in a0_classes]
     missed = sum(1 for r in scope if r["crop"] in a0 and not a0[r["crop"]].get("det_cls"))
     out = {"n_compared": len(matched), "a0_found": found, "a0_missed": missed,
@@ -281,7 +280,7 @@ def versus_a0(rows: list[dict], a0: dict[str, dict], a0_classes: list[str]) -> d
 
 def compare_runs(a: list[dict], b: list[dict], boot: int) -> dict:
     """같은 크롭에서 두 실행 — McNemar(맞음/틀림)와 그룹 부트스트랩 정확도 차. 맞았는지는 실행마다 **그 실행의** 클래스 순서로
-    본다(2026-11-29, Gemini 리뷰 묶음 9 — 전에는 B 의 예측 번호를 A 의 클래스 목록에 견줘, 클래스 순서가 다른 두 실행이면 B 가 다
+    본다(전에는 B 의 예측 번호를 A 의 클래스 목록에 견줘, 클래스 순서가 다른 두 실행이면 B 가 다
     맞혀도 0 이 나왔다)."""
     def right(r: dict) -> bool:
         return r["z"].index(max(r["z"])) == r["classes"].index(r["cls"])
@@ -409,7 +408,7 @@ def cmd_a0(args) -> int:
         if (w, h) != (int(rs[0]["img_w"]), int(rs[0]["img_h"])):
             skipped.append(f"{iid}: 검출기가 본 크기 {w}×{h} 가 목록 {rs[0]['img_w']}×{rs[0]['img_h']} 와 다름")
             continue
-        if res.boxes is None:                   # 검출이 없는 결과(Gemini 리뷰) — 빈 목록으로
+        if res.boxes is None:                   # 검출이 없는 결과 — 빈 목록으로
             xyxy, conf, cls = [], [], []
         else:
             xyxy, conf, cls = res.boxes.xyxy.tolist(), res.boxes.conf.tolist(), res.boxes.cls.tolist()
@@ -424,7 +423,7 @@ def cmd_a0(args) -> int:
         if k % 50 == 0:
             print(f"  {k}/{len(by_img)} 장", flush=True)
     tag = args.tag or f"a0_{weights.stem}_{args.imgsz}" + (f"_f{args.only_fold}" if args.only_fold is not None else "")
-    out = run_dir_under(crops / "runs", tag, "--tag")          # runs/ 밖에 쓰지 않게(2026-12-01, Gemini 리뷰 묶음 10)
+    out = run_dir_under(crops / "runs", tag, "--tag")          # runs/ 밖에 쓰지 않게
     out.mkdir(parents=True, exist_ok=True)
     with open(out / "a0.csv", "w", encoding="utf-8", newline="") as f:
         wr = csv.DictWriter(f, fieldnames=["crop", "cls", "det_cls", "det_conf", "iou"])
@@ -452,7 +451,7 @@ def cmd_a0(args) -> int:
 def cmd_merge(args) -> int:
     """fold 마다 다른 검출기로 짝지은 a0 결과(A0b)를 하나로 — 같은 크롭이 두 번 나오면 멈춘다. 견줄 클래스는 모든 조각이 아는 것."""
     crops = Path(args.crops).resolve()
-    out = run_dir_under(crops / "runs", args.tag, "--tag")      # 읽기 전에 — runs/ 밖에 쓰지 않게(2026-12-01, Gemini 리뷰 묶음 10)
+    out = run_dir_under(crops / "runs", args.tag, "--tag")      # 읽기 전에 — runs/ 밖에 쓰지 않게
     rows, configs, seen = [], [], set()
     for part in args.parts:
         pdir = crops / "runs" / part
@@ -500,10 +499,10 @@ def cmd_ensemble(args) -> int:
     if len(args.runs) < 2:
         raise SystemExit("[중단] 합칠 실행을 둘 이상 줄 것")
     runs_root = (crops / "runs").resolve()
-    # --tag 는 runs/ 바로 아래 이름 하나 — `../밖`·절대경로면 runs/ 밖을 지우고 쓴다(2026-11-29, Gemini 리뷰 #18 — 규칙은 run_dir_under 한 곳)
+    # --tag 는 runs/ 바로 아래 이름 하나 — `../밖`·절대경로면 runs/ 밖을 지우고 쓴다(규칙은 run_dir_under 한 곳)
     out = run_dir_under(runs_root, args.tag, "--tag")
     # 합칠 실행과 같은 폴더인지는 푼 경로로 견준다 — 글자로만 보면 Windows 의 대소문자(runA·runa)·`./runA` 가 통과해 --overwrite 가
-    # 입력 실행 폴더를 지웠다. 있는 폴더끼리는 `samefile` 로도 본다(2026-11-30, CI 의 macOS 에서 찾음) — macOS 의 기본 디스크도
+    # 입력 실행 폴더를 지웠다. 있는 폴더끼리는 `samefile` 로도 본다(CI 의 macOS 에서 찾음) — macOS 의 기본 디스크도
     # 대소문자를 안 가리는데 `normcase` 는 거기서 글자를 바꾸지 않고 `resolve` 도 적은 대소문자를 그대로 두어, runs/A 가 runs/a 를 지웠다
     if any(_same_dir(out, (runs_root / r).resolve()) for r in args.runs):
         raise SystemExit(f"[중단] --tag {args.tag} 는 합칠 실행 가운데 하나입니다 — 다른 이름을 줄 것")
@@ -529,7 +528,7 @@ def cmd_ensemble(args) -> int:
         bad = [c for c in rows0 if (rows[c]["fold"], rows[c]["cls"]) != (rows0[c]["fold"], rows0[c]["cls"])]
         if bad:
             raise SystemExit(f"[중단] {name} 과 {name0} 의 fold·정답이 다른 크롭이 {len(bad)}개입니다(예: {bad[0]})")
-    # 옆의 새 폴더에 다 쓴 뒤 자리를 바꾼다 (2026-11-29, GPT-6.2 Astra 리뷰) — 전에는 --overwrite 가 oof.csv·config.json 만
+    # 옆의 새 폴더에 다 쓴 뒤 자리를 바꾼다 (GPT-6.2 Astra 리뷰) — 전에는 --overwrite 가 oof.csv·config.json 만
     # 덮어 학습 실행 폴더의 final.pt·test_preds.csv·log.jsonl 이 새 앙상블 옆에 남았고, 쓰다 멈추면 옛 결과가 반쯤 덮였다.
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{out.name}.new-", dir=out.parent))

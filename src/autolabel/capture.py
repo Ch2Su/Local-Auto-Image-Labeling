@@ -1,4 +1,4 @@
-"""영상 캡처 탭 (2026-11-10, 사용자 요청) — 영상에서 몇 초마다 한 장 뽑아, 사람이 고른 것만 `unlabeled/<카메라>/` 에 넣는다.
+"""영상 캡처 탭 (사용자 요청) — 영상에서 몇 초마다 한 장 뽑아, 사람이 고른 것만 `unlabeled/<카메라>/` 에 넣는다.
 
 흐름 (검수 UI 상단 '영상 캡처' 보기, `web/capture.js`):
 1. 브라우저에서 고른 영상을 그대로 올린다(POST 본문 = 파일) → `<DB 폴더>/capture/<세션>/video.<확장자>` 사본.
@@ -132,7 +132,7 @@ def find_auto_camera(fields: dict[str, dict], tag: str) -> str | None:
 
 
 def next_auto_key(taken) -> str:
-    """vid-01, vid-02 … 의 다음 번호(가장 큰 번호 + 1, 쓰인 키는 건너뛴다). 대소문자는 가리지 않는다 (2026-11-29, Gemini 리뷰) —
+    """vid-01, vid-02 … 의 다음 번호(가장 큰 번호 + 1, 쓰인 키는 건너뛴다). 대소문자는 가리지 않는다 —
     Windows·macOS 는 폴더 이름의 대소문자를 안 가려, 손으로 만든 `VID-03` 폴더가 있는데 `vid-03` 을 고르면 같은 폴더에 섞였다."""
     low = {str(k).lower() for k in taken}
     nums = [int(m.group(1)) for k in low if (m := _AUTO_KEY.match(k))]
@@ -264,7 +264,7 @@ class CaptureManager:
     blocker: 넣으면 안 되는 이유(정리·휴지통 비우기 중) 또는 None,
     used_cameras: DB 이미지가 쓰는 카메라 키(자동 카메라 번호가 등록에서 빠진 옛 키와 겹치지 않게).
     reserved_keys: 다른 곳이 넣을 때 등록하려고 잡아 둔 키 — 이미지 넣기에서 키를 적어 둔 묶음(upload.UploadManager.waiting_keys).
-    자동 카메라 번호가 피한다(2026-11-29, Gemini 리뷰 묶음 9 — 그 번호를 먼저 쓰면 기다리던 묶음의 넣기가 409 로 깨졌다).
+    자동 카메라 번호가 피한다(그 번호를 먼저 쓰면 기다리던 묶음의 넣기가 409 로 깨졌다).
     """
 
     def __init__(self, cfg, *, ingest: Callable[..., object], blocker: Callable[[], str | None] | None = None,
@@ -482,7 +482,7 @@ class CaptureManager:
                 raise CaptureError(400, f"약 {est}장이 나옵니다 — 한 번에 {MAX_FRAMES}장까지입니다. 간격을 늘리거나 구간을 "
                                         "줄이세요.")
         with s.lock:
-            if s.deleted:                # 닫기·넣기와 겹쳤다 — 지운 폴더를 다시 만들지 않는다(2026-11-29, Gemini 리뷰)
+            if s.deleted:                # 닫기·넣기와 겹쳤다 — 지운 폴더를 다시 만들지 않는다
                 raise CaptureError(404, "이 영상은 이미 넣었거나 닫았습니다.")
             if s.state == "uploading":
                 raise CaptureError(409, "아직 올리는 중입니다.")
@@ -637,7 +637,7 @@ class CaptureManager:
             return hit, "reused"
         taken = taken_camera_keys(self.cfg, cams, fields, self.used_cameras() if self.used_cameras else ())
         if self.reserved_keys is not None:
-            taken |= self.reserved_keys()       # 이미지 넣기 묶음이 넣을 때 등록하려는 키 (2026-11-29, Gemini 리뷰 묶음 9)
+            taken |= self.reserved_keys()       # 이미지 넣기 묶음이 넣을 때 등록하려는 키
         v = s.video
         name = re.sub(r"[\x00-\x1f\x7f]", " ", str(v.get("name") or "")).strip()[:80] or "?"
         attrs = {"kind": "cctv", "place": f"모름 — 영상 {name}", "note": auto_note(tag),
@@ -709,7 +709,7 @@ class CaptureManager:
             tag = self.video_tag(s) if t0 is None or camera is None else None
             with s.lock:
                 # 지문을 세는 사이 다시 뽑기가 시작해 **끝났을** 수도 있다 — 상태만 보면 지나가 새 프레임에 앞 뽑기의 시각을 붙였다
-                # (2026-11-29, Gemini 리뷰). 뽑기 번호(run)가 그대로인지도 본다
+                #. 뽑기 번호(run)가 그대로인지도 본다
                 if (s.deleted or s.run != run0 or s.state in RUNNING
                         or s.state in ("uploading", "committing")):
                     raise CaptureError(409, "그사이 다시 뽑기를 시작했거나 닫았습니다 — 화면을 새로 고치세요.")
@@ -779,7 +779,7 @@ class CaptureManager:
                    "last": moved[-1].name if moved else None, "no_time": t0 is None}
             # 스캔할 것: 이번에 옮긴 프레임, 그리고 같은 이름이 이미 있는데 **아직 등록되지 않은** 프레임 — 앞선 넣기가 옮기기만
             # 하고 꺼진 것이다. 2026-11-25 전에는 `if moved:` 라서, 고른 프레임을 전부 옮긴 직후에 꺼진 넣기를 다시 하면 옮길
-            # 것이 없어 스캔을 건너뛰고 세션만 지웠다 — 프레임은 등록도 작업 배치도 없이 폴더에 남았다(Gemini 리뷰 묶음 6).
+            # 것이 없어 스캔을 건너뛰고 세션만 지웠다 — 프레임은 등록도 작업 배치도 없이 폴더에 남았다.
             # 이미 등록된 같은 이름뿐이면(같은 영상을 두 번 넣음) 전처럼 스캔하지 않는다.
             stranded = self._unregistered(had)
             out["stranded"] = len(stranded)
@@ -849,7 +849,7 @@ def _rename(src: Path, dst: Path, tries: int = 20) -> None:
     """os.rename — Windows 에서 화면이 그 프레임을 받아 가는 중(파일이 열려 있다)이면 잠깐 기다렸다 다시 한다.
     미라벨 폴더가 DB 와 다른 드라이브면(설정으로 가능하다) 복사한 뒤 지운다 — 그때도 있는 파일은 덮지 않는다.
 
-    **있는 파일은 어느 OS 에서든 덮지 않는다**(FileExistsError) — Linux·macOS 의 rename 은 조용히 덮는다(2026-11-29, Gemini 리뷰 #7).
+    **있는 파일은 어느 OS 에서든 덮지 않는다**(FileExistsError) — Linux·macOS 의 rename 은 조용히 덮는다.
     다른 드라이브로 복사한 뒤 원본을 끝내 못 지우면 복사본을 지우고 예외를 낸다 — 전에는 원본 지우기가 재시도도 정리도 없이
     예외로 빠져, 복사본이 미라벨 폴더에 고아로 남고 부르는 쪽이 자동 카메라 등록을 되돌려 '등록 안 된 카메라 폴더' 가 됐다."""
     for k in range(tries):

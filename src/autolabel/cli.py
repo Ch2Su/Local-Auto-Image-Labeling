@@ -45,7 +45,7 @@ def _setup(args) -> tuple[Config, Store]:
 def cmd_scan(args) -> int:
     cfg, store = _setup(args)
     # ingest 를 먼저 돌려야 클래스 추론이 등록된 박스를 볼 수 있다.
-    # 이 스캔이 새로 등록한 미라벨 이미지는 작업 배치 하나가 된다 (2026-11-23, workbatch.py — 웹의 '폴더 스캔' 과 같다)
+    # 이 스캔이 새로 등록한 미라벨 이미지는 작업 배치 하나가 된다 (workbatch.py — 웹의 '폴더 스캔' 과 같다)
     report = ingest_as_batch(cfg, store, "scan", force=args.force)
     classes = discover_classes(cfg, store)
     print(report.summary())
@@ -138,7 +138,7 @@ def cmd_review(args) -> int:
     from .server import create_app, create_multi_app
 
     # `--config` 를 직접 준 것은 '이 설정 하나만' 이라는 뜻이다. 안 줬으면 projects.yaml 의
-    # 프로젝트를 모두 띄우고 상단 탭으로 오간다 (2026-09-21).
+    # 프로젝트를 모두 띄우고 상단 탭으로 오간다.
     if args.config:
         cfg, projects = Config.load(args.config), None
     else:
@@ -262,7 +262,7 @@ def cmd_status(args) -> int:
     for key, label in [
         ("unlabeled", "미라벨    "),
         ("pending", "검수 대기 "),
-        ("reviewed", "검수 끝   "),       # 작업 배치의 '모아서 한꺼번에' — 아직 데이터셋(승인)에 넣지 않은 것 (2026-11-23)
+        ("reviewed", "검수 끝   "),       # 작업 배치의 '모아서 한꺼번에' — 아직 데이터셋(승인)에 넣지 않은 것
         ("approved", "승인      "),
         ("skipped", "건너뜀    "),
     ]:

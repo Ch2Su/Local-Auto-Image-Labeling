@@ -11,7 +11,7 @@
     python tools/test_baseline.py --data data/visible/dataset/data.yaml   # 이미 만들어 둔 데이터셋으로
     python tools/test_baseline.py --keep                            # 만든 test 폴더를 남긴다
 
-**기록** (2026-09-23): 잴 때마다 `runs/test_baseline/history.jsonl` 에 한 줄씩 쌓는다 — 가중치
+**기록**: 잴 때마다 `runs/test_baseline/history.jsonl` 에 한 줄씩 쌓는다 — 가중치
 이름·SHA-256·해상도·도메인·장수·박스 수와 전체·**클래스별** mAP50-95/mAP50/P/R. 새로 잰 것은
 같은 도메인의 직전 기록과 클래스별로 나란히 보여 준다. **test 장수·박스 수가 직전과 다르면
 라벨·분할이 바뀐 것이라 점수 차이에 그 몫이 섞인다고 알린다.** 클래스가 7개에서 9개로 늘면서
@@ -27,7 +27,7 @@
   kind phone → 비CCTV, 그 밖은 미분류).
   **2026-10-03 부터 all·nodrone 은 Objects365(source='o365')를 뺀다** — 그 사진이 test 로 들어와도
   09-27 기준선과 같은 범위를 잰다. Objects365 만은 o365, 전부 합친 것은 all_o365.
-  **출처 (2026-11-03, docs/provenance.md):** legacy(출처 없는 지난 수집분 — seed·unlabeled) / collected(카메라
+  **출처 (docs/provenance.md):** legacy(출처 없는 지난 수집분 — seed·unlabeled) / collected(카메라
   폴더로 들어온 새 수집분). 그 분할에 카메라가 붙은 이미지가 있으면 `--domains` 가 `cam:<키>` 와 cameras.yaml 의
   `kind:<형태>`·`mount:<설치>` 도 잰다(카메라째 한 분할이라 test 의 카메라 = 처음 보는 카메라다).
   all 은 collected 도 담는다 — 새 수집분이 test 로 들어오면 장수가 바뀌었다고 알리니, 09-27 기준선과 같은
@@ -63,7 +63,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
 
 HISTORY = "runs/test_baseline/history.jsonl"
-# build_split 이 쓰는 폴더 (2026-12-01) — 이미 있는 폴더는 이 둘의 **아래**(기본 자리)이거나 이 표식이 있을 때만 비운다(`clear_out`)
+# build_split 이 쓰는 폴더 — 이미 있는 폴더는 이 둘의 **아래**(기본 자리)이거나 이 표식이 있을 때만 비운다(`clear_out`)
 OWN_ROOTS = ("runs/test_baseline", "runs/test_tiles")
 SPLIT_MARK = ".test_split_out.json"
 SPLIT_TOOL = "tools/test_baseline.py build_split"
@@ -152,7 +152,7 @@ def parse_args():
 
 def clear_out(out: Path) -> None:
     """build_split 이 쓸 폴더를 비운다 — 없거나 빈 폴더, 기본 자리(`OWN_ROOTS` 의 **아래**) 폴더, 이 도구의 표식(`SPLIT_MARK` 의 tool)이
-    있는 폴더만. 그 밖이면 아무것도 안 지우고 멈춘다 (2026-12-01 — 전에는 있으면 통째로 지워, `--out` 에 다른 폴더를 잘못 주면 그
+    있는 폴더만. 그 밖이면 아무것도 안 지우고 멈춘다 (전에는 있으면 통째로 지워, `--out` 에 다른 폴더를 잘못 주면 그
     폴더가 사라졌다. `runs/test_baseline` 자체도 안 된다 — 기록 `history.jsonl` 이 거기 있다)."""
     out = Path(out)
     if not out.exists():
@@ -212,7 +212,7 @@ def build_split(cfg: Config, split: str, out: Path,
         pass
     con.close()
     # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 폴더를 비우거나 쓰기 전에 멈춘다 — 학습 세트·내보내기와 같은
-    # 글(2026-12-05 5935117 독립 검증 x-1: 전에는 폴더를 비운 뒤 2.5 는 test 라벨에 '2.5 …' 줄로 그대로 쓰고, 'car' 는 도중에 TypeError
+    # 글(전에는 폴더를 비운 뒤 2.5 는 test 라벨에 '2.5 …' 줄로 그대로 쓰고, 'car' 는 도중에 TypeError
     # 였다). 글은 만드는 분할 그대로 — --split val 이면 'val 세트'(2026-12-05 0937f1a 독립 재검증을 고친 뒤의 리뷰: 늘 'test 세트' 였다)
     try:
         refuse_odd_classes([(r, boxes.get(r["id"], [])) for r in rows], f"{split} 세트를 만들지 않고")
@@ -255,7 +255,7 @@ def class_names(cfg: Config) -> list[str]:
 
 
 def check_class_order(model_names, names: list[str], weights: str) -> None:
-    """모델의 클래스가 DB 클래스 목록의 **앞부분과 번호까지 같은지** 본다. 다르면 멈춘다 (2026-11-05).
+    """모델의 클래스가 DB 클래스 목록의 **앞부분과 번호까지 같은지** 본다. 다르면 멈춘다.
 
     평가는 클래스를 번호로만 견준다 — 순서가 다르면 엉뚱한 클래스끼리 맞춰 점수가 조용히 틀리고, 모델에 DB 에
     없는 클래스가 있으면(예: van 을 합치기 전 9클래스 모델) 그 예측은 맞을 GT 가 없다(test_tiles 는 끝에서

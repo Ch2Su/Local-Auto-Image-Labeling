@@ -1,4 +1,4 @@
-"""타일 추론(SAHI 식)이 통째 추론보다 나은지 test 로 잰다 (2026-11-03).
+"""타일 추론(SAHI 식)이 통째 추론보다 나은지 test 로 잰다.
 
 **측정용이다.** 타일 나누기·성분 추론·합치기(`tile_grid`·`run_component`·`merge`·`merge_cross`)는 2026-11-10 에
 `src/autolabel/tiling.py` 로 옮겨 자동 라벨링의 '타일' 선택지와 함께 쓴다(같은 코드라야 잰 것과 같은 결과가 나온다).
@@ -55,7 +55,7 @@ IOUV = np.linspace(0.5, 0.95, 10)
 MAP_CONF, MAP_IOU, MAP_MAXDET = RAW_CONF, RAW_IOU, RAW_MAXDET   # 성분 추론(tiling)과 mAP 합치기가 같은 기준이다
 SIZE_BINS = [(0, 16, "<16"), (16, 32, "16-32"), (32, 64, "32-64"), (64, 1e9, "64+")]
 
-# 이름: (보여 줄 이름, 이미지를 받을지) — test_baseline.DOMAINS 의 넷을 그대로 쓴다 (2026-11-05). CCTV·비CCTV·드론은
+# 이름: (보여 줄 이름, 이미지를 받을지) — test_baseline.DOMAINS 의 넷을 그대로 쓴다. CCTV·비CCTV·드론은
 # 사람이 정한 images.domain(손 분류)이고 비어 있으면 cameras.yaml 로 짐작한다(main 이 fill_domains 로 it['dom'] 을
 # 채운다). 그 전에는 여기만 옛 규칙(source 'unlabeled'·경로 stabilized_)으로 갈라, 11-05 test 802장이 CCTV 628·
 # 비CCTV 138·드론 36 으로 test_baseline(505·202·95)과 달랐다.

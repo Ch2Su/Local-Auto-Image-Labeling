@@ -50,7 +50,7 @@ class BuildReport:
     late: int = 0               # 분할을 정한 뒤 만드는 사이 승인돼 분할이 없는 이미지 — 이번 세트에서 뺐다(다음 학습이 넣는다)
 
     def class_gaps(self) -> list[str]:
-        """학습 전에 눈여겨볼 것 (2026-11-16) — **분할마다 박스가 하나도 없는 클래스**. 숫자로 확인되는 것만 적는다.
+        """학습 전에 눈여겨볼 것 — **분할마다 박스가 하나도 없는 클래스**. 숫자로 확인되는 것만 적는다.
 
         분할이 카메라째라 드문 클래스는 한 분할에만 들어가기 쉽다(카메라 한 대에만 있는 클래스는 반드시 그렇다). 박스가 train 에
         없으면 그 클래스는 배우지 못하고, val 에 없으면 best.pt 고르기(val mAP)에 반영되지 않고, test 에 없으면 test 점수가 없다.
@@ -167,7 +167,7 @@ def dataset_stem(src: Path) -> str:
 def build_dataset(cfg: Config, store: Store) -> BuildReport:
     """DB 의 승인 라벨로 학습 세트(`cfg.dataset`)를 새로 만든다.
 
-    **검사 → 옆 폴더(`<이름>.building`)에 만들기 → 바꿔 끼우기 (2026-11-28, 포터블 앱 4단계).** 그 전에는 옛 세트를 먼저 지우고
+    **검사 → 옆 폴더(`<이름>.building`)에 만들기 → 바꿔 끼우기 (포터블 앱 4단계).** 그 전에는 옛 세트를 먼저 지우고
     검사했다 — 클래스·승인 라벨이 없거나 그림을 못 읽어 멈추면 세트가 없는 채로 남았다(DB·원본은 그대로라 데이터를 잃지는 않았다).
     이제는 도중에 멈추면 옛 세트가 그대로다. 옛 세트의 학습 캐시(`.npy`·`.cache`)만 만들기 전에 지운다 — 디스크를 두 벌만큼 쓰지
     않게(다음 학습이 다시 만든다). `data.yaml` 의 `path` 는 처음부터 최종 자리(`cfg.dataset`)로 적는다. 분할 배정(`ensure_splits`)은
@@ -185,7 +185,7 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
             "검수 UI에서 이미지를 승인하세요."
         )
     # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄)가 있으면 아무것도 쓰기 전에 멈춘다 — 분할 배정·옛 세트의 캐시 지우기보다도 앞
-    # (2026-12-05 5935117 독립 검증 x-1: 전에는 분할을 배정한 뒤, 2.5 는 라벨에 '2.5 …' 줄을 쓰다 클래스 이름 셈의 TypeError 로 멈추고,
+    # (전에는 분할을 배정한 뒤, 2.5 는 라벨에 '2.5 …' 줄을 쓰다 클래스 이름 셈의 TypeError 로 멈추고,
     # 12.5 처럼 목록 밖 실수는 끝까지 가 라벨에 '12.5 …' 줄을 남겼다. 글자 'car' 는 분할 셈(approved_class_counts)의 ValueError 로 멈췄다)
     refuse_odd_classes(records, "학습 세트를 만들지 않고")
 
@@ -210,7 +210,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
     # train/val 배정은 DB 에 고정돼 있다. 새로 승인된 것만 계층화로 채운다(split.py).
     assign, split_report = ensure_splits(cfg, store)
     report.split = split_report
-    # 배정을 마친 **뒤에** 행·박스·가릴 영역을 한 시점으로 다시 읽는다(2026-11-29, Gemini 리뷰 #15) — 전에는 분할 전에 읽은 행에 분할
+    # 배정을 마친 **뒤에** 행·박스·가릴 영역을 한 시점으로 다시 읽는다 — 전에는 분할 전에 읽은 행에 분할
     # 뒤 따로 읽은 영역을 붙여, 그 사이(옛 학습 캐시를 지우는 몇 초) 승인을 푼 이미지에서 `assign[id]` KeyError 로 학습이 멈추거나,
     # 고친 이미지가 옛 박스 + 새 영역으로 들어갔다. 분할은 그 시점의 행에 적힌 것(없으면 방금 배정한 것), 둘 다 없으면 그사이 승인된
     # 것이라 이번 세트에서 뺀다(다음 학습이 넣는다).
@@ -226,7 +226,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
             continue
         src = Path(row["path"])
         # 그림 폴더 검사(Config.image_file_ok)는 여기서 하지 않는다 — 학습 세트는 이 PC 에 머물고, DB 사본만 다른 폴더에 두고 원래
-        # 그림을 가리키는 쓰임(실험 스크립트의 fold 세트 — runs/a0b_1128)이 있다(2026-11-29, Gemini 리뷰 #3-2 를 대조하고 정함)
+        # 그림을 가리키는 쓰임(실험 스크립트의 fold 세트 — runs/a0b_1128)이 있다(Gemini 리뷰 #3-2 를 대조하고 정함)
         if not src.exists():
             report.missing.append(str(src))
             continue
@@ -493,7 +493,7 @@ def resume_point_in(run_dir: Path) -> ResumePoint | None:
         last = w / "last.pt"
         if last.exists() and _ckpt_finished(last):
             return None
-        # epoch<숫자>.pt 만 — 숫자가 없는 이름(epoch_best.pt 등)이 있으면 전에는 정렬하다 AttributeError 로 죽었다(Gemini 리뷰)
+        # epoch<숫자>.pt 만 — 숫자가 없는 이름(epoch_best.pt 등)이 있으면 전에는 정렬하다 AttributeError 로 죽었다
         numbered = [(int(m.group(1)), p) for p in w.glob("epoch*.pt") if (m := re.fullmatch(r"epoch(\d+)", p.stem))]
         periodic = [p for _, p in sorted(numbered, key=lambda t: t[0], reverse=True)]
         for p in periodic:
@@ -544,7 +544,7 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
         try:
             return float(row.split(",")[0])
         except ValueError:
-            return None              # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다(Gemini 리뷰). 버린다
+            return None              # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다. 버린다
 
     kept = [r for r in rows if r.strip() and (e := epoch_of(r)) is not None and e <= keep_through]
     if len(kept) == len(rows):
@@ -589,7 +589,7 @@ def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
         if state["snapped"] or not state["stopped"]:
             return
         if trainer.epoch + 1 >= trainer.epochs:
-            # 끝까지 간 학습은 이어 붙일 것이 없다. **마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다 (2026-11-17)** —
+            # 끝까지 간 학습은 이어 붙일 것이 없다. **마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다** —
             # '멈춘 학습' 으로 두면 스냅샷도 없고 운영 가중치로도 안 올라가(`promote_if_finished`) 승격도 이어하기도
             # 안 되는 학습이 됐다. train_wsl.py 의 `attach` 와 같은 규칙이다(고치면 둘 다).
             state["stopped"] = False
@@ -609,7 +609,7 @@ def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
 
 
 def attach_eta(model, on_eta: Callable[[dict], None] | None = None) -> EpochClock:
-    """epoch 이 끝날 때마다 남은 시간을 어림한다 (2026-12-02, 사용자 요청 — 규칙은 eta.py 머리말).
+    """epoch 이 끝날 때마다 남은 시간을 어림한다 (사용자 요청 — 규칙은 eta.py 머리말).
 
     로그(콘솔·웹 작업 로그)에는 어림이 처음 나온 때와 10 epoch 마다 한 줄, `on_eta` 에는 epoch 마다 어림 dict 를 준다(웹 작업 칸의
     `job.eta`). WSL 학습은 train_wsl.py 가 찍는 표식으로 같은 시계를 돌린다(wsl_train.train). 어림이 실패해도 학습은 계속한다.
@@ -658,7 +658,7 @@ def promote_weights(best: Path, cfg: Config) -> Path | None:
 def _copy_atomic(src: Path, dst: Path) -> None:
     """dst 옆 임시 파일에 다 복사한 뒤 바꿔 끼운다(`os.replace`) — 운영 가중치를 그 자리에 바로 덮으면(\\\\wsl.localhost 로
     수십 MB) 도중에 끊길 때 반쯤 쓴 best.pt 가 남고, 그 사이 예측 비교(P)가 수정 시각이 바뀐 것을 보고 반쯤 쓴 파일을 읽었다
-    (2026-11-29, Gemini 리뷰 #16). 실패하면 임시 파일을 지우고 dst 는 그대로다."""
+   . 실패하면 임시 파일을 지우고 dst 는 그대로다."""
     tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
     try:
         shutil.copy2(src, tmp)
@@ -683,7 +683,7 @@ def promote_if_finished(best: Path, cfg: Config, stopped: bool) -> dict:
     **사람이 멈춘 학습은 올리지 않는다 (2026-11-16 사용자 결정).** 전에는 멈출 때마다 그 시점의 best.pt 가 운영 가중치를
     덮었다 — epoch 3 짜리(mAP 0.44)가 0.72 짜리를 덮은 적이 있고, 두 번 끊으면 best.prev.pt 까지 밀려났다. 올리는 때는
     끝까지 간 학습(조기 종료 포함 — `stopped` 는 사람이 멈춘 때만 참이고, 마지막 epoch 에서 멈춘 것은 `attach_callbacks`
-    가 끝난 학습으로 친다)과, **운영 가중치가 아직 없을 때**다(2026-11-17 — 멈춘 학습이어도 지킬 것이 없고, 안 올리면
+    가 끝난 학습으로 친다)과, **운영 가중치가 아직 없을 때**다(멈춘 학습이어도 지킬 것이 없고, 안 올리면
     자동 라벨링·예측 비교가 `Config.active_weights` 의 사전학습(COCO) 가중치로 돈다).
 
     결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best` 를 돌려주고, 멈춘 학습이면 안내를 찍는다.
@@ -779,7 +779,7 @@ def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None)
         raise RuntimeError("config.yaml 의 train.overrides 는 키:값 형태여야 합니다.")
     args.update(overrides)
     # 데이터셋과 명시한 epoch 는 overrides 보다 앞선다 — overrides 에 data·epochs 가 적혀 있으면 이 학습의 세트·[학습] 칸의 epoch 를
-    # 조용히 덮었다(2026-11-29, Gemini 리뷰)
+    # 조용히 덮었다
     args["data"] = str(data_yaml)
     if epochs:
         args["epochs"] = int(epochs)

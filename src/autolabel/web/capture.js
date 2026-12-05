@@ -1,4 +1,4 @@
-/* 영상 캡처 (2026-11-10, 사용자 요청) — 영상을 불러와 몇 초마다 한 장 뽑고, 넣을 것만 골라 데이터(unlabeled/<카메라>/)에 넣는다.
+/* 영상 캡처 (사용자 요청) — 영상을 불러와 몇 초마다 한 장 뽑고, 넣을 것만 골라 데이터(unlabeled/<카메라>/)에 넣는다.
  *
  * 라벨링·이미지 보기와 같은 페이지의 세 번째 보기다(app.js setView — body.view-capture). 서버 쪽은 src/autolabel/capture.py.
  * - 영상은 서버에 올린다(사본) — 브라우저는 고른 파일의 경로를 주지 않고, 브라우저가 못 푸는 코덱도 있어서다. 서버가
@@ -236,7 +236,7 @@ function capGone(sid, msg) {
 
 /** 지금 영상을 비운다(넣기·닫기 뒤). */
 function capReset() {
-  C.seq++;                // 도는 열기·뽑기 응답을 버린다 — 비운 뒤 늦게 와 C.cur 를 되살리거나 null 을 읽었다(Gemini 리뷰)
+  C.seq++;                // 도는 열기·뽑기 응답을 버린다 — 비운 뒤 늦게 와 C.cur 를 되살리거나 null 을 읽었다
   capStopPoll();
   capClosePreview();
   clearTimeout(C.keepTimer);
@@ -257,7 +257,7 @@ function capReset() {
 
 function capStartPoll() {
   capStopPoll();
-  if (!C.shown) return;    // 다른 보기에 있으면 돌리지 않는다 — 돌아오면 captureShow 가 다시 건다(숨은 채 700ms 로 돌았다, Gemini 리뷰)
+  if (!C.shown) return;    // 다른 보기에 있으면 돌리지 않는다 — 돌아오면 captureShow 가 다시 건다(숨은 채 700ms 로 돌았다)
   C.poll = setInterval(capTick, 700);
 }
 
@@ -492,7 +492,7 @@ async function capCommit() {
   try {
     const r = await api(`/api/capture/${sid}/commit`, { method: "POST", body: { camera: cam || null, start: start || null, keep } });
     capShowResult(r, name);
-    // 넣는 사이 다른 영상을 열었으면 그 화면은 그대로 둔다(전에는 새로 연 세션까지 비웠다, Gemini 리뷰)
+    // 넣는 사이 다른 영상을 열었으면 그 화면은 그대로 둔다(전에는 새로 연 세션까지 비웠다)
     if (C.cur && C.cur.sid === sid) capReset();
     capRenderAll();
     capLoadList().catch(() => {});
@@ -527,7 +527,7 @@ function capShowResult(r, name) {
   if (r.missing) lines.push(`프레임 파일이 없어 건너뜀 ${r.missing}장.`);
   if (r.duplicates) lines.push(`내용이 이미 있는 이미지와 같아 등록하지 않음 ${r.duplicates}장(멈춘 화면 등).`);
   if (r.unreadable) lines.push(`읽지 못해 등록하지 않음 ${r.unreadable}장.`);
-  // 작업 배치 (2026-11-23, 서버 workbatch.py): 이번에 넣은 프레임이 '작업 N' 하나가 된다. 같은 스캔에 걸린 다른 새 파일은
+  // 작업 배치 (서버 workbatch.py): 이번에 넣은 프레임이 '작업 N' 하나가 된다. 같은 스캔에 걸린 다른 새 파일은
   // '폴더 스캔' 배치로 따로 묶인다. 옛 서버(배치를 모른다)면 work 가 없다 — 그때는 전처럼 미라벨 목록으로 안내한다
   const main = r.work && r.work.main, other = r.work && r.work.other;
   if (main) lines.push(`이 프레임들은 <b>작업 ${main.id}</b>(${main.n}장)로 묶였습니다.`);
@@ -681,7 +681,7 @@ function capRenderCameras() {
   if (cur && !C.cameras.some((c) => c.key === cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)} (등록 안 됨)</option>`);
   sel.innerHTML = opts.join("");
   sel.value = cur;
-  // 고칠·지울 카메라가 없으면 그 단추를 끈다 (2026-12-02, Gemini 리뷰 묶음 11 — 눌러도 빈 칸만 열렸다). 새로 등록은 그대로
+  // 고칠·지울 카메라가 없으면 그 단추를 끈다 (눌러도 빈 칸만 열렸다). 새로 등록은 그대로
   const none = !C.cameras.length;
   for (const id of ["#cap-cam-edit", "#cap-cam-del"]) {
     const b = $(id);

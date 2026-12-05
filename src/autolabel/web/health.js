@@ -500,7 +500,7 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
   try {
     // 고치던 박스(라벨링에 열어 둔 장)를 먼저 저장한다 — 못 하면 필터도 목록도 건드리지 않는다(app.js reloadList 와 같다)
     if (!(await saveBeforeLeaving())) return;
-    // 상태 칸은 서버가 준 값 — 범위 '휴지통만 빼고 전부' 는 목록의 '전체'(휴지통 포함)가 아니라 'live' 다 (2026-11-15)
+    // 상태 칸은 서버가 준 값 — 범위 '휴지통만 빼고 전부' 는 목록의 '전체'(휴지통 포함)가 아니라 'live' 다
     const want = noFilters(H.data.list_status);
     if (cls != null) want.classes.push(cls);
     if (tag != null) want.tagF.inc.push(tag);
@@ -525,7 +525,7 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
 
 /** 클래스 줄 — 그 클래스로 걸러 이미지 보기를 연다. 목록 밖 번호(손상된 박스 — 이름이 cls_N)는 이미지 목록이 받지 않으니(없는
  *  클래스 번호 400) '박스 위치' 의 클래스 칸을 그 번호로 바꾼다 — 칸을 누르면 그 이미지들이 열린다(hcOpenCell). 전에는 클래스 지우기의
- *  409 가 가리키는 그 줄을 눌러도 '목록을 받지 못했습니다' 로 끝났다(2026-12-04 독립 검증 V6). 목록 안인지는 서버가 준 listed —
+ *  409 가 가리키는 그 줄을 눌러도 '목록을 받지 못했습니다' 로 끝났다. 목록 안인지는 서버가 준 listed —
  *  옛 서버는 안 주니 이 탭의 클래스 수로 본다. */
 function hcOpenClass(idx) {
   const row = H.data.classes.find((r) => r.idx === idx);

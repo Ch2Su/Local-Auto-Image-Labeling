@@ -29,7 +29,7 @@ sam2.1_s 는 거친 박스가 t 와 같고 클릭은 -0.03 이다. SAM 3.1(`sam3
 1024 로 줄여 넣는다) — t 가 짧은 변 64px 미만으로 낸 것만 프롬프트 주변 512 칸을 잘라 다시 물으면 세 프롬프트 모두
 +0.02–0.03 이었다(`runs/sam_click_bench/` 의 thybrid). 그래서 같은 날 넣었다(사용자 '네, 넣기') — 아래.
 
-## 작게 나오면 주변만 잘라 다시 묻는다 (2026-11-25)
+## 작게 나오면 주변만 잘라 다시 묻는다
 
 통째 그림에 물은 결과의 짧은 변이 `sam.crop_below`(원본 px, 기본 64 — 0 이면 끔) 미만이거나 마스크가 안 나오면, 프롬프트
 주변 정사각형만 잘라 한 번 더 묻는다(`_ask_crop`). 칸은 점이면 한 변 `sam.crop_size`(512), 박스가 있으면 max(512, 박스 긴 변
@@ -75,7 +75,7 @@ def crop_window(cx: float, cy: float, side: float, width: int, height: int) -> t
 def crop_cut(x1, y1, x2, y2, x0, y0, side, W, H) -> bool:
     """잘라 낸 칸(원본의 (x0, y0) 부터 side)에서 나온 결과(칸 좌표)가 칸 가장자리에 닿아 물체가 칸에 잘렸나.
 
-    **그림 가장자리와 겹치는 칸 가장자리는 세지 않는다** (2026-11-29, Gemini 리뷰) — 칸은 그림 안으로 밀리므로(`crop_window`) 그림
+    **그림 가장자리와 겹치는 칸 가장자리는 세지 않는다** — 칸은 그림 안으로 밀리므로(`crop_window`) 그림
     끝에 걸친 물체는 늘 칸 끝에 닿는데, 그것은 칸이 자른 것이 아니라 그림이 자른 것이다. 전에는 그런 결과를 버리고 통째 결과
     (작게 나와 다시 물은 것)로 돌아갔다. 측정 `runs/sam_click_bench/bench.py` 의 thybrid 도 같은 규칙이다 — 고치면 둘 다.
     """
@@ -84,9 +84,9 @@ def crop_cut(x1, y1, x2, y2, x0, y0, side, W, H) -> bool:
 
 
 # 프로세스에 올라와 있는 SAM 하나. 프로젝트 탭마다 Segmenter 가 있어도 VRAM 에는
-# 하나만 둔다 (2026-09-21). `_load` 가 새로 올리기 전에 이전 것을 내린다.
+# 하나만 둔다. `_load` 가 새로 올리기 전에 이전 것을 내린다.
 _active: "Segmenter | None" = None
-# 모든 Segmenter(프로젝트 탭마다 하나)가 함께 쥐는 잠금 (2026-11-29, Gemini 리뷰). 전에는 Segmenter 마다 잠금이 따로라
+# 모든 Segmenter(프로젝트 탭마다 하나)가 함께 쥐는 잠금. 전에는 Segmenter 마다 잠금이 따로라
 # 두 탭이 동시에 처음 C 를 누르면 둘 다 `_active` 를 None 으로 보고 SAM 을 하나씩 올렸고(하나만 둔다는 약속이 깨짐),
 # 다른 탭 것을 내리려고 그 잠금을 기다리는 동안 그 탭도 이쪽을 기다리면 멈출 수 있었다. SAM 이 하나뿐이니 클릭도
 # 프로세스에서 한 번에 하나다 — 다른 탭 것은 같은 잠금 아래서 `_unload` 로 바로 내린다.
@@ -285,7 +285,7 @@ class Segmenter:
             import torch
 
             # 내린 뒤에도 memory_allocated 에 32MiB 가 남는데, 파이썬에서 닿는 CUDA 텐서는 0개였다
-            # (2026-10-25) — 한 번이라도 GPU 연산을 한 프로세스가 갖는 cuBLAS 작업 공간으로 보인다.
+            # — 한 번이라도 GPU 연산을 한 프로세스가 갖는 cuBLAS 작업 공간으로 보인다.
             torch.cuda.empty_cache()
         except Exception:
             pass
@@ -313,7 +313,7 @@ class Segmenter:
         from .jobs import gpu_busy
 
         with self._lock:
-            # 장치는 잠금을 쥔 뒤에 정한다 (2026-11-05, predictor.LiveDetector 와 같다) — 앞 요청을 기다리는 사이
+            # 장치는 잠금을 쥔 뒤에 정한다 (predictor.LiveDetector 와 같다) — 앞 요청을 기다리는 사이
             # 학습이 시작되면 예전 판단대로 GPU 에 다시 올렸다.
             device = "cpu" if gpu_busy() else self.cfg.device
             self._load(device)

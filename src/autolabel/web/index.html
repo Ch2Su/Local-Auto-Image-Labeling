@@ -11,7 +11,7 @@
 <header class="topbar">
   <div class="brand">로컬 자동 라벨링</div>
 
-  <!-- 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭이었다. GPT-6.2 Astra 비평 '선택기 하나로'). 목록은 /api/projects 가
+  <!-- 프로젝트 고르기 (전에는 프로젝트마다 탭이었다. GPT-6.2 Astra 비평 '선택기 하나로'). 목록은 /api/projects 가
        준다(projects.yaml·data/projects_added.yaml). 둘 이상일 때만 보인다. 고르면 그 프로젝트의 주소(/p/<이름>/)로 간다 —
        app.js 의 renderProjects. 메뉴를 여닫는 것은 '데이터'·'모델' 메뉴와 같은 코드(.menu)다 -->
   <div class="menu proj-menu hidden" id="projects">
@@ -19,9 +19,9 @@
     <div class="menu-list hidden" id="proj-list"></div>
   </div>
 
-  <!-- 보기 전환 (2026-11-04): 라벨링 ↔ 이미지 보기. 같은 페이지라 왼쪽 필터와 지금 이미지가 그대로 남는다. V 로도 바꾼다.
-       영상 캡처(2026-11-10, capture.js)는 데이터를 넣는 앞 단계라 따로 둔다 — V 로는 가지 않는다.
-       지금 보기는 밑줄로 (2026-11-30, Astra 비평 — 전에는 테두리 상자 안의 칠한 칸) -->
+  <!-- 보기 전환: 라벨링 ↔ 이미지 보기. 같은 페이지라 왼쪽 필터와 지금 이미지가 그대로 남는다. V 로도 바꾼다.
+       영상 캡처(capture.js)는 데이터를 넣는 앞 단계라 따로 둔다 — V 로는 가지 않는다.
+       지금 보기는 밑줄로 (Astra 비평 — 전에는 테두리 상자 안의 칠한 칸) -->
   <div class="seg" id="view-switch">
     <button class="seg-btn on" data-view="label" title="라벨링 — 한 장씩 박스를 고치고 승인합니다 (V)">라벨링</button>
     <button class="seg-btn" data-view="gallery" title="이미지 보기 — 여러 장을 한눈에 보고 골라서 태그·도메인을 한꺼번에 바꿉니다 (V)">이미지 보기</button>
@@ -32,12 +32,12 @@
 
   <div class="counts" id="counts"></div>
 
-  <!-- 작업 버튼은 메뉴 둘로 묶는다 (2026-11-04) — 자주 누르지 않고, 학습·정리는 잘못 누르면 오래 걸린다 -->
+  <!-- 작업 버튼은 메뉴 둘로 묶는다 — 자주 누르지 않고, 학습·정리는 잘못 누르면 오래 걸린다 -->
   <div class="actions">
     <div class="menu">
       <button class="btn menu-btn" aria-haspopup="true" aria-expanded="false">데이터 <span class="caret">▾</span></button>
       <div class="menu-list hidden">
-        <!-- 새 프로젝트 (2026-11-29, project.js) — 탭 서버(/api/projects 의 can_create)일 때만 보인다 -->
+        <!-- 새 프로젝트 (project.js) — 탭 서버(/api/projects 의 can_create)일 때만 보인다 -->
         <button id="btn-new-project" class="menu-item hidden" title="시작 모델(Ultralytics 검출 가중치)에서 클래스를 골라 새 프로젝트를 만듭니다 — 지금 프로젝트는 그대로이고, 만든 뒤 그 가중치로 바로 자동 라벨링할 수 있습니다">새 프로젝트…</button>
         <div id="new-project-sep" class="menu-sep hidden"></div>
         <button id="btn-scan"   class="menu-item" title="시드/미라벨 폴더를 다시 훑어 DB에 등록">폴더 스캔</button>
@@ -56,7 +56,7 @@
         <button id="btn-train-wsl"  class="menu-item" title="WSL(Linux)에서 학습합니다. 같은 설정에서 epoch 258초 → 62초로 약 4배 빠릅니다.">WSL 학습</button>
         <button id="btn-resume-wsl" class="menu-item hidden" title="WSL 에서 중단된 학습을 이어서 진행">WSL 이어하기</button>
         <div class="menu-sep"></div>
-        <!-- 시작 모델 바꾸기 (2026-11-29, project.js 의 mc*) — 클래스 번호·박스는 그대로, 새 클래스만 뒤에 붙는다 -->
+        <!-- 시작 모델 바꾸기 (project.js 의 mc*) — 클래스 번호·박스는 그대로, 새 클래스만 뒤에 붙는다 -->
         <button id="btn-model-change" class="menu-item" title="시작 모델(Ultralytics 검출 가중치)을 바꾸고 그 모델의 클래스를 이 프로젝트 클래스와 잇습니다 — 지금 클래스 번호와 박스는 그대로이고, 새 모델에서 받을 새 클래스만 뒤에 붙습니다. 학습 전이면 자동 라벨링이 이 모델로 돌고, 학습한 뒤면 다음 학습의 출발점이 됩니다">시작 모델 바꾸기…</button>
       </div>
     </div>
@@ -100,12 +100,12 @@
         <option value="uncertainty">불확실한 순</option>
         <option value="rare" title="드문 클래스(나온 장면 묶음이 적은 클래스)를 확신하는 이미지부터. 자동 라벨링 뒤 검수 대기에서 쓴다">드문 클래스 먼저</option>
       </select>
-      <!-- 목록 폭 (2026-11-07): 오른쪽 경계를 끌어 넓힌 뒤에만 보인다 -->
+      <!-- 목록 폭: 오른쪽 경계를 끌어 넓힌 뒤에만 보인다 -->
       <button id="list-width-reset" class="linkbtn list-width-reset hidden"
               title="왼쪽 목록 폭을 처음(250px)으로 되돌립니다. 목록 오른쪽 경계를 두 번 눌러도 됩니다.">기본 폭</button>
     </div>
 
-    <!-- 필터 (2026-11-04): 접히는 한 칸. 접혀 있으면 고른 필터만 한 줄로 보인다. 이미지 보기에서는 늘 펼친다 -->
+    <!-- 필터: 접히는 한 칸. 접혀 있으면 고른 필터만 한 줄로 보인다. 이미지 보기에서는 늘 펼친다 -->
     <div class="filters" id="filters">
       <div class="filters-head" id="filters-head" title="필터를 펼치거나 접습니다">
         <span class="caret" id="filters-caret">▸</span>
@@ -165,11 +165,11 @@
       <input id="goto-ids" type="text" autocomplete="off"
              placeholder="id 로 열기"
              title="이미지 id 를 쉼표·공백으로 구분해 넣고 Enter. 범위는 5493-5497(–·~ 도 된다). 주소 끝에 #ids=812,904 를 붙여도 된다.">
-      <!-- 새로 받기 (2026-11-04): Q·W·E·T 로 필터에 맞지 않게 된 채 남겨 둔 줄을 걷어 낸다 -->
+      <!-- 새로 받기: Q·W·E·T 로 필터에 맞지 않게 된 채 남겨 둔 줄을 걷어 낸다 -->
       <button id="btn-reload-list" class="btn btn-sm"
               title="목록을 지금 필터로 다시 받습니다. Q·W·E·T 로 필터에 맞지 않게 된 채 남아 있던 줄이 빠집니다. 지금 이미지 줄은 화면의 같은 자리에 두고, 그 이미지가 빠졌으면 바로 다음 줄로 갑니다.">↻ 새로 받기</button>
     </div>
-    <!-- 지금 목록이 작업 배치 하나로 걸러져 있을 때의 머리줄 (2026-11-23, app.js renderWorkBar) -->
+    <!-- 지금 목록이 작업 배치 하나로 걸러져 있을 때의 머리줄 (app.js renderWorkBar) -->
     <div id="work-bar" class="work-bar hidden">
       <div class="work-bar-row">
         <b id="work-bar-name"></b><span class="spacer"></span>
@@ -181,7 +181,7 @@
     </div>
     <ul id="image-list" class="image-list"></ul>
   </aside>
-  <!-- 목록 폭 손잡이 (2026-11-07): 목록과 가운데 경계를 끌어 넓힌다. 그리드 칸을 차지하지 않는다(절대 위치) -->
+  <!-- 목록 폭 손잡이: 목록과 가운데 경계를 끌어 넓힌다. 그리드 칸을 차지하지 않는다(절대 위치) -->
   <div id="list-resizer" class="list-resizer" title="끌어서 왼쪽 목록 폭을 바꿉니다 · 두 번 누르면 처음 폭"></div>
 
   <!-- ── 중앙: 캔버스 ─────────────────────────────────── -->
@@ -205,12 +205,12 @@
     </div>
     <div class="canvas-wrap" id="canvas-wrap">
       <canvas id="canvas"></canvas>
-      <!-- 빈 화면 안내 (2026-11-29): 글과 버튼은 app.js 의 renderEmptyHint 가 왜 비었는지(이미지가 하나도 없음·필터·작업 배치·
+      <!-- 빈 화면 안내: 글과 버튼은 app.js 의 renderEmptyHint 가 왜 비었는지(이미지가 하나도 없음·필터·작업 배치·
            그 상태의 이미지 없음)에 맞춰 채운다. 아래 글은 목록을 받기 전에만 보인다 -->
       <div id="empty-hint" class="empty-hint">
         <div class="empty-text">왼쪽 목록에서 이미지를 고르세요.</div>
       </div>
-      <!-- 그리는 중 안내 (2026-11-29): 가릴 영역 다각형을 그리는 중(body.drawing-poly)·사각형을 끄는 중(body.drawing 이고
+      <!-- 그리는 중 안내: 가릴 영역 다각형을 그리는 중(body.drawing-poly)·사각형을 끄는 중(body.drawing 이고
            drawing-poly 가 아님)에 하나만 뜬다 — 그리는 동안은 같은 키가 다른 일을 한다(W 는 화면 이동, Enter 는 닫기). body 의
            두 이름은 app.js 의 renderDrawState 가 단다. 아래 줄은 버튼으로 차 있어(1920 화면에서도) 캔버스 위쪽에 띄운다 -->
       <div class="draw-hints" id="hints-poly">
@@ -223,21 +223,21 @@
       </div>
     </div>
     <div class="stage-foot">
-      <!-- 아래 두 줄 (2026-11-30 — GPT-6.2 Astra 비평 2단계, 사용자 '넷 다 진행'). 전에는 한 줄에 끝내는 동작·도메인·단축키·휴지통이
+      <!-- 아래 두 줄 (GPT-6.2 Astra 비평 2단계, 사용자 '넷 다 진행'). 전에는 한 줄에 끝내는 동작·도메인·단축키·휴지통이
            다 있어, 도메인 단추가 '정하고 다음 장으로' 가는 동작인지 보이지 않았다.
            윗줄(foot-meta) = 촬영 형태 정하기(그 뜻을 글로 앞에) · 평소 단축키 몇 개 · 전체 단축키(?) · 휴지통(잘못 누르지 않게 승인과
            다른 줄의 맨 오른쪽 — 키가 없어 메뉴에 넣지 않았다).
            아랫줄(foot-main) = 한 장을 끝내는 동작만 — 이전·건너뛰기·승인·(검수 대기로)·저장 상태. 승인은 전처럼 맨 아래 왼쪽이다 -->
       <div class="foot-row foot-meta">
-        <!-- 도메인 정하기 (2026-11-03). 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
+        <!-- 도메인 정하기. 누르면 정하고 다음 이미지로. 같은 버튼을 다시 눌러도 풀리지 않는다. -->
         <span class="domain-bar" title="이 이미지의 촬영 형태를 정하고 다음 이미지로 넘어갑니다. 이미 그 값이어도 풀리지 않습니다 — 바꾸려면 다른 버튼을 누르세요.">
           <span class="domain-label">촬영 형태 <span class="domain-then">지정 후 다음 →</span></span>
           <button class="btn btn-sm" data-domain="cctv">CCTV <kbd>Q</kbd></button>
           <button class="btn btn-sm" data-domain="noncctv">비CCTV <kbd>W</kbd></button>
           <button class="btn btn-sm" data-domain="drone">드론 <kbd>E</kbd></button>
         </span>
-        <!-- 평소의 단축키 줄(남는 폭만큼 — 줄임표로 줄어든다). 전부는 ? 로 (2026-11-30). 가릴 영역을 그리는 동안(body.drawing)은 숨고
-             캔버스 위쪽의 그리는 중 안내(hints-poly·hints-rect)가 대신 뜬다 (2026-11-29) -->
+        <!-- 평소의 단축키 줄(남는 폭만큼 — 줄임표로 줄어든다). 전부는 ? 로. 가릴 영역을 그리는 동안(body.drawing)은 숨고
+             캔버스 위쪽의 그리는 중 안내(hints-poly·hints-rect)가 대신 뜬다 -->
         <span class="hints" id="hints-idle">
           <kbd>↓</kbd>=다음 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Del</kbd>=삭제 · <kbd>Ctrl+Z</kbd>=되돌리기
         </span>
@@ -256,12 +256,12 @@
   </section>
 
   <!-- ── 우: 클래스 / 박스 ────────────────────────────── -->
-  <!-- 칸마다 머리를 누르면 접고 편다 (2026-11-04). 접은 것은 다시 열어도 남는다.
-       순서 (2026-11-30 — GPT-6.2 Astra 비평 2단계): 장마다 쓰는 클래스·박스를 위에, 태그는 그 아래, 가릴 영역 템플릿은 가릴 영역(M)
+  <!-- 칸마다 머리를 누르면 접고 편다. 접은 것은 다시 열어도 남는다.
+       순서 (GPT-6.2 Astra 비평 2단계): 장마다 쓰는 클래스·박스를 위에, 태그는 그 아래, 가릴 영역 템플릿은 가릴 영역(M)
        도구일 때만 보인다(app.js renderMode). 전에는 클래스·태그·템플릿·박스 순이라 박스 목록이 맨 아래로 밀렸다 -->
   <aside class="panel panel-right" id="panel-label">
     <section class="sec" data-sec="classes">
-      <!-- 열 제목 (2026-11-30): 줄의 숫자 둘 — 이 이미지의 박스 수(현재)와 데이터 전체(전체). 폭은 style.css .cls-cols 가 줄과 맞춘다.
+      <!-- 열 제목: 줄의 숫자 둘 — 이 이미지의 박스 수(현재)와 데이터 전체(전체). 폭은 style.css .cls-cols 가 줄과 맞춘다.
            클래스 추가는 제목 옆의 + (같은 날 — 전에는 목록 아래에 이름 칸이 늘 떠 있었다). 누르면 이름 칸이 열린다(app.js openAddClass) -->
       <div class="panel-head sec-head"><span class="caret">▾</span><span>클래스</span>
         <button id="btn-new-class" class="linkbtn head-add" title="새 클래스 추가 — 이름 칸을 엽니다. 클래스는 목록의 뒤에만 붙습니다(번호가 박스를 가리킨다). 잘못 더한 빈 클래스는 그 줄의 × 로 지웁니다(맨 끝만)" aria-expanded="false">+</button>
@@ -287,9 +287,9 @@
       </div>
     </section>
 
-    <!-- 가릴 영역 템플릿 (2026-11-10): 같은 자리를 여러 장에 덮을 때 이름을 붙여 둔 영역 묶음. 적용하면 이 이미지의 영역으로
+    <!-- 가릴 영역 템플릿: 같은 자리를 여러 장에 덮을 때 이름을 붙여 둔 영역 묶음. 적용하면 이 이미지의 영역으로
          복사된다(템플릿을 고치거나 지워도 이미 적용한 이미지는 그대로). 여러 장에는 이미지 보기 오른쪽에서.
-         가릴 영역(M) 도구일 때만 보인다 (2026-11-30 — app.js renderMode 가 hidden 을 단다) -->
+         가릴 영역(M) 도구일 때만 보인다 (app.js renderMode 가 hidden 을 단다) -->
     <section class="sec hidden" data-sec="mtpl" id="sec-mtpl">
       <div class="panel-head sec-head"><span class="caret">▾</span><span>가릴 영역 템플릿</span><span id="mtpl-count" class="dim"></span></div>
       <div class="sec-body">
@@ -301,18 +301,17 @@
       </div>
     </section>
 
-    <!-- 태그 (2026-11-03): 비슷한 이미지끼리 묶는 이름표. 라벨이 아니라 학습에는 쓰이지 않는다.
+    <!-- 태그: 비슷한 이미지끼리 묶는 이름표. 라벨이 아니라 학습에는 쓰이지 않는다.
          칸을 누르면 이 이미지에 붙이거나 떼고, 줄을 누르면 T 로 붙일 태그로 고른다. -->
     <section class="sec" data-sec="tags">
-      <!-- 접혀 있으면 개수 대신 이 이미지에 붙은 태그(#tag-here — 'day · Korea', app.js imageTagSummary)를 보인다 (2026-12-01 —
-           태그 칸은 처음엔 접혀 시작하고 그 높이를 박스 목록이 쓴다. 1280 창에서는 위 줄의 #img-tags 가 숨어 여기가 유일한 자리다) -->
+      <!-- 접혀 있으면 개수 대신 이 이미지에 붙은 태그(#tag-here — 'day · Korea', app.js imageTagSummary)를 보인다 (태그 칸은 처음엔 접혀 시작하고 그 높이를 박스 목록이 쓴다. 1280 창에서는 위 줄의 #img-tags 가 숨어 여기가 유일한 자리다) -->
       <div class="panel-head sec-head"><span class="caret">▾</span><span>태그</span>
         <button id="btn-new-tag" class="linkbtn head-add" title="새 태그 만들기 — 이름 칸을 엽니다" aria-expanded="false">+</button>
         <span id="tag-count" class="dim"></span><span id="tag-here" class="dim tag-here"></span>
         <span class="spacer"></span><span id="tag-cur" class="tag-cur"></span>
         <kbd title="고른 태그를 이 이미지에 붙이고 다음 이미지로">T</kbd></div>
       <div class="sec-body">
-        <!-- 새 태그 이름 칸은 제목 옆의 + 가 연다 (2026-11-30 — 클래스와 같다, app.js openAddRow) -->
+        <!-- 새 태그 이름 칸은 제목 옆의 + 가 연다 (클래스와 같다, app.js openAddRow) -->
         <div class="add-class hidden" id="add-tag-row">
           <input id="new-tag" type="text" placeholder="새 태그 이름 (Enter 만들기 · Esc 닫기)" maxlength="40" autocomplete="off">
           <button id="btn-add-tag" class="btn btn-sm">만들기</button>
@@ -337,7 +336,7 @@
     <ul id="hist-list" class="hist-list hidden"></ul>
   </aside>
 
-  <!-- ── 이미지 보기 (2026-11-04, gallery.js) ── 왼쪽 필터를 라벨링과 함께 쓴다 -->
+  <!-- ── 이미지 보기 (gallery.js) ── 왼쪽 필터를 라벨링과 함께 쓴다 -->
   <section class="gallery" id="gallery">
     <div class="gallery-head">
       <span id="g-count" class="g-count"></span>
@@ -364,14 +363,14 @@
       <button class="btn btn-sm" data-gdomain="noncctv" title="고른 이미지를 모두 비CCTV 로 (W)">비CCTV <kbd>W</kbd></button>
       <button class="btn btn-sm" data-gdomain="drone" title="고른 이미지를 모두 드론으로 (E)">드론 <kbd>E</kbd></button>
     </div>
-    <!-- 카메라 옮기기 (2026-11-15, 서버 camera_move.py): 고른 이미지만 다른(등록된) 카메라로 — 파일 이름 앞머리·카메라
+    <!-- 카메라 옮기기 (서버 camera_move.py): 고른 이미지만 다른(등록된) 카메라로 — 파일 이름 앞머리·카메라
          폴더·DB 를 함께 바꾼다. 카메라를 통째로 다른 키로 바꾸는 것은 영상 캡처 탭의 '고치기…' -->
     <div class="panel-head"><span>카메라</span><span id="gs-cam" class="dim"></span></div>
     <div class="gs-mtpl">
       <select id="gs-cam-sel" title="고른 이미지를 옮길 카메라 — 등록된 카메라 전부(이미지가 아직 없는 것도). 새 카메라는 영상 캡처 탭의 '＋ 새로' 로 등록합니다"></select>
       <button id="gs-cam-move" class="btn btn-sm" title="고른 이미지만 이 카메라로 옮깁니다 — 파일을 그 카메라 폴더로 옮기고 이름 앞머리를 바꿉니다. 박스·가릴 영역·태그·상태는 그대로입니다. 분할이 이미 정해진 이미지는 같은 분할의 카메라로만 옮길 수 있습니다">옮기기</button>
     </div>
-    <!-- 가릴 영역 템플릿 (2026-11-10): 고른 이미지 모두에 더하거나 뺀다. 일괄 수정 묶음이라 상단 '변경 기록' 에서 되돌린다 -->
+    <!-- 가릴 영역 템플릿: 고른 이미지 모두에 더하거나 뺀다. 일괄 수정 묶음이라 상단 '변경 기록' 에서 되돌린다 -->
     <div class="panel-head"><span>가릴 영역 템플릿</span><span id="gs-mtpl-n" class="dim"></span></div>
     <div class="gs-mtpl">
       <select id="gs-mtpl-sel" title="고른 이미지에 더하거나 뺄 템플릿 (라벨링 화면 오른쪽에서 만듭니다)"></select>
@@ -462,7 +461,7 @@
     </div>
   </section>
 
-  <!-- ── 영상 캡처 (2026-11-10, capture.js · 서버 capture.py) ── 영상을 올려 몇 초마다 한 장 뽑고, 고른 것만
+  <!-- ── 영상 캡처 (capture.js · 서버 capture.py) ── 영상을 올려 몇 초마다 한 장 뽑고, 고른 것만
        unlabeled/<카메라>/ 에 넣어 스캔한다. 영상은 서버에 사본으로 올리고(넣거나 닫으면 지운다) 원본은 건드리지 않는다 -->
   <section class="capture" id="capture">
     <aside class="panel cap-side">
@@ -506,7 +505,7 @@
               <button id="cap-cam-edit" class="btn btn-sm" title="등록된 카메라의 키·장소·종류·설치·분할·화면·해상도·권리·시간대를 고칩니다 — cameras.yaml 의 그 카메라 줄만 바뀝니다. 이미지가 있는 카메라의 키를 바꾸면 폴더·파일 이름·DB 도 함께 바꿉니다">고치기…</button>
               <button id="cap-cam-del" class="btn btn-sm" title="등록된 카메라를 골라 cameras.yaml 에서 뺍니다 — DB 나 카메라 폴더에 이미지가 남아 있는 카메라는 지울 수 없습니다">지우기…</button>
             </span></span></div>
-        <!-- 새 카메라 등록 (2026-11-10, provenance.add_camera): cameras.yaml 끝에 글자로 덧붙인다(주석·다른 카메라 그대로).
+        <!-- 새 카메라 등록 (provenance.add_camera): cameras.yaml 끝에 글자로 덧붙인다(주석·다른 카메라 그대로).
              수정·삭제는 파일을 손으로 고친다 -->
         <div id="cap-cam-form" class="cap-cam-form hidden">
           <div class="cap-note cc-add-only">새 카메라 — <b>cameras.yaml</b> 에 더합니다(이 PC 에만 있는 파일, git 에 넣지 않음).</div>
@@ -548,7 +547,7 @@
             <button id="cc-cancel" class="linkbtn">취소</button>
           </div>
         </div>
-        <!-- 카메라 지우기 (2026-11-10, provenance.remove_cameras): 고른 카메라의 줄만 뺀다(다른 카메라·묶음 설명 주석 그대로).
+        <!-- 카메라 지우기 (provenance.remove_cameras): 고른 카메라의 줄만 뺀다(다른 카메라·묶음 설명 주석 그대로).
              DB(휴지통 포함)나 카메라 폴더에 이미지가 남은 카메라는 고를 수 없고 서버도 막는다 -->
         <div id="cap-cam-del-form" class="cap-cam-form hidden">
           <div class="cap-note">카메라 지우기 — 고른 카메라의 등록을 <b>cameras.yaml</b> 에서 뺍니다. 다른 카메라와 묶음 설명 주석은

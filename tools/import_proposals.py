@@ -1,4 +1,4 @@
-"""OWLv2 후보(`tools/ovd_propose.py` 의 JSONL)로 responder(출동 차량)·cone(라바콘) 박스를 만들어 **검수 대기** 로 넣는다 (2026-11-09).
+"""OWLv2 후보(`tools/ovd_propose.py` 의 JSONL)로 responder(출동 차량)·cone(라바콘) 박스를 만들어 **검수 대기** 로 넣는다.
 
 두 클래스는 11-09 사용자 결정으로 붙였다(config.yaml 8·9번, 판정은 docs/label-rules.md '출동 차량·라바콘'). 운영 모델은 둘을 몰라
 자동 라벨링이 못 하므로, 이름만 주면 찾는 검출기(OWLv2)의 후보를 사람이 검수하게 넣는다. 세 단계:
@@ -32,7 +32,7 @@ batch='OWLv2 후보 <월-일 시:분>')` 로 바꾼다 — 그래서 검수 UI '
 바뀌기 전 박스가 없던 이미지는 이력이 남지 않아(store.set_boxes) 되돌리기로 지워지지 않는다 — 드물다(셈에 따로 보인다).
 두 클래스를 DB 에 붙일 때 그 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)가 있으면 보기만이 번호별 수와
 이미지 id 를 찍고, `--apply` 는 그 수를 `--adopt-boxes 8=3,9=1` 처럼 그대로 붙였을 때만 붙인다 — 없거나 다르면 DB 를 뜨기 전에
-멈춘다(2026-12-05 0937f1a 독립 재검증 ce-1 — 전에는 묻지 않고 그 박스를 새 클래스에 넘겼다). DB 에 붙일 클래스와 대소문자·앞뒤
+멈춘다(전에는 묻지 않고 그 박스를 새 클래스에 넘겼다). DB 에 붙일 클래스와 대소문자·앞뒤
 빈칸만 다른 이름(화면에서 더한 'Cone')이 있으면 붙이지 않고 멈춘다 — 같은 이름으로 읽힌다(`store.add_class` 도 막는다).
 바꿀 이미지에 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 있으면 그 장은 건너뛴다(박스·
 상태 그대로) — 보기에서부터 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고 다른 장은 넣는다. 그런 장이 있으면 `--apply` 는 1 로 끝나고,
@@ -174,13 +174,11 @@ def adopt_arg(text: str) -> dict[int, int]:
 def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | None = None,
                 strict: bool = False) -> dict[str, int] | None:
     """DB 클래스 → 번호. 새 두 클래스가 DB 에 없으면 --apply 때 config.yaml 순서대로 붙인다(번호가 config 와 같아야 한다).
-    config.yaml 의 classes 가 이름 목록이 아니면 아무것도 붙이지 않고 멈춘다 — 번호를 견줄 수 없다(2026-12-05 3988424 독립 검증
-    seed-6: 전에는 그대로 list() 해 숫자면 TypeError, 'abc' 면 ['a','b','c'] 로 읽어 견주기를 말없이 건너뛰고 붙였다).
+    config.yaml 의 classes 가 이름 목록이 아니면 아무것도 붙이지 않고 멈춘다 — 번호를 견줄 수 없다(전에는 그대로 list() 해 숫자면 TypeError, 'abc' 면 ['a','b','c'] 로 읽어 견주기를 말없이 건너뛰고 붙였다).
     붙일 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스. 붙이면 그 박스가 새 클래스 박스가 된다)가 있으면
     번호별 수·이미지 id 를 찍고, adopt(--adopt-boxes)가 그 수와 꼭 같을 때만 붙인다(그 박스가 이제 없으면 그대로 붙인다 — 넘길 박스가
     없다) — write 거나 strict(--apply 의 첫 확인)인데 다르면 아무것도 붙이지 않고 멈춘다. 붙이는 쓰기도 번호마다 그 수를(박스가 없던
-    번호는 False 를) 실어 같은 트랜잭션 안에서 다시 견준다(`store.add_class(adopt=…)`).
-    2026-12-05 0937f1a 독립 재검증 ce-1: 전에는 add_class 의 기본(adopt=True)으로 그 박스를 묻지 않고 새 클래스에 넘겼다.
+    번호는 False 를) 실어 같은 트랜잭션 안에서 다시 견준다(`store.add_class(adopt=…)`). 전에는 add_class 의 기본(adopt=True)으로 그 박스를 묻지 않고 새 클래스에 넘겼다.
     붙일 클래스와 대소문자·앞뒤 빈칸만 다른 이름이 DB 에 있으면(화면에서 더한 'Cone') 아무것도 붙이지 않고 멈춘다 — 붙이면 같은 이름으로
     읽히는 두 클래스가 생겨 모델 예측·시드가 그 이름의 박스를 뒤의 번호로 보낸다(`store.add_class` 도 `ClassNameClash` 로 막는다 —
     0937f1a 독립 재검증 cc-2 를 고친 뒤: 전에는 글자 그대로 찾아 'Cone' 옆에 'cone' 을 붙였다)."""
@@ -252,7 +250,7 @@ def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | 
 
 
 def backup(cfg: Config) -> Path:
-    """DB 사본 — 같은 초에 두 번 돌려도 앞 사본을 덮지 않는 이름으로(`free_backup_path`, 2026-12-06 ef1a63c 재검증 D)."""
+    """DB 사본 — 같은 초에 두 번 돌려도 앞 사본을 덮지 않는 이름으로(`free_backup_path`)."""
     return copy_db(cfg.db, free_backup_path(cfg.db, "owl"))
 
 

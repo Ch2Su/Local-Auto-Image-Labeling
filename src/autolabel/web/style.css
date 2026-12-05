@@ -11,7 +11,7 @@
   --warn:      #f0a742;
   --err:       #ef5f6b;
   --radius:    6px;
-  /* 파랑은 덜 쓴다 (2026-11-30, GPT-6.2 Astra 비평 — 고른 줄·승인·CCTV·개수 배지가 다 파랑이라 사진 속 박스보다 화면이 먼저
+  /* 파랑은 덜 쓴다 (GPT-6.2 Astra 비평 — 고른 줄·승인·CCTV·개수 배지가 다 파랑이라 사진 속 박스보다 화면이 먼저
      보였다). 채운 파랑(--accent-2)은 주 동작(승인 후 다음)에만, 눌린 토글·걸린 필터는 옅은 파랑, 고른 줄은 회색 바탕 + 왼쪽 2px 선 */
   --accent-soft: rgba(76, 141, 255, .14);
   --accent-line: #3b5a8f;
@@ -36,7 +36,7 @@ html, body {
 /* 페이지 전체를 세로 flex로 두어, 작업 로그 패널이 열려도 높이 계산이 저절로 맞게 한다. */
 body { display: flex; flex-direction: column; }
 
-/* 스크롤바 (2026-11-30, Astra 비평): 왼쪽 목록·오른쪽 칸·태그 목록이 흰 막대였다 — 가늘고 어두운 막대로. scrollbar-color 는
+/* 스크롤바 (Astra 비평): 왼쪽 목록·오른쪽 칸·태그 목록이 흰 막대였다 — 가늘고 어두운 막대로. scrollbar-color 는
    물려받고 scrollbar-width 는 안 물려받아 둘 다 * 에 둔다 */
 * { scrollbar-width: thin; scrollbar-color: #3d4350 transparent; }
 
@@ -50,7 +50,7 @@ kbd {
   color: var(--fg-dim);
 }
 
-/* 키보드 포커스 (2026-12-02, Gemini 리뷰 묶음 11) — 어두운 바탕에서 Tab 으로 옮긴 포커스가 거의 안 보였다(keyForControl 로 Tab 으로
+/* 키보드 포커스 — 어두운 바탕에서 Tab 으로 옮긴 포커스가 거의 안 보였다(keyForControl 로 Tab 으로
    간 단추의 Enter 를 그 단추에 맡기는데 어디에 있는지 안 보였다). 마우스로 누른 것에는 안 그린다(:focus-visible). :where 라 무게가
    가벼워 아래에서 따로 정한 포커스 표시(.g-cell.focus 등)·outline: none 이 이긴다 */
 :where(button, a, select, input, textarea, summary, [tabindex]):focus-visible {
@@ -70,7 +70,7 @@ kbd {
 }
 .brand { font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
 
-/* 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭이었고 지금 것이 채운 파랑이었다. GPT-6.2 Astra 비평 '선택기 하나로').
+/* 프로젝트 고르기 (전에는 프로젝트마다 탭이었고 지금 것이 채운 파랑이었다. GPT-6.2 Astra 비평 '선택기 하나로').
    둘 이상일 때만 보인다(app.js renderProjects). 항목은 /p/<이름>/ 로 가는 링크다 — 프로젝트마다 서버 앱이 따로라 누르면 그쪽으로
    이동한다. 메뉴는 '데이터'·'모델' 과 같은 .menu 인데, 왼쪽에 있어 펼친 목록을 왼쪽에 맞춘다 */
 .proj-menu { flex: none; }
@@ -83,10 +83,10 @@ kbd {
 .proj-menu .menu-item.on::before { content: "✓"; color: var(--ok); }
 
 /* 좁은 창에서는 수치가 먼저 줄어든다(오른쪽 끝이 잘림) — 전에는 수치가 두 줄로 꺾이고 '데이터 ▾'·'변경 기록' 단추 글이 두 줄로
-   꺾였다(2026-11-30, 1100px 창 + 프로젝트 고르기 — 브라우저로 봄). 단추는 줄지 않는다 */
+   꺾였다(1100px 창 + 프로젝트 고르기 — 브라우저로 봄). 단추는 줄지 않는다 */
 .counts { display: flex; gap: 12px; color: var(--fg-dim); white-space: nowrap; min-width: 0; overflow: hidden; }
 .counts span { flex: none; }
-/* 들어가지 않는 수치는 글자 중간에서 잘리지 말고 통째로 빠진다 (2026-12-02, Gemini 리뷰 묶음 11 — 1024px 창에서 '미라벨' 이 '미리' 에서
+/* 들어가지 않는 수치는 글자 중간에서 잘리지 말고 통째로 빠진다 (1024px 창에서 '미라벨' 이 '미리' 에서
    끊겼다): 한 줄 높이로 막고 넘치는 칸은 둘째 줄(안 보임)로 감긴다. 감기는 순서는 order — 대기·승인·휴지통(빨강)이 먼저 남고 검수 끝·
    미라벨·건너뜀이 먼저 빠진다(app.js loadState 가 .minor 를 단다). 빠진 수치까지 전부는 #counts 의 title */
 .counts { flex-wrap: wrap; height: 19px; line-height: 19px; row-gap: 0; }
@@ -100,7 +100,7 @@ kbd {
 /* 프로젝트 고르기가 보이는 좁은 창에서는 앱 이름을 뺀다 — 1100px 창에서 수치가 '대기' 하나만 남았다. 프로젝트 이름이 그 자리를 맡는다 */
 @media (max-width: 1199px) { .topbar:has(.proj-menu:not(.hidden)) .brand { display: none; } }
 
-/* 보기 전환 (2026-11-04): 라벨링 ↔ 이미지 보기. 2026-11-30 (Astra 비평 2단계): 테두리 상자 안의 칠한 칸 대신 글자 탭 + 지금
+/* 보기 전환: 라벨링 ↔ 이미지 보기. 2026-11-30 (Astra 비평 2단계): 테두리 상자 안의 칠한 칸 대신 글자 탭 + 지금
    보기의 밑줄 — 밑줄은 상단바 아래 선에 닿는다(줄의 높이를 다 쓴다). 밑줄 2px 파랑은 고른 줄의 왼쪽 선과 같은 표시다 */
 .seg { display: flex; flex: none; align-self: stretch; gap: 2px; }
 .seg-btn {
@@ -111,7 +111,7 @@ kbd {
 .seg-btn:hover { color: var(--fg); }
 .seg-btn.on { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
 
-/* 상단 메뉴 (2026-11-04): 작업 버튼을 '데이터'·'모델' 로 묶었다 */
+/* 상단 메뉴: 작업 버튼을 '데이터'·'모델' 로 묶었다 */
 .menu { position: relative; }
 .menu-btn .caret { color: var(--fg-dim); margin-left: 2px; }
 .menu-list {
@@ -142,7 +142,7 @@ kbd {
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn-primary { background: var(--accent-2); border-color: var(--accent); font-weight: 600; }
 .btn-primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }
-/* 단추 안의 키 (2026-11-30, Astra 비평): 단추 테두리 안에 키캡 테두리가 또 있어 이중 테두리였다 — 단추 안에서는 흐린 글자만 */
+/* 단추 안의 키 (Astra 비평): 단추 테두리 안에 키캡 테두리가 또 있어 이중 테두리였다 — 단추 안에서는 흐린 글자만 */
 .btn kbd { background: none; border: none; padding: 0; margin-left: 3px; color: var(--fg-dim); }
 .btn-primary kbd { color: rgba(255, 255, 255, .7); }
 .btn-sm { padding: 4px 8px; }
@@ -195,7 +195,7 @@ kbd {
 .panel-left  { border-right: 1px solid var(--line); }
 .panel-right { border-left: 1px solid var(--line); }
 
-/* 목록 폭 손잡이 (2026-11-07) — 왼쪽 목록과 가운데의 경계. 목록 스크롤바를 덜 가리게 가운데 쪽으로 더 걸친다.
+/* 목록 폭 손잡이 — 왼쪽 목록과 가운데의 경계. 목록 스크롤바를 덜 가리게 가운데 쪽으로 더 걸친다.
    메뉴·찾기 칸(z 20 이상)보다 아래에 둔다 */
 .list-resizer {
   position: absolute; top: 0; bottom: 0; z-index: 10;
@@ -221,12 +221,12 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   padding: 3px 4px; font: inherit; flex: 1; min-width: 0;
 }
 
-/* 오른쪽 칸 (2026-11-04): 머리를 누르면 접고 편다. 박스 칸(grow)이 남는 높이를 갖는다 */
+/* 오른쪽 칸: 머리를 누르면 접고 편다. 박스 칸(grow)이 남는 높이를 갖는다 */
 .sec { display: flex; flex-direction: column; flex: none; min-height: 0; }
 .sec-head { cursor: pointer; user-select: none; }
 .sec-head:hover { background: var(--bg-3); }
 .sec-head .caret { width: 9px; color: var(--fg-dim); flex: none; }
-/* 머리는 한 줄로 (2026-11-15) — 박스 칸의 개수 글이 길어지면('29개 · 가릴 영역 12') 좁은 칸에서 제목이 '박/스' 로, 단추가
+/* 머리는 한 줄로 — 박스 칸의 개수 글이 길어지면('29개 · 가릴 영역 12') 좁은 칸에서 제목이 '박/스' 로, 단추가
    두 줄로 꺾였다. 제목·단추는 그대로 두고 개수 글(.dim)만 말줄임으로 줄인다(전체는 app.js 가 title 에 둔다) */
 .sec-head { white-space: nowrap; }
 .sec-head .dim { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -239,20 +239,20 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 /* :not(.collapsed) 가 없던 때는 이 줄의 display: flex 가 위 '접으면 display: none' 을 이겨(같은 무게·뒤에 온 줄) **박스 칸만
    접히지 않았다** — 머리의 ▸ 만 바뀌고 목록은 그대로였다 (2026-11-15 사용자 화면, 접기를 넣은 11-04 부터) */
 .sec.grow:not(.collapsed) .sec-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-/* 박스 칸은 남는 높이를 갖되 **머리(44px) + 네 줄(23px씩) 아래로는 줄지 않는다** (2026-11-15). flex: 1 은 바탕 높이가 0 이라, 위 칸들과
+/* 박스 칸은 남는 높이를 갖되 **머리(44px) + 네 줄(23px씩) 아래로는 줄지 않는다**. flex: 1 은 바탕 높이가 0 이라, 위 칸들과
    변경 내역(최대 38%)이 높이를 다 쓰면 이 칸이 0 으로 줄어 넘친 '박스' 머리가 바로 아래 '변경 내역' 머리 위에 겹쳐 그려졌다
    (사용자 화면 — 클래스·태그·템플릿을 다 편 채 H). 그래도 다 못 담는 낮은 창에서는 오른쪽 칸을 통째로 굴린다 — 전에는
    넘친 아래쪽(변경 내역의 끝)이 잘려 닿을 수 없었다 */
 .sec.grow:not(.collapsed) { min-height: 136px; }
 #panel-label { overflow-y: auto; }
-/* 박스 칸이 클래스 바로 아래로 온 뒤 (2026-11-30, Astra 비평 2단계): 1280×720 에서 아래의 태그 칸(찾기 + 목록 180px)이 높이를 먼저
+/* 박스 칸이 클래스 바로 아래로 온 뒤 (Astra 비평 2단계): 1280×720 에서 아래의 태그 칸(찾기 + 목록 180px)이 높이를 먼저
    가져가 박스 칸이 최소 높이(네 줄)에 머물렀다. 박스 칸은 오른쪽 칸의 26% 아래로 줄지 않고, 모자라면 태그 목록이 세 줄(69px)까지
    줄어든다 — 태그 칸은 머리·찾기·세 줄(134px) 아래로는 안 준다(더 낮은 창은 오른쪽 칸을 통째로 굴린다) */
 #panel-label .sec.grow:not(.collapsed) { min-height: max(136px, 26%); }
 #panel-label .sec[data-sec="tags"]:not(.collapsed) { flex: 0 1 auto; min-height: 134px; }
 #panel-label .sec[data-sec="tags"]:not(.collapsed) .sec-body { display: flex; flex-direction: column; min-height: 0; }
 #panel-label .sec[data-sec="tags"] .tag-list { min-height: 69px; }
-/* 태그 칸 머리 (2026-12-01): 펴 있으면 태그 수, 접혀 있으면 그 대신 이 이미지의 태그('day · Korea' — 넘치면 말줄임, 전체는 title).
+/* 태그 칸 머리: 펴 있으면 태그 수, 접혀 있으면 그 대신 이 이미지의 태그('day · Korea' — 넘치면 말줄임, 전체는 title).
    태그 칸은 고른 적이 없으면 접혀 시작한다(app.js SEC_DEFAULT_CLOSED) — 1280×720 에서 박스 목록의 온전한 줄이 4 → 7(클래스 줄을
    낮춘 뒤 9) */
 .sec:not(.collapsed) .tag-here, .sec.collapsed #tag-count { display: none; }
@@ -281,11 +281,11 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 
 .image-list li.item {
   display: flex; align-items: center; gap: 8px;
-  /* 위아래 여백은 2px — 태그·이름 두 줄(14px + 13px)이 32px 안에 들게 (2026-11-06) */
+  /* 위아래 여백은 2px — 태그·이름 두 줄(14px + 13px)이 32px 안에 들게 */
   padding: 2px 10px 2px 20px; cursor: pointer;
   border-bottom: 1px solid var(--bg-3);
   /* 화면 밖 줄은 배치를 건너뛴다. '전체' 로 6천 줄을 펼치면 줄 하나만 바뀌어도 다시 배치하는 데
-     0.4초쯤 걸려, Q·W·E·화살표를 누를 때마다 끊겼다(2026-11-03). */
+     0.4초쯤 걸려, Q·W·E·화살표를 누를 때마다 끊겼다. */
   content-visibility: auto;
   /* 높이는 못 박는다 — 건너뛴 줄과 그린 줄의 높이가 같아야 한다. 예전에는 건너뛴 줄이
      contain-intrinsic-size 32px 에 안쪽 여백이 더해진 45px, 그린 줄은 31.8px 이라, 목록을 다시
@@ -298,9 +298,9 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   scroll-margin-bottom: 100px;
 }
 .image-list li.item:hover { background: var(--bg-3); }
-/* 고른 줄 (2026-11-30): 채운 파랑 대신 옅은 회색 바탕 + 왼쪽 2px 파란 선 — 파란 면이 사진보다 먼저 보였다(Astra 비평) */
+/* 고른 줄: 채운 파랑 대신 옅은 회색 바탕 + 왼쪽 2px 파란 선 — 파란 면이 사진보다 먼저 보였다(Astra 비평) */
 .image-list li.item.active { background: var(--sel-bg); box-shadow: inset 2px 0 0 var(--accent); }
-/* 이름 칸: 태그가 있으면 가장 좁은 태그(.tg)와 꼬리를 뗀 이름(.bn) 두 줄, 없으면 이름 한 줄 (2026-11-06).
+/* 이름 칸: 태그가 있으면 가장 좁은 태그(.tg)와 꼬리를 뗀 이름(.bn) 두 줄, 없으면 이름 한 줄.
    2026-11-30 부터 이름이 윗줄·가장 또렷하고 태그는 아랫줄·한 단계 조용하다(Astra 비평 — 전에는 파란 태그가 위, 흐린 이름이
    아래라 파일 이름보다 태그가 먼저 읽혔다). DOM 순서(.tg 다음 .bn)는 그대로 두고 order 로만 바꾼다 — 아래 .tg + .bn 이 그 순서에 기댄다 */
 .image-list .nm {
@@ -333,7 +333,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .image-list .dom, .g-meta .dom { font-size: 10px; flex: none; color: var(--fg-dim); }
 .g-meta .dom-cctv { color: var(--ok); }
 .g-meta .dom-drone { color: var(--warn); }
-/* 목록 줄의 촬영 형태는 이름보다 한 단계 조용하게 (2026-11-30 — 전에는 CCTV 가 초록 글자로 줄마다 섰다). 드론만 옅은 주황으로
+/* 목록 줄의 촬영 형태는 이름보다 한 단계 조용하게 (전에는 CCTV 가 초록 글자로 줄마다 섰다). 드론만 옅은 주황으로
    남긴다 — 드물어서 눈에 걸려야 한다 */
 .image-list .dom { color: var(--fg-mute); }
 .image-list .dom-drone { color: #b98a4e; }
@@ -345,7 +345,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .unc { width: 3px; height: 18px; border-radius: 2px; background: var(--line); flex: none; }
 
 /* ── 클래스 목록 ──────────────────────────────────── */
-/* 줄 높이 29 → 25px (2026-12-01, 사용자 '줄여 주세요' — 클래스 10줄이 오른쪽 칸의 323px 를 써서 1280×600 창에서 박스 목록이
+/* 줄 높이 29 → 25px (사용자 '줄여 주세요' — 클래스 10줄이 오른쪽 칸의 323px 를 써서 1280×600 창에서 박스 목록이
    세 줄에 머물렀다). 위아래 여백 3px — 2px(22px 줄)은 색 칸과 비율 막대가 붙어 보여 두지 않았다(비교 스크린샷) */
 .class-list li {
   display: flex; align-items: center; gap: 8px;
@@ -363,7 +363,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .class-list li.active { background: var(--sel-bg); box-shadow: inset 2px 0 0 var(--accent); }
 .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 .class-list .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 지금 보고 있는 이미지의 개수 — 오른쪽 정렬 숫자 (2026-11-30, Astra 비평: 전에는 파란 알약이라 줄마다 파란 점이 사진보다 먼저
+/* 지금 보고 있는 이미지의 개수 — 오른쪽 정렬 숫자 (Astra 비평: 전에는 파란 알약이라 줄마다 파란 점이 사진보다 먼저
    보였다). 0 은 흐린 점. 열 제목 '현재 · 전체' 는 칸 머리(.cls-cols)에 있고 폭(26·42·10px)이 이 줄과 같아야 한다 */
 .class-list .here {
   flex: none; min-width: 26px; text-align: right;
@@ -377,7 +377,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .cls-cols.c-all  { min-width: 42px; }
 .cls-cols.c-idx  { width: 10px; }
 .sec.collapsed .cls-cols { visibility: hidden; }
-/* 칸 제목 옆의 + (2026-11-30, Astra 비평 2단계) — 클래스 추가 칸(#add-class-row)을 연다. 연 동안은 밝게 */
+/* 칸 제목 옆의 + (Astra 비평 2단계) — 클래스 추가 칸(#add-class-row)을 연다. 연 동안은 밝게 */
 .head-add {
   flex: none; text-decoration: none; font-size: 15px; line-height: 1; font-weight: normal;
   padding: 0 5px; border-radius: 4px;
@@ -393,7 +393,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .class-list .idx { color: var(--fg-dim); font-size: 11px; width: 10px; text-align: right; }
 /* 클래스 지우기 × (2026-12-03 사용자 요청 — 잘못 더한 빈 클래스). 설정 파일·class_map 에 없는 클래스에만 있고(app.js classRowInfo),
    줄 위에 올리거나 고른 줄이거나 Tab 으로 왔을 때만 보인다. 숨길 때는 visibility 가 아니라 opacity 로 — visibility: hidden 이면 Tab 이
-   닿지 않아 키보드로는 고르지 않은 줄의 × 를 누를 수 없었다(2026-12-04 코드 리뷰). 지울 수 없는 줄(맨 끝이 아님·박스 있음)은
+   닿지 않아 키보드로는 고르지 않은 줄의 × 를 누를 수 없었다. 지울 수 없는 줄(맨 끝이 아님·박스 있음)은
    흐리게 — 누르면 까닭을 알린다. 자리는 이름 오른쪽이라 '현재 · 전체' 열(.cls-cols)의 폭은 그대로다 */
 .class-list .cls-del {
   flex: none; opacity: 0; pointer-events: none;
@@ -405,7 +405,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .class-list .cls-del:hover { color: var(--err); background: var(--bg-2); }
 .class-list .cls-del.off:hover { color: var(--fg-dim); background: none; }
 
-/* 태그 (2026-11-03). 줄 = T 로 붙일 태그 고르기, 칸 = 이 이미지에 붙이기/떼기 */
+/* 태그. 줄 = T 로 붙일 태그 고르기, 칸 = 이 이미지에 붙이기/떼기 */
 .tag-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: 180px; }
 .tag-list li { display: flex; align-items: center; gap: 6px; padding: 4px 10px; cursor: pointer; }
 .tag-list li:hover { background: var(--bg-3); }
@@ -416,7 +416,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .tag-list .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-list .cnt { font-size: 11px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 .tag-list .linkbtn { padding: 0 2px; flex: none; }
-/* 태그가 백 개를 넘어 찾는 칸을 둔다 (2026-11-04). T 로 붙일 태그는 머리에 이름을 보인다 */
+/* 태그가 백 개를 넘어 찾는 칸을 둔다. T 로 붙일 태그는 머리에 이름을 보인다 */
 .tag-search { padding: 6px 10px 2px; }
 .tag-search input {
   width: 100%; background: var(--bg-3); color: var(--fg);
@@ -461,7 +461,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .camera-filter.two select { flex: 1; min-width: 0; }
 .camera-filter .lbl { flex: none; align-self: center; color: var(--fg-dim); font-size: 12px; }
 
-/* 필터 (2026-11-04): 접히는 한 칸. 접혀 있으면 고른 필터만 한 줄로 */
+/* 필터: 접히는 한 칸. 접혀 있으면 고른 필터만 한 줄로 */
 .filters { border-bottom: 1px solid var(--line); }
 .filters-head {
   display: flex; align-items: center; gap: 6px;
@@ -476,7 +476,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .filters-body .class-filter { border-bottom: none; padding: 6px 10px; }
 .filters-body .camera-filter { border-bottom: none; padding: 3px 10px; }
 
-/* 찾기 되는 고르기 칸 (2026-11-04) — 지금은 왼쪽 태그 필터(app.js makeTagFilter)가 쓴다 */
+/* 찾기 되는 고르기 칸 — 지금은 왼쪽 태그 필터(app.js makeTagFilter)가 쓴다 */
 .picker { position: relative; min-width: 0; }
 .picker-btn {
   position: relative; display: block; width: 100%; text-align: left; cursor: pointer;
@@ -504,7 +504,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .picker-list .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-list .n { flex: none; color: var(--fg-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 .picker-list .empty { color: var(--fg-dim); cursor: default; }
-/* 태그 필터 — 여러 개 넣고(+, 파랑) 빼기(−, 빨강) (2026-11-04, app.js makeTagFilter) */
+/* 태그 필터 — 여러 개 넣고(+, 파랑) 빼기(−, 빨강) (app.js makeTagFilter) */
 .tag-filter .picker-list li { gap: 6px; }
 .tag-filter .picker-list li.none { border-bottom: 1px solid var(--line); border-radius: 4px 4px 0 0; }
 .tag-filter .picker-list .mk { flex: none; width: 12px; text-align: center; font-weight: 700; }
@@ -576,7 +576,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .conf.high { color: var(--ok); }
 .conf.human { color: var(--accent); }
 .box-list .dup { font-size: 11px; color: var(--warn); white-space: nowrap; }
-/* 가릴 영역 (2026-11-09): 박스가 가려진 몫과, 박스 아래의 영역 줄 */
+/* 가릴 영역: 박스가 가려진 몫과, 박스 아래의 영역 줄 */
 .box-list .mcov { font-size: 11px; white-space: nowrap; }
 .box-list .mcov.part { color: var(--warn); }
 .box-list .mcov.out  { color: var(--fg-dim); }
@@ -594,7 +594,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .panel-head.clickable { cursor: pointer; border-top: 1px solid var(--line); }
 .panel-head.clickable:hover { background: var(--bg-3); }
 .panel-head .caret { width: 9px; color: var(--fg-dim); }
-/* 내용만큼(최대 38%) 갖되, 자리가 모자라면 박스 칸의 최소 높이(위 .sec.grow)를 남기고 **줄어든다** (2026-11-15 — 전에는
+/* 내용만큼(최대 38%) 갖되, 자리가 모자라면 박스 칸의 최소 높이(위 .sec.grow)를 남기고 **줄어든다** (전에는
    flex: none 이라 박스 칸을 0 으로 밀어냈다). 세 줄 넘는 내역은 120px 아래로 줄지 않고, 그보다 짧은 내역은 줄지 않는다
    (min-height 를 그냥 주면 한두 줄짜리 내역 아래에 빈칸이 생긴다) */
 .hist-list {
@@ -620,7 +620,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .hist-list .empty { display: block; color: var(--fg-dim); }
 
 /* ── 예측 비교 (P) ────────────────────────────────── */
-/* 눌린 토글(예측 비교 등) — 옅은 파랑 (2026-11-30, 전에는 채운 파랑) */
+/* 눌린 토글(예측 비교 등) — 옅은 파랑 (전에는 채운 파랑) */
 .btn.on { border-color: var(--accent-line); background: var(--accent-soft); color: #d6e4ff; }
 .pred-head { border-top: 1px solid var(--line); }
 /* 변경 내역과 같이 줄어든다(위 .hist-list) — 네 줄 넘으면 96px 아래로는 안 준다 */
@@ -671,14 +671,14 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px; font: inherit;
 }
 .modal-body .warn { color: var(--warn); }
-/* 단축키 전체 (2026-11-30, ? — app.js KEY_SHEET). 묶음마다 키 | 하는 일, 대화상자가 넓으면 두 단으로 */
+/* 단축키 전체 (? — app.js KEY_SHEET). 묶음마다 키 | 하는 일, 대화상자가 넓으면 두 단으로 */
 .keys-sheet { columns: 2 340px; column-gap: 28px; }
 .keys-sheet section { break-inside: avoid; margin: 0 0 14px; }
 .keys-sheet h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--fg-dim); }
 .keys-sheet dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 0; align-items: baseline; }
 .keys-sheet dt { white-space: nowrap; color: var(--fg-dim); }
 .keys-sheet dd { margin: 0; }
-/* 새 프로젝트 대화상자 (2026-11-29, project.js) — 두 칸(모델 클래스 | 프로젝트 클래스)이라 넓게 */
+/* 새 프로젝트 대화상자 (project.js) — 두 칸(모델 클래스 | 프로젝트 클래스)이라 넓게 */
 .modal-box:has(.np) { width: min(1100px, 96vw); max-height: 92vh; }
 .np { display: flex; flex-direction: column; gap: 10px; }
 .np input:not([type=checkbox]), .np select {
@@ -725,7 +725,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 .np-tip { font-size: 12px; }
 .np-foot { display: flex; align-items: center; gap: 10px; }
 .np-foot .dim { flex: 1; font-size: 12px; }
-/* 시작 모델 바꾸기 (2026-11-29, project.js 의 mc*) — 새 프로젝트 대화상자의 칸을 그대로 쓰고 줄 끝에 '→ 프로젝트 클래스' 를 더한다 */
+/* 시작 모델 바꾸기 (project.js 의 mc*) — 새 프로젝트 대화상자의 칸을 그대로 쓰고 줄 끝에 '→ 프로젝트 클래스' 를 더한다 */
 .mc-row { grid-template-columns: 18px 34px minmax(0, 1fr) minmax(0, 1fr) minmax(0, .9fr); }
 .mc-row.fixed { background: var(--bg-2); }
 .mc-to { font-size: 12px; color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -755,7 +755,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
 }
 .stage-foot .btn { white-space: nowrap; }
 .stage-head > * { white-space: nowrap; }
-/* 아래는 두 줄 (2026-11-30, Astra 비평 2단계 — index.html 주석): 윗줄(foot-meta)은 촬영 형태·단축키·휴지통, 아랫줄(foot-main)은
+/* 아래는 두 줄 (Astra 비평 2단계 — index.html 주석): 윗줄(foot-meta)은 촬영 형태·단축키·휴지통, 아랫줄(foot-main)은
    끝내는 동작. 윗줄은 작은 단추라 위아래 여백을 줄여 캔버스를 덜 먹는다(두 줄 합쳐 48 → 80px, 32px 높다 — 1280×720 에서 캔버스
    580 → 548px, 스크린샷으로 잼) */
 .stage-foot { display: flex; flex-direction: column; flex: none; }
@@ -771,7 +771,7 @@ body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-s
   min-width: 0; flex: 0 1 auto;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* 그리는 중 안내 (2026-11-29) — body.drawing(가릴 영역을 그리는 중)·drawing-poly(그중 다각형)는 app.js renderDrawState.
+/* 그리는 중 안내 — body.drawing(가릴 영역을 그리는 중)·drawing-poly(그중 다각형)는 app.js renderDrawState.
    평소 줄(hints-idle)·다각형(hints-poly)·사각형(hints-rect) 가운데 하나만 보인다. 그리는 중 안내는 아래 줄이 아니라 캔버스
    위쪽에 띄운다 — 아래 줄은 버튼으로 차 있어 1400px 창에서 0px 로 줄어 안 보였다(1920 화면의 가운데 폭도 그쯤이다). 입력은
    캔버스로 그대로 간다(pointer-events). 토스트(아래쪽)와 겹치지 않게 위쪽이다 */
@@ -790,19 +790,19 @@ body.drawing .domain-bar kbd, body.drawing [data-sec="tags"] .sec-head kbd { opa
 body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .stage-head { border-bottom: 1px solid var(--line); }
 .domain-bar { display: flex; align-items: center; gap: 4px; }
-/* 지금 이미지의 촬영 형태 (2026-11-30, Astra 비평): 채운 파랑 대신 체크 표시 — 켜고 끄는 토글이 아니라 정하고 다음 장으로 가는
+/* 지금 이미지의 촬영 형태 (Astra 비평): 채운 파랑 대신 체크 표시 — 켜고 끄는 토글이 아니라 정하고 다음 장으로 가는
    동작이고(다시 눌러도 안 풀린다), 파란 면은 승인 하나로 족하다. 고르지 않은 둘은 흐린 글자 */
 .domain-bar .btn { color: var(--fg-dim); padding-left: 7px; padding-right: 7px; }
 .domain-bar .btn.on { background: var(--bg-3); border-color: var(--hover-line); color: var(--fg); font-weight: 600; }
 .domain-bar .btn.on::before { content: "✓"; margin-right: 4px; color: var(--ok); }
-/* 단추 앞의 글 (2026-11-30, Astra 비평 2단계) — 단추가 켜고 끄는 토글이 아니라 '정하고 다음 장으로' 가는 동작임을 글로 */
+/* 단추 앞의 글 (Astra 비평 2단계) — 단추가 켜고 끄는 토글이 아니라 '정하고 다음 장으로' 가는 동작임을 글로 */
 .domain-label { font-size: 11px; color: var(--fg-dim); margin-right: 4px; white-space: nowrap; }
 .domain-then { color: var(--fg-mute); }
 .stage-foot { border-top: 1px solid var(--line); }
 
 /* 이름이 길면 이름 쪽이 줄어든다 — 오른쪽 도구 단추가 밀려나면 안 된다 */
 .img-name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* 도구가 위 줄로 온 뒤(2026-11-29) 1400px 창에서 이름이 19px 로 줄었다 — 이름은 30% 까지 지키고 정보 줄이 먼저 줄어든다 */
+/* 도구가 위 줄로 온 뒤 1400px 창에서 이름이 19px 로 줄었다 — 이름은 30% 까지 지키고 정보 줄이 먼저 줄어든다 */
 .stage-head .img-name { flex-shrink: 0; max-width: 30%; }
 .img-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .stage-head .linkbtn, .stage-head .tool-bar, .stage-head #btn-pred { flex: none; }
@@ -849,7 +849,7 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 .tool-bar .tool.on.temp { border-color: currentColor; border-style: dashed; }   /* .on 까지 — 마우스를 올려도(:hover 규칙과 같은 무게) 남게 */
 .tool-bar .tool.busy::after { content: "…"; }
 
-/* 가운데 칸이 좁을 때 (2026-11-30 — 전에는 창 폭 1180px 아래 @media 였다). 가운데 폭은 창 폭이 아니라 왼쪽 목록 폭(끌어서 넓힌다)
+/* 가운데 칸이 좁을 때 (전에는 창 폭 1180px 아래 @media 였다). 가운데 폭은 창 폭이 아니라 왼쪽 목록 폭(끌어서 넓힌다)
    에도 달려, 창 폭으로 가르면 1181–1279px 창이나 목록을 넓힌 창에서 위 줄이 넘쳐 '맞춤' 이 잘리고 아래 줄의 휴지통이 잘렸다
    (1281px 창: 위 743/661px). 그래서 .stage 의 폭으로 가른다 — 760px(1280 창의 가운데 폭)이면 키 표시까지 두 줄에 다 든다.
    좁으면 위·아래 줄 단추의 키 표시를 빼고(키는 단추 title·? 의 단축키 전체) 간격·도구 단추 여백을 줄이고 이름은 24% 까지(전체는 title).
@@ -865,7 +865,7 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
    차지해 1280px 창에서 휴지통을 밀어냈다. 위 줄의 정보 줄·태그도 같다(1280px 창에서 10px 남아 '1' 한 글자만 보였다 — 이름의 title 이 있다) */
 @container stage (max-width: 859px) { .hints, .stage-head .img-meta, .stage-head .img-tags { display: none; } }
 /* 가운데가 더 좁으면(1024px 창의 기본 폭 504px — 키 표시를 빼고도 도구 넷·예측 비교·맞춤에 444px 남짓 + 이름) 위 줄이 넘쳐 '맞춤' 이
-   밖으로 밀렸다(2026-12-02, Gemini 리뷰 묶음 11 — 사본 서버에서 547/504px). 이름이 한 줄을 다 쓰고 도구는 다음 줄 오른쪽으로 간다
+   밖으로 밀렸다(사본 서버에서 547/504px). 이름이 한 줄을 다 쓰고 도구는 다음 줄 오른쪽으로 간다
    (캔버스가 한 줄만큼 줄어든다 — 이 폭에서만). 더 좁으면(목록을 끌어 넓힌 때) 그 줄도 다시 감긴다 */
 @container stage (max-width: 619px) {
   .stage-head { flex-wrap: wrap; row-gap: 4px; }
@@ -878,7 +878,7 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
   color: var(--fg-dim); text-align: center; line-height: 1.9;
   pointer-events: none;
 }
-/* 빈 화면의 다음 할 일 버튼 (2026-11-29, app.js renderEmptyHint) — 바탕은 캔버스 입력을 막지 않게 그대로 두고 버튼만 받는다 */
+/* 빈 화면의 다음 할 일 버튼 (app.js renderEmptyHint) — 바탕은 캔버스 입력을 막지 않게 그대로 두고 버튼만 받는다 */
 .empty-hint .empty-text { max-width: 560px; padding: 0 16px; }
 .empty-hint .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 8px; pointer-events: auto; }
 /* 빈 목록의 줄 — 보던 이미지가 가운데에 남은 때는 같은 안내가 여기에 온다(li.item 의 못 박은 32px 높이를 쓰지 않는다) */
@@ -896,7 +896,7 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 }
 .toast.err { border-color: var(--err); color: #ffd9dc; }
 
-/* ── 이미지 보기 (2026-11-04, gallery.js) ─────────────── */
+/* ── 이미지 보기 (gallery.js) ─────────────── */
 /* body.view-gallery 일 때 가운데·오른쪽을 바꿔 끼운다. 왼쪽은 필터만 남기고 목록을 숨긴다(그리드가 목록이다) */
 body:not(.view-gallery) #gallery, body:not(.view-gallery) #gallery-side { display: none; }
 body.view-gallery .stage, body.view-gallery #panel-label, body.view-gallery #image-list { display: none; }
@@ -971,7 +971,7 @@ body.view-gallery .filters-head .caret { visibility: hidden; }
 .gs-preview .empty { color: var(--fg-dim); }
 .gs-domain { display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 10px; border-bottom: 1px solid var(--line); }
 .gs-domain .btn.on { border-color: var(--accent-line); background: var(--accent-soft); }
-/* 가릴 영역 템플릿 (2026-11-10) — 라벨링 오른쪽 칸(.mtpl-list, 태그 목록 모양)과 이미지 보기의 일괄 적용(.gs-mtpl) */
+/* 가릴 영역 템플릿 — 라벨링 오른쪽 칸(.mtpl-list, 태그 목록 모양)과 이미지 보기의 일괄 적용(.gs-mtpl) */
 .mtpl-list li { cursor: default; }
 .mtpl-list .ap { flex: none; padding: 1px 7px; font-size: 11px; }
 .gs-mtpl { display: flex; gap: 4px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); }
@@ -984,11 +984,11 @@ body.view-gallery .filters-head .caret { visibility: hidden; }
 .gs-tags { flex: 1; max-height: none; min-height: 0; }
 .gs-tags .cnt b { color: var(--accent); font-weight: 600; }
 
-/* ── 영상 캡처 (2026-11-10, capture.js) ─────────────── */
+/* ── 영상 캡처 (capture.js) ─────────────── */
 /* body.view-capture 일 때 레이아웃 세 칸을 통째로 이 화면이 쓴다(왼쪽 설정 300px + 그리드) */
 body:not(.view-capture) #capture { display: none; }
 /* 세 칸을 통째로 쓰는 보기(app.js VIEWS 의 full — 영상 캡처·데이터 점검)는 body.view-full 이 왼쪽 목록·가운데·오른쪽 칸을
-   숨긴다. 보기를 더할 때 이 목록을 다시 적지 않는다 (2026-11-15) */
+   숨긴다. 보기를 더할 때 이 목록을 다시 적지 않는다 */
 body.view-full .panel-left, body.view-full .list-resizer, body.view-full .stage,
 body.view-full #panel-label { display: none; }
 .capture {
@@ -1008,7 +1008,7 @@ body.view-full #panel-label { display: none; }
   border: 1px solid var(--line); border-radius: 4px; padding: 3px 5px; font: inherit; min-width: 0;
 }
 .cap-side input.bad { border-color: var(--err); }
-/* 새 카메라 등록·지우기 (2026-11-10) — 카메라 고르기 아래 '＋ 새로'·'지우기…' 로 펼친다 */
+/* 새 카메라 등록·지우기 — 카메라 고르기 아래 '＋ 새로'·'지우기…' 로 펼친다 */
 .cap-cam-field { align-items: start; }
 .cap-cam-field > span:first-child { padding-top: 4px; }
 .cap-cam-col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -1119,7 +1119,7 @@ body.view-full #panel-label { display: none; }
 .cap-pv-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .cap-preview.off .cap-pv-img img { opacity: 0.4; filter: grayscale(1); }
 
-/* ── 데이터 점검 (2026-11-15, health.js) ─────────────── */
+/* ── 데이터 점검 (health.js) ─────────────── */
 /* body.view-health 일 때 레이아웃 세 칸을 통째로 이 화면이 쓴다(위 body.view-full — 영상 캡처와 같다). 구르는 것은 .hc-body 하나다 */
 body:not(.view-health) #health { display: none; }
 .health { grid-column: 1 / -1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
@@ -1224,7 +1224,7 @@ body:not(.view-health) #health { display: none; }
   border-radius: 4px; padding: 2px 7px; font-size: 12px; white-space: nowrap;
 }
 
-/* ── 작업 배치 (2026-11-23, work.js) ─────────────── */
+/* ── 작업 배치 (work.js) ─────────────── */
 /* body.view-work 일 때 레이아웃 세 칸을 통째로 이 화면이 쓴다(위 body.view-full — 영상 캡처·데이터 점검과 같다).
    머리줄(.hc-bar)·구르는 몸통(.hc-body)·칸(.hc-card)은 데이터 점검의 것을 함께 쓴다 */
 body:not(.view-work) #work { display: none; }
@@ -1281,7 +1281,7 @@ body:not(.view-work) #work { display: none; }
   padding: 4px 6px; font: inherit; min-width: 0; width: 100%;
 }
 .work .cap-result, .work #wk-left { font-size: 12px; }
-/* 이미지 넣기의 새 카메라 칸 (2026-11-29) — 카메라 칸 아래에 들여 붙인다 */
+/* 이미지 넣기의 새 카메라 칸 — 카메라 칸 아래에 들여 붙인다 */
 .wk-new { display: flex; flex-direction: column; gap: 6px; padding-left: 10px; border-left: 2px solid var(--line); }
 .wk-new input.bad { border-color: var(--err); }
 #wk-new-hint .chip { padding: 0 6px; margin: 0 3px 2px 0; font-size: 11px; }

@@ -1,4 +1,4 @@
-/* 작업 배치 (2026-11-23, 사용자 요청) — 한 번에 넣은 묶음(영상 캡처의 넣기·이미지 넣기·폴더 스캔)을 '작업 N' 으로 따로 본다.
+/* 작업 배치 (사용자 요청) — 한 번에 넣은 묶음(영상 캡처의 넣기·이미지 넣기·폴더 스캔)을 '작업 N' 으로 따로 본다.
  *
  * app.js 뒤에 읽힌다. 같은 페이지의 다섯 번째 보기다(setView('work') · body.view-work — app.js VIEWS 표에 key 없이 적혀 있어
  * 이 보기에서 키는 전부 버려진다: 숨은 라벨링에 Space 승인이 먹지 않는다). 배치 목록은 app.js 가 loadState 마다 받아 둔
@@ -25,7 +25,7 @@ const W = {
 const WK_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".avif"];   // 서버가 알려 주기 전의 기본값 (yolo_io.IMG_EXTS)
 const WK_CAM_KEY = `wkCam:${BASE}`;       // 지난번에 고른 카메라 — 탭(프로젝트)마다 카메라가 따로라 주소별로
 const WK_PICK = "?";                      // 카메라 칸의 '고르세요' — 이 값이면 넣지 않는다
-const WK_NEW = "+new";                    // 카메라 칸의 '새 카메라 — 키를 적어 등록' (2026-11-29) — 키 꼴이라 등록된 키와 겹치지 않는다
+const WK_NEW = "+new";                    // 카메라 칸의 '새 카메라 — 키를 적어 등록' — 키 꼴이라 등록된 키와 겹치지 않는다
 const WK_STATUS = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "데이터셋"],
                    ["skipped", "건너뜀"], ["trashed", "휴지통"]];
 
@@ -364,7 +364,7 @@ function workRenderUp(fresh = false) {
   const sel = $("#wk-up-camera");
   const cams = S.camReg || [];
   // 등록 목록이 바뀌었으면(카메라 목록을 받기 전에 파일을 골랐다 등) 다시 그린다 — 전에는 기본 칸 셋만 남아 등록된 카메라가 영영 안
-  // 보였다(2026-11-29, Gemini 리뷰). 고른 값은 남아 있으면 그대로
+  // 보였다. 고른 값은 남아 있으면 그대로
   const camKeys = cams.map((c) => c.key).join("|");
   if (fresh || !sel.options.length || sel.dataset.cams !== camKeys) {
     const prev = fresh ? null : sel.value;

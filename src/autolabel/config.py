@@ -28,7 +28,7 @@ def resolve(p: str | Path) -> Path:
 META_DIRS = ("backups", "thumbs", "capture", "upload", "autocapture")
 
 # 설정에 predict.max_det 이 없을 때 한 장에 남길 최대 박스 수 — config.yaml 의 값과 같다(2026-12-03 에 100 → 300). 읽는 곳은
-# Config.max_det 하나다(2026-12-04 코드 리뷰: 부르는 곳마다 기본값 100 을 따로 적어 config.yaml 과 어긋났다)
+# Config.max_det 하나다(부르는 곳마다 기본값 100 을 따로 적어 config.yaml 과 어긋났다)
 MAX_DET = 300
 
 
@@ -36,7 +36,7 @@ def inside(path: str | Path, roots: list[Path]) -> bool:
     """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을
     가리키면 밖이다). 대소문자는 OS 대로(`normcase`). 풀 수 없는 경로면 False. `Config.image_roots` 와 함께 쓴다.
 
-    글자로 안 맞으면 있는 폴더끼리 `samefile` 로 한 번 더 본다 (2026-11-30, CI 의 macOS 에서 찾은 것과 같은 까닭 — macOS 의 기본
+    글자로 안 맞으면 있는 폴더끼리 `samefile` 로 한 번 더 본다 (CI 의 macOS 에서 찾은 것과 같은 까닭 — macOS 의 기본
     디스크는 대소문자를 안 가리는데 `normcase`·`resolve` 는 적은 글자를 그대로 두어, `Labeled` 로 적은 내보내기 폴더가 `labeled` 와
     겹치는 것을 못 봤다). 글자로 맞는 경우(늘 그렇다)는 전과 같고, 안 맞을 때만 path 의 위 폴더들을 stat 한다."""
     try:
@@ -89,7 +89,7 @@ def write_classes_txt(cfg: Config, names: list[str]) -> str | None:
     되살릴 데가 여기뿐이다(2026-09-20 에 실제로 잃었다). 임시 이름에 쓰고 바꿔 끼운다(반쯤 쓴 파일이 남지 않게 — 2026-12-01).
 
     **못 쓰면(다른 프로그램이 파일을 쥐었다·디스크가 찼다) 그 까닭을 담은 경고 글을 돌려주고, 썼으면 None.** 부르는 쪽은 DB 의 목록을
-    이미 바꿨으니 실패로 끝내지 않고 알리기만 한다(2026-12-04 코드 리뷰: 전에는 클래스를 지운 뒤·시작 모델을 바꾸며 이 쓰기가 실패하면
+    이미 바꿨으니 실패로 끝내지 않고 알리기만 한다(전에는 클래스를 지운 뒤·시작 모델을 바꾸며 이 쓰기가 실패하면
     화면에는 실패로 보이는데 DB 에서는 바뀌어 있었다). 다음에 목록을 바꿀 때 다시 쓴다. 서버의 클래스 더하기·지우기·목록 바꾸기와
     시작 모델 바꾸기(`projects.change_model`)가 함께 쓴다. 설정의 `data.classes_txt` 가 경로로 읽히지 않아도(손으로 고친 숫자·참·
     목록·'/') 경고 글로 — 전에는 그 예외가 그대로 나가 서버의 클래스 더하기·지우기가 500 이었고, 서버를 켤 때 붙이기는 붙여 놓고
@@ -179,13 +179,13 @@ class Config:
     def image_roots(self) -> list[Path]:
         """이 프로젝트의 그림이 있을 수 있는 폴더 — DB 폴더와 설정 `data:` 에 적은 미라벨·정리·시드 폴더(사람이 바깥 디스크를
         적었으면 그것도). 검수 서버의 원본·썸네일, 휴지통 비우기, 정리는 이 밖의 파일을 내주거나 지우거나 옮기지 않는다(`inside`) —
-        다른 PC·사람에게서 받은 DB 의 `images.path` 가 아무 절대경로나 가리킬 수 있어서다(2026-11-29, GPT-6.2 Astra 리뷰)."""
+        다른 PC·사람에게서 받은 DB 의 `images.path` 가 아무 절대경로나 가리킬 수 있어서다(GPT-6.2 Astra 리뷰)."""
         roots = [self.db.parent, self.unlabeled, self.labeled, self.seed_images]
         coco = self.seed_coco
         if coco is not None:
             roots.append(coco.parent if coco.suffix.lower() == ".json" else coco)
         # 그 밖에 그림이 있는 폴더를 사람이 적어 둔 것(`data.image_roots: [폴더, …]`) — DB 사본만 다른 폴더에 두고 원래 그림을
-        # 가리키는 시험 서버 같은 쓰임(2026-11-29)
+        # 가리키는 시험 서버 같은 쓰임
         extra = self.get("data.image_roots") or []
         roots += [resolve(p) for p in ([extra] if isinstance(extra, str) else extra) if p]
         return roots
@@ -194,9 +194,9 @@ class Config:
         """원본을 내주거나 지우거나 옮겨도 되는 그림 자리인가 — 그림 폴더(`image_roots`) 안이고, 받는 그림 확장자(`yolo_io.IMG_EXTS`)
         이고, DB 폴더의 메타 자리(`META_DIRS` — 백업·썸네일·캡처·올리기 임시)가 아니다. DB 폴더 전체가 그림 폴더라 확장자를 안 보면
         조작된 DB 의 path·rel 이 `cameras.yaml`(장소 이름)·`labeling.db`·`backups/` 를 가리켜 원본 보기로 나가고 휴지통 비우기로
-        지워졌다(2026-11-29, Gemini 리뷰 #2). 파일인지(폴더가 아닌지)는 부르는 쪽이 본다 — 없는 파일은 '사라짐' 으로 알려야 해서.
+        지워졌다. 파일인지(폴더가 아닌지)는 부르는 쪽이 본다 — 없는 파일은 '사라짐' 으로 알려야 해서.
 
-        확장자는 적힌 이름과 링크를 푼 자리 **둘 다** 본다(2026-12-01, Gemini 리뷰 묶음 10) — 적힌 이름만 보던 때는 미라벨 폴더의
+        확장자는 적힌 이름과 링크를 푼 자리 **둘 다** 본다 — 적힌 이름만 보던 때는 미라벨 폴더의
         `evil.jpg -> ../../cameras.yaml` 링크가 통과했다(푼 자리가 DB 폴더 안이라 그림 폴더 검사도 지났다)."""
         from .yolo_io import IMG_EXTS
 
@@ -232,8 +232,7 @@ class Config:
 
     @property
     def class_map(self) -> dict[str, str]:
-        """모델 클래스 이름 → 프로젝트 클래스 이름 — 새 프로젝트를 시작 모델에서 만들 때 이름을 바꿔 가져온 것만 (2026-11-29,
-        규칙은 classmap.py 머리말). 키가 없으면 {} — 예전처럼 이름이 같은 클래스만 잇는다. 모양이 틀리면 ValueError."""
+        """모델 클래스 이름 → 프로젝트 클래스 이름 — 새 프로젝트를 시작 모델에서 만들 때 이름을 바꿔 가져온 것만 (규칙은 classmap.py 머리말). 키가 없으면 {} — 예전처럼 이름이 같은 클래스만 잇는다. 모양이 틀리면 ValueError."""
         from .classmap import check_class_map
 
         return check_class_map(self.get("class_map"))

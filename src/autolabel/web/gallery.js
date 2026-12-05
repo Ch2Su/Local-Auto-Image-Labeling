@@ -1,4 +1,4 @@
-/* 이미지 보기 (2026-11-04) — 여러 장을 한눈에 보고, 골라서 태그·도메인을 한꺼번에 바꾼다.
+/* 이미지 보기 — 여러 장을 한눈에 보고, 골라서 태그·도메인을 한꺼번에 바꾼다.
  *
  * 라벨링 화면(app.js)과 같은 페이지의 다른 보기다(setView). 왼쪽 필터(S.filter*·listUrl)와 태그 목록
  * (S.tags·S.tagName·S.curTag)을 라벨링과 함께 쓴다. 바꾼 것은 라벨링 목록 줄(S.images·refreshRows)과 지금
@@ -59,7 +59,7 @@ function fillCell(el, im) {
   el.classList.toggle("sel", G.sel.has(im.id));
   el.classList.toggle("focus", Number(el.dataset.idx) === G.focus);
   el.querySelector(".g-meta").innerHTML = `<span class="g-id">${im.id}</span>`
-    + domainBadge(im.domain, "미분류")          // 아는 값만 class 로, 글자는 이스케이프 (app.js, Gemini 리뷰 #4)
+    + domainBadge(im.domain, "미분류")          // 아는 값만 class 로, 글자는 이스케이프 (app.js)
     + (im.split === "test" || im.split === "val" ? `<span class="spl spl-${im.split}">${im.split}</span>` : "")
     + `<span class="nb" title="박스 수">${im.n_boxes}</span>`;
   const names = tagNames(im);
@@ -142,7 +142,7 @@ async function galleryLoad(focusId = undefined) {
   const keepTop = focusId !== undefined ? null : cellTop(keepId);
   if (focusId === undefined && keepId != null) {
     // 지금 칸이 새 목록에 없으면(필터에서 빠졌다) 옛 순서에서 그 뒤의 첫 생존 칸(없으면 앞쪽의 마지막 생존 칸)을
-    // 지금 칸으로 하고, 빠진 칸이 있던 높이에 둔다 — 예전에는 맨 위로 튀었다(2026-11-05, 라벨링 keepCurrentRow 와 같다).
+    // 지금 칸으로 하고, 빠진 칸이 있던 높이에 둔다 — 예전에는 맨 위로 튀었다(라벨링 keepCurrentRow 와 같다).
     const alive = new Set(data.images.map((im) => im.id));
     if (!alive.has(keepId)) {
       const next = G.items.slice(G.focus + 1).find((im) => alive.has(im.id))
@@ -283,7 +283,7 @@ function toggleFocusSel() {
 /* ───────────────────────── 라벨링으로 ───────────────────────── */
 
 /** 그 이미지를 라벨링 보기에서 연다 — 지금 필터의 목록 안에서(↑·↓ 가 이어진다). 라벨링 목록을 먼저 다시 받는다 —
- *  여기서 바꾼 것(Q·W·E·T)으로 서버 쪽 묶음 경계가 밀려 있으면, 옛 묶음으로 펼친 목록에서 줄이 빠졌다 (2026-11-05). */
+ *  여기서 바꾼 것(Q·W·E·T)으로 서버 쪽 묶음 경계가 밀려 있으면, 옛 묶음으로 펼친 목록에서 줄이 빠졌다. */
 async function openInLabel(id) {
   try {
     await setView("label");
@@ -378,7 +378,7 @@ async function bulkTag(tagId, on) {
   }
 }
 
-/* 가릴 영역 템플릿 (2026-11-10, 사용자 요청) — 고른 이미지 모두에 템플릿 영역을 더하거나 뺀다(app.js 의 템플릿 칸에서
+/* 가릴 영역 템플릿 (사용자 요청) — 고른 이미지 모두에 템플릿 영역을 더하거나 뺀다(app.js 의 템플릿 칸에서
  * 만든 것, S.mtpls). 서버가 이미지마다 이력을 남기는 일괄 수정 묶음이라 상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째
  * 되돌린다. 더하기는 화면 비율이 템플릿과 다른 이미지를 서버가 건너뛰고 그 장수를 알려 준다(test 이미지에도 더한다 — 그 영역은
  * 칠하지 않고 채점에서 뺀다, 2026-11-24). 학습 라벨이
@@ -458,7 +458,7 @@ async function bulkMaskTemplate(mode) {
   }
 }
 
-/* 카메라 옮기기 (2026-11-15, 사용자 요청 — 서버 camera_move.py) — 고른 이미지만 다른(등록된) 카메라로 옮긴다. 같은 카메라가
+/* 카메라 옮기기 (사용자 요청 — 서버 camera_move.py) — 고른 이미지만 다른(등록된) 카메라로 옮긴다. 같은 카메라가
  * 화면을 돌린 동안과 제자리로 돌아온 뒤를 다른 키로 나눠 두는데 한 키로 몰아 넣었을 때 쓴다. 서버가 파일을 그 카메라 폴더로
  * 옮기고 이름 앞머리를 바꾸며 DB(카메라·경로·이름·촬영 시각)를 함께 고친다. 박스·가릴 영역·태그·상태는 그대로다.
  * 먼저 dry_run 으로 무엇이 바뀔지 받아 확인창에 보인다 — 막히는 이유(분할이 정해진 이미지·겹치는 이름·도는 작업)도 거기서
@@ -481,7 +481,7 @@ function renderGalleryCam() {
       o.value = value; o.textContent = text; o.title = title;
       sel.appendChild(o);
     };
-    if (!reg.length) add("", "등록된 카메라 없음", "새 카메라는 영상 캡처 탭의 '＋ 새로' 로 등록합니다");   // 긴 안내는 title 로(2026-12-02)
+    if (!reg.length) add("", "등록된 카메라 없음", "새 카메라는 영상 캡처 탭의 '＋ 새로' 로 등록합니다");   // 긴 안내는 title 로
     for (const c of reg) {
       add(c.key, camLabel(c, c.n),
           [c.place, c.kind, c.split && `split 고정 ${c.split}`].filter(Boolean).join(" · "));

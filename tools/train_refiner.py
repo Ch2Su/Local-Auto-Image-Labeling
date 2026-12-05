@@ -1,5 +1,5 @@
 """VehicleRefiner 1단계 — 크롭 세트(`tools/build_vehicle_crops.py`)로 카메라째 교차 검증 학습을 돌려 fold 밖 예측(OOF)을 남긴다
-(2026-11-28, 사용자 '학습 도구 만들기'. 설계는 docs/vehicle-refiner.md '3. 구조'·'4. 학습과 평가'·'5. 비교 실험').
+(사용자 '학습 도구 만들기'. 설계는 docs/vehicle-refiner.md '3. 구조'·'4. 학습과 평가'·'5. 비교 실험').
 
 **하는 일.** `manifest.csv` 의 `fold` 0…k-1 마다 나머지 fold 로 학습하고 그 fold 를 예측한다 — 고르는 데 쓰는 점수는 이 OOF 뿐이다.
 **fold 안에서 검증으로 epoch 을 고르지 않는다**(정해 둔 epoch 끝까지 — 고르면 OOF 가 낙관적이 된다). `fold=test` 크롭은 학습에도
@@ -283,7 +283,7 @@ def make_backbone(spec: str):
         class ConvNeXtMap(nn.Module):
             """ConvNeXt 의 특징 + 사전학습된 마지막 LayerNorm2d(`classifier[0]`) — torchvision 과 같은 차례로 전체 평균 뒤에 건다(1×1
             지도로 내니 뒤의 평균은 그대로). 전에는 `features` 만 내 그 정규화가 빠졌다 — 얼린 특징(--freeze)·kNN 의 코사인이
-            채널 크기·치우침에 흔들렸다(2026-11-29, Gemini 리뷰 #17. ConvNeXt 로 돌린 실행은 아직 없어 지난 결과는 그대로다)."""
+            채널 크기·치우침에 흔들렸다(ConvNeXt 로 돌린 실행은 아직 없어 지난 결과는 그대로다)."""
 
             def __init__(self):
                 super().__init__()
@@ -295,7 +295,7 @@ def make_backbone(spec: str):
 
         return ConvNeXtMap(), 768, "imagenet"
     if spec.startswith("dino:"):
-        # DINOv2 (2026-11-29, 사용자 'VehicleRefiner B3 DINOv2 갈래' — 설계 문서의 B3 는 ResNet-18 이라 B5 로 적는다). timm 이
+        # DINOv2 (사용자 'VehicleRefiner B3 DINOv2 갈래' — 설계 문서의 B3 는 ResNet-18 이라 B5 로 적는다). timm 이
         # 있어야 하고(이 PC 의 `.venv` 에는 없다), **내려받지 않는다** — tv: 와 같은 약속으로 Hugging Face 캐시에 없으면 멈춘다
         os.environ.setdefault("HF_HUB_OFFLINE", "1")
         try:
@@ -374,7 +374,7 @@ def to_batch(samples):
 
 def run_dir_under(root: Path, name: str, flag: str) -> Path:
     """결과 폴더 `root/name` — name 은 root 바로 아래 폴더 이름 하나여야 한다(푼 자리로 본다). `../밖`·절대경로·`a/b`·링크로 밖이면
-    멈춘다 — `--overwrite` 는 그 자리를 갈아 끼우고 지운다(2026-12-01, Gemini 리뷰 묶음 10: 전에는 eval_refiner ensemble 만 막았다.
+    멈춘다 — `--overwrite` 는 그 자리를 갈아 끼우고 지운다(전에는 eval_refiner ensemble 만 막았다.
     eval_refiner 의 a0·merge·ensemble 도 이것을 쓴다)."""
     base = Path(root).resolve()
     out = (base / name).resolve()
@@ -449,7 +449,7 @@ def build_knn(rows: list[dict], images: dict, args, device, log):
                 top, idx = s.topk(min(args.knn_k, s.shape[1]), dim=1)
                 # 가장 가까운 이웃(topk 는 내림차순 — 첫 칸)을 빼고 나눈다: exp 의 인자가 0 이하라 넘치지 않는다. 줄마다 같은
                 # 배수만 달라지니 결과는 exp(s/T) 그대로다 — 전에는 유사도 1·T 0.01 에서 exp(100) 이 float32 를 넘어 NaN 이었다
-                # (2026-11-29, GPT-6.2 Astra 리뷰)
+                # (GPT-6.2 Astra 리뷰)
                 w = ((top - top[:, :1]) / args.knn_t).exp()
                 w = w / w.sum(1, keepdim=True)
                 votes = torch.zeros(s.shape[0], n_cls, device=s.device).scatter_add_(1, self.labels[idx], w)
@@ -479,7 +479,7 @@ def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> o
 
     torch.manual_seed(seed)
     if not rows:
-        # 학습할 크롭이 없는 fold — kNN 은 빈 은행(torch.cat([]))에서, 선형은 정규화·샘플러에서 알 수 없는 오류로 죽었다(Gemini 리뷰)
+        # 학습할 크롭이 없는 fold — kNN 은 빈 은행(torch.cat([]))에서, 선형은 정규화·샘플러에서 알 수 없는 오류로 죽었다
         raise SystemExit("[중단] 이 fold 에 학습할 크롭이 없습니다 — --min-long·--classes 를 보거나 fold 를 다시 나눌 것")
     if args.head == "knn":
         return build_knn(rows, images, args, device, log)
@@ -490,7 +490,7 @@ def train_one(rows: list[dict], images: dict, args, seed: int, device, log) -> o
         g = torch.tensor([geom_features(box_in_crop(r), r["img_w"], r["img_h"], (r["crop_x1"], r["crop_y1"]))
                           for r in rows])
         model.g_mean.copy_(g.mean(0))
-        model.g_std.copy_(g.std(0, unbiased=False).clamp_min(1e-6))   # 한 줄이면 표본 표준편차는 NaN 이었다(Gemini 리뷰)
+        model.g_std.copy_(g.std(0, unbiased=False).clamp_min(1e-6))   # 한 줄이면 표본 표준편차는 NaN 이었다
     if args.freeze:
         for p in model.backbone.parameters():
             p.requires_grad_(False)
@@ -589,7 +589,7 @@ def run(args) -> Path:
         raise SystemExit(f"[중단] {out} 가 이미 있습니다 — 다른 --name 을 주거나 --overwrite")
     final_out = None
     if out.exists() and any(out.iterdir()):
-        # --overwrite — 옆의 새 폴더에 다 만든 뒤 자리를 바꾼다(eval_refiner.swap_in 과 같은 규칙, 2026-11-29 Gemini 리뷰). 전에는 학습을
+        # --overwrite — 옆의 새 폴더에 다 만든 뒤 자리를 바꾼다(eval_refiner.swap_in 과 같은 규칙). 전에는 학습을
         # 시작하기 전에 지난 결과를 지워, 학습이 도중에 멈추면 지난 결과도 없었다. 끝까지 가야 지난 폴더가 새것으로 바뀐다.
         final_out = out
         out = Path(tempfile.mkdtemp(prefix=f".{final_out.name}.new-", dir=final_out.parent))

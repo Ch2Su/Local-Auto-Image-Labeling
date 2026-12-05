@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""가릴 영역을 칠하지 않고 그 자리의 '배경' 손실만 빼고 학습한다 — Stage 1 I 팔 (2026-11-28, 사용자 'I만 구현·실행').
+"""가릴 영역을 칠하지 않고 그 자리의 '배경' 손실만 빼고 학습한다 — Stage 1 I 팔 (사용자 'I만 구현·실행').
 
 설계는 docs/ignore-loss.md. `train_wsl.py` 처럼 **프로젝트 코드를 import 하지 않는다**(Ultralytics 만).
 

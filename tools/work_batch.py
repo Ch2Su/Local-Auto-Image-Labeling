@@ -1,4 +1,4 @@
-"""이미 있는 이미지를 작업 배치 하나로 묶는다 (2026-11-23, 사용자 결정 — 검수 중이던 AI Hub 100장을 배치로).
+"""이미 있는 이미지를 작업 배치 하나로 묶는다 (사용자 결정 — 검수 중이던 AI Hub 100장을 배치로).
 
 작업 배치는 넣을 때 생긴다(영상 캡처의 넣기·이미지 넣기·폴더 스캔 — `src/autolabel/workbatch.py`). 그 기능 전에 넣은
 이미지와 `tools/import_*` 가 직접 넣은 이미지는 '배치 없음' 이다 — 그 가운데 고른 것을 배치 하나로 묶는 것이 이 도구다.
@@ -189,7 +189,7 @@ def main() -> int:
         return 0 if ok else 1
     assert "manual" in WORK_KINDS
     batch = store.create_work_batch("manual", name=name, hold=args.hold)
-    # --move 가 없으면 그사이 다른 배치에 든 이미지는 건드리지 않는다(work_batch IS NULL 인 것만 — Gemini 리뷰: 읽은 뒤 쓰기 전에
+    # --move 가 없으면 그사이 다른 배치에 든 이미지는 건드리지 않는다(work_batch IS NULL 인 것만 — 읽은 뒤 쓰기 전에
     # 다른 도구·화면이 묶은 이미지를 가로챘다)
     moved = store.set_work_batch([r["id"] for r in chosen], batch, only_unbatched=not args.move)
     if moved != len(chosen):         # 그사이 지워진 이미지가 있다 — 묶인 것은 그대로 둔다

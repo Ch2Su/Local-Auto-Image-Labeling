@@ -75,13 +75,13 @@ from .yolo_io import IMG_EXTS, Box, display_size, plain_image_open
 
 WEB_DIR = APP.resource_dir / "web"           # 화면 파일 — 프로그램에 딸린 읽기 전용 리소스(paths.py, 개발 모드 = src/autolabel/web)
 
-# 이미지를 열거나 EXIF 를 읽다 나는 예외 (2026-11-05). OSError(열 수 없는 파일)만 잡았더니 손상된 EXIF 는
+# 이미지를 열거나 EXIF 를 읽다 나는 예외. OSError(열 수 없는 파일)만 잡았더니 손상된 EXIF 는
 # SyntaxError('not a TIFF file'), 아주 큰 이미지는 DecompressionBombError, 일부 손상은 ValueError 로 나와 500 이 됐다.
 _UNREADABLE = (OSError, SyntaxError, ValueError, Image.DecompressionBombError)
 
 
 class BoxIn(BaseModel):
-    # NaN·Infinity 는 422 (2026-11-05). FastAPI 는 본문을 json.loads 로 읽어 NaN 리터럴을 받고, 그 박스는
+    # NaN·Infinity 는 422. FastAPI 는 본문을 json.loads 로 읽어 NaN 리터럴을 받고, 그 박스는
     # Box.clamped 에서 '이미지 전체' 박스로 둔갑했다.
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -95,7 +95,7 @@ class BoxIn(BaseModel):
 
 
 class MaskIn(BaseModel):
-    # 가릴 영역 하나 — 사각형은 정규화 xyxy (2026-11-09, masks.py), 다각형은 pts 꼭짓점 [[x, y], …] (2026-11-19 — pts 가
+    # 가릴 영역 하나 — 사각형은 정규화 xyxy (masks.py), 다각형은 pts 꼭짓점 [[x, y], …] (pts 가
     # 있으면 다각형이고 x1~y2 는 보지 않는다). NaN·Infinity 는 박스처럼 422. 옛 화면은 x1~y2 만 보낸다.
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -121,7 +121,7 @@ class BoxesIn(BaseModel):
     # None(옛 화면·영역을 손대지 않은 저장)이면 영역은 그대로 둔다. [] 면 모두 지운다.
     masks: list[MaskIn] | None = None
     # 이 화면이 마지막으로 본 편집 버전(GET 의 rev·앞 저장의 응답 rev). 지금 버전과 다르면 409 — 그 사이 다른 탭·작업이 바꿨다
-    # (2026-11-29, store.set_boxes_rev). 없으면(옛 화면·도구) 견주지 않고 덮는다
+    # (store.set_boxes_rev). 없으면(옛 화면·도구) 견주지 않고 덮는다
     rev: int | None = None
 
 
@@ -149,7 +149,7 @@ class ImageTagIn(BaseModel):
 BULK_IDS_MAX = 20000
 
 
-class BulkTagIn(BaseModel):     # 이미지 보기 탭에서 여러 장을 골라 한꺼번에 (2026-11-04)
+class BulkTagIn(BaseModel):     # 이미지 보기 탭에서 여러 장을 골라 한꺼번에
     ids: list[int] = Field(max_length=BULK_IDS_MAX)
     tag_id: int
     on: bool = True
@@ -160,7 +160,7 @@ class BulkDomainIn(BaseModel):
     domain: str | None
 
 
-class MaskTemplateIn(BaseModel):    # 가릴 영역 템플릿 (2026-11-10) — 지금 이미지의 영역을 이름으로 남긴다
+class MaskTemplateIn(BaseModel):    # 가릴 영역 템플릿 — 지금 이미지의 영역을 이름으로 남긴다
     name: str
     masks: list[MaskIn]
     width: int | None = Field(default=None, gt=0)       # 만든 이미지의 화면 크기 — 비율이 다른 그림을 가린다
@@ -180,7 +180,7 @@ class BulkMaskTemplateIn(BaseModel):
 
 
 class BulkCameraIn(BaseModel):
-    # 고른 이미지만 다른(등록된) 카메라로 옮긴다 (2026-11-15, camera_move.py). dry_run 은 무엇이 바뀔지만 센다(확인 문구용)
+    # 고른 이미지만 다른(등록된) 카메라로 옮긴다 (camera_move.py). dry_run 은 무엇이 바뀔지만 센다(확인 문구용)
     ids: list[int] = Field(min_length=1, max_length=BULK_IDS_MAX)
     camera: str = Field(min_length=1, max_length=40)
     dry_run: bool = False
@@ -189,9 +189,9 @@ class BulkCameraIn(BaseModel):
 class ClassIn(BaseModel):
     name: str
     # 새 번호를 이미 쓰는 박스(목록 밖 번호)를 새 클래스 박스로 두고 더한다 — 없으면(기본) 그런 박스가 있을 때 409 와 `adopt` 로
-    # 묻는다(2026-12-05 5935117 독립 검증 store-6, server.adopt_reply). 값은 그 409 의 번호별 박스 수 {"<번호>": n}(adopt.boxes) 그대로 —
+    # 묻는다(server.adopt_reply). 값은 그 409 의 번호별 박스 수 {"<번호>": n}(adopt.boxes) 그대로 —
     # 쓰기 트랜잭션이 지금 센 수와 꼭 같을 때만 더하고(그 번호를 쓰는 박스가 이제 없으면 그대로 더한다 — 넘길 박스가 없다), 다르면
-    # 지금 수로 다시 409(store._adopt_check). 2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 참·거짓 하나라, 확인한 뒤 그새 그 번호로
+    # 지금 수로 다시 409(store._adopt_check). 전에는 참·거짓 하나라, 확인한 뒤 그새 그 번호로
     # 들어온 박스(폴더 스캔·다른 탭)까지 묻지 않고 넘겼다
     adopt: dict[int, int] | None = None
 
@@ -202,7 +202,7 @@ class ClassesIn(BaseModel):
 
 
 class ClassRemoveIn(BaseModel):
-    """맨 끝의 빈 클래스 지우기 (2026-12-03). 이름은 화면이 본 것 — 그새 목록이 바뀌었으면 409."""
+    """맨 끝의 빈 클래스 지우기. 이름은 화면이 본 것 — 그새 목록이 바뀌었으면 409."""
     index: int
     name: str
     dry_run: bool = False
@@ -218,7 +218,7 @@ class ProjectClassIn(BaseModel):
 
 
 class ProjectIn(BaseModel):
-    """새 프로젝트 (2026-11-29, projects.create_project). classes 는 프로젝트 클래스 순서대로 — 같은 이름은 한 클래스로 합친다."""
+    """새 프로젝트 (projects.create_project). classes 는 프로젝트 클래스 순서대로 — 같은 이름은 한 클래스로 합친다."""
     name: str = Field(max_length=100)
     title: str = Field(default="", max_length=200)
     weights: str = Field(max_length=1024)
@@ -231,21 +231,21 @@ class ModelPickIn(BaseModel):
 
 
 class ModelChangeIn(BaseModel):
-    """시작 모델 바꾸기 (2026-11-29, projects.change_model). picks 가 없으면(미리 보기만) 지금 class_map 으로 고른 것."""
+    """시작 모델 바꾸기 (projects.change_model). picks 가 없으면(미리 보기만) 지금 class_map 으로 고른 것."""
     weights: str = Field(max_length=1024)
     picks: list[ModelPickIn] | None = Field(default=None, max_length=5000)
     drop_aliases: list[str] = Field(default_factory=list, max_length=2000)
     # 붙일 새 클래스 번호를 이미 쓰는 박스를 그 클래스 박스로 두고 바꾼다 — 미리 보기의 adopt.boxes 번호별 수 {"<번호>": n}(ClassIn 의
-    # adopt 와 같다. 바꾸기만 본다). 없는데 그런 박스가 있으면 409(2026-12-05 0937f1a 독립 재검증 ce-1)
+    # adopt 와 같다. 바꾸기만 본다). 없는데 그런 박스가 있으면 409
     adopt: dict[int, int] | None = None
 
 
 class PredictIn(BaseModel):
     # 이미 검수 대기(pending)인 것까지 다시 돌릴지 여부
     include_pending: bool = False
-    # 타일 추론으로 돌릴지 (2026-11-10, 메뉴 '자동 라벨링 (타일)' — tiling.py). 기본은 통째 추론
+    # 타일 추론으로 돌릴지 (메뉴 '자동 라벨링 (타일)' — tiling.py). 기본은 통째 추론
     tiles: bool = False
-    # 이 작업 배치의 이미지만 (2026-11-23, workbatch.py — 작업 배치 보기의 '자동 라벨링'). 없으면 전체
+    # 이 작업 배치의 이미지만 (workbatch.py — 작업 배치 보기의 '자동 라벨링'). 없으면 전체
     work_batch: int | None = Field(None, ge=1)
 
 
@@ -273,7 +273,7 @@ class ExportIn(BaseModel):
 class RestoreIn(BaseModel):
     # 이력 한 줄의 어느 쪽으로 되돌릴지. 'before' = 그 저장 직전 상태
     which: str = Field("before", pattern="^(before|after)$")
-    # 화면이 본 편집 버전 — 다르면 409 (BoxesIn.rev 와 같다, Gemini 리뷰 #8c). 없으면 견주지 않는다
+    # 화면이 본 편집 버전 — 다르면 409 (BoxesIn.rev 와 같다). 없으면 견주지 않는다
     rev: int | None = None
 
 
@@ -308,7 +308,7 @@ class SegmentIn(BaseModel):
 
 
 class CaptureExtractIn(BaseModel):
-    # 영상 캡처 (2026-11-10, capture.py) — 몇 초마다 한 장, 뽑을 구간(영상 안 초). 범위 확인은 CaptureManager 가 한다
+    # 영상 캡처 (capture.py) — 몇 초마다 한 장, 뽑을 구간(영상 안 초). 범위 확인은 CaptureManager 가 한다
     model_config = ConfigDict(allow_inf_nan=False)
 
     every: float
@@ -333,7 +333,7 @@ class CaptureCommitIn(BaseModel):
 
 
 class CameraIn(BaseModel):
-    # 새 카메라 (2026-11-10, provenance.add_camera — 영상 캡처 탭의 '＋ 새로'). 값 규칙은 add_camera 가 본다(load_cameras 와 같다)
+    # 새 카메라 (provenance.add_camera — 영상 캡처 탭의 '＋ 새로'). 값 규칙은 add_camera 가 본다(load_cameras 와 같다)
     key: str = Field(min_length=1, max_length=40)
     kind: str = "cctv"
     place: str = Field(min_length=1, max_length=120)
@@ -347,15 +347,15 @@ class CameraIn(BaseModel):
 
 
 class UploadBeginIn(BaseModel):
-    # 웹 이미지 올리기 (2026-11-23, upload.py). camera 를 비우면 넣을 때 이 묶음용 카메라를 자동으로 등록한다(vid-NN)
+    # 웹 이미지 올리기 (upload.py). camera 를 비우면 넣을 때 이 묶음용 카메라를 자동으로 등록한다(vid-NN)
     camera: str | None = Field(None, max_length=64)
     name: str | None = Field(None, max_length=200)       # 작업 배치 이름 (없어도 된다)
-    # 키를 적어 준 새 카메라 (2026-11-29) — 영상 캡처의 '＋ 새로' 와 같은 칸·검사, 등록은 넣을 때(camera 와 함께 줄 수 없다)
+    # 키를 적어 준 새 카메라 — 영상 캡처의 '＋ 새로' 와 같은 칸·검사, 등록은 넣을 때(camera 와 함께 줄 수 없다)
     new_camera: CameraIn | None = None
 
 
 class CameraEditIn(BaseModel):
-    # 카메라 고치기 (2026-11-10, provenance.edit_camera) — 보낸 칸만 본다. new_key 는 이미지가 있으면 폴더·파일 이름·DB 까지
+    # 카메라 고치기 (provenance.edit_camera) — 보낸 칸만 본다. new_key 는 이미지가 있으면 폴더·파일 이름·DB 까지
     # 함께 바꾼다(camera_rename.py, 2026-11-11)
     new_key: str | None = Field(None, max_length=40)
     kind: str | None = None
@@ -370,7 +370,7 @@ class CameraEditIn(BaseModel):
 
 
 class CameraRemoveIn(BaseModel):
-    # 카메라 등록 지우기 (2026-11-10, provenance.remove_cameras) — 여러 대를 한 번에(파일도 한 번만 바꾼다)
+    # 카메라 등록 지우기 (provenance.remove_cameras) — 여러 대를 한 번에(파일도 한 번만 바꾼다)
     keys: list[str] = Field(min_length=1, max_length=500)
 
 
@@ -378,7 +378,7 @@ _ID_MAX = 2**63 - 1      # SQLite INTEGER 의 상한
 
 
 def _to_id(tok: str) -> int | None:
-    """ASCII 숫자로만 된 2^63 미만의 수면 그 값, 아니면 None (2026-11-05).
+    """ASCII 숫자로만 된 2^63 미만의 수면 그 값, 아니면 None.
 
     str.isdigit 은 '²'·'٣' 같은 유니코드 숫자도 참이라 int() 에서 500 이 나거나(²) 다른 수로 읽혔고(٣ → 3),
     2^63 이상은 SQLite 에 넘길 때 OverflowError(500)였다. 자릿수를 먼저 봐서 아주 긴 숫자로 int() 를 부르지 않는다.
@@ -445,7 +445,7 @@ def _host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
 
 
 class _RequestGuard:
-    """다른 사이트에서 부르기(CSRF)·DNS rebinding 을 막는다 (2026-11-05). 바깥 앱에 한 번만 건다.
+    """다른 사이트에서 부르기(CSRF)·DNS rebinding 을 막는다. 바깥 앱에 한 번만 건다.
 
     - 본문 없는 POST(학습·정리·휴지통 비우기·작업 중단 …)는 브라우저의 'simple request' 라, 아무 사이트의 페이지나
       사전 확인 없이 보내 200 을 받았다. 그래서 GET·HEAD·OPTIONS 가 아닌 요청은 `Sec-Fetch-Site` 가 있으면
@@ -491,7 +491,7 @@ class _RequestGuard:
 
 
 class _DailyBackup:
-    """DB 하루 사본(store.backup_daily)을 언제 뜰지 (2026-11-21).
+    """DB 하루 사본(store.backup_daily)을 언제 뜰지.
 
     켤 때 한 번 뜨고, 켜 둔 채 날이 바뀌면 그날 첫 변경 요청(GET·HEAD·OPTIONS 가 아닌 것 — _BackupOnWrite) 앞에서 한 번
     더 뜬다. 전에는 켤 때만 떠서, 자정을 넘겨 켜 둔 검수 서버는 다시 켤 때까지 새 사본이 없었다(검수 사본의 11-20 작업 —
@@ -499,7 +499,7 @@ class _DailyBackup:
     작업이 쓰는 몫만 다음 변경 요청 때의 사본에 섞인다). 동시에 들어온 요청에도 하나만 뜨게 잠근다. 실패해도 검수는
     되어야 하므로 알리기만 하고 그날은 다시 시도하지 않는다(디스크가 찼을 때 저장마다 사본을 뜨려 들지 않게).
 
-    **`day` 는 사본을 다 뜬(또는 실패한) 뒤에 바꾼다 (2026-11-23 Gemini 리뷰).** 뜨기 전에 바꾸면, 뜨는 동안 들어온 다른 변경
+    **`day` 는 사본을 다 뜬(또는 실패한) 뒤에 바꾼다.** 뜨기 전에 바꾸면, 뜨는 동안 들어온 다른 변경
     요청이 `due()` 에서 '오늘 것은 끝났다' 를 보고 잠금을 기다리지 않은 채 DB 에 써 버렸다 — 날이 바뀐 뒤의 변경이 그날 사본에
     섞일 수 있었다. 지금은 그 요청도 `run` 의 잠금에서 기다렸다가, 앞의 것이 끝난 것을 보고 지나간다.
     """
@@ -556,7 +556,7 @@ def _json_finite(v):
 
 
 async def _validation_error(request, exc: RequestValidationError) -> JSONResponse:
-    """FastAPI 기본 422 와 같고, 받은 값(input)의 NaN·Infinity 만 글자로 바꾼다 (2026-11-05). 본문의 NaN 을 BoxIn 이
+    """FastAPI 기본 422 와 같고, 받은 값(input)의 NaN·Infinity 만 글자로 바꾼다. 본문의 NaN 을 BoxIn 이
     거르면 그 값이 detail.input 에 그대로 실려 Starlette JSONResponse(allow_nan=False)가 422 대신 500 을 냈다."""
     return JSONResponse(status_code=422, content={"detail": _json_finite(jsonable_encoder(exc.errors()))})
 
@@ -605,23 +605,21 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     daily.run()
     # 설정에만 있는 뒤쪽 클래스를 DB 에 붙인다 — 시작 모델 바꾸기가 설정 파일을 쓴 뒤 DB 에 쓰기 전에 끊긴 때 등(덮지는 않는다 —
     # 앞부분이 다르면 알리기만, ingest.heal_config_classes — 2026-12-04 세 번째 리뷰 검증·B1 검증). 못 해도 서버는 켠다 — 그 함수는
-    # 예외를 내지 않지만, 설정의 값 하나가 서버를(탭 서버면 모든 프로젝트를) 못 켜게 하지 않게 여기서도 받는다(2026-12-05 77be829 독립
-    # 검증 server-3 — 전에는 classes 가 숫자·참·실수면 그 함수의 첫 줄이 TypeError 를 냈다)
+    # 예외를 내지 않지만, 설정의 값 하나가 서버를(탭 서버면 모든 프로젝트를) 못 켜게 하지 않게 여기서도 받는다(전에는 classes 가 숫자·참·실수면 그 함수의 첫 줄이 TypeError 를 냈다)
     try:
         for line in heal_config_classes(cfg, store):
             print(f"[{label}] {line}")
     except Exception as exc:
         print(f"[{label}] [경고] 설정과 DB 의 클래스를 맞추지 못했습니다({type(exc).__name__}: {exc})")
-    # 시작 모델 바꾸기의 복사가 끊겨(창 닫기·정전) 남은 수백 MB 임시 파일 — 같은 가중치를 다시 고를 때만 덮였다(2026-12-04 독립 검증
-    # V2[5], projects.sweep_stale_copies). 한 시간 넘게 안 바뀐 것만 — 다른 서버가 지금 복사하는 것은 건드리지 않는다
+    # 시작 모델 바꾸기의 복사가 끊겨(창 닫기·정전) 남은 수백 MB 임시 파일 — 같은 가중치를 다시 고를 때만 덮였다(projects.sweep_stale_copies). 한 시간 넘게 안 바뀐 것만 — 다른 서버가 지금 복사하는 것은 건드리지 않는다
     from .projects import sweep_stale_copies
 
     try:
         weights_dir = cfg.weights.parent
     except TypeError:
-        # model.weights 가 경로 글자가 아니다(손으로 고친 숫자 등) — 서버는 켜되(2026-12-05 264755c 독립 검증 A2 — 전에는 TypeError 로
+        # model.weights 가 경로 글자가 아니다(손으로 고친 숫자 등) — 서버는 켜되(전에는 TypeError 로
         # 서버를, 여러 프로젝트를 띄우면 모두를 못 켰다) 무엇을 고칠지 말한다: 이 프로젝트의 상태·시작 모델 창·자동 라벨링은 고칠 때까지
-        # 오류를 내고 학습은 끝난 뒤 운영 가중치를 올리지 못한다(전에는 '치우기를 건너뜁니다' 만 찍었다 — 77be829 독립 검증 D2)
+        # 오류를 내고 학습은 끝난 뒤 운영 가중치를 올리지 못한다(전에는 '치우기를 건너뜁니다' 만 찍었다)
         weights_dir = None
         print(f"[{label}] [경고] 설정 파일({cfg.path.name})의 model.weights 가 경로가 아닙니다"
               f"({type(cfg.get('model.weights')).__name__}: {repr(cfg.get('model.weights'))[:40]}) — 고칠 때까지 이 프로젝트의 화면"
@@ -660,7 +658,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     app.add_middleware(_BackupOnWrite, daily=daily)     # 하루 사본(위) — 켜 둔 채 날이 바뀌면 그날 첫 변경 요청 앞에서
 
     def score_of(boxes: list[Box]) -> float:
-        """박스 목록의 검수 우선순위(uncertainty). 같은 자리 일괄 수정·되돌리기도 이것으로 다시 매긴다 (2026-11-05)."""
+        """박스 목록의 검수 우선순위(uncertainty). 같은 자리 일괄 수정·되돌리기도 이것으로 다시 매긴다."""
         return image_uncertainty(
             [b.conf for b in boxes],
             low=float(cfg.get("review.low_band", 0.30)),
@@ -669,14 +667,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         )
 
     # 클래스 목록을 바꾸는 길(클래스 추가·고치기·시작 모델 바꾸기)을 한 줄로 세운다 — 시작 모델 바꾸기가 계획한 목록으로 쓰는 사이
-    # 더한 클래스가 덮이지 않게(2026-11-29, Gemini 리뷰 #11)
+    # 더한 클래스가 덮이지 않게
     class_lock = threading.Lock()
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
                    masks: list | None = None, expect_rev: int | None = None):
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
         expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
-        아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다, 2026-12-04 코드 리뷰)."""
+        아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다)."""
         return store.set_boxes_rev(image_id, boxes, uncertainty=score_of(boxes), source=source, batch=batch,
                                    masks=masks, expect_rev=expect_rev, check_classes=True)
 
@@ -712,13 +710,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         "export": _rel(default_export_dir(cfg)),
     }
 
-    # 엔드포인트의 `-> dict` 반환 주석은 지우지 말 것 (2026-11-05) — FastAPI 가 이 주석으로 Pydantic 직렬화를 거쳐
+    # 엔드포인트의 `-> dict` 반환 주석은 지우지 말 것 — FastAPI 가 이 주석으로 Pydantic 직렬화를 거쳐
     # NaN(작업 결과의 지표 등)을 null 로 바꿔 준다. 빼면 Starlette JSONResponse(allow_nan=False)가 500 을 낸다.
     @app.get("/api/state")
     def get_state() -> dict:
         job = jobs.current()
         classes = store.get_classes()
-        per_class = store.class_box_counts()      # 가릴 영역이 반 이상 덮은 박스는 total 에서 빼고 masked 로 (2026-12-03)
+        per_class = store.class_box_counts()      # 가릴 영역이 반 이상 덮은 박스는 total 에서 빼고 masked 로
         return {
             "classes": classes,
             "class_boxes": [per_class.get(i, {"total": 0}) for i in range(len(classes))],
@@ -764,7 +762,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         둘을 같이 주면 `empty` 가 이긴다 (store.list_images 참고). `domain=__none__` 은 미분류,
         `split=__none__` 은 미배정. `tag=3,7` 은 그 태그가 **모두** 붙은 것(`tagmode=any` 면 하나라도),
         `xtag=5,9` 는 그중 하나라도 붙은 것을 뺀다. `tag=__none__` 은 태그 없는 것(`xtag` 는 보지 않는다).
-        `wb=7` 은 작업 배치 7 의 이미지만, `wb=__none__` 은 배치 없는 이미지(2026-11-23, workbatch.py).
+        `wb=7` 은 작업 배치 7 의 이미지만, `wb=__none__` 은 배치 없는 이미지(workbatch.py).
         """
         if ids is not None:
             # 'id 로 열기': 쉼표·공백으로 구분한 id 와 범위(5493-5497). 상태 필터를 무시하고 준 순서대로.
@@ -932,7 +930,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         `imgsz` 는 박스 크기를 잴 학습 입력 크기(비우면 model.imgsz) — 긴 변을 거기에 맞췄을 때의 짧은 변 px 로 센다.
         `masked=drop`(기본)은 가릴 영역이 반 이상 덮어 학습 라벨에서 빠지는 박스를 세지 않고, `keep` 은 DB 박스를 전부 센다.
         `heat=1` 이면 **같은 스냅샷으로** 히트맵도 `heatmap` 에 싣는다(`cls`·`camera` 는 /api/health/heatmap 과 같고 히트맵만
-        거른다) — 화면을 열 때 DB 를 두 번 읽고 덮인 몫을 두 번 재지 않게(2026-11-15)."""
+        거른다) — 화면을 열 때 DB 를 두 번 읽고 덮인 몫을 두 번 재지 않게."""
         size = int(cfg.imgsz) if imgsz is None else int(imgsz)
         if not 32 <= size <= 8192:
             raise HTTPException(400, "imgsz 는 32~8192 입니다.")
@@ -973,7 +971,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     "cell": health_cell_images(snap, at, cls=cls, camera=camera or None, drop_masked=drop)}
         return health_heatmap(snap, cls=cls, camera=camera or None, drop_masked=drop)
 
-    # ── 태그 (2026-11-03): 비슷한 이미지끼리 사람이 이름을 붙여 묶는다. 라벨이 아니다 ──
+    # ── 태그: 비슷한 이미지끼리 사람이 이름을 붙여 묶는다. 라벨이 아니다 ──
 
     @app.get("/api/tags")
     def list_tags() -> dict:
@@ -1027,7 +1025,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, str(exc)) from exc
         return {"ok": True, "changed": n}
 
-    # ── 이미지 보기 탭(2026-11-04): 여러 장을 골라 태그·도메인을 한꺼번에 바꾼다 ──
+    # ── 이미지 보기 탭: 여러 장을 골라 태그·도메인을 한꺼번에 바꾼다 ──
     # /api/images/... 밑에 두지 않는다 — /api/images/{image_id}/... 와 겹치면 FastAPI 는 그 경로로 들어가
     # image_id 검사(422)에서 멈추고 다음 경로를 찾지 않는다.
 
@@ -1053,7 +1051,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, str(exc)) from exc
         return {"ok": True, "changed": n}
 
-    # ── 가릴 영역 템플릿 (2026-11-10, 사용자 요청): 고정 카메라 화면처럼 같은 자리를 여러 장에 덮을 때 이름(카메라A_1 …)을
+    # ── 가릴 영역 템플릿 (사용자 요청): 고정 카메라 화면처럼 같은 자리를 여러 장에 덮을 때 이름(카메라A_1 …)을
     # 붙여 둔 영역 묶음. 적용하면 이미지의 영역으로 복사된다(store 의 mask_templates 주석). 한 장 적용은 검수 화면이 영역을
     # 더해 평소처럼 저장(PUT boxes)하고, 여러 장은 이미지 보기에서 /api/bulk/mask-template — 일괄 수정 묶음(source bulk)이라
     # 상단 변경 기록에서 묶음째 되돌린다(store.revert_batch 가 영역도 되돌린다).
@@ -1166,7 +1164,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "model_version": row["model_version"],
             # 이미지 URL 의 캐시 무효화 토큰으로 쓴다 (아래 /file 주석 참고).
             "updated_at": row["updated_at"],
-            # 편집 버전 (2026-11-29, store 스키마 3) — 화면이 박스를 저장할 때 돌려보내 다른 탭의 저장을 덮지 않게 한다
+            # 편집 버전 (store 스키마 3) — 화면이 박스를 저장할 때 돌려보내 다른 탭의 저장을 덮지 않게 한다
             "rev": int(row["rev"]),
             "boxes": [b.to_dict() for b in boxes],
             "next_id": store.next_image_id(image_id, status="pending"),
@@ -1177,21 +1175,21 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "captured_at": row["captured_at"],
             "camera_place": _camera_place(row["camera"]),
             "domain": row["domain"],
-            # 작업 배치 (2026-11-23) — {id, kind, name, hold} 또는 없음. 화면은 hold 로 승인(Space)이 '검수 끝' 으로
+            # 작업 배치 — {id, kind, name, hold} 또는 없음. 화면은 hold 로 승인(Space)이 '검수 끝' 으로
             # 갈지 곧바로 '승인' 으로 갈지 정한다(app.js approveTarget)
             "work": _work_brief(row["work_batch"]),
             "tags": store.image_tag_ids(image_id),
             # 가릴 영역(사각형 [x1, y1, x2, y2]·다각형 [[x, y], …]) — masks.py. test 이미지도 둔다(채점에서 뺄 자리, 11-24)
             "masks": [to_wire(m) for m in store.get_masks(image_id)],
-            # 이 서버는 다각형을 안다 (2026-11-19) — 화면은 이것이 참일 때만 다각형을 그리게 한다. 서버를 다시 켜기 전에
+            # 이 서버는 다각형을 안다 — 화면은 이것이 참일 때만 다각형을 그리게 한다. 서버를 다시 켜기 전에
             # 페이지만 새로 고친 화면(새 app.js + 옛 서버)이 다각형을 옛 서버로 보내 바깥 사각형으로 바뀌지 않게
             "mask_poly": True,
         }
 
     def _servable(path: Path) -> None:
         """프로젝트의 그림 폴더(`cfg.image_roots` — DB 폴더·설정 data 의 폴더) 밖이면 403 — 있는지도 알리지 않는다
-        (2026-11-29, GPT-6.2 Astra 리뷰: 받은 DB 의 `images.path` 가 아무 파일이나 가리키면 원본 보기가 그것을 내줬다)."""
-        if not cfg.image_file_ok(path):        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님 (Gemini 리뷰 #2)
+        (GPT-6.2 Astra 리뷰: 받은 DB 의 `images.path` 가 아무 파일이나 가리키면 원본 보기가 그것을 내줬다)."""
+        if not cfg.image_file_ok(path):        # 그림 폴더 안 · 그림 확장자 · DB 폴더의 메타 자리 아님
             raise HTTPException(403, "프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖이거나 그림 파일이 아니라 내주지 않습니다 — "
                                      "그 폴더를 설정의 data 에 적거나 이미지를 데이터 폴더로 옮길 것")
 
@@ -1271,7 +1269,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         masks = clean_mask_input(row, payload.masks)
         try:
             n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev)
-        except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200 (Gemini 리뷰 #9)
+        except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다 — 아무것도 쓰지 않았다
             raise HTTPException(400, f"없는 클래스 인덱스입니다: {', '.join(map(str, exc.missing))}") from exc
@@ -1299,7 +1297,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if entry is None or entry["image_id"] != image_id:
             raise HTTPException(404, "그 이력을 찾을 수 없습니다.")
         which = payload.which if payload else "before"
-        # 그림을 잘라 바꾼 뒤(source='crop')에는 그 전 박스가 통째 화면 좌표라 되돌리면 어긋난다 (2026-11-09).
+        # 그림을 잘라 바꾼 뒤(source='crop')에는 그 전 박스가 통째 화면 좌표라 되돌리면 어긋난다.
         # 자르기 한 줄 자신은 '후' 만 지금 좌표다.
         if any(c > entry_id or (c == entry_id and which == "before") for c in store.crop_entries(image_id)):
             raise HTTPException(409, "이 기록 뒤에 그림을 잘라 박스 좌표가 달라져서 되돌릴 수 없습니다.")
@@ -1310,7 +1308,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         # 그 저장에서 가릴 영역도 바뀌었으면 영역도 그때로 (아니면 None — 지금 영역을 그대로 둔다)
         masks = entry[f"masks_{which}"]
         try:
-            # 화면이 본 편집 버전과 견준다(Gemini 리뷰 #8c — 전에는 견주지 않아 다른 탭이 고친 것을 409 없이 덮었다)
+            # 화면이 본 편집 버전과 견준다(전에는 견주지 않아 다른 탭이 고친 것을 409 없이 덮었다)
             n_before, n_after, rev = save_boxes(image_id, boxes, source="restore", masks=masks,
                                                 expect_rev=payload.rev if payload else None)
         except LookupError:
@@ -1370,7 +1368,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if not change:
             return {"changed": 0, "batch": None}
         classes = store.get_classes()
-        # 그새 맨 끝 클래스를 지웠으면 이름이 없다 — 여기서 500 으로 멈추지 않는다(2026-12-04). 받는 클래스(to_cls)가 지워졌으면 아래
+        # 그새 맨 끝 클래스를 지웠으면 이름이 없다 — 여기서 500 으로 멈추지 않는다. 받는 클래스(to_cls)가 지워졌으면 아래
         # set_class_bulk 가 400 으로 막고, 바꿀 클래스(from_cls)만 지워졌으면(박스가 0개라 지우기가 통과했다 — 바꿀 박스도 없다) 그대로
         # 가고 묶음 이름에 cls_N 이 남는다
         cname = lambda c: classes[c] if 0 <= c < len(classes) else f"cls_{c}"
@@ -1380,7 +1378,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         by_image: dict[int, list[int]] = {}
         for m in change:
             by_image.setdefault(m["image_id"], []).append(m["id"])
-        # 찾을 때 본 박스 값 — 적용하는 트랜잭션 안에서 그대로인지 다시 본다(박스 행 id 는 다시 쓰일 수 있다, Gemini 리뷰 #9)
+        # 찾을 때 본 박스 값 — 적용하는 트랜잭션 안에서 그대로인지 다시 본다(박스 행 id 는 다시 쓰일 수 있다)
         expect = {m["id"]: (int(m["cls"]), m["cx"], m["cy"], m["w"], m["h"]) for m in change}
         try:
             n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect)
@@ -1426,7 +1424,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, f"없는 클래스 인덱스입니다: {payload.cls}")
 
         path = Path(row["path"])
-        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다(Gemini 리뷰 #3)
+        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다
         if not path.exists():
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
 
@@ -1460,7 +1458,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if row is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         path = Path(row["path"])
-        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다(Gemini 리뷰 #3)
+        _servable(path)                         # 그림 폴더 밖·그림 아닌 파일은 열지 않는다
         if not path.exists():
             raise HTTPException(410, f"원본 파일이 사라졌습니다: {path}")
         try:
@@ -1484,7 +1482,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         try:
             rev = store.set_status(image_id, payload.status, expect_rev=payload.rev)
-        except LookupError:                     # 확인한 뒤 그새 지워졌다 (Gemini 리뷰 #9)
+        except LookupError:                     # 확인한 뒤 그새 지워졌다
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -1498,7 +1496,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def alias_key_block(names) -> None:
         """class_map 의 키(모델 클래스 이름)와 같은 이름의 프로젝트 클래스는 받지 않는다 — 그 별칭이 조용히 안 먹게 된다
-        (2026-11-29, classmap.py 머리말)."""
+        (classmap.py 머리말)."""
         try:
             keys = {norm_class(k): (k, v) for k, v in cfg.class_map.items()}
         except ValueError as exc:
@@ -1511,7 +1509,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def write_classes_txt(names: list[str]) -> str | None:
         """classes.txt 에 전체 목록(`config.write_classes_txt` — 규칙·이유는 그 docstring). **못 쓰면 경고를 찍고 그 글을 돌려준다** —
-        부르는 쪽은 DB 의 목록을 이미 바꿨으니 요청을 500 으로 끝내지 않고 응답의 `warning` 으로 알린다(2026-12-04 코드 리뷰)."""
+        부르는 쪽은 DB 의 목록을 이미 바꿨으니 요청을 500 으로 끝내지 않고 응답의 `warning` 으로 알린다."""
         msg = write_classes_txt_file(cfg, names)
         if msg:
             print(f"[{label}] [경고] {msg}", flush=True)
@@ -1519,7 +1517,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def class_name_block(names: list[str], have: list[str] = ()) -> None:
         """프로젝트 클래스 이름으로 못 쓰는 이름(`classmap.name_problem` — '#' 시작·줄바꿈·길이)과 대소문자·빈칸만 다른 이름
-        (모델 이름은 그렇게 견주어 잇는다 — `classmap.norm`)을 400 으로 (2026-12-01, Gemini 리뷰 묶음 10 — 전에는 '#comment'·
+        (모델 이름은 그렇게 견주어 잇는다 — `classmap.norm`)을 400 으로 (전에는 '#comment'·
         줄바꿈이 든 이름을 받아 classes.txt 를 되살릴 때 주석·두 줄로 읽혔다). have — 이미 있는 이름(같은 글자는 그 클래스)."""
         for n in names:
             why = name_problem(n)
@@ -1535,7 +1533,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     @app.post("/api/classes")
     def add_class(payload: ClassIn) -> dict:
         name = payload.name.strip()
-        # 검사·더하기·classes.txt 까지 한 잠금 — 시작 모델 바꾸기(class_map 을 바꾼다)와 겹치지 않게(Gemini 리뷰 #11·묶음 10)
+        # 검사·더하기·classes.txt 까지 한 잠금 — 시작 모델 바꾸기(class_map 을 바꾼다)와 겹치지 않게
         with class_lock:
             numbering = store.class_numbering_problem()     # 빈 자리 뒤에 더하면 목록의 자리와 번호가 더 어긋난다(V6[2])
             if numbering:
@@ -1555,13 +1553,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
 
     def class_locked(classes: list[str], raw: dict | None = None) -> dict[int, str]:
-        """화면에서 지울 수 없는 클래스 {번호: 까닭} (2026-12-03) — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
+        """화면에서 지울 수 없는 클래스 {번호: 까닭} — 설정 파일의 classes 에 적힌 것(다음 폴더 스캔이
         `discover_classes` 로 되살린다)과 class_map 이 모델 클래스를 받아 오는 것(지우면 그 별칭이 갈 곳을 잃는다). class_map 이
         틀린 모양이면 전부 잠근다(무엇을 가리키는지 모른다). raw 는 볼 설정 — 기본은 서버를 켤 때 읽은 `cfg.raw`, 지우기는 디스크의
-        설정 파일을 다시 읽은 것도 본다(`disk_config` — 2026-12-04 독립 검증 V1[2]). classes 가 이름 목록이 아니면(손으로 고친 숫자·
+        설정 파일을 다시 읽은 것도 본다(`disk_config`). classes 가 이름 목록이 아니면(손으로 고친 숫자·
         참·글자, 빈 `-` 줄 같은 이름 아닌 항목 — `ingest.listed_names`) 전부 잠근다 — 전에는 len() 의 TypeError 로 지우기·미리 보기가
-        409 대신 500 이었다(2026-12-05 264755c 독립 검증 A3, 항목은 3988424 독립 검증 seed-2). 까닭은 켤 때·스캔의 경고와 같은 글이다
-        (`ingest.classes_problem` — 2026-12-05 5935117 독립 검증 store-5: 전에는 글을 따로 지어 빈칸뿐인 항목을 '클래스 이름이 아니라(str)'
+        409 대신 500 이었다. 까닭은 켤 때·스캔의 경고와 같은 글이다
+        (`ingest.classes_problem` — 전에는 글을 따로 지어 빈칸뿐인 항목을 '클래스 이름이 아니라(str)'
         라고 했고, 같은 이름이 두 번인 목록(이것도 이름 목록이 아니다 — seed-3·seed-4)에는 '1번째 항목이 …(NoneType)' 이라고 할 뻔했다)."""
         raw = cfg.raw if raw is None else raw
         listed = raw.get("classes")
@@ -1585,9 +1583,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """설정 파일을 지금 디스크에서 다시 읽은 것 — 파일이 없으면 None(파일 없이 만든 설정 — 켤 때 읽은 것만 본다), 빈 문서는 {}.
         못 읽으면 409 — 무엇이 적혀 있는지 모르면 지우지 않는다: UTF-8 이 아님(앞의 BOM 은 YAML 이 건너뛴다)·깨진 YAML·'이름: 값'
         꼴이 아닌 문서. `Config.load`(`safe_load(...) or {}`)는 [] · false · 0 같은 빈 값의 문서도 {} 로 읽지만 여기서는 409 다
-        (2026-12-05 264755c 독립 검증 A4 — 전에는 'Config.load 와 같은 읽기' 라고 적었다). 클래스 지우기가 부른다: 같은 프로젝트를
+        (전에는 'Config.load 와 같은 읽기' 라고 적었다). 클래스 지우기가 부른다: 같은 프로젝트를
         띄운 다른 서버의 시작 모델 바꾸기가 DB 에만 있던 클래스를 설정 파일에 적었는데, 이 서버는 켤 때 읽은 `cfg.raw` 만 봐서 그
-        클래스를 지워 설정과 DB 가 갈렸다(2026-12-04 독립 검증 V1[2])."""
+        클래스를 지워 설정과 DB 가 갈렸다."""
         name = cfg.path.name
         try:
             text = cfg.path.read_text(encoding="utf-8")
@@ -1611,7 +1609,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def odd_boxes_why(index: int, n: int, then: str) -> str:
         """클래스 번호가 정수가 아닌 박스 n 개(index 이상의 실수 — `store.boxes_from_class_detail` 의 None 키 가운데 이미지 행이 있는
         것)를 고칠 곳으로 말하는 글. 클래스 칸의 수·필터에 안 나오니 그 박스가 든 이미지의 id 와 찾는 SQL 을 말한다 — 지우기와 목록
-        바꾸기가 함께 쓴다(2026-12-05 3988424 독립 검증 store-1: 목록 바꾸기는 그 박스를 '클래스 10 번 이상을 쓰는 박스' 라고 해 클래스
+        바꾸기가 함께 쓴다(목록 바꾸기는 그 박스를 '클래스 10 번 이상을 쓰는 박스' 라고 해 클래스
         칸으로 찾게 했다). then 은 고친 뒤 할 수 있는 일."""
         ids, n_img = store.images_with_boxes_from(index, odd=True)
         more = f" 외 {n_img - len(ids)}장" if n_img > len(ids) else ""
@@ -1627,7 +1625,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def list_change_words(n_names: int, n_now: int) -> tuple[str, str]:
         """목록 바꾸기(`PUT /api/classes`)를 막는 글의 머리와 고친 뒤에 할 수 있는 일 — **줄이는 요청(n_names < 지금 길이 n_now)만**
-        '줄일' 이라 하고, 같은 길이·늘리기·이름만 바꾸기는 '이 목록(N개)으로 바꿀' 이라 한다(2026-12-05 5935117 독립 검증 store-3 — 전에는
+        '줄일' 이라 하고, 같은 길이·늘리기·이름만 바꾸기는 '이 목록(N개)으로 바꿀' 이라 한다(전에는
         어느 거절이든 'N개로 줄일 수 없습니다 … 줄일 수 있습니다' 라 늘리는 요청에도 줄인다고 하고 줄이라고 안내했다)."""
         if n_names < n_now:
             return f"{n_names}개로 줄일 수 없습니다", "줄일 수 있습니다"
@@ -1636,8 +1634,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def shrink_why(n_names: int, n_now: int) -> str | None:
         """목록을 n_names 개로 바꾸면 목록 밖이 될 박스(그 번호 이상 — 정수와 실수, 이미지 행이 없는 것도: `set_classes(refuse_used=True)`
         와 같은 셈)를 고칠 곳으로 말하는 글, 없으면 None — `PUT /api/classes` 가 쓴다. 전에는 정수 번호만 보는 `max_class_id` 로 먼저 보고,
-        실수 번호의 박스는 쓰기 트랜잭션이 막은 뒤 '클래스 10 번 이상을 쓰는 박스' 라고 해 어디에서도 찾을 수 없었다(2026-12-05 3988424
-        독립 검증 store-1). 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다). n_now 는 같은 잠금
+        실수 번호의 박스는 쓰기 트랜잭션이 막은 뒤 '클래스 10 번 이상을 쓰는 박스' 라고 해 어디에서도 찾을 수 없었다. 정수 번호의 박스는 그 박스가 든 이미지의 id 를 말한다(목록 밖 번호면 클래스 칸에 없다). n_now 는 같은 잠금
         안에서 읽은 지금 목록의 길이 — 줄이는 요청인지로 글을 고른다(`list_change_words`)."""
         held = store.boxes_from_class_detail(n_names)
         if not held:
@@ -1662,11 +1659,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     confirmed: dict[int, int] | None = None) -> JSONResponse:
         """클래스(new — {새 번호: 이름})를 더하면 그 번호를 이미 쓰는 박스(held — `store.ClassAdopts`. 목록 밖 번호라 클래스 칸·필터에
         안 나온다 — 앱 밖에서 쓴 줄이거나 이름을 잃은 클래스의 박스)가 말없이 새 클래스 박스가 된다 — 409 와 그 글·`adopt`(화면이 묻는 데
-        쓰는 값)로 답한다(2026-12-05 5935117 독립 검증 store-6 — 전에는 맨 끝 지우기는 같은 박스 때문에 막으면서 더하기·목록 늘리기는
+        쓰는 값)로 답한다(전에는 맨 끝 지우기는 같은 박스 때문에 막으면서 더하기·목록 늘리기는
         200 으로 그 박스를 새 클래스에 넘겼다: 승인 장이면 아무도 그 클래스로 그리지 않은 박스가 학습에 들어간다). 요청의 adopt 에 이
         409 의 번호별 수({"<번호>": n})를 실어 다시 보내면, 쓰기 트랜잭션이 센 수가 그것과 꼭 같을 때만 그대로 한다(그 번호를 쓰는 박스가
         이제 없어도 그대로 — 넘길 박스가 없으니 묻지 않는다. 그래서 held 는 늘 비어 있지 않다) — confirmed 는 요청이
-        실어 온 수이고, 있으면(센 수와 달랐다) 확인한 뒤 박스가 바뀌었다고 앞에 말한다(2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 adopt:
+        실어 온 수이고, 있으면(센 수와 달랐다) 확인한 뒤 박스가 바뀌었다고 앞에 말한다(전에는 adopt:
         true 하나라 확인한 뒤 그새 생긴 박스까지 넘겼다). 그 박스가 든 이미지는 지우기의 '목록에 없는 번호' 와 같이 id 로 말하고(앞
         20장 — 'id 로 열기'), 이미지 행이 없는 박스는 따로 센다(어느 화면에도 없다 — `store.adopt_info`, 새 번호 범위만). act 는 요청의
         말(더하기 '더하' · 목록 바꾸기·시작 모델 바꾸기 '바꾸')."""
@@ -1707,7 +1704,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         try:
             with jobs.idle(), class_lock:
                 # 번호(idx)에 빈 자리가 있으면 아래의 자리 검사와 store 의 번호 검사가 갈린다 — 미리 보기는 통과하고 진짜 지우기만
-                # '목록이 바뀌었습니다' 였다(새로 고쳐도 같았다, 2026-12-04 독립 검증 V6[2])
+                # '목록이 바뀌었습니다' 였다(새로 고쳐도 같았다)
                 numbering = store.class_numbering_problem()
                 if numbering:
                     raise HTTPException(409, numbering)
@@ -1735,11 +1732,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 # 손상된 박스). 전에는 이미지를 잇는 class_box_counts 로 세고 뒤 번호를 빼, 미리 보기는 200 인데 묻고 난 뒤의 지우기가
                 # '그새 생겼습니다' 409 였다(2026-12-04 리뷰·다시 리뷰). 화면은 목록 밖 번호를 받지 않는다.
                 # 이미지 행이 없는 박스는 어느 화면에도 없으니 따로 센다 — 전에는 그 박스까지 '바꾸거나 지운 뒤에'·데이터 점검의 cls_N
-                # 으로 보내 따라 할 수 없었다(2026-12-04 독립 검증 V6). 목록 밖 번호는 이미지 목록의 필터가 받지 않으니(400) 그 박스가
+                # 으로 보내 따라 할 수 없었다. 목록 밖 번호는 이미지 목록의 필터가 받지 않으니(400) 그 박스가
                 # 든 이미지의 id 를 말한다 — 'id 로 열기' 는 상태를 가리지 않는다. 전에는 데이터 점검의 '박스 위치' 로 보내 휴지통에 든
                 # 이미지의 박스는 어디에도 안 나왔다(8c34aa0 검증 B3)
                 # 클래스 번호가 정수가 아닌 실수 박스(앱 밖에서 쓴 10.5 등 — 키 None)도 따로 센다: 클래스 칸의 수와 필터에는 안 나오니
-                # '이 클래스 박스' 라고 하면 따라 할 수 없다(2026-12-05 77be829 독립 검증 server-2). 글자·BLOB 번호는 어느 번호도
+                # '이 클래스 박스' 라고 하면 따라 할 수 없다. 글자·BLOB 번호는 어느 번호도
                 # 가리키지 않아 세지 않는다(store.boxes_from_class_detail)
                 held = store.boxes_from_class_detail(i)
                 own, own_gone = held.get(i, (0, 0))
@@ -1767,12 +1764,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     raise HTTPException(409, " · ".join(why))
                 if payload.dry_run:
                     # 진짜 지우기와 같은 트랜잭션의 확인을 거친다 — 미리 보기는 통과하는데 묻고 난 뒤의 지우기만 막히는 일이 위의 검사를
-                    # 바꿔도 다시 생기지 않게(2026-12-04 독립 검증 V6[2])
+                    # 바꿔도 다시 생기지 않게
                     store.remove_last_class(i, name, dry_run=True)
                     return {"index": i, "name": name, "history": store.class_history_refs(i)}
                 store.remove_last_class(i, name)
                 classes = store.get_classes()
-                warn = write_classes_txt(classes)       # 못 써도 지우기는 됐다 — 500 대신 경고로(2026-12-04 코드 리뷰)
+                warn = write_classes_txt(classes)       # 못 써도 지우기는 됐다 — 500 대신 경고로
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 클래스를 지우지 않습니다 — 끝난 뒤에 하세요") from exc
@@ -1799,8 +1796,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 class_name_block(names)
                 alias_key_block(names)
                 # 번호(idx)에 빈 자리가 있으면 먼저 그것을 말한다 — store.set_classes 가 어차피 막는데(아래 409), 빈 자리 뒤 클래스에
-                # 박스가 있으면 아래의 '줄일 수 없습니다'(400)가 먼저 나와 목록을 줄이지 않았는데 줄인다고 했다(2026-12-05 77be829 독립
-                # 검증 D5)
+                # 박스가 있으면 아래의 '줄일 수 없습니다'(400)가 먼저 나와 목록을 줄이지 않았는데 줄인다고 했다
                 numbering = store.class_numbering_problem()
                 if numbering:
                     raise HTTPException(409, numbering)
@@ -1809,7 +1805,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 if why:
                     raise HTTPException(400, why)
                 try:
-                    # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다(2026-12-04 코드 리뷰).
+                    # 위의 확인 뒤 그새 저장된 박스가 새 목록 밖 번호를 쓰면 쓰기 트랜잭션 안에서 다시 막는다.
                     # 늘려서 새로 생기는 번호를 이미 쓰는 박스도 같은 트랜잭션이 막는다(adopt — store-6)
                     store.set_classes(names, drop_extra=True, refuse_used=True,
                                       adopt=False if payload.adopt is None else payload.adopt)
@@ -1820,8 +1816,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 except ClassAdopts as exc:          # 아무것도 안 바꿨다 — 409 의 번호별 수를 adopt 로 다시 보내면 그대로 바꾼다(ce-2)
                     return adopt_reply({k: names[k] for k in exc.held}, exc.held, "바꾸", confirmed=payload.adopt)
                 except ClassNumbering as exc:
-                    # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(2026-12-05
-                    # 264755c 독립 검증 S2 — store.set_classes 가 막는다. 전에는 500)
+                    # 번호에 빈 자리가 있으면 통째로 다시 매기지 않는다 — 박스는 옛 번호 그대로라 다른 클래스가 된다(store.set_classes 가 막는다. 전에는 500)
                     raise HTTPException(409, exc.problem) from exc
                 warn = write_classes_txt(names)
                 classes = store.get_classes()
@@ -1831,7 +1826,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return {"classes": classes, **({"warning": warn} if warn else {})}
 
     # ------------------------------------------------------------ 시작 모델
-    # '모델 → 시작 모델 바꾸기…' (2026-11-29, projects.change_model·classmap.plan_model_change, 화면 web/project.js 의 mc*).
+    # '모델 → 시작 모델 바꾸기…' (projects.change_model·classmap.plan_model_change, 화면 web/project.js 의 mc*).
     # 프로젝트 앱에 둔다 — `--config` 로 하나만 띄운 서버에서도 된다(새 프로젝트 만들기는 루트 앱).
 
     @app.get("/api/model")
@@ -1851,7 +1846,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             # 상대경로는 사용자 데이터 기준으로 본다(resolve) — Path 그대로면 서버를 켠 폴더 기준이 된다
             "base": str(cfg.get("model.base") or ""), "base_exists": resolve(cfg.base_weights).is_file(),
             # 그 파일을 읽기의 답 path·가중치 목록과 같은 글로(없으면 '') — 시작 모델 창이 이 답을 받자마자(첫 읽기 전에)
-            # 지금 시작 모델을 알아본다(2026-12-05 0937f1a 독립 재검증 sm-1, projects.start_model_path)
+            # 지금 시작 모델을 알아본다(projects.start_model_path)
             "base_path": _projects.start_model_path(cfg),
             "weights": _rel(cfg.weights), "trained": cfg.weights.exists(), "active": _rel(resolve(cfg.active_weights())),
             "classes": classes, "class_map": aliases, "class_map_error": bad,
@@ -1888,7 +1883,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if payload.picks is None:
             raise HTTPException(400, "고른 클래스(picks)가 없습니다 — 미리 보기는 POST /api/model/plan")
         try:
-            # 작업이 돌지 않을 때만, 바꾸는 동안은 새 작업도 클래스 추가도 못 끼게(Gemini 리뷰 #11 — 전에는 busy 를 잠금 없이 보고,
+            # 작업이 돌지 않을 때만, 바꾸는 동안은 새 작업도 클래스 추가도 못 끼게(전에는 busy 를 잠금 없이 보고,
             # 클래스 추가와도 겹쳐 그 사이 더한 클래스를 계획한 목록이 덮었다)
             with jobs.idle(), class_lock:
                 summary = _projects.change_model(cfg, store, weights=payload.weights,
@@ -1896,7 +1891,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                                  drop_aliases=payload.drop_aliases, adopt=payload.adopt)
         except _projects.ModelAdopts as exc:
             # 붙일 새 번호를 이미 쓰는 박스가 있는데 확인한 수(adopt)가 없거나 지금 센 것과 다르다 — 아무것도 바꾸지 않았다(설정 파일을
-            # 되돌리고 이번에 복사한 가중치도 지운 뒤). 클래스 더하기와 같은 409(2026-12-05 0937f1a 독립 재검증 ce-1)
+            # 되돌리고 이번에 복사한 가중치도 지운 뒤). 클래스 더하기와 같은 409
             return adopt_reply(exc.names, exc.held, "바꾸", confirmed=exc.confirmed)
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
@@ -1922,7 +1917,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def job_scan() -> dict:
         def work(job) -> dict:
             with ingest_lock:
-                # 이 스캔이 새로 등록한 미라벨 이미지는 작업 배치 하나가 된다 (2026-11-23, workbatch.py)
+                # 이 스캔이 새로 등록한 미라벨 이미지는 작업 배치 하나가 된다 (workbatch.py)
                 report = ingest_as_batch(cfg, store, "scan")
             discover_classes(cfg, store)
             print(report.summary())
@@ -1940,7 +1935,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             free_gpu()
             labeler = AutoLabeler(cfg, store)
             # 미라벨만(include_pending 이면 검수 대기도), 배치를 주면 그 배치에서만 — '검수 끝'·승인은 건드리지 않는다.
-            # 대상은 run 이 '시작 때 본 값' 을 뜨는 같은 읽기에서 고른다(2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 여기서 id 를
+            # 대상은 run 이 '시작 때 본 값' 을 뜨는 같은 읽기에서 고른다(GPT-6.2 Astra 리뷰 — 전에는 여기서 id 를
             # 먼저 고르고 run 이 행을 다시 읽어, 그 사이 승인한 이미지의 승인 상태를 기준으로 삼아 예측으로 덮었다)
             statuses = ("unlabeled", "pending") if payload.include_pending else ("unlabeled",)
 
@@ -1952,7 +1947,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             return {"processed": report.processed, "boxes": report.boxes, "work_batch": wb,
                     "skipped_changed": report.skipped_changed, "tiled": report.tiled if payload.tiles else None}
 
-        # 무엇을 돌리는지를 작업 칸 제목에 남긴다 (2026-11-29, GPT-6.2 Astra 제안 1번 — 위쪽 메뉴는 프로젝트 전체, 작업 배치 카드는
+        # 무엇을 돌리는지를 작업 칸 제목에 남긴다 (GPT-6.2 Astra 제안 1번 — 위쪽 메뉴는 프로젝트 전체, 작업 배치 카드는
         # 그 배치만인데 둘 다 '자동 라벨링' 이었다)
         what = "미라벨·검수 대기" if payload.include_pending else "미라벨"
         scope = (f"작업 {wb}의 {what}" if wb is not None else f"전체 {what}") + (" · 타일" if payload.tiles else "")
@@ -1999,7 +1994,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     # -------------------------------------------------------------- WSL 학습
 
-    # WSL 학습은 Windows 의 선택 기능이다 (2026-11-28, 포터블 2단계) — 모듈은 WSL 요청이 올 때만 불러 온다(`_wsl`).
+    # WSL 학습은 Windows 의 선택 기능이다 (포터블 2단계) — 모듈은 WSL 요청이 올 때만 불러 온다(`_wsl`).
     # `supported` 가 거짓이면(Windows 가 아니거나 WSL 스크립트가 없다) 화면은 버튼을 감추고, 작업은 GPU 를 잡기 전에 400.
 
     def _wsl():
@@ -2130,10 +2125,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
         return job.to_dict()
 
-    # ------------------------------------------------------------------ 영상 캡처 (2026-11-10, capture.py)
+    # ------------------------------------------------------------------ 영상 캡처 (capture.py)
     # 영상을 올려 몇 초마다 한 장 뽑고, 고른 것만 unlabeled/<카메라>/ 에 넣는다. 작업 큐(jobs)를 쓰지 않는다 — 학습이
     # 도는 몇 시간 동안에도 캡처할 수 있게. 넣기의 스캔만 '폴더 스캔' 과 같은 잠금(ingest_lock)을 쥔다.
-    # 넣기는 class_lock 도 쥔다(2026-12-04 독립 검증 V6[3]) — 작업 큐 밖이라 jobs.idle 이 막지 못해, 스캔이 시드 COCO 의 카테고리를
+    # 넣기는 class_lock 도 쥔다 — 작업 큐 밖이라 jobs.idle 이 막지 못해, 스캔이 시드 COCO 의 카테고리를
     # 읽어 둔 목록의 번호로 잇는 사이 맨 끝 클래스를 지우면 그 시드 박스가 목록 밖 번호로 남았다(다음에 더한 클래스가 가져갔다). 잠금
     # 순서는 capman.commit_lock → ingest_lock → class_lock — class_lock 을 쥔 길(클래스 더하기·지우기·목록·시작 모델 바꾸기)은 앞의
     # 둘을 쥐지 않는다. 다른 프로세스(CLI 스캔)와는 store.ingest_batch(check_classes) 가 쓰는 순간 본다. '폴더 스캔' 작업은 쥐지
@@ -2246,7 +2241,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(409, str(exc)) from None
 
     def _rename_with_files(key: str, new_key: str, values: dict):
-        """이미지가 있는 카메라의 키 바꾸기 (2026-11-11, camera_rename.py) — 폴더·파일 이름·DB·cameras.yaml 을 함께.
+        """이미지가 있는 카메라의 키 바꾸기 (camera_rename.py) — 폴더·파일 이름·DB·cameras.yaml 을 함께.
         **작업 큐에서 돌린다** — 학습·자동 라벨링·정리처럼 파일 경로를 읽는 작업과 겹치지 않게(도는 작업이 있으면 409, 바꾸는
         동안은 다른 작업이 시작되지 않는다). 이 요청은 끝날 때까지 기다렸다 결과를 돌려준다."""
         box: dict = {}
@@ -2262,7 +2257,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                     report = apply_rename(cfg, store, plan, edit_yaml=lambda: _edit_camera(key, values, new_key))
                     box["renamed"] = True
                     cam, changed = report.pop("yaml")
-                    _rename_sessions(key, cam.key)              # 같은 잠금 안에서(Gemini 리뷰 — 아래 change_camera)
+                    _rename_sessions(key, cam.key)              # 같은 잠금 안에서(아래 change_camera)
                     recalculated = _recount_times(cam) if "tz" in changed else 0
             except HTTPException as exc:
                 box["http"] = exc
@@ -2298,7 +2293,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def _rename_sessions(old: str, new: str) -> None:
         """넣기 전인 영상 캡처 세션·이미지 올리기 묶음이 고른 카메라 키를 새 키로 — **넣기와 같은 잠금(commit_lock) 안에서** 부를 것
-        (2026-11-29, Gemini 리뷰: 잠금을 푼 뒤 바꾸던 때는 그 사이 넣기가 옛 키로 돌아 '등록에 없는 카메라' 로 깨졌다)."""
+        (잠금을 푼 뒤 바꾸던 때는 그 사이 넣기가 옛 키로 돌아 '등록에 없는 카메라' 로 깨졌다)."""
         capman.rename_camera(old, new)
         upman.rename_camera(old, new)       # 넣기 전인 이미지 올리기 묶음도 새 키로
 
@@ -2346,7 +2341,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         bad = [k for k in keys if not is_camera_key(k)]
         if bad:
             # 꼴이 틀린 키는 잠금·폴더 훑기 전에 거절 — 전에는 `../`·절대경로 키로 unlabeled 밖을 rglob 해 그 자리에 파일이 있는지가
-            # 409 글로 드러났다(2026-11-29, Gemini 리뷰)
+            # 409 글로 드러났다
             raise HTTPException(400, f"카메라 키 꼴이 아닙니다: {', '.join(bad[:5])}")
         with capman.commit_lock, ingest_lock:
             usage = _camera_usage(keys)
@@ -2355,7 +2350,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 why = "; ".join(f"{k}: " + ", ".join(([f"DB 이미지 {u['db']}장"] if u["db"] else [])
                                                        + [f"{f} 에 파일" for f in u["files"]]) for k, u in busy.items())
                 raise HTTPException(409, f"이미지가 남아 있는 카메라는 지울 수 없습니다(아무것도 안 지움) — {why}")
-            # 넣기 전인 이미지 올리기 묶음이 고른 카메라도 막는다 (2026-11-27) — 지우면 그 묶음은 넣을 수 없고, 묶음의
+            # 넣기 전인 이미지 올리기 묶음이 고른 카메라도 막는다 — 지우면 그 묶음은 넣을 수 없고, 묶음의
             # 카메라를 바꾸는 길이 없어 올린 그림을 버려야 한다(영상 캡처 세션은 카메라를 다시 고를 수 있어 비우기만 한다)
             waiting = upman.using(keys)
             if waiting:
@@ -2461,7 +2456,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             f.write(data)
             digest.update(data)
 
-        # 받다가 그만둘 이유 (2026-11-25, Gemini 리뷰 묶음 6): 알려 준 크기보다 많이 온다(끝까지 받아도 어차피 버린다 — 전에는
+        # 받다가 그만둘 이유: 알려 준 크기보다 많이 온다(끝까지 받아도 어차피 버린다 — 전에는
         # 다 쓴 뒤에야 견줬다), 크기를 안 알려 준 올리기가 디스크를 MIN_FREE 아래로 채운다(begin_upload 는 크기를 알 때만 본다)
         over = None
         try:
@@ -2543,7 +2538,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def capture_frame(sid: str, i: int):
         return _capture_file(sid, i, False)
 
-    # ------------------------------------------------------------------ 이미지 올리기 (2026-11-23, upload.py)
+    # ------------------------------------------------------------------ 이미지 올리기 (upload.py)
     # 브라우저에서 고른 이미지를 임시 폴더에 받아 두었다가 '넣기' 때만 unlabeled/<카메라>/ 로 옮겨 스캔한다(작업 배치 하나).
     # 영상 캡처처럼 작업 큐를 쓰지 않고, 넣기는 같은 두 잠금(capman.commit_lock → ingest_lock)을 같은 순서로 쥔다.
 
@@ -2581,7 +2576,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """이미지 하나를 본문 그대로 받는다(영상 올리기와 같은 꼴 — multipart 가 아니다). size 는 브라우저가 아는 크기."""
         sess, dst, final = await run_in_threadpool(_up, upman.reserve, sid, name, size)
         written = 0
-        # 받다가 그만둘 이유 (2026-11-29, Gemini 리뷰 묶음 9 — 영상 올리기 capture_upload 와 같게): 한 장 한도·알려 준 크기보다
+        # 받다가 그만둘 이유 (영상 올리기 capture_upload 와 같게): 한 장 한도·알려 준 크기보다
         # 많이 온다(끝까지 받아도 accept 가 버린다 — 전에는 알려 준 크기를 넘어도 한도 200MB 까지 다 썼다), 크기를 안 알려 준
         # 올리기가 디스크를 MIN_FREE 아래로 채운다(reserve 는 크기를 알 때만 본다 — 8MB 마다 본다)
         over = None
@@ -2636,7 +2631,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         # 재시작해도 옛 코드가 돌 수 있다. no-cache 는 매번 ETag 로 확인만 하니(304) 비용이 없다.
         response = await call_next(request)
         if response.status_code >= 400:
-            # 오류 응답은 브라우저가 기억하지 않게 (2026-11-15). 크롬은 캐시 헤더가 없는 410 을 **기한 없이** 캐시한다 —
+            # 오류 응답은 브라우저가 기억하지 않게. 크롬은 캐시 헤더가 없는 410 을 **기한 없이** 캐시한다 —
             # 파일이 잠깐 없을 때 받은 '원본 파일이 사라졌습니다'(410)가 파일이 돌아온 뒤에도 그 썸네일 주소에 남았다
             # (시험 서버에서 봄: 같은 주소가 캐시로는 410, 캐시를 건너뛰어 받으면 200 — 썸네일 주소에는 ?v= 도 없다).
             response.headers.setdefault("Cache-Control", "no-store")
@@ -2675,7 +2670,7 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
             "can_create": True,       # `--config` 로 하나만 띄운 서버에는 이 주소가 없다 — 화면은 '새 프로젝트' 를 감춘다
         }
 
-    # ── 새 프로젝트 (2026-11-29 — 시작 모델에서 클래스 가져오기, projects.create_project·classmap.py) ──
+    # ── 새 프로젝트 (시작 모델에서 클래스 가져오기, projects.create_project·classmap.py) ──
     @root.get("/api/projects/weights")
     def project_weights() -> dict:
         return {"weights": _projects.weight_candidates(projects)}

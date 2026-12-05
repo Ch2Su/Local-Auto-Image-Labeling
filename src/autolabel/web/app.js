@@ -6,7 +6,7 @@
 
 const $ = (sel) => document.querySelector(sel);
 
-/* 프로젝트 탭 (2026-09-21). 서버가 프로젝트마다 앱을 따로 만들어 /p/<이름>/ 에 붙이므로,
+/* 프로젝트 탭. 서버가 프로젝트마다 앱을 따로 만들어 /p/<이름>/ 에 붙이므로,
  * 이 페이지의 API 는 전부 '지금 주소' 기준이다. BASE 는 끝의 파일명만 떼어낸 것이라
  * /p/visible/ 면 '/p/visible/', `--config` 로 하나만 띄웠으면 '/' 가 된다. */
 const BASE = location.pathname.replace(/[^/]*$/, "");
@@ -14,11 +14,11 @@ const url = (path) => (path.startsWith("/") ? BASE + path.slice(1) : path);
 
 const S = {
   classes: [],
-  classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ..., masked}] — total 은 가려진 박스를 뺀 수(2026-12-03)
+  classBoxes: [],     // 클래스별 박스 수 [{total, approved, pending, ..., masked}] — total 은 가려진 박스를 뺀 수
   classLocked: null,  // 화면에서 지울 수 없는 클래스 번호 Set — null 이면 지우기 단추를 안 그린다(옛 서버·state 전)
-  classRemoving: false,  // 클래스 지우기가 도는 중(removeClass) — × 를 빨리 두 번 눌러 묻기 창이 두 번 뜨지 않게(2026-12-04)
-  classAdding: false,    // 클래스 더하기가 도는 중(addClass) — 두 번 누른 단추·Enter 가 묻기 창·요청을 두 번 내지 않게(2026-12-05)
-  samePlaceSaving: false,  // G 뒤 저장을 기다리는 중(openSamePlace) — 그사이 또 누른 G 가 첫 G 의 창을 '다른 창' 이라 하지 않게(2026-12-05)
+  classRemoving: false,  // 클래스 지우기가 도는 중(removeClass) — × 를 빨리 두 번 눌러 묻기 창이 두 번 뜨지 않게
+  classAdding: false,    // 클래스 더하기가 도는 중(addClass) — 두 번 누른 단추·Enter 가 묻기 창·요청을 두 번 내지 않게
+  samePlaceSaving: false,  // G 뒤 저장을 기다리는 중(openSamePlace) — 그사이 또 누른 G 가 첫 G 의 창을 '다른 창' 이라 하지 않게
   confidentAt: 0.9,
   images: [],         // 펼쳐진 묶음들의 이미지를 이어붙인 것 (탐색 대상)
   chunks: [],         // [{start, end, open, images}]
@@ -26,15 +26,15 @@ const S = {
   cur: null,          // 현재 이미지 메타
   boxes: [],          // [{cls, cx, cy, w, h, conf, origin}]
   sel: -1,            // 선택된 박스 인덱스
-  // 가릴 영역 (2026-11-09, masks.py): 학습 세트를 만들 때만 회색으로 칠할 사각형·다각형. 박스와 같은 {cx, cy, w, h} 로 들고
-  // 있어 고르기·옮기기·크기 조절을 박스 코드로 한다. 다각형(2026-11-19)은 꼭짓점 pts 를 더 든다(cx~h 는 바깥 사각형).
+  // 가릴 영역 (masks.py): 학습 세트를 만들 때만 회색으로 칠할 사각형·다각형. 박스와 같은 {cx, cy, w, h} 로 들고
+  // 있어 고르기·옮기기·크기 조절을 박스 코드로 한다. 다각형은 꼭짓점 pts 를 더 든다(cx~h 는 바깥 사각형).
   // 서버와는 maskFromWire·maskToWire·maskToBody 로 오간다.
   masks: [],
   msel: -1,           // 고른 가릴 영역 번호 (박스 선택 S.sel 과 함께 쓰지 않는다)
   masksTouched: false,// 이 이미지에서 영역을 손댔나 — 손댄 뒤로만 저장에 영역을 싣는다(영역을 모르는 저장이 덮지 않게)
-  maskPoly: false,    // 서버가 다각형 영역을 아는가 (2026-11-19, /api/images 의 mask_poly — 옛 서버면 다각형을 시작하지 않는다)
+  maskPoly: false,    // 서버가 다각형 영역을 아는가 (/api/images 의 mask_poly — 옛 서버면 다각형을 시작하지 않는다)
   poly: null,         // 그리는 중인 다각형 {id, pts: [[이미지 x, y], …], cur: 커서} — 닫으면 S.masks 로 (polyStart·polyClose)
-  mtpls: [],          // 가릴 영역 템플릿 [{id, name, rects(xyxy), width, height, image_id, camera}] 이름순 (2026-11-10)
+  mtpls: [],          // 가릴 영역 템플릿 [{id, name, rects(xyxy), width, height, image_id, camera}] 이름순
   tplGhost: null,     // 템플릿 줄에 마우스를 올린 동안 미리 보는 영역({cx, cy, w, h} 목록)
   curClass: 0,        // 새 박스에 붙일 클래스
   img: null,          // HTMLImageElement
@@ -45,7 +45,7 @@ const S = {
   view: { scale: 1, ox: 0, oy: 0 },
   mode: "box",        // "box" = 새 박스 / "pan" = 화면 끌기 / "sam" = SAM 클릭 / "mask" = 가릴 영역
   ctrl: false,        // Ctrl 을 누르고 있는 동안 두 모드가 뒤바뀐다
-  focusByPointer: false,  // 지금 포커스가 마우스로 눌러 온 것인가 — keyForControl 이 본다 (2026-12-01)
+  focusByPointer: false,  // 지금 포커스가 마우스로 눌러 온 것인가 — keyForControl 이 본다
   sam: null,          // SAM 사용 가능 여부 {enabled, model, error}
   samBusy: false,     // SAM 요청 중 (중복 클릭 방지)
   undo: [],
@@ -64,7 +64,7 @@ const S = {
   filterCamera: "",           // 카메라(출처) 필터: "" 전체 / 카메라키 / "__none__" 출처 없음
   filterDomain: "",           // 도메인 필터: "" 전체 / cctv·noncctv·drone / "__none__" 미분류
   filterSplit: "",            // 분할 필터: "" 전체 / train·val·test / "__none__" 미배정
-  // 작업 배치 필터 (2026-11-23): "" 전체 / 배치 번호(글자) / "__none__" 배치 없음. '작업 배치' 보기에서 배치를 열면 여기가 그 번호다
+  // 작업 배치 필터: "" 전체 / 배치 번호(글자) / "__none__" 배치 없음. '작업 배치' 보기에서 배치를 열면 여기가 그 번호다
   filterWork: "",
   works: [],                  // 작업 배치 [{id, kind, kind_name, name, note, hold, created_at, counts, total, cameras}] 새것부터 (/api/work-batches)
   workNone: null,             // 배치 없는 이미지의 상태별 장수 {unlabeled, pending, …, total}
@@ -95,7 +95,7 @@ const S = {
   findHot: -1,        // 목록에서 마우스를 올린 항목 (캔버스에서 굵게)
 };
 
-// 지금 보기: "label" 라벨링 / "gallery" 이미지 보기(gallery.js). setView 로만 바꾼다 (2026-11-04)
+// 지금 보기: "label" 라벨링 / "gallery" 이미지 보기(gallery.js). setView 로만 바꾼다
 let VIEW = "label";
 // 왼쪽 태그 필터 칸(makeTagFilter)과, 태그 조건을 바꿔 목록을 다시 받는 중인지(applyTagFilter)
 let tagFilter = null;
@@ -128,15 +128,15 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(errorText(data.detail ?? data.error) || `HTTP ${res.status}`);
-    err.status = res.status;      // 부르는 쪽이 404(지워진 이미지) 등을 가린다 (2026-11-05)
-    err.data = data;              // 409 충돌의 지금 편집 버전(rev) 같은 덧붙인 값 (2026-11-29)
+    err.status = res.status;      // 부르는 쪽이 404(지워진 이미지) 등을 가린다
+    err.data = data;              // 409 충돌의 지금 편집 버전(rev) 같은 덧붙인 값
     throw err;
   }
   return data;
 }
 
 /** 서버 오류 본문을 한 줄로. FastAPI 의 입력 검사 실패(422)는 detail 이 [{loc, msg, …}] 배열이라 그대로 Error 에
- *  넣으면 '[object Object]' 가 됐다(2026-11-05) — 항목마다 '어디: 무엇' 으로 잇는다. */
+ *  넣으면 '[object Object]' 가 됐다 — 항목마다 '어디: 무엇' 으로 잇는다. */
 function errorText(detail) {
   if (detail == null) return "";
   if (typeof detail === "string") return detail;
@@ -149,7 +149,7 @@ function errorText(detail) {
 }
 
 
-/* 화면에 보이는 이름 (2026-11-06). 로보플로 꼬리(`_jpg.rf.<해시>`, 두 번 내보낸 `_png_png.rf.<해시>` — 6,115장 중
+/* 화면에 보이는 이름. 로보플로 꼬리(`_jpg.rf.<해시>`, 두 번 내보낸 `_png_png.rf.<해시>` — 6,115장 중
  * 5,607장)·tidy 꼬리(`__<sha1 8자>`·`_2`)와 확장자를 뗀다. 묶음 규칙 grouping.base_name 과 같은 꼴이다(그쪽 _RF·_TIDY
  * 를 고치면 여기도). 파일·DB 의 이름은 그대로 두고 원래 이름은 마우스를 올리면 보인다 — 파일 이름을 태그로 다시 짓는
  * 대신이다(이름 계열·스크린샷 시각을 묶음 규칙이 읽고, seed 의 COCO json·백업이 원래 이름을 가리킨다). */
@@ -166,7 +166,7 @@ function tagLabel(t) {
   return S.tagName[t] ?? String(t);
 }
 
-/** 이미지의 태그 id 를 좁은 것부터 — 붙은 이미지가 적은 태그가 앞, 같으면 이름순(2026-11-06). 태그는 나라·도시·장소,
+/** 이미지의 태그 id 를 좁은 것부터 — 붙은 이미지가 적은 태그가 앞, 같으면 이름순. 태그는 나라·도시·장소,
  *  영상 종류·작품처럼 넓은 것과 좁은 것이 섞여 붙어(2,551장이 2~4개) 좁은 것이 출처를 가장 잘 말한다 — 예전 목록
  *  줄은 번호가 앞선 나라 태그를 보였다. 모르는 id(다른 창에서 막 만든 것)는 맨 뒤. */
 function tagsNarrowFirst(ids) {
@@ -217,20 +217,20 @@ function rectToBox(x, y, w, h) {
 }
 
 /** 서버가 받지 않는 크기인가 — 폭·높이가 0 이면 저장이 422 로 막히고(BoxIn w·h > 0), 1e-4 이하면 저장할 때 조용히
- *  빠진다(yolo_io.is_valid). 이미지 1px 보다 좁아도 쓸모가 없어 함께 막는다 (2026-11-05). */
+ *  빠진다(yolo_io.is_valid). 이미지 1px 보다 좁아도 쓸모가 없어 함께 막는다. */
 function tooSmall(b) {
   return Math.min(b.w * S.cur.width, b.h * S.cur.height) < 1 || Math.min(b.w, b.h) <= 2e-4;
 }
 
-/* 가릴 영역 (2026-11-09) — 서버는 정규화 xyxy, 화면은 박스와 같은 {cx, cy, w, h}.
- * 다각형 (2026-11-19) — 서버는 꼭짓점 [[x, y], …](masks.py 의 꼴), 화면은 {cx, cy, w, h, pts}: pts 는 정규화 꼭짓점이고 받은
+/* 가릴 영역 — 서버는 정규화 xyxy, 화면은 박스와 같은 {cx, cy, w, h}.
+ * 다각형 — 서버는 꼭짓점 [[x, y], …](masks.py 의 꼴), 화면은 {cx, cy, w, h, pts}: pts 는 정규화 꼭짓점이고 받은
  * 값을 그대로 둔다(덮는 몫이 서버와 끝자리까지 같게 — 사각형처럼 {cx, cy, w, h} 로 오가지 않는다). cx~h 는 바깥 사각형이라
  * 고르기 거르기·목록 크기에만 쓴다(polyMask 가 pts 에서 다시 센다 — 점을 바꾸면 polyMask 로 새로 만들 것). */
 const maskFromXyxy = ([x1, y1, x2, y2]) => ({ cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1 });
 const maskToXyxy = (m) => [m.cx - m.w / 2, m.cy - m.h / 2, m.cx + m.w / 2, m.cy + m.h / 2];
 const MASK_DROP = 0.5;      // masks.DROP — 이만큼 이상 가려진 박스는 학습 라벨에서 빠진다
 const MASK_MAX = 500;       // masks.MAX_MASKS (11-11 에 50 → 500)
-const MASK_MAX_PTS = 100;   // masks.MAX_POINTS — 다각형 하나의 꼭짓점 한도 (2026-11-19)
+const MASK_MAX_PTS = 100;   // masks.MAX_POINTS — 다각형 하나의 꼭짓점 한도
 
 /** 꼭짓점들의 바깥 사각형 [x1, y1, x2, y2] — 서버 masks.bbox 와 같다(덮는 몫이 다각형을 거르는 데 쓴다). */
 function ptsBox(pts) {
@@ -440,9 +440,9 @@ function handlePositions(b) {
 }
 
 function draw() {
-  renderDrawState();      // 가릴 영역 사각형을 끄기 시작·놓기·잃기를 아래 단축키 줄이 따라가게 (2026-11-29 — renderDrawState)
+  renderDrawState();      // 가릴 영역 사각형을 끄기 시작·놓기·잃기를 아래 단축키 줄이 따라가게 (renderDrawState)
   // 지금 이미지의 사진이 아직 안 떴으면(받는 중) 앞 장 그림을 그대로 둔다 — 앞 사진 위에 이 이미지의 박스를
-  // 그리지 않게(2026-11-05). 받지 못했으면 loadImage 의 onerror 가 S.img 를 비워 빈 화면이 된다.
+  // 그리지 않게. 받지 못했으면 loadImage 의 onerror 가 S.img 를 비워 빈 화면이 된다.
   if (S.cur && S.img && S.imgId !== S.cur.id) return;
   const cw = canvas.clientWidth, ch = canvas.clientHeight;
   ctx.clearRect(0, 0, cw, ch);
@@ -523,7 +523,7 @@ function draw() {
     ctx.restore();
   }
 
-  // 가릴 영역 템플릿 줄에 마우스를 올린 동안(2026-11-10): 그 템플릿의 영역을 노란 점선으로 — 적용하면 덮일 자리.
+  // 가릴 영역 템플릿 줄에 마우스를 올린 동안: 그 템플릿의 영역을 노란 점선으로 — 적용하면 덮일 자리.
   if (S.tplGhost) {
     ctx.save();
     ctx.setLineDash([6, 4]);
@@ -698,7 +698,7 @@ function drawMasks() {
 let drag = null;
 
 /** 끄는 동안 대상이 없어졌나 — 끄던 박스가 지워졌거나(Ctrl+Z·Delete·우클릭·SAM 다듬기·되돌리기) 그리던 이미지에서
- *  넘어갔다. 예전에는 mousemove 가 TypeError 를 냈고, mouseup 이 관계없는 되돌리기 한 칸을 버렸다 (2026-11-05). */
+ *  넘어갔다. 예전에는 mousemove 가 TypeError 를 냈고, mouseup 이 관계없는 되돌리기 한 칸을 버렸다. */
 function dragLost() {
   if (!S.cur) return true;
   if (drag.box) return !(drag.mask ? S.masks : S.boxes).includes(drag.box);
@@ -766,7 +766,7 @@ function renderMode() {
   // 다각형의 꼭짓점 수 — 모드 표시에 있던 것을 그리는 중 안내 띠로
   const n = $("#poly-n");
   if (n && S.poly) n.textContent = String(S.poly.pts.length);
-  // 가릴 영역 템플릿 칸은 가릴 영역(M) 도구일 때만 (2026-11-30, GPT-6.2 Astra 비평 2단계). Ctrl 로 잠시 화면 끌기가 된 동안은
+  // 가릴 영역 템플릿 칸은 가릴 영역(M) 도구일 때만 (GPT-6.2 Astra 비평 2단계). Ctrl 로 잠시 화면 끌기가 된 동안은
   // 그대로 둔다(S.mode — eff 가 아니다, 칸이 깜박이지 않게). 숨기는 칸 위에 마우스가 있으면 mouseleave 가 오지 않으니
   // 템플릿 미리 보기(점선)도 여기서 끈다
   const tpl = $("#sec-mtpl");
@@ -816,7 +816,7 @@ async function samBox({ point, box, replace = -1 }) {
     if (target && at < 0) { toast("다듬는 사이에 박스가 바뀌어 SAM 결과를 버렸습니다"); return; }
     pushUndo();
     if (target) {
-      // 열었을 때의 클래스(cls0)도 남긴다 — '같은 자리 일괄 수정' 이 원래 클래스로 짝을 찾는다 (2026-11-05)
+      // 열었을 때의 클래스(cls0)도 남긴다 — '같은 자리 일괄 수정' 이 원래 클래스로 짝을 찾는다
       S.boxes[at] = { ...r.box, cls: target.cls, cls0: target.cls0 };
       selectBox(at);
     } else {
@@ -878,7 +878,7 @@ function inPoly(ix, iy, pts) {
 
 /** 다각형의 넓이(이미지 픽셀², 신발끈) — 고르기에서 작은 것을 먼저, 너무 작은 다각형 막기. */
 function polyAreaPx(pts) {
-  // 홀짝 규칙으로 실제 덮는 넓이 (2026-11-29, Gemini 리뷰) — 신발끈 공식은 꼬인 다각형(8자)에서 두 고리가 지워져 0 에 가까웠고
+  // 홀짝 규칙으로 실제 덮는 넓이 — 신발끈 공식은 꼬인 다각형(8자)에서 두 고리가 지워져 0 에 가까웠고
   // 닫지도 못했다. 서버 masks.poly_area 와 같은 식(덮는 몫의 maskSlabs) — 고치면 둘 다(tests/test_js_parity.py).
   const [x1, y1, x2, y2] = ptsBox(pts);
   if (!(x2 > x1 && y2 > y1)) return 0;
@@ -923,9 +923,9 @@ function hitPoint(sx, sy, handles) {
   return -1;
 }
 
-// 마우스 처리기는 이름을 붙여 둔다 — tests/test_js_drag.py 가 글자로 떼어 node 로 돌린다 (2026-12-03)
+// 마우스 처리기는 이름을 붙여 둔다 — tests/test_js_drag.py 가 글자로 떼어 node 로 돌린다
 function onCanvasMouseDown(e) {
-  // 지금 이미지의 사진이 뜨기 전(받는 중·받지 못함)에는 받지 않는다 — 보이지 않는 이미지에 박스가 생겼다 (2026-11-05)
+  // 지금 이미지의 사진이 뜨기 전(받는 중·받지 못함)에는 받지 않는다 — 보이지 않는 이미지에 박스가 생겼다
   if (!S.cur || S.imgId !== S.cur.id) return;
   const [sx, sy] = mousePos(e);
 
@@ -1017,8 +1017,8 @@ function onCanvasMouseDown(e) {
 canvas.addEventListener("mousedown", onCanvasMouseDown);
 
 function onMouseMove(e) {
-  // 다각형을 그리는 중이면 마지막 점에서 커서까지 점선이 따라온다 (2026-11-19). 커서의 화면 자리(sp)도 둔다 — W·A·S·D 로
-  // 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다 (2026-11-20)
+  // 다각형을 그리는 중이면 마지막 점에서 커서까지 점선이 따라온다. 커서의 화면 자리(sp)도 둔다 — W·A·S·D 로
+  // 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다
   if (S.poly && S.cur && S.poly.id === S.cur.id) {
     S.poly.sp = mousePos(e);
     S.poly.cur = clampImg(toImage(...S.poly.sp));
@@ -1043,7 +1043,7 @@ function onMouseMove(e) {
 
   if (drag.mode === "new") {
     // 그리는 중인 사각형 미리보기는 draw() 가 그린다(drawRectDraft). 커서의 화면 자리(sp)도 둔다 — 가릴 영역 사각형을 끄는
-    // 동안 W·A·S·D 로 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다 (2026-11-29)
+    // 동안 W·A·S·D 로 화면만 옮기면 커서 밑의 이미지 자리가 바뀌므로 panBy 가 cur 를 다시 센다
     drag.cur = [ix, iy];
     drag.sp = [sx, sy];
     draw();
@@ -1092,7 +1092,7 @@ function onMouseMove(e) {
     if (drag.handle.includes("e")) x2 = ix;
     const nb = rectToBox(Math.min(x, x2), Math.min(y, y2), Math.abs(x2 - x), Math.abs(y2 - y));
     // 가장자리에 붙은 박스의 반대쪽 핸들을 이미지 밖까지 끌면 잘린 폭·높이가 0 이 된다 — 그 저장이 422 로 막혀
-    // 수정 표시가 안 풀리고 넘기기도 막혔다(2026-11-05). 그만큼 줄이는 움직임은 받지 않는다(직전 크기로 남는다).
+    // 수정 표시가 안 풀리고 넘기기도 막혔다. 그만큼 줄이는 움직임은 받지 않는다(직전 크기로 남는다).
     if (tooSmall(nb)) return;
     editDragBox(nb);
   }
@@ -1104,7 +1104,7 @@ function onMouseUp(e) {
   if (dragLost()) { drag = null; renderMode(); draw(); return; }
 
   // 끌기 모드에서 거의 움직이지 않았으면 '클릭'으로 보고 박스를 선택한다. 놓은 자리도 누른 자리 가까이여야 한다 — mouseup 을 놓친
-  // 끌기는 버튼을 뗀 채 다시 들어온 첫 움직임이 여기로 오는데(onMouseMove), 그 자리의 박스를 골랐다(2026-12-04 코드 리뷰)
+  // 끌기는 버튼을 뗀 채 다시 들어온 첫 움직임이 여기로 오는데(onMouseMove), 그 자리의 박스를 골랐다
   if (drag.mode === "pan") {
     const [sx, sy] = mousePos(e);
     if ((drag.moved || 0) < 4 && !pastClickSlop(drag, sx, sy)) selectBox(hitBox(sx, sy));
@@ -1204,7 +1204,7 @@ window.addEventListener("mouseup", onMouseUp);
 
 /** 캔버스를 누르고 끄는 동안 브라우저가 시작하려는 끌어 옮기기(드래그 앤 드롭)를 막는다 — 화면 글자가 캔버스까지 선택된 채
  *  (Ctrl+A, 바깥에서 캔버스 위로 글자를 끌어 고름) 박스를 누르고 끌면 브라우저가 그 선택을 옮기기 시작해 mousemove·mouseup 이
- *  끊기고, 놓은 뒤에도 박스가 커서를 따라다녔다(2026-12-03 — 놓친 mouseup 은 onMouseMove 의 buttons 확인이 한 번 더 받는다). */
+ *  끊기고, 놓은 뒤에도 박스가 커서를 따라다녔다(놓친 mouseup 은 onMouseMove 의 buttons 확인이 한 번 더 받는다). */
 function stopNativeDrag(e) {
   if (drag) e.preventDefault();
 }
@@ -1249,7 +1249,7 @@ canvas.addEventListener("contextmenu", (e) => {
 
 /* ───────────────────────── 편집 상태 ───────────────────────── */
 
-/** 되돌리기 한 칸 = 박스와 가릴 영역을 함께 (2026-11-09 — 영역도 Ctrl+Z 로 되돌린다). */
+/** 되돌리기 한 칸 = 박스와 가릴 영역을 함께 (영역도 Ctrl+Z 로 되돌린다). */
 function pushUndo() {
   S.undo.push(JSON.stringify({ b: S.boxes, m: S.masks }));
   if (S.undo.length > 60) S.undo.shift();
@@ -1272,7 +1272,7 @@ function selectBox(i) {
   S.sel = i;
   S.msel = -1;
   // 고른 박스의 클래스를 새 박스가 받는다 — 목록 밖 번호(그새 지운 클래스·도구가 쓴 손상된 번호)면 고른 클래스를 그대로 둔다.
-  // 따라가면 다음에 그린 박스가 그 번호로 저장에서 400 이었다(2026-12-04 독립 검증 V7)
+  // 따라가면 다음에 그린 박스가 그 번호로 저장에서 400 이었다
   if (i >= 0 && S.boxes[i].cls >= 0 && S.boxes[i].cls < S.classes.length) S.curClass = S.boxes[i].cls;
   renderBoxList();
   renderClassList();
@@ -1297,7 +1297,7 @@ function deleteMask(i) {
   refresh();
 }
 
-/* ───────────────────── 가릴 영역 — 다각형 (2026-11-19, 사용자 요청) ─────────────────────
+/* ───────────────────── 가릴 영역 — 다각형 (사용자 요청) ─────────────────────
  * 대각선 모양을 덮으려면 작은 사각형을 여러 개 그려야 했다. M 모드에서 끌면 사각형(그대로), 누르기만 하면 다각형의 첫
  * 꼭짓점이다(사용자 결정). 이어서 누르는 곳마다 꼭짓점 — 첫 점을 누르거나, 마지막 점을 한 번 더 누르거나(더블클릭), Enter 로
  * 닫는다. Esc 는 버리기, Backspace·Del·Ctrl+Z·우클릭은 마지막 점 지우기. 그리는 동안 Space·Enter 는 승인하지 않는다(덮으려던
@@ -1408,7 +1408,7 @@ function polyKey(e) {
   return drawKeyBlocked(e, "그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤");
 }
 
-/** 가릴 영역 사각형을 끄는 중의 키 — 받았으면 true (2026-11-29, Gemini 리뷰 묶음 9). 다각형(polyKey)과 같게 `Space`·`Enter` 는
+/** 가릴 영역 사각형을 끄는 중의 키 — 받았으면 true. 다각형(polyKey)과 같게 `Space`·`Enter` 는
  *  승인하지 않고 `↑`·`↓` 는 넘기지 않는다 — 전에는 W·A·S·D 로 화면을 옮기며 끄다가 Space 를 스치면 끄던 영역이 빠진 채 승인되고
  *  다음 장으로 갔다. `Esc` 는 끄던 사각형을 버린다(전에는 고른 박스만 놓고 끌기는 그대로였다). Q·E·T 는 drawKeyBlocked. Ctrl·Alt·
  *  Cmd 와 함께면 받지 않는다(Ctrl 은 누른 동안 화면 끌기). 반복 입력은 알림 없이 받아 버린다. */
@@ -1466,7 +1466,7 @@ function deleteVertex(mi, vi) {
   refresh();
 }
 
-/* ───────────── 가릴 영역을 그리는 중의 화면 이동 — W·A·S·D (2026-11-20, 사용자 요청) ─────────────
+/* ───────────── 가릴 영역을 그리는 중의 화면 이동 — W·A·S·D (사용자 요청) ─────────────
  * 크게 확대해 넓은 자리를 다각형으로 덮을 때, 꼭짓점을 찍는 마우스는 그대로 두고 화면만 옮기려고. 누르고 있는 동안 그쪽을
  * 보러 간다(W 위·A 왼쪽·S 아래·D 오른쪽 — 이미지는 반대로 움직인다). Shift 를 함께 누르면 PAN_FAST 배. 그리던 다각형·확대는
  * 그대로이고, 마지막 점에서 커서까지의 점선도 커서를 따라온다(S.poly.sp — 커서의 화면 자리).
@@ -1510,7 +1510,7 @@ function drawingKind() {
   return rectDrawing() ? "rect" : "";
 }
 
-/** 그리는 동안 화면이 '지금 누르면 무슨 일이 생기는지' 를 보이게 body 에 이름을 단다 (2026-11-29, GPT-6.2 Astra 제안 — 사용자
+/** 그리는 동안 화면이 '지금 누르면 무슨 일이 생기는지' 를 보이게 body 에 이름을 단다 (GPT-6.2 Astra 제안 — 사용자
  *  '3·4번부터'). drawing = 가릴 영역을 그리는 중(다각형·사각형), drawing-poly = 그중 다각형. style.css 가 아래 단축키 줄을 그리는
  *  중의 것(index.html 의 hints-poly·hints-rect)으로 바꾸고, 다른 일을 하는 Q·W·E·T 표시와(다각형이면) 승인 단추를 흐리게 한다 —
  *  막는 것은 그대로 polyKey·drawKeyBlocked·setStatus 다(여기는 보이기만). renderMode 와 draw 가 부른다: 다각형은 시작·점·닫기·
@@ -1594,7 +1594,7 @@ function markDirty() {
   S.dirty = true;
   S.rev += 1;
   // 충돌한 채 또 고치면 '충돌' 표시를 그대로 두고 저절로 보내지 않는다 — 전에는 '수정됨' 이 덮어써 충돌 표시가 사라진 채 저장도
-  // 안 되고 넘어가지도 못했다(Gemini 리뷰 #8a). 풀기는 그 표시를 눌러서(resolveConflict)
+  // 안 되고 넘어가지도 못했다. 풀기는 그 표시를 눌러서(resolveConflict)
   if (S.conflict && S.cur && S.conflict.id === S.cur.id) {
     clearTimeout(S._saveTimer);
     showConflictLabel();
@@ -1615,7 +1615,7 @@ function markDirty() {
  * 수정 표시를 무조건 내렸다. 그래서 저장이 도는 동안 한 수정(되돌리기 포함)은 '저장됨'
  * 이 뜬 채로 사라졌고, 그 틈에 다음 이미지로 넘어가면 flushSave 도 그냥 지나쳤다.
  * 저장을 늦춘 서버로 재현했다 — 클래스를 두 번 바꾸고 바로 넘기면 첫 값만 DB 에 남았다
- * (2026-09-23). 09-21 에 박스 2개가 경고 없이 사라진 것도 이 경로였을 수 있다
+ *. 09-21 에 박스 2개가 경고 없이 사라진 것도 이 경로였을 수 있다
  * (실수로 지우고 곧바로 Ctrl+Z 를 누르면 되돌리기만 사라진다).
  */
 async function saveBoxes() {
@@ -1631,8 +1631,7 @@ async function saveBoxes() {
   const body = { boxes: payload };
   // 가릴 영역은 이 이미지에서 손댄 뒤로만 싣는다 — 안 실으면 서버가 그대로 둔다(masks.py). 다각형은 {pts}
   if (S.masksTouched) body.masks = S.masks.map(maskToBody);
-  // 이 화면이 마지막으로 본 편집 버전 — 그 사이 다른 탭·작업이 이 이미지를 바꿨으면 서버가 409 로 막는다(2026-11-29,
-  // GPT-6.2 Astra 리뷰: 전에는 두 탭이 서로 다른 박스를 더하면 둘 다 저장되고 나중 탭의 박스만 남았다)
+  // 이 화면이 마지막으로 본 편집 버전 — 그 사이 다른 탭·작업이 이 이미지를 바꿨으면 서버가 409 로 막는다(GPT-6.2 Astra 리뷰: 전에는 두 탭이 서로 다른 박스를 더하면 둘 다 저장되고 나중 탭의 박스만 남았다)
   const seen = curRev();
   if (seen !== undefined) body.rev = seen;
   S.saving = api(`/api/images/${id}/boxes`, { method: "PUT", body });
@@ -1652,12 +1651,12 @@ async function saveBoxes() {
     }
     setRowBoxes(id, res.n_boxes);     // 왼쪽 줄의 박스 수도 서버가 센 값으로
     // 박스를 고쳤으면 클래스별 집계도 달라진다. 필터 칸의 장수(카메라·도메인·분할·태그·작업 배치)는 박스 저장으로
-    // 바뀌지 않으니 다시 받지 않는다 — 전에는 0.6초 자동 저장마다 요청 여섯 개가 나갔다 (2026-11-27)
+    // 바뀌지 않으니 다시 받지 않는다 — 전에는 0.6초 자동 저장마다 요청 여섯 개가 나갔다
     loadState({ lists: false }).catch(() => {});
   } catch (err) {
     if (err.status === 404 && S.cur && S.cur.id === id) {
       // 그새 다른 곳(다른 창의 휴지통 비우기·정리 등)에서 DB 에서 지워졌다 — 저장할 곳이 없으니 수정 표시를 내려
-      // 넘기기를 막지 않는다. 예전에는 S.dirty 가 남아 새로 고칠 때까지 아무 데도 못 갔다 (2026-11-05)
+      // 넘기기를 막지 않는다. 예전에는 S.dirty 가 남아 새로 고칠 때까지 아무 데도 못 갔다
       S.dirty = false;
       toast("이 이미지는 DB 에서 지워져 수정을 저장하지 못했습니다 — 다른 이미지로 넘어가세요", true);
     } else if (isConflict(err) && S.cur && S.cur.id === id) {
@@ -1839,8 +1838,7 @@ function renderClassList() {
 
 /** 맨 끝의 빈 클래스를 지운다 (2026-12-03 사용자 요청 — 잘못 더한 클래스). 서버(/api/classes/remove)가 맨 끝·박스 없음·설정 파일과
  *  class_map 에 없음·작업이 돌지 않음을 본다. 저장 전 수정을 먼저 보내고(그 클래스 박스면 서버가 막는다), 묻기 전에 dry_run 으로
- *  변경 이력에 그 번호의 박스가 남았는지 받아 함께 알린다. 도는 동안 다시 누른 것은 버린다(S.classRemoving — 2026-12-04 코드 리뷰:
- *  × 를 빨리 두 번 누르면 묻기 창이 두 번 떴다). 지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — 가진 목록으로 그리고 따로 알린다 */
+ *  변경 이력에 그 번호의 박스가 남았는지 받아 함께 알린다. 도는 동안 다시 누른 것은 버린다(S.classRemoving — × 를 빨리 두 번 누르면 묻기 창이 두 번 떴다). 지운 뒤 상태 다시 받기가 실패해도 지우기는 된 것이다 — 가진 목록으로 그리고 따로 알린다 */
 async function removeClass(i) {
   if (S.classRemoving) return;
   S.classRemoving = true;
@@ -1900,7 +1898,7 @@ function confClass(b) {
 }
 
 /** 라벨끼리 사실상 같은 자리(IoU ≥ 0.85)인 쌍 — 같은 물체를 두 번 그렸거나, 클래스를 바꾸려다
- *  새로 하나 더 그린 흔적이다. 모델은 예측과만 견주므로 이것은 따로 본다 (2026-10-25).
+ *  새로 하나 더 그린 흔적이다. 모델은 예측과만 견주므로 이것은 따로 본다.
  *  오토바이와 탄 사람(person·motorcycle) 처럼 진짜로 겹치는 물체도 0.85 를 넘을 수 있다. */
 const SELF_OVERLAP = 0.85;
 function selfOverlaps(boxes = S.boxes) {
@@ -2007,7 +2005,7 @@ function itemRow(im, pos) {
     + domainBadge(im.domain)
     + (im.split === "test" || im.split === "val" ? `<span class="spl spl-${im.split}">${im.split}</span>` : "")
     + `<span class="nb">${im.n_boxes}</span>`;
-  // 가장 좁은 태그를 윗줄에, 꼬리를 뗀 이름을 아랫줄에(2026-11-06). 예전에는 한 줄에 첫 태그 꼬리표와 이름이 붙어
+  // 가장 좁은 태그를 윗줄에, 꼬리를 뗀 이름을 아랫줄에. 예전에는 한 줄에 첫 태그 꼬리표와 이름이 붙어
   // 이름 칸이 0~54px 만 남았다. 태그가 있으면 이름은 끝부분이 보인다(style.css .tg + .bn). 원래 이름과 태그 전부는
   // 마우스를 올리면.
   const nm = li.querySelector(".nm");
@@ -2057,7 +2055,7 @@ function renderImageList() {
 
 /** 이미지를 바꿀 때: 목록을 다시 그리지 않고 지금 이미지 표시만 옮긴 뒤, 그 줄이 목록 밖에
  * 있으면 보이는 곳까지 굴린다. '전체' 로 6천 줄을 펼치면 다시 그리기가 한 번에 0.1초쯤 걸려
- * 화살표를 누를 때마다 끊겼다(2026-11-03). 이미지 항목(도메인·태그)을 바꿨으면 부르는 쪽이
+ * 화살표를 누를 때마다 끊겼다. 이미지 항목(도메인·태그)을 바꿨으면 부르는 쪽이
  * 그 줄만 refreshRows 로 고친다. 묶음을 펼칠 때는 굴리지 않는다 — 손으로 내려 본 자리에서
  * 튕겨 나간다. */
 function markCurrent() {
@@ -2139,7 +2137,7 @@ async function toggleChunk(idx) {
   }
   // 펼칠 때는 펼친 묶음까지 한꺼번에 새로 받는다. 그새 필터에 맞지 않게 된 채 남겨 둔 줄(Q·W·E·T,
   // 박스 고침)이 있으면 서버 쪽 묶음 경계가 그만큼 밀려 있어, 그 묶음만 받으면 사이의 이미지가 어느
-  // 묶음에도 나오지 않았다(2026-11-04 — 첫 묶음에서 T 29번 뒤 둘째 묶음을 펼치자 29장이 빠졌다).
+  // 묶음에도 나오지 않았다(첫 묶음에서 T 29번 뒤 둘째 묶음을 펼치자 29장이 빠졌다).
   // 화면 맨 위에 보이던 줄은 제자리에 둔다.
   const keep = new Set([...S.chunks.filter((c) => c.open).map((c) => c.start), ch.start]);
   const top = firstVisibleRowId();
@@ -2394,7 +2392,7 @@ async function applyTagFilter() {
   }
 }
 
-/* ── 분할(train·val·test) ── 보기만 한다. 분할을 바꾸는 것은 labeler.py split 뿐이다(2026-11-03). */
+/* ── 분할(train·val·test) ── 보기만 한다. 분할을 바꾸는 것은 labeler.py split 뿐이다. */
 async function loadSplits() {
   let data;
   const req = listRequest("loadSplits", "/api/splits");
@@ -2409,7 +2407,7 @@ async function loadSplits() {
 const DOMAIN_NAME = { cctv: "CCTV", noncctv: "비CCTV", drone: "드론" };
 
 /** 도메인 칸(목록 줄·이미지 보기 칸) — 아는 값만 class 에 붙이고 글자는 이스케이프한다. 값은 DB 에서 오고 DB 는 다른 PC·사람에게서
- *  올 수 있다 — 전에는 그대로 innerHTML 에 넣어 `images.domain` 에 든 HTML 이 실행됐다(2026-11-29, Gemini 리뷰 #4).
+ *  올 수 있다 — 전에는 그대로 innerHTML 에 넣어 `images.domain` 에 든 HTML 이 실행됐다.
  *  empty 를 주면 값이 없을 때도 그 글자로 칸을 그린다(이미지 보기의 '미분류'). */
 function domainBadge(d, empty = "") {
   if (!d) return empty ? `<span class="dom">${esc(empty)}</span>` : "";
@@ -2447,7 +2445,7 @@ function refreshRows(ids) {
 }
 
 /** 목록 줄의 박스 수를 n 으로 고친다(그 줄만). 예전에는 저장해도 목록을 다시 받기 전까지 열었을 때의 수가 남았다
- *  (2026-11-05). */
+ * . */
 function setRowBoxes(id, n) {
   const row = S.images.find((im) => im.id === id);
   if (!row || n === undefined || row.n_boxes === n) return;
@@ -2456,14 +2454,14 @@ function setRowBoxes(id, n) {
 }
 
 /** 승인·건너뛰기(setStatus)·도메인(Q·W·E)·태그(T)·'새로 받기'(refreshList)는 하나씩만 돈다 — 하나가 도는 동안 들어온
- * 것은 버린다. 겹치면 다음 이미지를 엉뚱하게 고르거나, 화면에 뜨지도 않은 다음 이미지까지 승인했다 (2026-11-05). */
+ * 것은 버린다. 겹치면 다음 이미지를 엉뚱하게 고르거나, 화면에 뜨지도 않은 다음 이미지까지 승인했다. */
 const navBusy = () => S.statusBusy || S.domainBusy || S.tagBusy || S.listBusy;
 
 /** 도메인을 정하고 다음 이미지로. 이미 그 값이어도 풀지 않는다(다른 키를 누르면 바뀐다).
  *
  * 하나가 끝나기 전에 들어온 누름은 버린다. 키를 꾹 누르면 초당 30번쯤 반복 입력이 들어오는데,
  * 예전에는 그때마다 같은 이미지에 저장·목록 다시 그리기·이미지 받기가 겹쳐 쌓여, 2초 누른 것을
- * 처리하는 데 25초 동안 화면이 멈췄다(2026-11-03, 6,229줄 '전체' 보기). 이제는 꾹 누르면
+ * 처리하는 데 25초 동안 화면이 멈췄다(6,229줄 '전체' 보기). 이제는 꾹 누르면
  * 처리가 끝나는 대로 한 장씩 넘어간다. */
 async function setDomain(domain) {
   if (!S.cur || navBusy()) return;
@@ -2477,7 +2475,7 @@ async function setDomain(domain) {
 
 async function setDomainNow(domain) {
   if (!S.cur) return;
-  const id = S.cur.id;                // 저장을 기다리기 **전에** 붙잡는다 — 그사이 다른 이미지로 가면 그 이미지에 적었다(Gemini 리뷰)
+  const id = S.cur.id;                // 저장을 기다리기 **전에** 붙잡는다 — 그사이 다른 이미지로 가면 그 이미지에 적었다
   if (!(await saveBeforeLeaving())) return;
   if (!S.cur || S.cur.id !== id) return;
   // 이미 그 값이면 그대로 두고 넘어가기만 한다. 예전에는 같은 키를 다시 누르면 미분류로 되돌렸는데,
@@ -2535,7 +2533,7 @@ async function loadTags() {
   if (VIEW === "gallery") galleryTagsChanged();   // 이름·개수가 바뀌었을 수 있다 (gallery.js)
 }
 
-/** 접힌 태그 칸의 머리에 보일 '이 이미지의 태그' (2026-12-01, GPT-6.2 Astra 비평 — 접어 두고도 무엇이 붙었는지 보이게).
+/** 접힌 태그 칸의 머리에 보일 '이 이미지의 태그' (GPT-6.2 Astra 비평 — 접어 두고도 무엇이 붙었는지 보이게).
  *  좁은 것부터 'day · Korea', 붙은 것이 없으면 '태그 없음', 이미지가 없으면 빈 글. */
 function imageTagSummary(cur) {
   if (!cur) return "";
@@ -2556,7 +2554,7 @@ function renderTagList() {
   const mine = new Set(S.cur ? S.cur.tags || [] : []);
   $("#img-tags").textContent = S.cur && mine.size
     ? tagsNarrowFirst([...mine]).map((t) => `#${tagLabel(t)}`).join(" ") : "";
-  const here = $("#tag-here");     // 접힌 태그 칸의 머리 (2026-12-01)
+  const here = $("#tag-here");     // 접힌 태그 칸의 머리
   if (here) here.textContent = here.title = imageTagSummary(S.cur);
   if (!S.tags.length) {
     const li = document.createElement("li");
@@ -2683,7 +2681,7 @@ async function renameTag(t) {
     return;
   }
   await loadTags();
-  // 그 태그가 붙은 줄만 고친다. 예전에는 목록을 통째로 다시 그려, '전체' 에서 지금 줄을 놓쳤다(2026-11-04).
+  // 그 태그가 붙은 줄만 고친다. 예전에는 목록을 통째로 다시 그려, '전체' 에서 지금 줄을 놓쳤다.
   refreshRows(taggedIds(t.id));
 }
 
@@ -2707,7 +2705,7 @@ async function deleteTag(t) {
   else refreshRows(hit);
 }
 
-/* ───────────────────── 가릴 영역 템플릿 (2026-11-10, 사용자 요청) ─────────────────────
+/* ───────────────────── 가릴 영역 템플릿 (사용자 요청) ─────────────────────
  * 고정 카메라 화면처럼 같은 자리를 여러 장에 덮을 때, 한 장에 그린 영역을 이름(예: 카메라A_1)으로 남겨 두고 다른 이미지에
  * 더한다. 적용하면 그 이미지의 영역으로 **복사**된다 — 템플릿을 고치거나 지워도 이미 적용한 이미지는 그대로다. 여기의
  * '적용' 은 지금 이미지에 영역을 더하고 평소처럼 자동 저장한다(Ctrl+Z 로 되돌림). 같은 좌표의 영역은 다시 더하지 않는다
@@ -2715,7 +2713,7 @@ async function deleteTag(t) {
  * 기록에서 묶음째 되돌린다). */
 
 /** 서버의 꼴(maskToWire) 두 영역이 '같은 자리' 인가 — 사각형끼리는 네 좌표가 모두 MASK_SAME 안, 다각형끼리는 꼭짓점 수가
- *  같고 순서대로 모든 좌표가 MASK_SAME 안(2026-11-19), 사각형과 다각형은 늘 다르다. 서버 masks.same_rect·SAME 과 같은 식이다
+ *  같고 순서대로 모든 좌표가 MASK_SAME 안, 사각형과 다각형은 늘 다르다. 서버 masks.same_rect·SAME 과 같은 식이다
  *  — 고치면 둘 다 (tests/test_js_parity.py 가 대조한다). 화면은 사각형을 {cx, cy, w, h} 로 들었다 xyxy 로 되돌려 끝자리가 달라진다.
  *  2026-11-12 까지는 소수 7자리로 반올림한 키를 견줬는데, 픽셀에 딱 맞춘 좌표(2560·1280 폭)가 반올림 경계에 자주 걸려 그
  *  잡음만으로 같은 자리를 못 알아봤다(같은 템플릿을 두 번 더하면 겹쳐 들어갔다) — 이유·수치는 masks.py 의 SAME. */
@@ -2907,7 +2905,7 @@ function camLabel(cam, tail) {
   return cam.key + (short ? ` · ${short}` : "") + (tail != null && tail !== "" ? ` (${tail})` : "");
 }
 
-/* ── 새로 쓸 카메라 키 (2026-11-29) ── 영상 캡처의 '＋ 새로'·'고치기…'(키 바꾸기)와 작업 배치의 이미지 넣기(새 카메라)가 함께
+/* ── 새로 쓸 카메라 키 ── 영상 캡처의 '＋ 새로'·'고치기…'(키 바꾸기)와 작업 배치의 이미지 넣기(새 카메라)가 함께
  * 쓴다. 서버 provenance.key_problem 과 같은 규칙이다(tests/test_js_work.py 가 견준다 — 고치면 둘 다). 서버가 다시 본다. */
 const CAM_KEY_RE = /^[a-z0-9][a-z0-9-]*$/;
 const CAM_AIHUB_RE = /^ah-\d{4,}$/;      // AI Hub 그림의 카메라 — tools/import_aihub_pm.py 의 KEY_RE 꼴만(겹침 점검·train 고정이 그 꼴만 본다)
@@ -3088,7 +3086,7 @@ function renderClassFilter() {
     cb.checked = S.filterClasses.has(i);
     cb.disabled = S.filterEmpty;
     cb.onchange = () => {
-      cb.blur();      // 포커스가 남으면 Space 가 승인 대신 이 칸을 다시 눌러 필터를 바꾼다 (2026-11-05)
+      cb.blur();      // 포커스가 남으면 Space 가 승인 대신 이 칸을 다시 눌러 필터를 바꾼다
       cb.checked ? S.filterClasses.add(i) : S.filterClasses.delete(i);
       syncClassFilter();
       reloadList();
@@ -3096,7 +3094,7 @@ function renderClassFilter() {
     const n = document.createElement("span");
     n.className = "n";
     // 필터는 DB 의 박스로 고른다(가려진 박스만 있는 장도 나온다) — 그래서 이 수는 클래스 칸의 '전체' 와 달리 가려진 박스도 센다
-    // (2026-12-04 코드 리뷰: 가려진 박스만 남은 클래스가 0 으로 보이는데 고르면 장이 나왔다)
+    // (가려진 박스만 남은 클래스가 0 으로 보이는데 고르면 장이 나왔다)
     const info = S.classBoxes[i] || {};
     n.textContent = ((info.total ?? 0) + (info.masked ?? 0)).toLocaleString();
     if (info.masked) n.title = `가릴 영역에 가려진 박스 ${info.masked.toLocaleString()}개 포함`;
@@ -3125,7 +3123,7 @@ function renderClassFilter() {
   syncClassFilter();
 }
 
-/* ── 필터 칸 (2026-11-04) ── 클래스·카메라·도메인·분할·태그·목록 묶음을 접히는 한 칸에 모았다. 접혀 있으면
+/* ── 필터 칸 ── 클래스·카메라·도메인·분할·태그·목록 묶음을 접히는 한 칸에 모았다. 접혀 있으면
  * 고른 필터만 한 줄로 보인다(상태·정렬은 늘 위에). 이미지 보기에서는 늘 펼친다(style.css). */
 function optText(sel) {        // 고른 항목의 글자에서 끝의 '(장수)' 를 뗀다
   const o = sel.selectedOptions[0];
@@ -3154,7 +3152,7 @@ function toggleFilters(open = $("#filters-body").classList.contains("hidden")) {
   try { localStorage.setItem("filtersOpen", open ? "1" : "0"); } catch { /* 저장 못 해도 그만 */ }
 }
 
-/* 왼쪽 필터를 통째로 읽고 쓰기 (2026-11-15) — 필터 풀기(clearFilters)와 데이터 점검의 눌러 넘기기·되돌리기(health.js
+/* 왼쪽 필터를 통째로 읽고 쓰기 — 필터 풀기(clearFilters)와 데이터 점검의 눌러 넘기기·되돌리기(health.js
  * hcOpenFiltered)가 함께 쓴다. 전에는 '필터를 전부 맞추는' 같은 줄들이 두 곳에 따로 있어, 필터를 새로 만들면 둘 다 고쳐야 했다.
  * **목록 필터를 새로 만들면 noFilters·filterState·setFilters 세 함수에 넣는다**(목록 주소는 listUrl, 한 줄 요약은
  * renderFilterSummary). tests/test_js_health.py 가 이 셋을 health.js 와 함께 node 로 돌린다 — 이름을 바꾸면 거기도. */
@@ -3178,7 +3176,7 @@ function classGone(k, old) {
  *  없어진 번호로 저장에서 400 이었다(다시 리뷰). S.classes 를 서버의 목록으로 바꾸는 곳(loadState·클래스 지우기·클래스 더하기)이
  *  바꾼 바로 뒤에 바꾸기 전 목록(old)을 주고 부른다.
  *  old 의 같은 번호와 이름이 다르면 그 번호도 없어진 것이다 — 지우기는 맨 끝 하나라, 다른 탭이 지운 뒤 새 클래스를 더하면 지운
- *  번호를 이어받는다. 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가 말없이 새 클래스를 가리켰다(2026-12-04 독립 검증 V7).
+ *  번호를 이어받는다. 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가 말없이 새 클래스를 가리켰다.
  *  old 에 없던 번호(이 탭이 아직 모르던 클래스 — 데이터 점검이 서버의 목록으로 건 필터)는 이름을 견줄 수 없으니 그대로 둔다
  *  (규칙은 classGone). 이 탭에는 '지우고 새로 더함' 과 '이름 바꿈'(폴더 스캔이 설정의 이름으로 바꾼다)이 같아 보여 둘 다 뺀다.
  *  돌려주는 것: { filter: 클래스 필터에서 뺀 번호가 있나, cur: 고른 클래스가 없어졌으면 그 옛 이름(모르면 null),
@@ -3203,7 +3201,7 @@ function dropGoneClasses(old = null) {
 /** 다른 곳(다른 탭·CLI·폴더 스캔)에서 지우거나 이름을 바꾼 클래스를 상태 다시 받기·클래스 더하기가 알아챘을 때 — 알릴 글(없으면
  *  ""). gone 은 dropGoneClasses 가 돌려준 것. 클래스 필터에서 뺐으면 필터 요약도 고친다. 목록은 다시 받지 않는다 — 보던 자리를
  *  지키고 '↻ 새로 받기' 로 받게 한다(Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고
- *  위의 요약은 옛 필터를 보였으며 아무 말이 없었다(2026-12-04 독립 검증 V7). 이름만 바뀐 것을 '지워진' 으로 말하지 않는다(같은 날
+ *  위의 요약은 옛 필터를 보였으며 아무 말이 없었다. 이름만 바뀐 것을 '지워진' 으로 말하지 않는다(같은 날
  *  8c34aa0 검증 C4 — 박스는 그 번호 그대로다). */
 function noteGoneClasses(gone) {
   const notes = [];
@@ -3252,7 +3250,7 @@ function setFilters(f) {
 
 /** f(filterState 의 사본)에서 그새 없어진 클래스 번호를 뺀 사본 — 목록을 못 받아 앞 필터로 되돌릴 때(health.js hcOpenFiltered·
  *  work.js workOpen). old 는 그 사본을 뜰 때의 S.classes 다. 그 사본은 저장(→ 상태 다시 받기 → dropGoneClasses)보다 먼저 떴다 —
- *  그대로 되돌리면 지운 클래스가 필터에 되살아나 그 뒤 목록이 늘 비었다(2026-12-04 독립 검증 V7. reloadList 가 되돌리는 S.listAt 은
+ *  그대로 되돌리면 지운 클래스가 필터에 되살아나 그 뒤 목록이 늘 비었다(reloadList 가 되돌리는 S.listAt 은
  *  dropGoneClasses 가 함께 고친다). 그새 목록을 다시 받았으면 dropGoneClasses 와 같은 규칙(classGone)으로 뺀다 — 길이만 보면 지운
  *  번호를 이어받은 새 클래스가 필터에 남았다(8c34aa0 검증 C1). 다시 받지 않았으면(S.classes 가 old 그대로) 아무것도 빼지 않는다 —
  *  데이터 점검은 서버의 목록으로 필터를 걸어 이 탭이 아직 모르는 클래스일 수 있는데, 길이로 빼 그 필터를 잃었다(8c34aa0 검증 C2).
@@ -3284,7 +3282,7 @@ function parseIds(text) {
     if (!m) throw new Error(`id 로 읽을 수 없는 조각: '${t}' — 숫자나 범위(5493-5497)를 쉼표·공백으로 구분해 주세요.`);
     const a = Number(m[1]), b = m[2] === undefined ? a : Number(m[2]);
     // 2^53 부터는 Number 로 정확히 못 담는다 — 범위면 i += step 이 제자리라 끝나지 않았고(창이 멈췄다), 한 개면
-    // 옆 수로 바뀌어 조용히 빠졌다(2026-11-05). 그런 조각은 읽지 않고 알린다.
+    // 옆 수로 바뀌어 조용히 빠졌다. 그런 조각은 읽지 않고 알린다.
     if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
       throw new Error(`id 가 너무 큽니다: '${t}' — ${Number.MAX_SAFE_INTEGER} 까지 쓸 수 있습니다.`);
     }
@@ -3323,7 +3321,7 @@ function idsFromHash() {
 
 /** 지정한 id 들만 목록으로 만들어 첫 장을 연다. 화살표·승인은 이 목록 안에서 움직인다.
  *  목록을 받지 못하면 앞 상태(S.ids·상태 칸·입력칸)로 되돌리고 오류를 다시 던진다 — 부르는 쪽이 알린다. 예전에는
- *  되돌리지 않아 상태 칸은 '지정한 id' 인데 목록은 그 전 것이 남았다 (2026-11-05). */
+ *  되돌리지 않아 상태 칸은 '지정한 id' 인데 목록은 그 전 것이 남았다. */
 async function openIds(ids) {
   // 고치던 박스를 먼저 저장한다 — 못 하면 목록을 바꾸지 않는다(reloadList 와 같다, 2026-11-16). 알림은 saveBeforeLeaving 이 띄웠다
   if (!(await saveBeforeLeaving())) throw new Error("저장하지 못한 수정이 있어 목록을 바꾸지 않았습니다.");
@@ -3359,7 +3357,7 @@ function refresh() {
   draw();
 }
 
-/* ───────────────────────── 변경 내역 (2026-09-23) ─────────────────────────
+/* ───────────────────────── 변경 내역 ─────────────────────────
  * 서버가 박스를 저장할 때마다 '바뀌기 전·뒤' 를 box_history 에 남긴다. 여기서는 그걸
  * 보여 주고, 한 줄을 골라 '그 저장 전' 으로 되돌린다. 되돌린 것도 이력에 남는다. */
 
@@ -3389,7 +3387,7 @@ function histDiff(before, after) {
   return recls ? "클래스 (개수 같음)" : "신뢰도·출처만";
 }
 
-/** 이력 한 줄의 차이 — 가릴 영역이 바뀐 저장(masks_before·after 가 있음)이면 그것도 (2026-11-09). 박스는 그대로이고
+/** 이력 한 줄의 차이 — 가릴 영역이 바뀐 저장(masks_before·after 가 있음)이면 그것도. 박스는 그대로이고
  *  영역만 바뀐 저장은 영역만 적는다(histDiff 가 '신뢰도·출처만' 이라고 하지 않게). */
 function entryDiff(h) {
   if (h.masks_before == null && h.masks_after == null) return histDiff(h.before, h.after);
@@ -3451,7 +3449,7 @@ function renderHistory() {
 
 async function restoreEntry(h) {
   if (!S.cur) return;
-  const id = S.cur.id;                // 묻기·저장을 기다리는 사이 다른 이미지로 가도 이 이미지에만(Gemini 리뷰 #8c)
+  const id = S.cur.id;                // 묻기·저장을 기다리는 사이 다른 이미지로 가도 이 이미지에만
   const msg = `${fmtTime(h.at)} 저장 직전 상태(박스 ${h.n_before}개`
     + (h.masks_before != null ? ` · 가릴 영역 ${h.masks_before.length}개` : "") + ")로 되돌립니다.\n"
     + "되돌린 것도 변경 내역에 남으므로 다시 되돌릴 수 있습니다.";
@@ -3491,7 +3489,7 @@ async function restoreEntry(h) {
 
 const modalOpen = () => !$("#modal").classList.contains("hidden");
 // 대화상자를 열 때마다 하나씩 올린다 — 요청을 낸 창을 기억해 두었다가, 답이 늦게 와도 그새 닫고 다시 연 창(같은 대화상자여도)은
-// 닫거나 글을 넣지 않게(modalIs, 2026-12-04 독립 검증 V7[4])
+// 닫거나 글을 넣지 않게(modalIs)
 const MODAL = { seq: 0 };
 
 /** 대화상자를 연다 — 돌려주는 표(token)로 그 창이 아직 열려 있는지 본다(modalIs). */
@@ -3515,10 +3513,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
 
 /** 지금 연 변경 기록 창의 표와 보기(openAudit 이 창을 열 때 적는다 — 기록을 받기 전에) — 일괄 수정을 되돌린 뒤 목록을 새로 받을지는
  *  이것으로 본다(renderBatches). 되돌리기를 누른 창의 표로 보면 안 된다 — 같은 창에서 먼저 끝난 되돌리기가 목록을 새로 열어도(코드가 연 창)
- *  표가 바뀐다(2026-12-05 77be829 독립 검증 modal-app-1: 두 묶음을 연달아 되돌리면 뒤 것이 끝나도 목록을 새로 받지 않아 되돌린 묶음의
+ *  표가 바뀐다(두 묶음을 연달아 되돌리면 뒤 것이 끝나도 목록을 새로 받지 않아 되돌린 묶음의
  *  단추가 남았다). `reverting` 은 서버가 되돌리는 중인 묶음 이름 — 그새 다시 그린 목록(다른 묶음이 끝나 새로 받거나 닫고 다시 연 창)도
- *  그 묶음의 단추를 꺼서 그린다(2026-12-05 3988424 독립 검증 ma-1: 켜진 채 나와 같은 묶음을 두 번 되돌릴 수 있었다). 서버가 되돌린 뒤
- *  지금 이미지를 다시 읽는 동안도 여기 둔다 — 그동안 그려진 목록은 되돌리기 전에 읽은 기록일 수 있다(2026-12-05 5935117 독립 검증 ma-1). */
+ *  그 묶음의 단추를 꺼서 그린다(켜진 채 나와 같은 묶음을 두 번 되돌릴 수 있었다). 서버가 되돌린 뒤
+ *  지금 이미지를 다시 읽는 동안도 여기 둔다 — 그동안 그려진 목록은 되돌리기 전에 읽은 기록일 수 있다. */
 const AUDIT = { dlg: 0, mode: "", reverting: new Set() };
 
 /**
@@ -3529,7 +3527,7 @@ async function openAudit(mode = "shrunk") {
   // 이 창의 표 — 기록을 받는 사이 닫았거나 다른 창(다시 연 변경 기록도)을 열었으면 그 창에 그리지 않는다(2026-12-05 264755c 검증 C4 —
   // 전에는 앞 창의 늦은 기록이 다시 연 창의 것을 덮었다). 되돌린 뒤 다시 열지는 AUDIT 로 본다(renderBatches) — 기록을 받기 전에 적는다:
   // 기록을 기다리는 창도 지금 열린 그 보기다(받은 뒤에 적으면 그사이 끝난 되돌리기가 닫은 앞 창을 보고 목록을 새로 받지 않아, 되돌리기
-  // 전에 읽은 기록이 그 묶음을 되돌릴 수 있는 것으로 그렸다 — 3988424 독립 검증 ma-4)
+  // 전에 읽은 기록이 그 묶음을 되돌릴 수 있는 것으로 그렸다)
   const dlg = openModal("변경 기록", `
     <div class="row">
       <select id="audit-mode">
@@ -3550,7 +3548,7 @@ async function openAudit(mode = "shrunk") {
   try {
     data = await api(`/api/history?limit=500${mode === "shrunk" ? "&shrunk=1" : ""}`);
   } catch (err) {
-    // 받는 사이 창을 닫았으면 칸이 없다 — 전에는 null 에 글을 쓰다 예외가 났다(Gemini 리뷰)
+    // 받는 사이 창을 닫았으면 칸이 없다 — 전에는 null 에 글을 쓰다 예외가 났다
     if (!modalIs(dlg) || !$("#audit-body")) return;
     $("#audit-body").textContent = `불러오지 못했습니다: ${err.message}`;
     return;
@@ -3587,7 +3585,7 @@ async function openAudit(mode = "shrunk") {
         <td>${esc(SRC_KO[r.source] || r.source)}</td>
       </tr>`).join("")}</tbody></table>`;
   $("#audit-body").querySelectorAll("tr.link").forEach((tr) => {
-    // 이미지 보기에서 눌렀으면 라벨링으로 먼저 간다 — 아니면 뒤에 숨은 라벨링에서만 열려 화면이 그대로였다 (2026-11-05)
+    // 이미지 보기에서 눌렀으면 라벨링으로 먼저 간다 — 아니면 뒤에 숨은 라벨링에서만 열려 화면이 그대로였다
     tr.onclick = async () => { closeModal(); await setView("label"); openImage(Number(tr.dataset.id)); };
   });
 }
@@ -3619,7 +3617,7 @@ function renderBatches(batches) {
       if (!confirm(`일괄 수정 '${b.batch}' (이미지 ${b.images}장)을 되돌립니다.\n`
         + "그 뒤에 또 고친 이미지는 건드리지 않고 건너뜁니다.")) return;
       // 도는 동안 그 묶음의 단추를 끈다 — 이 단추도, 그새 다시 그린 목록의 단추도(AUDIT.reverting). 같은 묶음을 두 번 되돌리면 둘째가
-      // '되돌림 0장 · 그 뒤 고쳐서 건너뜀 N장' 이라는 틀린 까닭을 띄웠다(77be829 독립 검증 modal-app-1·3988424 독립 검증 ma-1). 확인 창을
+      // '되돌림 0장 · 그 뒤 고쳐서 건너뜀 N장' 이라는 틀린 까닭을 띄웠다(77be829 독립 검증 modal-app-1·3988424). 확인 창을
       // 취소하면 아무것도 끄지 않는다(ma-5). 다른 묶음의 단추는 그대로다(서버가 차례로 쓴다)
       const here = AUDIT.dlg;      // 누른 창 — 못 되돌렸을 때 그 창이 그대로면 이 단추를, 그새 다시 연 목록이면 목록을 새로 받아 다시 켠다
       const undo = () => {
@@ -3650,7 +3648,7 @@ function renderBatches(batches) {
         }
       }
       // 되돌리는 중에서는 목록을 새로 받기 바로 앞에서 뺀다 — 지금 이미지를 다시 읽는 동안 그려진 목록(그새 다시 연 창, 앞 묶음이 끝나 새로
-      // 받은 목록)은 서버가 되돌리기 전에 읽은 기록일 수 있다. 2026-12-05 5935117 독립 검증 ma-1: 답을 받자마자 빼서 그 기록이 이 묶음을
+      // 받은 목록)은 서버가 되돌리기 전에 읽은 기록일 수 있다. 답을 받자마자 빼서 그 기록이 이 묶음을
       // 켜진 '되돌리기' 로 그렸고, 누르면 같은 묶음을 또 보내 '되돌림 0장 · 그 뒤 고쳐서 건너뜀 N장' 이 떴다. 빼기와 아래 새로 받기 사이에는
       // 기다림이 없다 — 그 앞에 받기 시작한 일괄 수정 묶음 보기는 지금 창이면 새 창으로 바뀌고 아니면 그리지 않는다(modalIs). 되돌린 장이
       // 없으면 서버가 '취소:' 줄을 쓰지 않아 새로 받은 목록에서 다시 켜진다
@@ -3663,7 +3661,7 @@ function renderBatches(batches) {
   });
 }
 
-/* ───────────────────── 같은 자리 일괄 수정 (2026-09-23) ─────────────────────
+/* ───────────────────── 같은 자리 일괄 수정 ─────────────────────
  * 고정 카메라 묶음에서는 같은 차가 수백 프레임 같은 자리에 있다(van 박스의 83% 가
  * 고정 CCTV 한 대의 두 자리). 한 장에서 클래스를 고친 뒤 G 를 누르면, 같은 묶음의 다른 이미지에서
  * 같은 자리 박스를 찾아 **무엇이 바뀔지 먼저 보여 주고**, 적용하면 한꺼번에 바꾼다.
@@ -3671,7 +3669,7 @@ function renderBatches(batches) {
 
 async function openSamePlace() {
   if (!S.cur || S.sel < 0) { toast("박스를 먼저 고르세요 (클래스를 바꾼 뒤 G)"); return; }
-  // 저장을 기다리는 동안 G·단추를 또 누른 것은 버린다 — 첫 번째가 연다(2026-12-05 3988424 독립 검증 ma-3: 전에는 둘째도 저장을 기다린 뒤
+  // 저장을 기다리는 동안 G·단추를 또 누른 것은 버린다 — 첫 번째가 연다(전에는 둘째도 저장을 기다린 뒤
   // 첫째가 방금 연 같은 자리 창을 '다른 창' 이라고 알렸다)
   if (S.samePlaceSaving) return;
   const id = S.cur.id;
@@ -3684,7 +3682,7 @@ async function openSamePlace() {
   }
   if (!saved) return;
   // 저장을 기다리는 동안은 대화상자가 없어 다른 창(변경 기록·단축키 등)을 열 수 있고 이미지를 넘길 수도 있다 — 그 창을 덮지 않고, 다른
-  // 이미지로 갔으면 열지 않는다(2026-12-05 77be829 독립 검증 modal-app-4: 전에는 저장이 끝나면 그새 연 창을 같은 자리 창으로 덮었다)
+  // 이미지로 갔으면 열지 않는다(전에는 저장이 끝나면 그새 연 창을 같은 자리 창으로 덮었다)
   if (modalOpen()) { toast("다른 창이 열려 있어 같은 자리 일괄 수정을 열지 않았습니다 — 그 창을 닫고 다시 G"); return; }
   if (S.cur?.id !== id) return;
   const b = S.boxes[S.sel];
@@ -3733,7 +3731,7 @@ async function openSamePlace() {
   });
 
   // 미리 보기는 마지막 요청의 것만 — IoU 를 빨리 바꾸면 늦게 온 앞 결과가 st.preview 를 덮어 적용할 수가 어긋났고, 받는 사이 창을
-  // 닫으면 없는 칸에 쓰다 예외가 났다(2026-11-29, Gemini 리뷰)
+  // 닫으면 없는 칸에 쓰다 예외가 났다
   let previewSeq = 0;
   const preview = async () => {
     const seq = ++previewSeq;
@@ -3790,7 +3788,7 @@ async function openSamePlace() {
   preview();
 }
 
-/* ───────────────────── 예측 비교 P (2026-09-23) ─────────────────────
+/* ───────────────────── 예측 비교 P ─────────────────────
  * 운영 모델을 지금 이미지에 돌려(서버 /predict, DB 에는 안 씀) 라벨과 어긋나는 곳을
  * 점선으로 겹쳐 보여 준다. 분류는 tools/label_qa.py 와 같은 규칙이다:
  *   빠짐  — 모델이 확신(≥0.5)하는데 근처에 라벨이 없다
@@ -3829,7 +3827,7 @@ function computeFindings() {
 
   // 1) 짝짓기: 같은 클래스끼리, 신뢰도 높은 예측부터. 모델이 모르는 클래스의 라벨은
   //    어느 클래스 예측과도 짝이 될 수 있다 (그 자리를 '빠짐' 으로 띄우지 않게) — 단 **같은 클래스 짝을 먼저** 찾고 없을 때만
-  //    (2026-11-29, Gemini 리뷰: 더 많이 겹친 모르는 클래스 라벨이 같은 클래스 짝을 가로채 거짓 후보가 떴다. label_qa.analyze_image 와 같다)
+  //    (더 많이 겹친 모르는 클래스 라벨이 같은 클래스 짝을 가로채 거짓 후보가 떴다. label_qa.analyze_image 와 같다)
   const pick = (p, ok) => {
     let best = -1, bestV = FIND.MATCH;
     labels.forEach((g, j) => {
@@ -3964,7 +3962,7 @@ function drawFindings() {
 
 const FIND_LABEL_H = 15;
 
-/** 예측 비교 꼬리표 자리 (2026-12-02, Gemini 리뷰 묶음 11) — 전에는 늘 박스 바로 아래라 붙은 박스끼리 꼬리표가 겹치고, 화면 맨 아래
+/** 예측 비교 꼬리표 자리 — 전에는 늘 박스 바로 아래라 붙은 박스끼리 꼬리표가 겹치고, 화면 맨 아래
  * 박스의 꼬리표는 캔버스 밖으로 나갔다. 박스 아래 → 위 순서로, 앞서 그린 꼬리표(placed — [x, y, w, h])와 겹치면 한 줄씩 비켜 보고,
  * 캔버스(W×H) 안에 든 첫 자리를 쓴다. 다 안 되면 박스 아래를 캔버스 안으로 밀어 넣는다. 좌표는 화면(CSS) 픽셀, (bx, by, bw, bh) 는
  * 그린 테두리. */
@@ -4012,7 +4010,7 @@ function ignoreFinding(f) {
 }
 
 /** P: 지금 이미지의 예측을 받는다. 화면('예측 중…')은 바로 바꾸고 요청은 delay 뒤에 보낸다 — P 를 켠 채 빨리 넘기면
- *  지나친 장마다 서버에서 추론이 쌓였다(2026-11-05). 이미지 보기에서는 보내지 않는다 — 거기서 필터를 바꾸면 숨은
+ *  지나친 장마다 서버에서 추론이 쌓였다. 이미지 보기에서는 보내지 않는다 — 거기서 필터를 바꾸면 숨은
  *  라벨링의 첫 장마다 추론이 돌았다. 라벨링으로 돌아올 때 setView 가 다시 부른다. */
 const PRED_DELAY = 200;
 function fetchPreds(delay = PRED_DELAY) {
@@ -4087,7 +4085,7 @@ async function reloadCurrentBoxes() {
 
 /* ───────────────────────── 데이터 로딩 ───────────────────────── */
 
-// 필터 칸 목록(loadCameras·loadDomains·loadSplits·loadTags·loadWorks)마다 마지막에 건 요청 — 그 응답만 쓴다 (2026-11-27).
+// 필터 칸 목록(loadCameras·loadDomains·loadSplits·loadTags·loadWorks)마다 마지막에 건 요청 — 그 응답만 쓴다.
 // 같은 목록을 연달아 받으면 응답이 뒤바뀌어 올 수 있고, 그러면 늦게 온 옛 응답이 필터 칸의 장수를 옛 값으로 덮었다.
 const LIST_LAST = {};
 
@@ -4110,7 +4108,7 @@ async function listStale(name, req) {
 async function loadState({ lists = true } = {}) {
   // 마지막에 건 것의 답만 쓴다. 클래스 목록을 서버 응답으로 바꾸는 다른 곳(클래스 더하기·지우기)도 이 번호를 올린다 — 그보다 먼저
   // 건 요청의 답은 옛 목록일 수 있다. 전에는 늦게 온 그 답이 방금 더한 클래스를 목록에서 빼고 고른 클래스를 앞 번호로 당겨, 다음에
-  // 그린 박스가 말없이 다른 클래스로 저장됐다(2026-12-04 독립 검증 V7). 필터 칸의 장수 목록은 따로 받으니 버린 때도 받는다
+  // 그린 박스가 말없이 다른 클래스로 저장됐다. 필터 칸의 장수 목록은 따로 받으니 버린 때도 받는다
   const seq = ++S.stateSeq;
   const st = await api("/api/state");
   if (seq !== S.stateSeq) {
@@ -4126,7 +4124,7 @@ async function loadState({ lists = true } = {}) {
   S.counts = st.counts;
   S.paths = st.paths || {};
   const c = st.counts;
-  // 좁은 창에서는 .minor(검수 끝·미라벨·건너뜀)가 먼저 빠진다 — style.css .counts. 빠져도 전부는 title 로 본다(2026-12-02, Gemini 리뷰 묶음 11)
+  // 좁은 창에서는 .minor(검수 끝·미라벨·건너뜀)가 먼저 빠진다 — style.css .counts. 빠져도 전부는 title 로 본다
   $("#counts").innerHTML =
     `<span>대기 <b>${c.pending}</b></span>` +
     // 검수 끝(작업 배치의 '모아서 한꺼번에' — 아직 데이터셋에 넣지 않은 것)은 있을 때만. 옛 서버는 이 수를 주지 않는다
@@ -4182,7 +4180,7 @@ async function refreshResumeButton() {
   syncModelDot();
 }
 
-/** '모델' 메뉴 단추의 점 — 이어서 학습할 것이 있으면 메뉴를 열지 않아도 보이게 (2026-11-04). */
+/** '모델' 메뉴 단추의 점 — 이어서 학습할 것이 있으면 메뉴를 열지 않아도 보이게. */
 function syncModelDot() {
   const any = ["#btn-resume", "#btn-resume-wsl"].some((s) => !$(s).classList.contains("hidden"));
   $("#model-dot").classList.toggle("hidden", !any);
@@ -4215,7 +4213,7 @@ async function loadImageList(keepOpen = null) {
   );
 
   // 마지막으로 부른 것만 반영한다 — 필터를 빨리 바꾸면 늦게 온 앞 응답이 목록을 덮거나, 그새 바뀐 S.chunks 의 번호로 묶음을 받다
-  // TypeError 가 났다(2026-11-29, Gemini 리뷰). 밀린 호출은 지금 목록을 그대로 돌려준다
+  // TypeError 가 났다. 밀린 호출은 지금 목록을 그대로 돌려준다
   const seq = ++S.listSeq;
   // 첫 페이지를 받아 전체 개수를 알아낸다.
   const first = await api(listUrl(size, 0));
@@ -4266,7 +4264,7 @@ async function saveBeforeLeaving() {
 }
 
 /** 아래 단추를 지금 이미지의 상태에 맞춘다. 상태를 바꾸고 그 이미지에 머물 때(묶음의 마지막 장)도 부른다 —
- *  휴지통으로 보낸 채 머물면 '승인' 이 그대로 보였다 (2026-11-05). */
+ *  휴지통으로 보낸 채 머물면 '승인' 이 그대로 보였다. */
 function renderStatusButtons() {
   const status = S.cur ? S.cur.status : null;
   const skipBtn = $("#btn-skip");
@@ -4286,7 +4284,7 @@ function renderStatusButtons() {
   $("#btn-purge").classList.toggle("hidden", !inTrash);
   const approve = $("#btn-approve");
   approve.classList.toggle("hidden", inTrash);
-  // 승인이 어디로 가는지를 단추에 적는다 (2026-11-23, approveTarget) — '모아서 한꺼번에' 배치면 '검수 끝', 그 밖은 '승인'
+  // 승인이 어디로 가는지를 단추에 적는다 (approveTarget) — '모아서 한꺼번에' 배치면 '검수 끝', 그 밖은 '승인'
   approve.innerHTML = `${approveText(S.cur)} <kbd>Space</kbd>`;
   approve.title = !S.cur ? "" : approveTarget(S.cur) === "reviewed"
     ? "이 이미지를 '검수 끝' 으로 표시하고 다음으로 — 이 작업 배치는 '모아서 한꺼번에' 라 데이터셋(승인)에는 아직 넣지 않습니다. 배치의 '데이터셋에 추가' 로 한꺼번에 넣습니다"
@@ -4306,7 +4304,7 @@ function renderImgMeta(meta) {
     // 출처(docs/provenance.md): 시각은 카메라 현지 시각 그대로(시간대 표기는 뗀다)
     (meta.camera ? ` · 카메라 ${meta.camera}${meta.camera_place ? `(${meta.camera_place})` : ""}` +
       (meta.captured_at ? ` ${meta.captured_at.replace("T", " ").slice(0, 19)}` : " · 촬영 시각 모름") : "");
-  // 위 줄에 그리는 도구가 온 뒤(2026-11-29) 좁은 창에서는 정보 줄이 줄임표로 잘린다 — 전체는 마우스를 올리면
+  // 위 줄에 그리는 도구가 온 뒤 좁은 창에서는 정보 줄이 줄임표로 잘린다 — 전체는 마우스를 올리면
   $("#img-meta").title = $("#img-meta").textContent;
 }
 
@@ -4342,7 +4340,7 @@ async function loadImage(id) {
 
 async function loadImageNow(id) {
   // 빨리 넘기면 여러 번이 겹친다. 마지막으로 부른 것만 반영한다 — 예전에는 늦게 온 앞 응답이 이겨, 마지막에
-  // 누른 것과 다른 이미지가 열렸다 (2026-11-05)
+  // 누른 것과 다른 이미지가 열렸다
   const seq = ++S.loadSeq;
   if (!(await saveBeforeLeaving())) return;
   let meta;
@@ -4357,7 +4355,7 @@ async function loadImageNow(id) {
     // 받아 오는 사이에 지금 이미지를 또 고쳤을 수 있다. 바꾸기 직전에 한 번 더 저장한다.
     if (seq !== S.loadSeq || !(await saveBeforeLeaving()) || seq !== S.loadSeq) return;
     // **같은 이미지를 다시 여는 중** 그 저장이 돌았으면(화면 버전이 바뀜) 받아 둔 meta 는 그 저장 전 것이다 — 한 번 더 받는다
-    // (Gemini 리뷰 #8d: 전에는 저장한 박스가 화면에서 사라지고 S.cur.rev 가 옛 값으로 돌아가 다음 저장이 제 수정과 충돌했다)
+    // (전에는 저장한 박스가 화면에서 사라지고 S.cur.rev 가 옛 값으로 돌아가 다음 저장이 제 수정과 충돌했다)
     if (!(S.cur && S.cur.id === id && S.cur.rev !== seen) || k >= 2) break;
   }
   S.cur = meta;
@@ -4370,7 +4368,7 @@ async function loadImageNow(id) {
   // 저장 페이로드에는 들어가지 않는다 (saveBoxes 가 필드를 골라 보낸다).
   S.boxes = meta.boxes.map((b) => ({ ...b, cls0: b.cls }));
   S.sel = -1;
-  // 사진이 뜰 때까지 오른쪽 목록은 비운다 — 전에는 앞 이미지의 줄이 남아, 그 ✕ 가 새 이미지의 박스를 지웠다(Gemini 리뷰 #13).
+  // 사진이 뜰 때까지 오른쪽 목록은 비운다 — 전에는 앞 이미지의 줄이 남아, 그 ✕ 가 새 이미지의 박스를 지웠다.
   // 새 목록은 onload 의 refresh 가 그린다(목록의 크기 글자는 사진 크기가 있어야 한다)
   $("#box-list").innerHTML = "";
   polyCancel("그리던 다각형을 버렸습니다 (다른 이미지를 엶)");
@@ -4410,7 +4408,7 @@ async function loadImageNow(id) {
     // (회전 전 원시 크기, 예: 4000x3000)와 브라우저가 그린 크기(3000x4000)가 뒤바뀌어
     // 찌그러져 보였다. 박스는 정규화 좌표이고 학습(Ultralytics)도 회전을 적용한 화면
     // 기준이라, 이 크기로 그리면 라벨 값은 그대로 두고 모양만 바로잡힌다
-    // (2026-09-23, 정사각이 아닌 4장: id 1050·1126·1692·3181).
+    // (정사각이 아닌 4장: id 1050·1126·1692·3181).
     S.cur.width = img.naturalWidth || S.cur.width;
     S.cur.height = img.naturalHeight || S.cur.height;
     S.img = img; S.imgId = id; S.pendingFit = true; fitView(); refresh();
@@ -4418,7 +4416,7 @@ async function loadImageNow(id) {
   img.onerror = () => {
     if (S.cur !== meta) return;
     S.imgPending = null;
-    // 앞 장 사진을 남겨 두면 그 위에 이 이미지의 박스가 그려지고 Space 가 이 이미지를 승인했다(2026-11-05).
+    // 앞 장 사진을 남겨 두면 그 위에 이 이미지의 박스가 그려지고 Space 가 이 이미지를 승인했다.
     // 비워서 빈 화면으로 두고(승인·그리기는 막힌다 — setStatus·mousedown), 오른쪽 박스 목록은 이 이미지 것으로.
     S.img = null; S.imgId = null;
     refresh();
@@ -4437,11 +4435,10 @@ async function loadImageNow(id) {
 
 /** 상태를 바꾸고 다음 이미지로. status=null 이면 상태는 그대로 두고 넘어가기만 한다.
  *  하나가 끝나기 전에 들어온 것(연타)과 Q·W·E·T·새로 받기가 도는 동안 들어온 것은 버린다(navBusy) — 예전에는 Space 를
- *  누르고 있으면 겹쳐 돌아, 화면에 뜨지도 않은 다음 이미지까지 승인됐다. 실패도 알린다 — 예전에는 묻혔다 (2026-11-05). */
+ *  누르고 있으면 겹쳐 돌아, 화면에 뜨지도 않은 다음 이미지까지 승인됐다. 실패도 알린다 — 예전에는 묻혔다. */
 async function setStatus(status) {
   if (!S.cur || navBusy()) return;
-  // 승인(Space·Enter·승인 단추)은 '모아서 한꺼번에' 인 작업 배치에서는 먼저 '검수 끝'(reviewed)으로 간다 (2026-11-23,
-  // approveTarget). **사람이 봤다는 표시이기는 마찬가지라 아래의 승인 전 확인은 둘 다에 건다** — 사진이 뜨기 전·그리던
+  // 승인(Space·Enter·승인 단추)은 '모아서 한꺼번에' 인 작업 배치에서는 먼저 '검수 끝'(reviewed)으로 간다 (approveTarget). **사람이 봤다는 표시이기는 마찬가지라 아래의 승인 전 확인은 둘 다에 건다** — 사진이 뜨기 전·그리던
   // 다각형·겹친 박스·자동 라벨링이 그새 넣은 박스. 검수 끝은 나중에 보지 않고 한꺼번에 승인으로 올라가기 때문이다.
   const approving = status === "approved";
   if (approving && S.cur.status === "trashed") {
@@ -4452,12 +4449,12 @@ async function setStatus(status) {
     toast("이 이미지의 사진이 아직 화면에 없어 승인하지 않았습니다 (받는 중이거나 받지 못했습니다)", true);
     return;
   }
-  // 그리던 다각형은 아직 영역이 아니다 — 승인하면 덮으려던 자리가 칠해지지 않은 채 학습에 들어간다 (2026-11-19)
+  // 그리던 다각형은 아직 영역이 아니다 — 승인하면 덮으려던 자리가 칠해지지 않은 채 학습에 들어간다
   if (approving && S.poly) {
     toast("그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 승인하세요", true);
     return;
   }
-  // 가릴 영역 사각형을 끄는 중도 같다 (2026-11-29, Gemini 리뷰 묶음 9 — 키는 rectKey 가 먼저 막는다. 여기는 다른 길에서 오는 승인)
+  // 가릴 영역 사각형을 끄는 중도 같다 (키는 rectKey 가 먼저 막는다. 여기는 다른 길에서 오는 승인)
   if (approving && rectDrawing()) {
     toast("사각형을 끄는 중입니다 — 마우스를 놓은 뒤 승인하세요", true);
     return;
@@ -4484,7 +4481,7 @@ async function setStatusNow(status, approving = status === "approved") {
     return;
   }
   // 자동 라벨링이 도는 중이면 승인 전에 서버의 박스를 한 번 더 본다 — 보는 사이 작업이 이 이미지에 박스를 넣었으면
-  // 사람이 보지 않은 박스가 승인된다(2026-11-05). 작업이 끝난 뒤는 syncCurrentAfterJob 이 맞춘다.
+  // 사람이 보지 않은 박스가 승인된다. 작업이 끝난 뒤는 syncCurrentAfterJob 이 맞춘다.
   if (approving && S.jobKind === "predict") {
     const now = await api(`/api/images/${id}`);
     if (!S.cur || S.cur.id !== id) return;
@@ -4511,7 +4508,7 @@ async function setStatusNow(status, approving = status === "approved") {
   if (status) {
     let res;
     try {
-      // 이 화면이 본 편집 버전을 함께 보낸다 — 그 사이 다른 탭·작업이 바꿨으면 서버가 409 로 막는다(2026-11-29)
+      // 이 화면이 본 편집 버전을 함께 보낸다 — 그 사이 다른 탭·작업이 바꿨으면 서버가 409 로 막는다
       res = await api(`/api/images/${id}/status`, { method: "POST", body: { status, rev: curRev() } });
     } catch (err) {
       if (isConflict(err)) {
@@ -4558,7 +4555,7 @@ function nextAfter(id, before) {
  * 같은 순번, 남았으면 한 칸 뒤' 로 골라, 그새 빠진 줄(필터에서 빠진 채 남겨 둔 줄, 2026-11-04)이
  * 앞에 있으면 그만큼 건너뛰었고 '최근 수정순' 에서 승인하면(맨 위로 옮겨 간다) 맨 위 둘째 줄로 갔다. */
 async function advanceFrom(id, before = S.images.map((im) => im.id)) {
-  // 그사이 사람이 다른 이미지로 갔으면 그대로 둔다 — 전에는 끝난 상태 바꾸기·태그가 보던 화면을 다음 장으로 끌고 갔다(Gemini 리뷰)
+  // 그사이 사람이 다른 이미지로 갔으면 그대로 둔다 — 전에는 끝난 상태 바꾸기·태그가 보던 화면을 다음 장으로 끌고 갔다
   if (S.cur && S.cur.id !== id) return;
   const next = nextAfter(id, before);
   if (next != null) {
@@ -4616,7 +4613,7 @@ function step(delta, held = false) {
   if (!S.images.length) return;
   if (held && imageLoading()) return;
   const idx = S.images.findIndex((im) => S.cur && im.id === S.cur.id);
-  // 지금 이미지가 목록에 없으면(목록 밖에서 열었거나 빠졌다) 첫 줄로 — 예전에는 ↓ 가 둘째 줄로 갔다 (2026-11-05)
+  // 지금 이미지가 목록에 없으면(목록 밖에서 열었거나 빠졌다) 첫 줄로 — 예전에는 ↓ 가 둘째 줄로 갔다
   const next = idx < 0 ? 0 : Math.min(S.images.length - 1, Math.max(0, idx + delta));
   if (held && next === idx) return;
   openImage(S.images[next].id);
@@ -4663,7 +4660,7 @@ function sameBoxes(a, b) {
   });
 }
 
-/* ── 빈 화면 안내 (2026-11-29, GPT-6.2 Astra 제안 — 사용자 '3·4번부터') ──────────────────────
+/* ── 빈 화면 안내 (GPT-6.2 Astra 제안 — 사용자 '3·4번부터') ──────────────────────
  * 전에는 늘 '목록이 비었다면 폴더 스캔 → 학습 → 자동 라벨링' 한 줄이라, 이미지 넣기·영상 캡처로 넣는 사람, 필터로 0장이 된
  * 사람, 작업 배치를 끝낸 사람에게 맞는 다음 할 일이 아니었다. 왜 비었는지에 맞춘 글과 단추 하나둘을 낸다. */
 
@@ -4785,7 +4782,7 @@ function clearCurrent() {
   markCurrent();
 }
 
-/** 이미지를 바꾸는 작업(자동 라벨링·휴지통 비우기·정리)이 끝난 뒤 지금 이미지를 서버와 맞춘다 (2026-11-05). 예전에는
+/** 이미지를 바꾸는 작업(자동 라벨링·휴지통 비우기·정리)이 끝난 뒤 지금 이미지를 서버와 맞춘다. 예전에는
  *  목록만 다시 받아, 지운 이미지가 화면에 남거나(박스를 그리면 저장이 404 로 막혀 새로 고쳐야 했다) 자동 라벨링이 보던
  *  미라벨 이미지에 넣은 박스가 화면에 없어, 사람이 보지 않은 박스가 Space 로 승인됐다.
  *  - 남은 수정은 먼저 저장한다(사람이 마지막에 본 것이 이긴다). 저장하지 못했는데 이미지가 남아 있으면 그대로 둔다.
@@ -4812,10 +4809,10 @@ async function syncCurrentAfterJob() {
   }
   if (S.dirty) return;      // 저장하지 못했다(알림은 saveBoxes 가 띄웠다) — 수정을 잃지 않게 그대로 둔다
   // 가릴 영역도 견준다 — 전에는 박스·상태만 보고 버전을 받아, 다른 탭·영역 템플릿이 바꾼 영역을 보지 않은 채 승인하거나 다음 저장이
-  // 그 영역을 지웠다(Gemini 리뷰 #8b)
+  // 그 영역을 지웠다
   if (meta.status === S.cur.status && sameBoxes(meta.boxes, S.boxes) && sameMasks(meta.masks, S.masks)) {
     // 박스·상태는 같아도 정리(tidy)가 파일을 옮겨 이름·경로가 바뀌었을 수 있다 — 정보 줄만 맞춘다(다시 열지 않는다:
-    // 되돌리기·확대를 지킨다, refreshCurMeta 와 같은 칸). 전에는 그냥 돌아가 위의 이름이 옛 것으로 남았다 (2026-11-27)
+    // 되돌리기·확대를 지킨다, refreshCurMeta 와 같은 칸). 전에는 그냥 돌아가 위의 이름이 옛 것으로 남았다
     let changed = false;
     for (const k of CUR_META_KEYS) {
       if (JSON.stringify(S.cur[k] ?? null) !== JSON.stringify(meta[k] ?? null)) { S.cur[k] = meta[k]; changed = true; }
@@ -4850,13 +4847,13 @@ function predictMenuText(counts) {
   return { plain: `자동 라벨링 — ${scope}`, tiles: `자동 라벨링 (타일) — ${scope}` };
 }
 
-/** 작업 칸 제목 옆의 학습 남은 시간 (2026-12-02, 사용자 요청) — 서버가 epoch 마다 어림한 글(eta.py 의 `text`)을 그대로 보인다.
+/** 작업 칸 제목 옆의 학습 남은 시간 (사용자 요청) — 서버가 epoch 마다 어림한 글(eta.py 의 `text`)을 그대로 보인다.
  *  도는 학습에만 — 끝난 작업·남은 시간이 없는 작업(옛 서버 포함)은 비운다. */
 function jobEtaText(job) {
   return job && job.status === "running" && job.eta && job.eta.text ? `· ${job.eta.text}` : "";
 }
 
-/** 작업 칸 감시를 멈춘다 — 핸들을 비워야 loadState 가 다른 탭·CLI 가 시작한 다음 작업을 따라간다(Gemini 리뷰 #12: 전에는
+/** 작업 칸 감시를 멈춘다 — 핸들을 비워야 loadState 가 다른 탭·CLI 가 시작한 다음 작업을 따라간다(전에는
  *  clearInterval 만 해 첫 작업 뒤로 `!S.jobPoll` 이 늘 거짓이었고, 자동 라벨링 중 승인 전 재확인(S.jobKind)도 꺼졌다). */
 function stopJobPoll() {
   clearInterval(S.jobPoll);
@@ -4964,7 +4961,7 @@ async function refreshWslButtons() {
 
 $("#btn-scan").onclick = () => startJob("scan");
 $("#btn-predict").onclick = () => startJob("predict", { include_pending: false });
-// 타일 추론 선택지 (2026-11-10, tiling.py) — 같은 작업(predict)이라 끝나면 지금 이미지도 맞춘다(IMAGE_JOBS)
+// 타일 추론 선택지 (tiling.py) — 같은 작업(predict)이라 끝나면 지금 이미지도 맞춘다(IMAGE_JOBS)
 $("#btn-predict-tiles").onclick = () => startJob("predict", { include_pending: false, tiles: true });
 $("#btn-train").onclick = () => {
   if (confirm("승인된 라벨로 모델을 재학습합니다. GPU를 오래 점유합니다. 계속할까요?")) {
@@ -5018,13 +5015,13 @@ $("#btn-tidy").onclick = () => {
 };
 
 $("#btn-export").onclick = () => {
-  // 기본은 export/<프로젝트>. 세 프로젝트가 'export' 하나를 같이 쓰면 라벨이 섞였다 (2026-09-24).
+  // 기본은 export/<프로젝트>. 세 프로젝트가 'export' 하나를 같이 쓰면 라벨이 섞였다.
   const dir = prompt("내보낼 폴더 (저장소 기준 상대경로).\n"
     + "비어 있는 폴더나 예전 내보내기 폴더여야 합니다 — 예전 내보내기면 비우고 새로 씁니다.",
     (S.paths && S.paths.export) || "export");
   if (dir) startJob("export", { out_dir: dir, with_images: confirm("이미지도 함께 복사할까요?") });
 };
-// 닫기는 칸만 감춘다 — 도는 작업은 계속 지켜본다(끝나면 목록·지금 이미지를 맞추고, 자동 라벨링 중 승인 확인도 켜 둔다. Gemini 리뷰 #12)
+// 닫기는 칸만 감춘다 — 도는 작업은 계속 지켜본다(끝나면 목록·지금 이미지를 맞추고, 자동 라벨링 중 승인 확인도 켜 둔다.)
 $("#job-close").onclick = () => { $("#job").classList.add("hidden"); };
 
 $("#btn-audit").onclick = () => openAudit();
@@ -5036,7 +5033,7 @@ $("#modal-close").onclick = closeModal;
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
 $("#btn-approve").onclick = () => setStatus("approved");
-$("#save-state").onclick = () => {                  // 충돌 표시를 눌러 고른다 (2026-11-29)
+$("#save-state").onclick = () => {                  // 충돌 표시를 눌러 고른다
   if (S.conflict) resolveConflict().catch((err) => toast(`충돌을 풀지 못했습니다: ${err.message}`, true));
 };
 $("#btn-trash").onclick = () => setStatus("trashed");
@@ -5060,7 +5057,7 @@ document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {
 $("#btn-prev").onclick = () => step(-1);
 $("#btn-fit").onclick = fitView;
 
-/* 목록을 마지막으로 받았을 때의 조건 (2026-11-16) — 상태·필터(filterState)에 정렬·묶음 크기를 더한 것. loadImageList 가 목록을
+/* 목록을 마지막으로 받았을 때의 조건 — 상태·필터(filterState)에 정렬·묶음 크기를 더한 것. loadImageList 가 목록을
  * 받을 때마다 S.listAt 에 적어 둔다. 필터 칸은 바꿨는데 목록을 다시 받지 않게 됐을 때(reloadList — 고치던 박스를 저장하지 못했다)
  * 칸을 이것으로 되돌려 '칸은 새 조건인데 목록은 옛 것' 이 되지 않게 한다. */
 function listControls() {
@@ -5077,7 +5074,7 @@ function setListControls(c) {
 /** 필터·정렬이 바뀌었다 — 목록을 첫 묶음부터 다시 받고 첫 장을 연다.
  *  **고치던 박스를 먼저 저장한다.** 저장하지 못하면 목록을 바꾸지 않고, 필터 칸을 받아 둔 목록의 조건으로 되돌린다. 전에는
  *  목록부터 받고 첫 장을 열 때에야 저장을 봐서, 저장이 거절되면(잘못된 박스 422 등) 목록은 새 조건
- *  인데 가운데에는 그 목록에 없는 옛 이미지가 남았다 (2026-11-16). */
+ *  인데 가운데에는 그 목록에 없는 옛 이미지가 남았다. */
 async function reloadList() {
   if (!(await saveBeforeLeaving())) {
     if (S.listAt) setListControls(S.listAt);
@@ -5086,7 +5083,7 @@ async function reloadList() {
   try {
     await loadImageList(new Set([0]));   // 필터가 바뀌면 첫 묶음부터 다시
   } catch (err) {
-    // 받지 못했다 — 칸을 지금 목록을 받았을 때의 조건으로 되돌린다(전에는 실패한 필터 값이 칸에 남아 목록과 어긋났다, Gemini 리뷰)
+    // 받지 못했다 — 칸을 지금 목록을 받았을 때의 조건으로 되돌린다(전에는 실패한 필터 값이 칸에 남아 목록과 어긋났다)
     if (S.listAt) setListControls(S.listAt);
     toast(`목록을 받지 못했습니다: ${err.message}`, true);
     return;
@@ -5139,7 +5136,7 @@ $("#filter-split").onchange = () => {
   $("#filter-split").classList.toggle("on", !!S.filterSplit);
   reloadList();
 };
-// 작업 배치 필터 (2026-11-23) — 고르면 그 배치의 이미지만. 머리줄(#work-bar)은 목록을 받은 뒤가 아니라 지금 맞춘다:
+// 작업 배치 필터 — 고르면 그 배치의 이미지만. 머리줄(#work-bar)은 목록을 받은 뒤가 아니라 지금 맞춘다:
 // 저장을 못 해 reloadList 가 칸을 되돌리면 setFilters 가 머리줄도 되돌린다
 $("#filter-work").onchange = () => {
   S.filterWork = $("#filter-work").value;
@@ -5169,11 +5166,11 @@ $("#mtpl-name").addEventListener("keydown", (e) => {
   if (e.key === "Enter") saveMaskTemplate();
   if (e.key === "Escape") e.target.blur();
 });
-// 만들면 칸을 닫는다 (2026-11-30 — 칸 제목 옆의 + 가 다시 연다, openAddRow)
+// 만들면 칸을 닫는다 (칸 제목 옆의 + 가 다시 연다, openAddRow)
 const addTagHere = async () => { if (await createTag()) openAddRow("tag", false); };
 $("#btn-add-tag").onclick = addTagHere;
 $("#new-tag").addEventListener("keydown", (e) => {
-  // 한글 조합 중의 Enter 는 조합을 끝내는 몫이다 — 받으면 조합을 끝내는 Enter 와 그 뒤 Enter 로 두 번 만들려 했다 (2026-11-05)
+  // 한글 조합 중의 Enter 는 조합을 끝내는 몫이다 — 받으면 조합을 끝내는 Enter 와 그 뒤 Enter 로 두 번 만들려 했다
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter") addTagHere();
   if (e.key === "Escape") { e.preventDefault(); openAddRow("tag", false); }
@@ -5185,7 +5182,7 @@ $("#tag-q").addEventListener("keydown", (e) => {
 $("#filters-head").onclick = (e) => { if (!e.target.closest("button")) toggleFilters(); };
 $("#filters-clear").onclick = clearFilters;
 
-/* 상단 메뉴 (2026-11-04) — 항목을 누르면 닫히고, 밖을 누르거나 Esc 로도 닫힌다. 항목의 onclick(위
+/* 상단 메뉴 — 항목을 누르면 닫히고, 밖을 누르거나 Esc 로도 닫힌다. 항목의 onclick(위
  * btn-scan 등)이 먼저 돌고 그 뒤 닫는다. 포커스도 놓는다 — 남으면 Space·Enter 가 그 항목을 또 누를 수 있다. */
 function closeMenus(except = null) {
   document.querySelectorAll(".menu").forEach((m) => {
@@ -5211,9 +5208,9 @@ document.querySelectorAll(".menu").forEach((m) => {
 });
 document.addEventListener("click", (e) => { if (!e.target.closest(".menu")) closeMenus(); });
 
-/* 오른쪽 칸 접기 (2026-11-04) — 머리를 누르면 접고 편다. 접은 것은 다시 열어도 남는다(변경 내역은 따로 H). */
+/* 오른쪽 칸 접기 — 머리를 누르면 접고 편다. 접은 것은 다시 열어도 남는다(변경 내역은 따로 H). */
 const SEC_KEY = "secClosed";
-/* 고른 적이 없으면 접혀 시작하는 칸 (2026-12-01, GPT-6.2 Astra 비평 — 1280×720 에서 박스 12개 중 네 줄만 보이고 태그 찾기·목록이
+/* 고른 적이 없으면 접혀 시작하는 칸 (GPT-6.2 Astra 비평 — 1280×720 에서 박스 12개 중 네 줄만 보이고 태그 찾기·목록이
  * 높이를 썼다). 접힌 태그 칸은 머리에 이 이미지의 태그를 보이고(#tag-here), T 로 붙일 태그(#tag-cur)도 그대로 보인다 */
 const SEC_DEFAULT_CLOSED = ["tags"];
 function loadSecClosed() {
@@ -5239,7 +5236,7 @@ document.querySelectorAll(".sec").forEach((sec) => {
   });
 });
 
-/* 왼쪽 목록 폭 (2026-11-07) — 목록과 가운데 경계(#list-resizer)를 끌어 넓힌다. 기본보다 좁히지는 않는다(머리의 두 select 가
+/* 왼쪽 목록 폭 — 목록과 가운데 경계(#list-resizer)를 끌어 넓힌다. 기본보다 좁히지는 않는다(머리의 두 select 가
  * 눌린다). 가운데는 남은 폭을 쓰고 캔버스는 #canvas-wrap 의 ResizeObserver 가 다시 맞춘다. 정한 폭은 이 브라우저에만
  * 남는다(모든 프로젝트 같음). 창 폭에 맞춰 줄이는 것은 CSS(.layout 의 --left-eff)가 한다 — 창이 좁아 잘려도 정한 폭은
  * 그대로 두고, 창이 넓어지면 다시 그 폭이 된다. */
@@ -5298,11 +5295,11 @@ $("#list-width-reset").onclick = resetListWidth;
   bar.addEventListener("dblclick", resetListWidth);
 }
 
-/* 보기 전환 (2026-11-04) — 라벨링 ↔ 이미지 보기(gallery.js). 한 페이지 안이라 필터·지금 이미지·되돌리기가
+/* 보기 전환 — 라벨링 ↔ 이미지 보기(gallery.js). 한 페이지 안이라 필터·지금 이미지·되돌리기가
  * 그대로 남는다. 마지막 보기는 다시 열어도 남긴다(프로젝트마다). */
 const VIEW_KEY = `view:${BASE}`;
 
-/* 라벨링 말고의 보기는 **이 표 한 곳에** 적는다 (2026-11-15 — 전에는 보기를 하나 더할 때마다 setView 의 세 곳·keydown·처음 열
+/* 라벨링 말고의 보기는 **이 표 한 곳에** 적는다 (전에는 보기를 하나 더할 때마다 setView 의 세 곳·keydown·처음 열
  * 때의 목록·style.css 의 숨김 목록을 따로 고쳤고, keydown 을 빠뜨리면 숨은 라벨링에 Space 승인이 먹었다). 이름은 body 의
  * `view-<이름>` 클래스·#view-switch 단추의 data-view 와 같다(tests/test_js_views.py 가 단추와 이 표를 견준다).
  *   show·hide  setView 가 그 보기로 들어갈 때·나갈 때 부른다
@@ -5373,7 +5370,7 @@ $("#cf-toggle").onclick = (e) => {
   if (!open) fitClassFilter(panel);
 };
 
-/** 클래스 필터 칸을 창 아래까지 쓰게 한다 (2026-12-02, Gemini 리뷰 묶음 11) — 높이가 300px 로 박혀 있어 클래스가 10개만 돼도
+/** 클래스 필터 칸을 창 아래까지 쓰게 한다 — 높이가 300px 로 박혀 있어 클래스가 10개만 돼도
  * 마지막 줄('박스 없음')이 칸 안 스크롤 아래로 숨었다. 창이 낮으면 그만큼 줄인다(그때는 칸 안에서 구른다). */
 function fitClassFilter(panel) {
   const top = panel.getBoundingClientRect().top;
@@ -5392,7 +5389,7 @@ function closeClassFilter() {
   return true;
 }
 
-/** Esc 로 클래스 필터 칸을 닫는다 (2026-12-02, Gemini 리뷰 묶음 11 — 위 메뉴·태그 칸은 닫혔는데 이것만 남았다). 칸 안 체크박스에
+/** Esc 로 클래스 필터 칸을 닫는다 (위 메뉴·태그 칸은 닫혔는데 이것만 남았다). 칸 안 체크박스에
  * 포커스가 있으면 onKeydown 은 입력 칸이라 받지 않으므로 캡처 단계에서 먼저 본다. 닫았으면 그 Esc 는 다른 일(고른 박스 놓기 등)로
  * 가지 않는다. */
 function classFilterKey(e) {
@@ -5431,7 +5428,7 @@ window.addEventListener("hashchange", () => {
   if (ids) openIds(ids).catch((err) => toast(err.message, true));
 });
 
-/* 클래스·태그 추가 칸 (2026-11-30, GPT-6.2 Astra 비평 2단계): 전에는 목록 아래에 이름 칸이 늘 떠 있었다 — 이제 칸 제목 옆의 + 가
+/* 클래스·태그 추가 칸 (GPT-6.2 Astra 비평 2단계): 전에는 목록 아래에 이름 칸이 늘 떠 있었다 — 이제 칸 제목 옆의 + 가
  * 연다(비평은 클래스만 말했는데, 같은 칸 안의 태그도 같은 모양으로). 접힌 칸이면 먼저 편다(접힌 채로 열면 칸이 안 보인다). 넣거나
  * Esc 면 닫고 포커스를 놓는다(단축키가 다시 먹게). */
 const ADD_ROWS = {
@@ -5464,10 +5461,10 @@ for (const kind of Object.keys(ADD_ROWS)) {
 }
 /** 클래스 더하기(단추·Enter). 서버가 409 와 adopt(새 번호를 이미 쓰는 박스 — 목록 밖 번호라 칸에 안 나오던 박스: 앱 밖에서 쓴 줄이거나
  *  이름을 잃은 클래스)를 주면 그 박스가 새 클래스 박스가 된다고 수를 들어 묻고, 예면 본 수를 번호별로({"<번호>": n}) adopt 에 실어
- *  다시 보낸다. 아니오면 아무것도 바꾸지 않는다(2026-12-05 5935117 독립 검증 store-6 — 전에는 묻지 않고 새 클래스가 그 박스를
+ *  다시 보낸다. 아니오면 아무것도 바꾸지 않는다(전에는 묻지 않고 새 클래스가 그 박스를
  *  가져갔다. 테스트가 떼어 돌리게 처리기 몸통을 이 함수로 뺐다). 다시 보낸 요청도 409 adopt 면 그새 박스가 바뀐 것이라 새 수로 다시
- *  묻는다 — 취소할 때까지(2026-12-05 0937f1a 독립 재검증 ce-2: 전에는 adopt: true 하나를 보내, 확인한 뒤 그새 생긴 박스까지 넘겼다).
- *  끝날 때까지(묻고 다시 보낸 POST 를 기다리는 사이도) 다시 누른 단추·Enter 는 버린다(S.classAdding — 0937f1a 독립 재검증 ce-3: 전에는
+ *  묻는다 — 취소할 때까지(전에는 adopt: true 하나를 보내, 확인한 뒤 그새 생긴 박스까지 넘겼다).
+ *  끝날 때까지(묻고 다시 보낸 POST 를 기다리는 사이도) 다시 누른 단추·Enter 는 버린다(S.classAdding — 전에는
  *  POST 가 도는 사이 한 번 더 누르면 묻기 창이 두 번 떴고, 둘 다 예면 다시 보내기도 두 번 나갔다) */
 async function addClass() {
   if (S.classAdding) return;
@@ -5493,13 +5490,13 @@ async function addClass() {
     S.stateSeq += 1;        // 그 전에 건 상태 받기의 답(더하기 전 목록일 수 있다)은 버린다 — 아래에서 다시 받는다(loadState)
     S.classes = res.classes;
     // 그새 다른 탭이 지웠으면 서버의 목록이 더 짧거나 지운 번호를 새 클래스가 이어받았다 — 그 번호를 필터에서 뺀다
-    // (2026-12-04 다시 리뷰·독립 검증 V7). 고른 클래스는 아래에서 새 클래스로 고른다
+    //. 고른 클래스는 아래에서 새 클래스로 고른다
     const gone = dropGoneClasses(old);
-    // res.warning: 더하기는 됐고 classes.txt 만 못 썼다(2026-12-04)
+    // res.warning: 더하기는 됐고 classes.txt 만 못 썼다
     const note = [res.warning, noteGoneClasses({ filter: gone.filter, cur: null })].filter(Boolean).join(" · ");
     if (note) toast(note, true);
     $("#new-class").value = "";
-    renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다(Gemini 리뷰)
+    renderClassFilter();            // 왼쪽 클래스 필터에도 새 클래스를 — 박스를 고르지 않으면 다시 그리지 않았다
     setClass(res.index);
     openAddRow("class", false);
     loadState({ lists: false }).catch(() => {});     // 위에서 버린 답 대신 — 클래스 칸의 수를 맞춘다
@@ -5516,7 +5513,7 @@ $("#new-class").addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { e.preventDefault(); openAddRow("class", false); }
 });
 
-/* 단축키 전체 (2026-11-30, GPT-6.2 Astra 비평 2단계 — ? 키나 아래 줄의 '단축키' 단추). 아래 줄의 단축키 줄에는 몇 개만 두고
+/* 단축키 전체 (GPT-6.2 Astra 비평 2단계 — ? 키나 아래 줄의 '단축키' 단추). 아래 줄의 단축키 줄에는 몇 개만 두고
  * 전부는 여기에 적는다. 줄마다 [키들, 하는 일] — 키 이름은 tests/test_js_hints.py 가 실제 처리기(onKeydown·viewKeydown·polyKey·
  * rectKey·PAN_DIR·캔버스 wheel)에 있는지 본다. 키를 바꾸거나 더하면 여기도 고칠 것. "1–9" 는 두 키 사이의 범위다 */
 const KEY_SHEET = [
@@ -5574,8 +5571,8 @@ function openKeys() {
 }
 $("#btn-keys").onclick = (e) => { e.currentTarget.blur(); openKeys(); };
 
-// 포커스가 마우스로 왔는지 (2026-12-01) — 누른 바로 뒤의 focusin 이면 마우스다. Tab·스크립트로 온 포커스는 아니다.
-// Tab·화살표로 포커스를 옮기기 시작하면 누른 표시를 지운다(같은 날, Gemini 리뷰 묶음 10) — 단추를 누르고 500ms 안에 Tab 으로 다음
+// 포커스가 마우스로 왔는지 — 누른 바로 뒤의 focusin 이면 마우스다. Tab·스크립트로 온 포커스는 아니다.
+// Tab·화살표로 포커스를 옮기기 시작하면 누른 표시를 지운다 — 단추를 누르고 500ms 안에 Tab 으로 다음
 // 단추에 가면 그 focusin 을 마우스로 쳐, Enter 가 그 단추 대신 승인했다. 세 처리기는 tests/test_js_review_layout.py 가 그대로 돌린다
 let lastPointerAt = -Infinity;
 function notePointer() {
@@ -5592,7 +5589,7 @@ document.addEventListener("pointerdown", notePointer, true);
 document.addEventListener("focusin", noteFocus, true);
 document.addEventListener("keydown", noteFocusKey, true);
 
-/** Enter·Space 를 포커스를 가진 단추·링크에 맡길지 (2026-12-01, GPT-6.2 Astra 리뷰) — Tab 으로 '단축키' 단추나 프로젝트 링크에
+/** Enter·Space 를 포커스를 가진 단추·링크에 맡길지 (GPT-6.2 Astra 리뷰) — Tab 으로 '단축키' 단추나 프로젝트 링크에
  * 가서 Enter 를 누르면 그 단추는 안 눌리고(승인이 preventDefault 한다) 지금 이미지가 승인됐다. 그래서 키보드로 온 단추·링크면
  * 승인하지 않고 브라우저가 그 단추를 누르게 둔다. **마우스로 눌러 포커스가 남은 단추는 전처럼 승인한다**(단추 대부분은 누르면
  * blur 하지만 안 하는 것도 있다 — 그 뒤 Space 승인이 그 단추를 다시 누르면 안 된다). Space 는 링크를 누르지 않으니 단추 꼴만. */
@@ -5616,7 +5613,7 @@ function onKeydown(e) {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if (e.key === "Escape" && document.querySelector(".menu-list:not(.hidden)")) { closeMenus(); return; }
   // 라벨링이 아닌 보기(이미지 보기·영상 캡처·데이터 점검 — VIEWS)에서는 키를 그 보기가 받거나 버린다. V 도 여기서 본다.
-  // 숨은 라벨링 이미지에 Space 승인이 먹으면 안 된다 (2026-11-04)
+  // 숨은 라벨링 이미지에 Space 승인이 먹으면 안 된다
   if (viewKeydown(e)) return;
 
   // Ctrl 을 누르고 있는 동안만 모드를 반대로. (누르는 순간부터 커서도 바뀐다)
@@ -5628,10 +5625,10 @@ function onKeydown(e) {
   // 가릴 영역을 그리는 중(다각형 2026-11-20 · 끄는 사각형 11-29)의 W·A·S·D 는 화면 이동 — 누르고 있는 키의 반복은 다 그린 뒤에도
   // 뗄 때까지 여기서 받는다
   if (panKeyDown(e)) { e.preventDefault(); return; }
-  // 다각형을 그리는 중 (2026-11-19) — Enter 닫기·Esc 버리기·Backspace/Del/Ctrl+Z 마지막 점 지우기, Space 는 승인하지 않는다
+  // 다각형을 그리는 중 — Enter 닫기·Esc 버리기·Backspace/Del/Ctrl+Z 마지막 점 지우기, Space 는 승인하지 않는다
   if (S.poly && polyKey(e)) { e.preventDefault(); return; }
-  // 가릴 영역 사각형을 끄는 중 (2026-11-29) — 다각형처럼 W·A·S·D 옆의 Q·E·T 는 막는다(정하고 다음 장으로 가 끄던 사각형을 버린다)
-  // Space·Enter·↑·↓·Esc 도 다각형처럼 — rectKey (2026-11-29, Gemini 리뷰 묶음 9)
+  // 가릴 영역 사각형을 끄는 중 — 다각형처럼 W·A·S·D 옆의 Q·E·T 는 막는다(정하고 다음 장으로 가 끄던 사각형을 버린다)
+  // Space·Enter·↑·↓·Esc 도 다각형처럼 — rectKey
   if (rectDrawing() && rectKey(e)) { e.preventDefault(); return; }
 
   // 한글 입력 상태면 e.key 가 'ㅋ' 이다 (이미지 보기의 Ctrl+'ㅁ' 와 같다, 2026-11-05)
@@ -5641,10 +5638,10 @@ function onKeydown(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
   switch (e.key) {
-    // 누르고 있을 때의 반복 입력은 버린다 — 화면에 뜨지도 않은 다음 이미지까지 승인·건너뜀이 찍혔다 (2026-11-05)
+    // 누르고 있을 때의 반복 입력은 버린다 — 화면에 뜨지도 않은 다음 이미지까지 승인·건너뜀이 찍혔다
     case " ":
     case "Enter":
-      if (keyForControl(e)) break;      // Tab 으로 온 단추·링크 — 그 단추를 누른다 (2026-12-01)
+      if (keyForControl(e)) break;      // Tab 으로 온 단추·링크 — 그 단추를 누른다
       e.preventDefault(); if (!e.repeat) setStatus("approved"); break;
     case "s": case "S": case "ㄴ":
       e.preventDefault(); if (!e.repeat) skipOrAdvance(); break;
@@ -5669,7 +5666,7 @@ function onKeydown(e) {
     case "w": case "W": case "ㅈ": case "ㅉ": e.preventDefault(); setDomain("noncctv"); break;
     case "e": case "E": case "ㄷ": case "ㄸ": e.preventDefault(); setDomain("drone"); break;
     case "t": case "T": case "ㅅ": case "ㅆ": e.preventDefault(); tagAndNext(); break;
-    case "?": e.preventDefault(); openKeys(); break;     // 단축키 전체 (2026-11-30)
+    case "?": e.preventDefault(); openKeys(); break;     // 단축키 전체
     case "a": case "A": case "ㅁ":
       // 예측 비교의 맨 위 항목 받기 (빠짐 = 추가, 클래스 = 바꾸기, 박스 = 맞추기)
       if (S.predOn) {
@@ -5722,7 +5719,7 @@ async function loadProjects() {
   renderProjects(list);
 }
 
-/** 프로젝트 고르기 (2026-11-30 — 전에는 프로젝트마다 탭, GPT-6.2 Astra 비평 '선택기 하나로'). 단추에 지금 프로젝트의 제목,
+/** 프로젝트 고르기 (전에는 프로젝트마다 탭, GPT-6.2 Astra 비평 '선택기 하나로'). 단추에 지금 프로젝트의 제목,
  *  펼치면 프로젝트마다 그 주소로 가는 링크(지금 것에 on — ✓). 둘 이상일 때만 보인다. 제목은 사람이 적으니 글자로만 넣는다.
  *  여닫기는 '데이터'·'모델' 과 같은 .menu 코드다(링크를 누르면 메뉴를 닫고 그 주소로 간다 — 고치던 것은 beforeunload 가 묻는다). */
 function renderProjects(list) {
@@ -5762,7 +5759,7 @@ function renderProjects(list) {
     refreshWslButtons();  // 같은 이유. WSL 이 잠들어 있으면 깨우는 데 몇 초 걸린다
 
     // 주소에 #ids=812,904 가 있으면 그 목록부터 연다 (라벨 점검 결과를 바로 고칠 때). 목록을 못 받으면 openIds 가
-    // 상태를 되돌려 두므로 아래의 보통 목록으로 이어 간다 (2026-11-05 — 예전에는 '초기화 실패' 로 빈 화면에 멈췄다).
+    // 상태를 되돌려 두므로 아래의 보통 목록으로 이어 간다 (예전에는 '초기화 실패' 로 빈 화면에 멈췄다).
     const hashIds = idsFromHash();
     if (hashIds) {
       try {

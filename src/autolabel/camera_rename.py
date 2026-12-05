@@ -1,4 +1,4 @@
-"""카메라 키 바꾸기 — 이미지가 있는 카메라도 (2026-11-11, 사용자 요청. 검수 UI 영상 캡처 탭의 '고치기…').
+"""카메라 키 바꾸기 — 이미지가 있는 카메라도 (사용자 요청. 검수 UI 영상 캡처 탭의 '고치기…').
 
 키는 세 곳에 있다. 셋을 함께 바꾼다:
 - `cameras.yaml` 의 키 줄 (provenance.edit_camera — 부르는 쪽이 `edit_yaml` 로 넘긴다)
@@ -136,7 +136,7 @@ def plan_rename(cfg, store, old: str, new: str) -> RenamePlan:
         if k in others:
             raise RenameBlocked(f"새 경로를 DB 의 다른 이미지가 이미 씁니다: {dst} (id {i} 를 옮길 자리)")
         if k in seen:
-            # 파일이 없는 행끼리도 새 경로가 겹치면 막는다 (2026-11-29, Gemini 리뷰) — 파일 겹침만 봐서, 둘이 같은 경로가 되면 DB 를
+            # 파일이 없는 행끼리도 새 경로가 겹치면 막는다 — 파일 겹침만 봐서, 둘이 같은 경로가 되면 DB 를
             # 바꾸는 한 트랜잭션이 UNIQUE 로 실패한 뒤에야 되돌렸다(409 가 아니라 작업 오류)
             raise RenameBlocked(f"새 이름이 겹칩니다: id {seen[k]} 와 id {i} → {Path(dst).name}")
         seen[k] = i

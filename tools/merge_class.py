@@ -1,4 +1,4 @@
-"""맨 끝 클래스를 다른 클래스에 합친다 — 박스를 옮기고 그 클래스를 목록에서 뺀다 (2026-11-02, van → car).
+"""맨 끝 클래스를 다른 클래스에 합친다 — 박스를 옮기고 그 클래스를 목록에서 뺀다 (van → car).
 
 **맨 끝 클래스만 합친다.** 중간 번호를 빼면 뒤 번호가 모두 밀려 박스·변경 이력·학습한 가중치가 다른
 클래스를 가리키게 된다(CLAUDE.md '클래스 번호는 순서가 전부다').
@@ -14,8 +14,7 @@
 살려야 하면, 검수 UI '클래스 추가' 로 그 이름을 맨 끝에 다시 넣고 '변경 기록' 에서 그 묶음을 되돌린다
 (그 뒤 다시 고친 이미지는 건너뛴다).
 
-**클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 합칠 이미지에 있으면 멈춘다** (2026-12-05 0937f1a 독립 검증
-rv-docs-1). 합치기는 옮길 박스가 든 이미지(상태 무관)의 박스를 모두 다시 쓰는데(`Store._replace_boxes`), 그 번호는 바르게 다시 쓰지
+**클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 합칠 이미지에 있으면 멈춘다**. 합치기는 옮길 박스가 든 이미지(상태 무관)의 박스를 모두 다시 쓰는데(`Store._replace_boxes`), 그 번호는 바르게 다시 쓰지
 못한다 — 전에는 글자·BLOB 이 DB 를 뜬 뒤 `_box_key` 의 int() 에서 ValueError traceback 으로 죽어 합치기 전체가 되돌려졌고(사본만 남았다),
 2.5 는 int() 로 2 로 견주며 그대로 다시 썼다. 이제 보기는 `[경고]`(박스 수·이미지 id·찾는 SQL)로 알리고, `--apply` 는 DB 를 뜨기
 전에 합치지 않고(박스·클래스 그대로) 멈춘다. 쓰기 트랜잭션 안에서도 한 번 더 본다(그새 쓴 줄 — 그때는 떠 둔 사본이 남고 박스·
@@ -74,9 +73,9 @@ def approved_counts(store: Store, names: list[str]) -> dict[str, int]:
                            " WHERE i.status = 'approved' GROUP BY b.cls ORDER BY b.cls").fetchall()
     out: dict[str, int] = {}
     for c, n in rows:
-        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 한 칸에 모은다 — 2026-12-05 5935117 독립 검증 x-1: 전에는
+        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 한 칸에 모은다 — 전에는
         # names[2.5]·'car' < 정수 의 TypeError 로 보기만 하는 것부터 멈췄다
-        # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다(2026-12-06 ef1a63c 재검증 C) — 목록 안의 번호만 이름으로
+        # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다 — 목록 안의 번호만 이름으로
         key = (names[c] if 0 <= c < len(names) else f"cls_{c}") if is_class_number(c) else "정수가 아닌 번호"
         out[key] = out.get(key, 0) + n
     return out
@@ -94,8 +93,7 @@ def main() -> int:
     if args.apply:
         store = Store(cfg.db)
     else:
-        # 보기만이면 실제 DB 를 Store 로 열지 않는다 — 열면 열·표 더하기·경로 다시 찾기가 돌아 DB 를 바꿀 수 있다(2026-11-29, Gemini
-        # 리뷰). 읽기 전용으로 연 사본에서 센다
+        # 보기만이면 실제 DB 를 Store 로 열지 않는다 — 열면 열·표 더하기·경로 다시 찾기가 돌아 DB 를 바꿀 수 있다. 읽기 전용으로 연 사본에서 센다
         tmp = tempfile.TemporaryDirectory(prefix="merge_class_")
         copy = Path(tmp.name) / "labeling.db"
         src = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
@@ -116,7 +114,7 @@ def main() -> int:
     if si != len(names) - 1:
         sys.exit(f"'{args.src}' 는 {si}번이라 맨 끝({len(names) - 1}번)이 아닙니다 — 빼면 뒤 번호가 밀립니다.")
     keep = names[:-1]
-    conf = config_classes(cfg)          # 이름 목록이 아니면 None(3988424 독립 검증 seed-6 — 전에는 숫자면 TypeError 로 죽었다)
+    conf = config_classes(cfg)          # 이름 목록이 아니면 None(전에는 숫자면 TypeError 로 죽었다)
     if conf is None:
         sys.exit(f"{classes_problem(cfg)} — 고친 뒤(classes 를 {keep} 로) 다시 돌리세요.")
     if conf != keep:
@@ -131,7 +129,7 @@ def main() -> int:
         images = sorted({r["image_id"] for r in moving})
         odd = odd_boxes(con, images)        # 합치기가 다시 쓸 박스에 정수가 아닌 번호 — 보기·--apply 둘 다 알린다(머리말)
         # 이미지 행이 없는 src 박스 — 합치기는 이미지째 다시 써서 못 옮기니, 전에는 사본을 뜬 뒤 '남아 되돌렸습니다' 로 멈췄다
-        # (2026-12-06 ef1a63c 재검증 B). 보기·--apply 둘 다 알리고 --apply 는 뜨기 전에 멈춘다
+        #. 보기·--apply 둘 다 알리고 --apply 는 뜨기 전에 멈춘다
         orphans = [r[0] for r in con.execute("SELECT id FROM boxes WHERE cls=? AND image_id NOT IN (SELECT id FROM images)"
                                              " ORDER BY id", (si,))]
     # 합친 뒤 같은 자리에 dst 가 둘이 되는 곳 — 원래 src 박스와 dst 박스가 크게 겹친 것
@@ -165,12 +163,12 @@ def main() -> int:
         return 0
     if odd:
         # DB 를 뜨기 전에, 아무것도 바꾸지 않고 멈춘다 — 전에는 사본을 뜬 뒤 트랜잭션 안의 _box_key 에서 ValueError traceback 이었다
-        # (2026-12-05 0937f1a 독립 검증 rv-docs-1)
+        #
         sys.exit(f"{odd_why(odd, '다시 돌리세요')} (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
     if orphans:
         sys.exit(f"{orphan_why} 다시 돌리세요 (합치지 않았고 — 박스·클래스 그대로 — DB 사본도 뜨지 않았습니다)")
 
-    bak = copy_db(cfg.db, free_backup_path(cfg.db, "merge"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다(재검증 D)
+    bak = copy_db(cfg.db, free_backup_path(cfg.db, "merge"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다
     stamp = bak.name.split(".bak_merge_", 1)[1]
     print(f"\nDB 를 떠 두었습니다: {bak}")
 

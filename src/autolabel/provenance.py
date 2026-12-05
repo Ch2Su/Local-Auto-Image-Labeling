@@ -1,4 +1,4 @@
-"""새 수집 이미지의 출처(카메라·촬영 시각)를 읽는다 (2026-11-03, docs/provenance.md).
+"""새 수집 이미지의 출처(카메라·촬영 시각)를 읽는다 (docs/provenance.md).
 
 **카메라는 폴더로 정한다.** `unlabeled/<카메라키>/…` 의 첫 폴더 이름이 키이고, 그 카메라의 속성(장소 이름·
 설치 형태·시간대·권리자)은 `cameras.yaml` 한 곳에만 둔다 — DB 에는 키만 남긴다(두 곳에 두면 어긋난다).
@@ -36,7 +36,7 @@ SPLITS = ("train", "val", "test")
 DEFAULT_TZ = "+09:00"
 
 _KEY = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-# AI Hub 그림의 카메라 키 (2026-11-22, tools/import_aihub_pm.py 의 KEY_RE 와 같다 — tests/test_provenance.py 가 견준다). 그 도구의
+# AI Hub 그림의 카메라 키 (tools/import_aihub_pm.py 의 KEY_RE 와 같다 — tests/test_provenance.py 가 견준다). 그 도구의
 # 겹침 점검·'이미 넣은 그림'·train 고정이 이 꼴만 보므로 `ah-` 로 시작하는 새 키는 이 꼴만 받는다(key_problem — 2026-11-29)
 AIHUB_KEY = re.compile(r"^ah-(\d{4,})$")
 _OFFSET = re.compile(r"^([+-])(\d{1,2})(?::?(\d{2}))?$")      # +09:00 · +0900 · +09 · +9 · +9:30
@@ -75,7 +75,7 @@ class Camera:
 
 
 def normalize_tz(text: str) -> str | None:
-    """시간대 글을 '+09:00' 꼴로 (2026-11-10). 약어(KST·UTC·GMT…)·'UTC+9'·'+9' 꼴을 받는다.
+    """시간대 글을 '+09:00' 꼴로. 약어(KST·UTC·GMT…)·'UTC+9'·'+9' 꼴을 받는다.
     고정 오프셋으로 바꿀 수 없는 글(tzdata 의 'America/New_York' 같은 이름)은 None — parse_tz 가 이름으로 다시 본다.
     뜻이 여럿인 약어(CST·IST…)나 범위 밖(±14시간 넘게·60분 이상)은 ValueError."""
     s = str(text or "").strip()
@@ -124,7 +124,7 @@ def tz_text(tz: tzinfo) -> str:
 def _raw_cameras(text: str) -> dict:
     """등록 파일 글의 `cameras:` 아래 사전 그대로 — **키만 글자로**(`load_cameras` 처럼). 고친 뒤 다시 읽어 '그 카메라만 바뀌었나'
     를 견줄 때 쓴다. 따옴표 없이 쓴 `101:` 은 YAML 이 수로 읽어서, 전에는 글자 키(`'101'`)와 어긋나 멀쩡한 고치기·빼기도
-    '기대와 다르다' 로 거절됐다 (2026-11-23 Gemini 리뷰 — 손으로 쓴 숫자 키만 그렇다: 더하기는 그런 키를 따옴표로 적는다).
+    '기대와 다르다' 로 거절됐다 (손으로 쓴 숫자 키만 그렇다: 더하기는 그런 키를 따옴표로 적는다).
     글자로 바꾸면 같아지는 키가 둘이면(`101:` 과 `'101':`) ValueError. 글은 먼저 `load_cameras` 로 읽힌 것이어야 한다."""
     raw = (yaml.safe_load(text) or {}).get("cameras") or {}
     out = {str(k): v for k, v in raw.items()}
@@ -136,7 +136,7 @@ def _raw_cameras(text: str) -> dict:
 def load_cameras(path: Path) -> dict[str, Camera]:
     """cameras.yaml 을 읽어 {키: Camera}. 잘못된 항목이 있으면 전부 모아 ValueError.
 
-    파일이 YAML 이 아니거나 모양이 틀린 것(맨 위·항목이 사전이 아님)도 ValueError 다 (2026-11-05) — 예전에는
+    파일이 YAML 이 아니거나 모양이 틀린 것(맨 위·항목이 사전이 아님)도 ValueError 다 — 예전에는
     yaml.YAMLError·AttributeError 가 그대로 나가, ValueError 만 받는 쪽(검수 서버의 카메라 목록, 분할)을 뚫고 500 이 됐다.
     """
     if not path.exists():
@@ -155,7 +155,7 @@ def load_cameras(path: Path) -> dict[str, Camera]:
     for key, attrs in items.items():
         key = str(key)
         attrs = attrs or {}
-        if not _KEY.fullmatch(key):         # fullmatch — match 의 '$' 는 끝의 줄바꿈도 받았다(Gemini 리뷰)
+        if not _KEY.fullmatch(key):         # fullmatch — match 의 '$' 는 끝의 줄바꿈도 받았다
             errors.append(f"{key}: 키는 영문 소문자·숫자·'-' 만 (폴더 이름이 된다)")
             continue
         if not isinstance(attrs, dict):
@@ -256,7 +256,7 @@ def check_new_camera(path: Path, key: str, attrs: dict) -> str:
 
 def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = None,
                comment: str | None = None) -> Camera:
-    """cameras.yaml 의 `cameras:` 묶음 끝에 카메라 하나를 더한다 (2026-11-10, 검수 UI '영상 캡처' 의 새 카메라).
+    """cameras.yaml 의 `cameras:` 묶음 끝에 카메라 하나를 더한다 (검수 UI '영상 캡처' 의 새 카메라).
 
     사람이 손으로 쓰는 파일이라(묶음마다 설명 주석·순서·`crop` 같은 다른 속성) 통째로 다시 쓰지 않고 **글자로 덧붙인다**.
     쓰기 전에 붙인 결과를 다시 읽어 '기존 카메라는 속성까지 그대로이고 새 키 하나만 늘었다' 가 아니면 아무것도 쓰지 않는다.
@@ -297,7 +297,7 @@ def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = N
 
 
 def remove_cameras(path: Path, keys: list[str], *, backup_dir: Path | None = None) -> list[str]:
-    """cameras.yaml 에서 카메라 등록을 뺀다 (2026-11-10, 검수 UI '영상 캡처' 의 카메라 지우기).
+    """cameras.yaml 에서 카메라 등록을 뺀다 (검수 UI '영상 캡처' 의 카메라 지우기).
 
     add_camera 와 같은 방식이다 — 다시 쓰지 않고 **그 카메라의 줄만** 뺀다: 키 줄과 그 아래 더 깊이 들여쓴 줄(속성·안쪽 주석),
     그리고 키 바로 위에 같은 들여쓰기로 붙은 주석(add_camera 의 '… 에서 등록' 같은). 맨 왼쪽의 묶음 설명 주석과 다음 키 앞의
@@ -454,14 +454,14 @@ def _same_value(field: str, old, new: str | None) -> bool:
 
 def edit_camera(path: Path, key: str, values: dict, *, new_key: str | None = None,
                 backup_dir: Path | None = None, dry_run: bool = False) -> tuple[Camera, list[str]]:
-    """등록된 카메라의 칸을 고친다 (2026-11-10, 검수 UI '영상 캡처' 의 카메라 고치기).
+    """등록된 카메라의 칸을 고친다 (검수 UI '영상 캡처' 의 카메라 고치기).
 
     values 에 든 칸(_FIELD_ORDER)만 보고, 지금 값과 뜻이 같은 칸은 건드리지 않는다. 다른 속성(crop 등)·주석·순서는 그대로 —
     바뀐 칸의 줄만 글자로 고친다: 한 줄짜리 값은 그 줄을 바꾸고(줄 끝 주석은 남긴다), 없던 칸은 _FIELD_ORDER 의 자리에 넣고,
     비운 칸은 그 줄을 뺀다(split 은 'split:' 으로 비워 둔다). new_key 는 키 줄의 이름만 바꾼다 — 폴더·파일 이름·DB 는 모르니
     그 카메라를 쓰는 이미지가 있으면 부르는 쪽(server — camera_rename.py)이 함께 바꾼다. 값 규칙은 add_camera 와 같다(시간대는
     normalize_tz 꼴로). 다시 읽어 이 카메라만 기대대로 바뀌었을 때만 쓰고(백업은 add 와 같다), 바뀐 것이 없으면 쓰지 않는다.
-    dry_run 이면 확인까지만 하고 쓰지 않는다(2026-11-11 — 이미지가 있는 카메라의 키 바꾸기는 파일·DB 를 먼저 바꾸므로, 그
+    dry_run 이면 확인까지만 하고 쓰지 않는다(이미지가 있는 카메라의 키 바꾸기는 파일·DB 를 먼저 바꾸므로, 그
     전에 값이 맞는지 본다).
     돌려주는 것: (고친 뒤의 Camera, 바뀐 칸 이름들 — 키를 바꿨으면 'key' 포함).
     """
@@ -543,7 +543,7 @@ def edit_camera(path: Path, key: str, values: dict, *, new_key: str | None = Non
 
 def set_splits(path: Path, splits: dict[str, str | None], *, backup_dir: Path | None = None,
                dry_run: bool = False) -> list[str]:
-    """여러 카메라의 고정 분할(`split:`)만 한 번에 고친다 (2026-11-23 — 공개 데이터셋의 카메라 백 대를 train 으로 고정하려고).
+    """여러 카메라의 고정 분할(`split:`)만 한 번에 고친다 (공개 데이터셋의 카메라 백 대를 train 으로 고정하려고).
 
     edit_camera 를 카메라마다 부르면 쓰기 전 사본이 카메라 수만큼 생기고, 도중에 멈추면 반만 고친 파일이 남는다. 여기서는
     글자로 전부 고친 뒤 다시 읽어 **'그 카메라들의 split 만 바뀌고 나머지는 속성·순서까지 그대로'** 일 때만 사본 하나를

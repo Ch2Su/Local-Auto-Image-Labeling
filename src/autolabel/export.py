@@ -6,11 +6,11 @@
 있던 것도 같은 날 고쳤다 — 이 함수가 만든 폴더(표식 `export_info.json`)만 비우고, 표식 없는
 폴더가 비어 있지 않으면 **쓰지 않고 멈춘다** (엉뚱한 폴더를 지우지 않게).
 
-**저장소 안에 내보내면 그 폴더에 `.gitignore`(`*`)를 둔다** (2026-11-01). 자동 커밋 훅이 턴마다
+**저장소 안에 내보내면 그 폴더에 `.gitignore`(`*`)를 둔다**. 자동 커밋 훅이 턴마다
 `git add -A` 를 하므로, 기본값(`export/`, 무시됨)이 아닌 폴더로 내보낸 라벨·이미지 수천 개가 커밋되려
 했다 — 그만큼이면 훅이 60초 제한에도 걸린다.
 
-**data.yaml 은 DB 의 분할을 따른다** (2026-11-05). 예전에는 늘 `train: images / val: images` 라 test 이미지까지
+**data.yaml 은 DB 의 분할을 따른다**. 예전에는 늘 `train: images / val: images` 라 test 이미지까지
 학습에 섞였다. 폴더(images/·labels/)는 그대로 두고 분할별 목록(train.txt·val.txt·test.txt — 줄마다 `./images/…`,
 Ultralytics 가 목록 파일 기준으로 푼다)을 써서 data.yaml 이 그것을 가리킨다. 분할이 아직 없는 이미지는 목록에 넣지 않고
 수만 알린다. `path:` 는 적지 않는다 — 없으면 Ultralytics 가 data.yaml 이 있는 폴더를 기준으로 삼는다(`path: .` 는 실행한
@@ -57,7 +57,7 @@ class ExportReport:
     mask_dropped: int = 0       # 그 영역에 반 이상 가려져 라벨에서 뺀 박스
     masked_raw: int = 0         # 영역이 있지만 칠하지 않고 DB 박스 그대로 쓴 train·val 이미지 (라벨만 내보냄)
     masked_test: int = 0        # 영역이 있는 test 이미지 — 칠하지 않고 반 이상 가려진 박스만 뺐다(그 자리는 ignore/, 11-24)
-    outside: list[str] = field(default_factory=list)       # 그림 폴더 밖·그림 아닌 path — 그림을 내보내지 않고 뺐다(Gemini 리뷰 #3)
+    outside: list[str] = field(default_factory=list)       # 그림 폴더 밖·그림 아닌 path — 그림을 내보내지 않고 뺐다
 
     def summary(self) -> str:
         lines = [
@@ -97,7 +97,7 @@ def _same_file(a: str | Path, b: str | Path) -> bool:
 
 def project_overlap(out_dir: Path, cfg: Config) -> Path | None:
     """out_dir 가 프로젝트 데이터 폴더(그림 폴더 `image_roots` — DB 폴더·미라벨·정리·시드 — 와 학습 세트)와 같거나 그 안·그 위면 그
-    폴더(아니면 None). 2026-11-29 Gemini 리뷰 #3: 새 프로젝트의 빈 `labeled/` 로 한 번 내보내면 표식이 생기고, 정리가 원본을 그
+    폴더(아니면 None). 새 프로젝트의 빈 `labeled/` 로 한 번 내보내면 표식이 생기고, 정리가 원본을 그
     아래 `images/<카메라>/` 로 옮긴 뒤 다시 같은 곳으로 내보내면 `_prepare` 가 `images/` 를 통째로 지워 원본이 사라졌다."""
     base = cfg.db.parent
     for root in [*cfg.image_roots(), cfg.dataset]:
@@ -130,7 +130,7 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
                 f"{out_dir} 에 이미 다른 파일이 있습니다. 내보내기는 빈 폴더나 예전 내보내기 폴더에만 "
                 "씁니다 — 다른 폴더를 고르거나 그 폴더를 비우세요."
             )
-        # 표식이 있어도 **다른 DB(프로젝트)의 내보내기면** 비우지 않는다 (2026-11-05) — 예전에는 표식만 보고 지웠다.
+        # 표식이 있어도 **다른 DB(프로젝트)의 내보내기면** 비우지 않는다 — 예전에는 표식만 보고 지웠다.
         try:
             prev_db = json.loads(marker.read_text(encoding="utf-8")).get("db")
         except (OSError, ValueError, AttributeError):
@@ -184,7 +184,7 @@ def export_yolo(
     out_dir = Path(out_dir) if out_dir else default_export_dir(cfg)
     # 행·박스·가릴 영역은 한 읽기로 같은 시점을 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는 그 사이 고친
     # 이미지가 옛 박스 + 새 영역으로 나갔다). 지난번 내보내기를 비우기 **전에** 읽어, 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄)가
-    # 있으면 아무것도 비우거나 쓰지 않고 멈춘다(2026-12-05 5935117 독립 검증 x-1: 전에는 비운 뒤 2.5 는 라벨에 '2.5 …' 줄로 그대로
+    # 있으면 아무것도 비우거나 쓰지 않고 멈춘다(전에는 비운 뒤 2.5 는 라벨에 '2.5 …' 줄로 그대로
     # 내보내고, 글자 'car' 는 TypeError 로 도중에 멈춰 반쯤 쓴 폴더가 남았다)
     records, masks = store.approved_snapshot(tuple(statuses))
     refuse_odd_classes(records, "내보내지 않고")
@@ -204,7 +204,7 @@ def export_yolo(
     for row, boxes in records:
         src = Path(row["path"])
         # 그림을 내보내거나 읽는 장은 그림 폴더 안의 그림만(Config.image_file_ok) — 내보내기는 밖으로 나가는 길이라, 받은 DB 의 path 가
-        # 가리키는 아무 파일이나 복사하지 않는다(2026-11-29, Gemini 리뷰 #3-2)
+        # 가리키는 아무 파일이나 복사하지 않는다
         if (with_images or masks.get(row["id"])) and not cfg.image_file_ok(src):
             report.outside.append(str(src))
             continue
@@ -215,7 +215,7 @@ def export_yolo(
         # Windows 는 파일 이름의 대소문자를 가리지 않는다 — IMG_1 과 img_1 은 같은 .txt 다.
         if stem.lower() in seen:
             # 해시를 붙인 이름도 이미 있을 수 있다 — 정리(tidy._free_name)가 같은 공식으로 붙인 `frame__<해시>` 가 앞에 나왔으면
-            # 같은 자리를 다시 거친 새 frame.jpg 의 이름이 그것과 같아 앞의 그림·라벨·ignore 를 덮었다(2026-11-29, Gemini 리뷰 #5)
+            # 같은 자리를 다시 거친 새 frame.jpg 의 이름이 그것과 같아 앞의 그림·라벨·ignore 를 덮었다
             base = f"{stem}__{hashlib.sha1(str(src).encode()).hexdigest()[:8]}"
             stem, k = base, 1
             while stem.lower() in seen:
@@ -254,7 +254,7 @@ def export_yolo(
                 report.mask_dropped += len(dropped)
         if ignore and not src.exists():
             # 원본이 없어 채점에서 뺄 자리 그림(ignore/)을 못 쓴다 — 라벨만 쓰면 그 자리의 예측이 전부 헛 박스로 세진다. 라벨도 쓰지
-            # 않고 '원본 없음' 으로 알린다(2026-11-29, Gemini 리뷰 — 전에는 그림 없이 라벨만 나갔다)
+            # 않고 '원본 없음' 으로 알린다(전에는 그림 없이 라벨만 나갔다)
             report.missing.append(str(src))
             continue
         if ignore:                      # 이미지를 못 내보내 건너뛴 장은 세지 않는다(위의 continue)

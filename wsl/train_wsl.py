@@ -1,7 +1,7 @@
 """WSL(Linux)에서 돌리는 학습 스크립트. Windows 프로젝트와 독립적이다.
 
     # <저장소> = 이 저장소를 WSL 에서 보는 경로 — 노트북 /mnt/e/local_auto_labeling, 집 데스크탑 /mnt/c/local_auto_labeling.
-    # 이 스크립트가 찍는 안내는 자기 자리(REPO)로 적는다(2026-11-28 — 전에는 /mnt/e 로 박혀 있어 데스크탑에서 틀렸다).
+    # 이 스크립트가 찍는 안내는 자기 자리(REPO)로 적는다(전에는 /mnt/e 로 박혀 있어 데스크탑에서 틀렸다).
 
     # 1) Windows 에서 만든 데이터셋을 WSL 홈으로 옮긴다 (한 번, 또는 데이터가 바뀔 때마다)
     bash <저장소>/wsl/sync_dataset.sh
@@ -204,7 +204,7 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
         if state["snapped"] or not state["stopped"]:
             return
         if trainer.epoch + 1 >= trainer.epochs:
-            # 끝까지 간 학습은 이어 붙일 것이 없다. 마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다 (2026-11-17) —
+            # 끝까지 간 학습은 이어 붙일 것이 없다. 마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다 —
             # STOPPED=1 로 두면 스냅샷도 없고 웹 UI 가 운영 가중치로도 안 올려, 승격도 이어하기도 안 되는 학습이 됐다.
             # src/autolabel/trainer.py 의 attach_callbacks 와 같은 규칙이다(고치면 둘 다).
             state["stopped"] = False
@@ -222,7 +222,7 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
 
 
 def mark_epochs(model) -> None:
-    """epoch 이 끝날 때마다 `EPOCH_DONE=k/N` 한 줄을 찍는다 (2026-12-02, 사용자 요청 — 학습 중 남은 시간 보이기).
+    """epoch 이 끝날 때마다 `EPOCH_DONE=k/N` 한 줄을 찍는다 (사용자 요청 — 학습 중 남은 시간 보이기).
 
     웹 UI 의 WSL 학습(Windows 쪽 src/autolabel/wsl_train.py)이 이 줄이 온 시각으로 남은 시간을 어림하고, 줄은 작업 로그에서
     걷어 낸다(src/autolabel/eta.py — 이 스크립트는 프로젝트 코드를 import 하지 않아 어림은 그쪽 한 곳에서 한다). 직접 돌리거나
@@ -275,7 +275,7 @@ def find_resume(run_dir: Path) -> tuple[Path, int, int] | None:
 
 
 def trim_results_csv(run_dir: Path, keep_through: int) -> int:
-    """results.csv 를 keep_through epoch 까지로 자른다. 자른 줄 수를 돌려준다 (2026-11-05).
+    """results.csv 를 keep_through epoch 까지로 자른다. 자른 줄 수를 돌려준다.
 
     Windows `trainer.trim_results_csv` 를 그대로 옮겼다(이 파일은 Windows 코드를 import 하지 않는다). 체크포인트보다
     뒤의 행이 남아 있으면(last.pt 가 깨져 resume.pt 로 되돌아갈 때, 저장 직전에 죽었을 때) 이어 학습이 같은 번호를
@@ -293,7 +293,7 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
         try:
             return float(row.split(",")[0])
         except ValueError:
-            return None      # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다(2026-11-29, Gemini 리뷰). 버린다
+            return None      # 강제 종료로 반쯤 쓴 줄 — 전에는 ValueError 로 이어하기가 막혔다. 버린다
 
     kept = [r for r in rows if r.strip() and (e := epoch_of(r)) is not None and e <= keep_through]
     if len(kept) == len(rows):

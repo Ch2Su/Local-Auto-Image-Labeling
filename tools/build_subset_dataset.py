@@ -1,4 +1,4 @@
-"""조건에 맞는 승인 이미지만 골라 **실험용** 학습 세트를 만든다 (2026-11-12, 사용자 요청 — 11-10 에 보관한 옛 데이터의
+"""조건에 맞는 승인 이미지만 골라 **실험용** 학습 세트를 만든다 (사용자 요청 — 11-10 에 보관한 옛 데이터의
 CCTV 이미지로 큰 모델·큰 해상도 학습을 재 보려고).
 
 **프로젝트의 DB·데이터와 원본 DB 는 건드리지 않는다.** 원본 DB(보관 폴더의 옛 DB 든 지금 DB 든)를 읽기 전용으로 열어
@@ -26,7 +26,7 @@ DB 에 적힌 그대로, train·val 의 가릴 영역은 회색으로 칠하고 
 기본은 보기만 한다. `--apply` 때 `<out>/`(없거나 비어 있어야 한다)에 `labeling.db`·`dataset/`·`subset_info.json` 을 쓰고,
 `--tar` 면 `dataset.tar`(Runpod 로 올릴 묶음, 압축 없음)도 만든다.
 
-**멈추면 `<out>` 에 아무것도 남기지 않는다** (2026-12-05 0937f1a 독립 검증 F1). 고른 이미지의 박스에 클래스 번호가 정수가 아닌
+**멈추면 `<out>` 에 아무것도 남기지 않는다**. 고른 이미지의 박스에 클래스 번호가 정수가 아닌
 것(앱 밖에서 쓴 2.5·'car'·BLOB)이 있으면 `--apply` 는 `build()` 를 부르기 전에, `build()` 는 원본 DB 를 읽기만 하고 `<out>` 을 만들기
 전에 멈춘다. 그 뒤 단계에서 멈춰도(파일이 없는 이미지·분할 미배정·`dataset.tar` 를 쓰다 디스크가 참·Ctrl+C 등) 이 호출이 만든 것만
 지운다(세트 사본의 읽기 전용 속성도 풀고) — 전에는 `<out>/labeling.db`(사본)를 뜬 뒤에야 멈춰, 원본을 고치고 같은 명령을 다시 돌리면
@@ -122,7 +122,7 @@ def map_path(path: str, path_map: list[tuple[str, str]]) -> str:
 def odd_class_boxes(con: sqlite3.Connection, ids) -> dict[int, int]:
     """고른 이미지(ids) 가운데 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB)가 든 것 — {이미지 id: 그 박스 수}(읽기만).
     조건은 사람에게 알리는 `ODD_CLASS_SQL` 과 같다(`typeof(cls) <> 'integer'`). 보기(survey)와 `build()` 의 쓰기 전 확인이 함께 쓴다
-    (2026-12-05 0937f1a 독립 검증 F1)."""
+   ."""
     chosen = set(ids)
     return {int(r[0]): int(r[1]) for r in con.execute(
         "SELECT image_id, COUNT(*) FROM boxes WHERE typeof(cls) <> 'integer' GROUP BY image_id") if r[0] in chosen}
@@ -140,12 +140,11 @@ def survey(con: sqlite3.Connection, ids: list[int], names: list[str], path_map: 
             if not Path(map_path(r["path"], path_map)).exists():
                 out["missing"].append(r["path"])
     for r in con.execute("SELECT image_id, cls FROM boxes"):
-        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 클래스로 세지 않고 아래에서 따로 센다(--apply 는 멈춘다).
-        # 2026-12-05 5935117 독립 검증 x-1 — 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
+        # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')는 클래스로 세지 않고 아래에서 따로 센다(--apply 는 멈춘다). 전에는 names[2.5]·'car' < 정수 의 TypeError 로 보기부터 멈췄다
         if r["image_id"] in chosen and is_class_number(r["cls"]):
-            # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다(2026-12-06 ef1a63c 재검증 C) — 목록 안의 번호만 이름으로
+            # 음수(-1)는 names[-1] 로 맨 끝 클래스로 셌다 — 목록 안의 번호만 이름으로
             out["boxes"][names[r["cls"]] if 0 <= r["cls"] < len(names) else f"cls_{r['cls']}"] += 1
-    odd = odd_class_boxes(con, ids)          # 그 박스가 든 이미지 id 도 — --apply 가 멈출 때 고칠 곳으로 말한다(0937f1a 독립 검증 F1)
+    odd = odd_class_boxes(con, ids)          # 그 박스가 든 이미지 id 도 — --apply 가 멈출 때 고칠 곳으로 말한다
     out["odd"], out["odd_ids"] = sum(odd.values()), sorted(odd)
     out["masked"] = len({r[0] for r in con.execute("SELECT DISTINCT image_id FROM masks")} & chosen)
     return out
@@ -173,7 +172,7 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
     masks = store.masks_by_image()
     records = store.approved_with_boxes()
     # 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car')가 있으면 쓰기 전에 멈춘다 — 평소 세트(trainer.build_dataset)와 같은 글
-    # (2026-12-05 5935117 독립 검증 x-1: 전에는 2.5 를 라벨에 '2.5 …' 줄로 쓰고, 'car' 는 도중에 TypeError 였다)
+    # (전에는 2.5 를 라벨에 '2.5 …' 줄로 쓰고, 'car' 는 도중에 TypeError 였다)
     refuse_odd_classes(records, "평가 세트를 만들지 않고")
     n = boxes_n = masked = dropped_n = 0
     for row, boxes in records:
@@ -207,11 +206,11 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
           config: Path | None = None) -> dict:
     """사본을 떠 고르고 `<out>/dataset` 을 쓴다. 쓴 것의 요약(dict)을 돌려준다 — `<out>/subset_info.json` 과 같다.
 
-    멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말, 2026-12-05 0937f1a 독립 검증 F1): 인자·`<out>`·클래스 번호 확인은 `<out>` 을
+    멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말): 인자·`<out>`·클래스 번호 확인은 `<out>` 을
     만들기 전에(원본 DB 는 읽기만) 하고, 그 뒤에 멈추면 이 호출이 만든 것만 지운다(`_undo_out` — 못 지우면 예외에 경고를 덧붙인다) —
     원본을 고친 뒤 같은 `<out>` 으로 다시 돌릴 수 있게."""
     source_db, out = Path(source_db).resolve(), Path(out).resolve()
-    # 고르는 기준은 여기서 한 번만 목록으로 — 아래 확인과 _build 가 같은 목록을 본다. 2026-12-05 0937f1a 독립 검증 F1 의 리뷰 R2: 한 번만
+    # 고르는 기준은 여기서 한 번만 목록으로 — 아래 확인과 _build 가 같은 목록을 본다. 한 번만
     # 도는 반복자를 주면 확인이 그것을 다 써 버려, _build 가 아무 클래스도 빼지 않은 세트를 말없이 만들었다
     drop_classes, tags, not_tags = list(drop_classes), list(tags), list(not_tags)
     # 인자 확인도 <out> 을 만들기 전에 — 전에는 사본을 뜨고 클래스 목록까지 바꾼 뒤에 봤다(F1)
@@ -225,7 +224,7 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
         raise RuntimeError("원본 DB 가 있는 폴더 안에는 쓰지 않습니다 — 다른 자리를 줄 것")
     # 고를 이미지의 박스에 클래스 번호가 정수가 아닌 것이 있으면 사본을 뜨기 전에 멈춘다 — 원본 DB 를 읽기만 하고, 사본에서 고르는 것과
     # 같은 기준(split_classes·select_ids)으로 본다. 그 뒤의 거절(write_test_only·trainer.build_dataset 의 refuse_odd_classes)은 그새 쓴
-    # 줄을 막는 다음 막이다. 2026-12-05 0937f1a 독립 검증 F1 — 전에는 그 거절까지 가서야 멈춰 <out>/labeling.db 가 남았다
+    # 줄을 막는 다음 막이다. 전에는 그 거절까지 가서야 멈춰 <out>/labeling.db 가 남았다
     src = open_readonly(source_db)
     try:
         _keep, drop_idx = split_classes(class_names(src), drop_classes)
@@ -250,7 +249,7 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
 
 
 def _undo_out(out: Path, made: list[Path]) -> str | None:
-    """`build()` 가 `<out>` 을 만든 뒤 멈췄을 때 이 호출이 만든 것만 지운다(0937f1a 독립 검증 F1). made 는 이 호출이 만든 폴더(깊은
+    """`build()` 가 `<out>` 을 만든 뒤 멈췄을 때 이 호출이 만든 것만 지운다. made 는 이 호출이 만든 폴더(깊은
     것부터)다 — 맨 앞이 `<out>` 이면 통째로 지우고 그 위에 만든 폴더도 비어 있으면 지운다. 비어 있던 `<out>` 을 받았으면(made 가 빈
     목록) 그 폴더는 두고 안에 생긴 것(전부 이 호출이 쓴 것)만 지운다. 읽기 전용 속성은 풀고 지운다(`_retry_writable`). 다 못 지웠으면
     그 까닭(글)을 돌려준다."""
@@ -279,8 +278,7 @@ def _undo_out(out: Path, made: list[Path]) -> str | None:
 def _retry_writable(func, path, exc: BaseException) -> None:
     """`shutil.rmtree` 의 onexc(`_undo_out` 은 맨 위 파일에도 쓴다) — 지우지 못한 까닭이 권한이면 읽기 전용 속성을 풀고 한 번 더 지운다.
     Windows 는 읽기 전용 파일을 지우지 못하는데, 원본 그림이 읽기 전용이면 세트에 넣는 shutil.copy2(trainer·write_test_only)가 사본에도
-    그 속성을 옮긴다. 그래도 안 되면(다른 프로그램이 잡은 파일 등) 그 예외가 올라가 `_undo_out` 이 까닭으로 돌려준다. 2026-12-05 0937f1a
-    독립 검증 F1 의 리뷰 R1 — 전에는 그런 사본에서 지우기가 멈춰 세트가 통째로 남고(경고만 덧붙었다) 같은 --out 으로 다시 돌릴 수
+    그 속성을 옮긴다. 그래도 안 되면(다른 프로그램이 잡은 파일 등) 그 예외가 올라가 `_undo_out` 이 까닭으로 돌려준다. 전에는 그런 사본에서 지우기가 멈춰 세트가 통째로 남고(경고만 덧붙었다) 같은 --out 으로 다시 돌릴 수
     없었다."""
     if not isinstance(exc, PermissionError) or func not in (os.unlink, os.remove, os.rmdir):
         raise exc
@@ -310,7 +308,7 @@ def _build(source_db: Path, out: Path, *, domain: str, drop_classes, tags, not_t
     store.delete_images([i for i in everything if i not in chosen])
     with store.connect() as con:
         # 미리 보기(map_path)와 같은 규칙으로 — 줄마다 처음 맞는 규칙 하나만. 전에는 규칙마다 UPDATE 를 차례로 돌려 앞 규칙이 바꾼
-        # 경로를 뒤 규칙이 또 바꿨고, rel(DB 폴더 기준 상대경로)도 옛 값으로 남았다(2026-11-29, Gemini 리뷰)
+        # 경로를 뒤 규칙이 또 바꿨고, rel(DB 폴더 기준 상대경로)도 옛 값으로 남았다
         if path_map:
             moved = []
             for r in con.execute("SELECT id, path FROM images").fetchall():
@@ -409,8 +407,7 @@ def main() -> int:
         print("\n파일이 없는 이미지가 있어 만들지 않았습니다.")
         return 1
     if info["odd"]:
-        # 쓸 박스에 클래스 번호가 정수가 아닌 것이 있으면 build() 를 부르지 않는다 — --out 은 만들지도 않는다. 2026-12-05 0937f1a
-        # 독립 검증 F1: 전에는 미리 보기가 '--apply 는 멈춥니다' 라고 하고도 build() 가 <out>/labeling.db 를 뜬 뒤에야 멈췄다
+        # 쓸 박스에 클래스 번호가 정수가 아닌 것이 있으면 build() 를 부르지 않는다 — --out 은 만들지도 않는다. 전에는 미리 보기가 '--apply 는 멈춥니다' 라고 하고도 build() 가 <out>/labeling.db 를 뜬 뒤에야 멈췄다
         what = "평가 세트를 만들지 않고" if args.force_split else "학습 세트를 만들지 않고"
         print(f"\n{odd_class_why(info['odd'], info['odd_ids'], what)} (--out 에는 아무것도 쓰지 않았습니다)")
         return 1

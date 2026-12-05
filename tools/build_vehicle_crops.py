@@ -1,4 +1,4 @@
-"""승인 이미지의 차량 박스를 원본 해상도로 잘라 VehicleRefiner 실험용 크롭 세트를 만든다 (2026-11-28, 사용자 '크롭 도구 만들기').
+"""승인 이미지의 차량 박스를 원본 해상도로 잘라 VehicleRefiner 실험용 크롭 세트를 만든다 (사용자 '크롭 도구 만들기').
 
 설계는 docs/vehicle-refiner.md '2. 데이터'. **DB·원본 그림은 건드리지 않는다** — DB 는 읽기 전용으로 열어 임시 사본을 뜨고
 (`Store` 가 열 때 표·열을 더할 수 있어서), 그 사본에서 읽은 뒤 지운다. 기본은 보기만 하고 `--apply` 때 `<out>/` 에 쓴다:
@@ -96,7 +96,7 @@ def load_items(store: Store, classes: list[str]) -> tuple[list[dict], dict]:
     masks = store.masks_by_image()
     masked = collections.Counter()
     items = []
-    # 승인 이미지와 박스를 연결 하나로 한꺼번에 (2026-11-29, GPT-6.2 Astra 리뷰 — 전에는 이미지마다 get_boxes 가 연결을 새로 열어
+    # 승인 이미지와 박스를 연결 하나로 한꺼번에 (GPT-6.2 Astra 리뷰 — 전에는 이미지마다 get_boxes 가 연결을 새로 열어
     # 승인 1,000장에 1,003번 열었다). 박스 순서는 get_boxes 와 같다(id 순) — 순번 k 가 크롭 이름에 들어간다.
     for img, boxes in store.approved_with_boxes():
         r = {k: img[k] for k in ("id", "path", "name", "width", "height", "camera", "source", "grp", "split", "domain",
@@ -117,7 +117,7 @@ def load_items(store: Store, classes: list[str]) -> tuple[list[dict], dict]:
 
 def ref_splits(ref: Path) -> dict[str, str]:
     """학습 세트 폴더의 {파일 stem: 분할}. stem 은 `trainer.dataset_stem` 의 `<원래 stem>__<경로 해시>` 를 그대로 둔다 — 해시를 떼면
-    서로 다른 카메라의 같은 이름(frame.jpg)이 한 키로 겹쳐 test 의 그림이 train 으로 읽혔다(2026-11-29, GPT-6.2 Astra 리뷰)."""
+    서로 다른 카메라의 같은 이름(frame.jpg)이 한 키로 겹쳐 test 의 그림이 train 으로 읽혔다(GPT-6.2 Astra 리뷰)."""
     out: dict[str, str] = {}
     twice: list[str] = []
     for split_dir in sorted((ref / "images").iterdir()):
@@ -125,7 +125,7 @@ def ref_splits(ref: Path) -> dict[str, str]:
             continue
         for f in split_dir.iterdir():
             if not f.is_file() or f.suffix.lower() not in IMG_EXTS:
-                continue                 # 그림만 — Thumbs.db·.npy 캐시가 두 분할에 있으면 '같은 이름이 두 분할' 로 멈췄다(Gemini 리뷰)
+                continue                 # 그림만 — Thumbs.db·.npy 캐시가 두 분할에 있으면 '같은 이름이 두 분할' 로 멈췄다
             if out.get(f.stem, split_dir.name) != split_dir.name:
                 twice.append(f.stem)
             out[f.stem] = split_dir.name
@@ -400,7 +400,7 @@ def prepare_out(out: Path, source_db: Path) -> None:
         for name in ("crops", "sheets"):
             shutil.rmtree(out / name, ignore_errors=True)
         # 표식(MARKER)은 남긴다 — 이 도구의 폴더라는 표시다. 끝에 새것으로 덮는다. 전에는 먼저 지워, 만들다 멈추면 다음 실행이 '이 도구가
-        # 쓰지 않은 파일' 로 거절했다(2026-11-29, Gemini 리뷰)
+        # 쓰지 않은 파일' 로 거절했다
         (out / "manifest.csv").unlink(missing_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     if out == ROOT or ROOT in out.parents:

@@ -21,7 +21,7 @@ _MAX_LOG_LINES = 400
 
 # GPU 는 하나뿐이라 **프로젝트가 달라도** 학습·추론이 겹치면 안 된다. 넘치면 에러 없이
 # 조용히 느려지기만 한다(CLAUDE.md 함정 9). JobManager 는 프로젝트마다 따로 있으므로
-# 이 잠금만 프로세스 전역이다 (2026-09-21, 탭으로 프로젝트를 나누면서 추가).
+# 이 잠금만 프로세스 전역이다 (탭으로 프로젝트를 나누면서 추가).
 _GPU_KINDS = frozenset({"predict", "train", "resume", "train_wsl", "resume_wsl"})
 _gpu_lock = threading.Lock()
 _gpu_owner: tuple[str, str] | None = None          # (프로젝트 이름, 작업 종류)
@@ -93,7 +93,7 @@ class _ThreadTee:
             return len(text)
 
     def flush(self) -> None:
-        # 콘솔 없이 띄운 경우(pythonw·--noconsole 배포판 — sys.stdout 이 None) print(..., flush=True) 마다 죽지 않게 (Gemini 리뷰)
+        # 콘솔 없이 띄운 경우(pythonw·--noconsole 배포판 — sys.stdout 이 None) print(..., flush=True) 마다 죽지 않게
         try:
             self._original.flush()
         except Exception:
@@ -146,8 +146,7 @@ class Job:
     def say(self, line: str) -> None:
         """작업 밖에서 로그에 알림 한 줄을 넣는다 — 진행 표시줄(같은 줄을 덮어쓰며 갱신되는 줄)이 이 줄을 덮어쓰지 않는다.
 
-        전에는 [중단 요청] 줄을 그냥 붙여, 학습 진행 표시줄이 도는 중이면 바로 다음 갱신이 그 줄을 지웠다(2026-11-27,
-        Gemini 리뷰 묶음 7 — 중단을 눌렀는데 로그에 아무 흔적이 없었다)."""
+        전에는 [중단 요청] 줄을 그냥 붙여, 학습 진행 표시줄이 도는 중이면 바로 다음 갱신이 그 줄을 지웠다(중단을 눌렀는데 로그에 아무 흔적이 없었다)."""
         with self.log_lock:
             self.log.append(line)
             self.keep_last = True
@@ -193,7 +192,7 @@ class JobManager:
     def idle(self):
         """도는 작업이 없을 때만 들어가고, 그 안에 있는 동안 새 작업을 시작하지 못하게 한다(start 가 기다린다). 도는 작업이 있으면
         RuntimeError(그 작업). 시작 모델 바꾸기처럼 작업이 읽는 설정을 바꾸는 일에 쓴다 — 전에는 `busy` 를 잠금 없이 보고 바꿔, 그
-        사이 시작한 자동 라벨링이 옛 가중치와 새 class_map 을 섞어 읽을 수 있었다(2026-11-29, Gemini 리뷰 #11)."""
+        사이 시작한 자동 라벨링이 옛 가중치와 새 class_map 을 섞어 읽을 수 있었다."""
         with self._lock:
             if self.busy:
                 raise JobBusy(self._current.kind if self._current is not None else "다른")
@@ -285,7 +284,7 @@ class JobManager:
             tid = threading.get_ident()
             out_tee.register(tid, sink)
             err_tee.register(tid, sink)
-            # 상태(status)는 **맨 끝에** 바꾼다 (2026-11-29, Gemini 리뷰) — 결과·오류·로그·GPU 해제가 다 끝난 뒤라야 '끝났다' 를 본
+            # 상태(status)는 **맨 끝에** 바꾼다 — 결과·오류·로그·GPU 해제가 다 끝난 뒤라야 '끝났다' 를 본
             # 쪽(화면·다음 작업)이 그것들을 본다. 전에는 done 을 먼저 적어 곧바로 건 다음 GPU 작업이 409 로 막히거나, error 를 먼저
             # 적어 오류 글이 비어 보였다. SystemExit 같은 BaseException 도 잡는다 — 놓치면 상태가 running 으로 남아 busy 가 영영 풀리지
             # 않았다(도구 코드가 SystemExit 로 멈추는 일이 있다).

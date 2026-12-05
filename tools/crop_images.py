@@ -27,7 +27,7 @@
   이미지들을 건너뛴다(지금 박스가 묶음 직후와 다르다).
 - 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 2.5·'car'·BLOB — `yolo_io.is_class_number`)가 하나라도 든 이미지는 자르지 않고
   건너뛴다 — 보기에서부터 그 장을 `[경고]`(이미지 id·찾는 SQL)로 알리고 다른 장은 그대로 자른다. 그 장의 그림·박스·라벨 파일은
-  그대로다(2026-12-05 0937f1a 독립 검증 F2 — 전에는 글자·BLOB 번호와 잘려 나가는 2.5 가 계획 단계의 TypeError 로 도구를 통째로
+  그대로다(전에는 글자·BLOB 번호와 잘려 나가는 2.5 가 계획 단계의 TypeError 로 도구를 통째로
   멈췄고, 남는 2.5 는 그 장을 자른 뒤 정리된 이미지의 새 라벨 파일만 건너뛰었다).
 
 **순서.** 기본은 보기만 한다(장마다 남는·줄어드는·잃는 박스). `--apply` 면 DB 를 `labeling.db.bak_crop_<시각>` 으로 떠
@@ -124,7 +124,7 @@ def crop_box(b: Box, img_w: int, img_h: int, rect: Rect) -> tuple[Box | None, st
 
 def crop_mask(m, img_w: int, img_h: int, rect: Rect):
     """가릴 영역 하나(masks.py — 사각형 정규화 xyxy·다각형 꼭짓점)를 남길 영역 좌표로 — 영역 밖으로 다 나가거나 1px 아래로
-    줄면 None. 다각형(2026-11-19)은 남길 영역으로 잘라(masks.clip_poly) 꼭짓점을 옮긴다 — 바깥 사각형만 자르면 영역 밖의
+    줄면 None. 다각형은 남길 영역으로 잘라(masks.clip_poly) 꼭짓점을 옮긴다 — 바깥 사각형만 자르면 영역 밖의
     꼭짓점이 새 그림의 가장자리에 엉뚱한 모양을 만든다."""
     x1, y1, x2, y2 = rect
     if is_poly(m):
@@ -154,7 +154,7 @@ def tidied_label(cfg, image: Path) -> Path | None:
 
 def backup_db(db: Path) -> tuple[Path, Path]:
     """옛 파일을 옮길 폴더(backups/crop_<꼬리>)를 먼저 배타적으로 만들고 DB 를 떠 둔다 — 같은 초에 두 번 돌려도 앞 실행의 사본을 덮지
-    않고(`free_backup_path`), 폴더가 이미 있으면 아무것도 쓰기 전에 멈춘다(2026-12-06 ef1a63c 재검증 D — 전에는 사본을 덮은 뒤
+    않고(`free_backup_path`), 폴더가 이미 있으면 아무것도 쓰기 전에 멈춘다(전에는 사본을 덮은 뒤
     폴더 만들기에서 FileExistsError 로 죽었다)."""
     bak = free_backup_path(db, "crop")
     keep_dir = db.parent / "backups" / ("crop_" + bak.name.split(".bak_crop_", 1)[1])
@@ -215,8 +215,7 @@ def main() -> int:
         before = store.get_boxes(r["id"])
         odd = [b.cls for b in before if not is_class_number(b.cls)]
         if odd:
-            # 앱 밖에서 쓴 2.5·'car'·BLOB — 영역 좌표로 옮길 수도, 정리된 이미지의 라벨 파일에 쓸 수도 없어 그 장은 자르지 않는다(머리말).
-            # 2026-12-05 0937f1a 독립 검증 F2 — 전에는 글자·BLOB 은 crop_box 의 is_valid(cls >= 0), 잘려 나가는 2.5·글자는 아래
+            # 앱 밖에서 쓴 2.5·'car'·BLOB — 영역 좌표로 옮길 수도, 정리된 이미지의 라벨 파일에 쓸 수도 없어 그 장은 자르지 않는다(머리말). 전에는 글자·BLOB 은 crop_box 의 is_valid(cls >= 0), 잘려 나가는 2.5·글자는 아래
             # 잃는 클래스 셈(names[2.5]·'car' < 정수)에서 TypeError 로 보기부터 통째로 멈췄다
             odd_skip[r["id"]] = len(odd)
             print(f"  {r['id']} {r['status']:8s} {r['name']}: 건너뜀 — 클래스 번호가 정수가 아닌 박스 {len(odd)}개"
@@ -295,7 +294,7 @@ def main() -> int:
                 shutil.move(str(old_lbl), str(keep_dir / old_lbl.name))
                 write_yolo_txt(old_lbl.with_name(new.stem + ".txt"), after)
             except (OSError, ValueError) as exc:   # ValueError: 클래스 번호가 정수가 아닌 박스(앱 밖에서 쓴 줄) — 그 장의 라벨만
-                stuck.append(f"{r['id']}(라벨 파일: {exc})")   # 건너뛰고 다음 장으로(2026-12-05 — write_yolo_txt 가 쓰기 전에 막는다.
+                stuck.append(f"{r['id']}(라벨 파일: {exc})")   # 건너뛰고 다음 장으로(write_yolo_txt 가 쓰기 전에 막는다.
                 # 그런 장은 계획에서 이미 건너뛰니(F2) 이것은 마지막 막이다)
         lines.append(f"{r['id']}\t{r['status']}\t{old.name}\t{new.name}\t{part.shape[1]}x{part.shape[0]}\t"
                      f"{len(before)}\t{len(after)}")

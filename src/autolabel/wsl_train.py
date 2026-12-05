@@ -16,12 +16,12 @@ Ultralytics 8.4.142·같은 인자): epoch 258초 → 62초 (중앙값). 288 epo
 **중단.** 웹 UI 의 [중단] 은 `job.cancel_requested` 만 세운다. 여기서 그걸 보고 WSL
 쪽 STOP 파일을 만들면, train_wsl.py 가 다음 배치에서 멈추고 resume.pt 를 남긴다.
 학습 전 단계(데이터셋 빌드·복사)에서 누르면 그냥 거기서 그만둔다. 막 띄운 train_wsl.py 는 시작할 때 STOP 을
-지우므로, 중단을 요청한 뒤에는 프로세스가 끝날 때까지 STOP 이 없으면 다시 만든다 (2026-11-05, `train` 의 keep_stop).
+지우므로, 중단을 요청한 뒤에는 프로세스가 끝날 때까지 STOP 이 없으면 다시 만든다 (`train` 의 keep_stop).
 
 **서버를 죽이면 WSL 학습은 계속 돈다.** 별개 프로세스라서다. 그때는 STOP 파일을
 직접 만들어 멈출 것 (`\\\\wsl.localhost\\Ubuntu\\...\\runs_wsl\\STOP`).
 
-**Windows 의 선택 기능이다 (2026-11-28, 포터블 앱 2단계 — docs/portable/m01-survey.md).** 서버는 이 모듈을 WSL 요청이 올 때만
+**Windows 의 선택 기능이다 (포터블 앱 2단계 — docs/portable/m01-survey.md).** 서버는 이 모듈을 WSL 요청이 올 때만
 불러 오고(`server._wsl`), `supported()` 가 '여기서 쓸 수 있는 기능인가'(Windows 인가·WSL 스크립트가 있는가)를 서브프로세스 없이
 먼저 본다 — 아니면 화면은 WSL 버튼을 감추고, 작업 요청은 GPU 를 잡기 전에 400 으로 막는다. `check()` 는 그 위에서 wsl.exe·WSL 의
 파이썬까지 본다. WSL 스크립트(`wsl/`)는 소스 저장소의 것을 쓴다(`paths.APP` — 배포판에 넣게 되면 번들 리소스 자리).
@@ -72,7 +72,7 @@ def to_linux(p: Path) -> str:
     if drive.startswith(r"\\?" + "\\"):     # 긴 경로 머리(역슬래시 둘·물음표·역슬래시)를 뗀다
         drive = drive[4:]
     if len(drive) != 2 or drive[1] != ":":
-        # 네트워크(UNC) 경로 등 드라이브 글자가 없는 자리 — /mnt/<드라이브> 로 바꿀 수 없다(전에는 IndexError, Gemini 리뷰)
+        # 네트워크(UNC) 경로 등 드라이브 글자가 없는 자리 — /mnt/<드라이브> 로 바꿀 수 없다(전에는 IndexError)
         raise ValueError(f"WSL 에서 /mnt/<드라이브> 로 볼 수 없는 경로입니다(드라이브 글자가 있는 로컬 경로만): {p}")
     return f"/mnt/{drive[0].lower()}{p.as_posix().split(':', 1)[1]}"
 
@@ -117,7 +117,7 @@ class WslSettings:
             v = str(cfg.get(f"wsl.{key}", default))
             if v == "~" or v.startswith("~/"):
                 v = _wsl_home(distro) + v[1:]
-            # 절대경로만 — '~other' 는 /home/<나>other 로, 상대경로는 \wsl.localhost\<배포판><이름> 으로 깨졌다(Gemini 리뷰)
+            # 절대경로만 — '~other' 는 /home/<나>other 로, 상대경로는 \wsl.localhost\<배포판><이름> 으로 깨졌다
             if not v.startswith("/"):
                 raise RuntimeError(f"config 의 wsl.{key} 는 WSL 안의 절대경로(/…)나 ~/… 여야 합니다: {v!r}")
             return v.rstrip("/") or "/"
@@ -142,7 +142,7 @@ class WslSettings:
 
     def cmd(self, *args: str) -> list[str]:
         """WSL 안에서 args 를 **셸 없이** 실행하는 명령(`--exec`). `--` 는 남은 명령줄을 기본 셸(bash)에 글자로 넘겨, 경로·이름의
-        `(`·`;`·`&` 에서 문법 오류가 나고 `$(...)`·백틱은 실행됐다(2026-11-29, Gemini 리뷰 #1 — 이 PC 의 WSL 로 확인: `--` 는
+        `(`·`;`·`&` 에서 문법 오류가 나고 `$(...)`·백틱은 실행됐다(이 PC 의 WSL 로 확인: `--` 는
         `p(1).pt` 에서 syntax error, `--exec` 는 인자 그대로). 셸이 필요하면 args 를 `sh -c …` 로 줄 것."""
         return [WSL_EXE, "-d", self.distro, "--exec", *args]
 
@@ -155,12 +155,11 @@ _CHECK_TTL = 60.0
 
 def supported(platform: str | None = None) -> tuple[bool, str]:
     """이 PC 에서 WSL 학습이 **있을 수 있는** 기능인가 — Windows 이고 WSL 스크립트가 있는가. 서브프로세스를 띄우지 않는다.
-    아니면 화면은 버튼을 감추고(`/api/wsl` 의 `supported`), 서버는 작업을 시작하기 전에 막는다(2026-11-28, 포터블 2단계)."""
+    아니면 화면은 버튼을 감추고(`/api/wsl` 의 `supported`), 서버는 작업을 시작하기 전에 막는다(포터블 2단계)."""
     plat = sys.platform if platform is None else platform
     if not plat.startswith("win"):
         return False, "WSL 학습은 Windows 에서만 됩니다."
-    # 학습 스크립트와 데이터셋 동기화 스크립트 둘 다 — 학습 작업은 동기화(SCRIPT_SYNC)부터 돈다(2026-11-29, Gemini 리뷰 묶음 9 —
-    # 전에는 학습 스크립트만 봐서, 동기화 스크립트가 없는 배포판이 버튼을 보이다가 작업에서야 실패했다)
+    # 학습 스크립트와 데이터셋 동기화 스크립트 둘 다 — 학습 작업은 동기화(SCRIPT_SYNC)부터 돈다(전에는 학습 스크립트만 봐서, 동기화 스크립트가 없는 배포판이 버튼을 보이다가 작업에서야 실패했다)
     for script in (SCRIPT_TRAIN, SCRIPT_SYNC):
         if not script.is_file():
             return False, f"WSL 학습 스크립트가 없습니다: {script}"
@@ -240,7 +239,7 @@ def find_resume(cfg: Config) -> ResumePoint | None:
     for d in dirs:
         p = resume_point_in(d)
         # train_wsl.py --resume 은 resume.pt·last.pt 만 쓴다(그 스크립트의 find_resume). resume_point_in 의 마지막
-        # 폴백(epochN.pt)을 받으면 UI 가 'epoch20.pt 에서 이어하기' 를 띄우고 눌러 보면 종료 코드 1 로 끝났다 (2026-11-05).
+        # 폴백(epochN.pt)을 받으면 UI 가 'epoch20.pt 에서 이어하기' 를 띄우고 눌러 보면 종료 코드 1 로 끝났다.
         if p is not None and p.kind in _WSL_RESUMABLE and uses_dataset(p, want):
             point = p
             break
@@ -261,7 +260,7 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
     작업 로그로 옮겨 준다 — 진행 표시줄의 '\\r' 갱신 처리도 거기서 한다.
     읽기는 별도 스레드로 해서, 출력이 뜸한 동안에도 중단 요청을 0.5초 안에 본다.
     keep_cancel 을 주면 중단을 요청한 뒤 출력이 끝날 때까지(= 프로세스가 끝날 때까지) 약 0.5초마다 부른다
-    (2026-11-05) — 막 시작한 쪽이 요청(WSL 의 STOP 파일)을 지워 버릴 수 있어서 다시 세우는 데 쓴다.
+    — 막 시작한 쪽이 요청(WSL 의 STOP 파일)을 지워 버릴 수 있어서 다시 세우는 데 쓴다.
     """
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=_ENV, creationflags=_NO_WINDOW)
@@ -384,7 +383,7 @@ def _read_metrics(run_dir: Path) -> dict:
             return math.nan
 
     fit = [num(r, "metrics/mAP50-95(B)") for r in rows]
-    # nan(값이 없는 epoch)은 가장 낮게 본다 (2026-11-05) — nan 과의 비교는 늘 거짓이라, 첫 행이 nan 이면 max 가
+    # nan(값이 없는 epoch)은 가장 낮게 본다 — nan 과의 비교는 늘 거짓이라, 첫 행이 nan 이면 max 가
     # 그 행을 그대로 골랐다.
     b = max(range(len(rows)), key=lambda i: -math.inf if math.isnan(fit[i]) else fit[i])
     best, last = rows[b], rows[-1]
@@ -399,7 +398,7 @@ def _read_metrics(run_dir: Path) -> dict:
 
 
 def epoch_marks(job, clock: EpochClock | None = None) -> Callable[[str], bool]:
-    """train_wsl.py 가 epoch 마다 찍는 `EPOCH_DONE=k/N` 줄을 받는 `job.on_line` (2026-12-02 — 남은 시간, eta.py).
+    """train_wsl.py 가 epoch 마다 찍는 `EPOCH_DONE=k/N` 줄을 받는 `job.on_line` (남은 시간, eta.py).
 
     표식 줄이면 그 줄이 온 시각으로 `job.eta` 를 갱신하고 참을 돌려준다(작업 로그에서 걷어 낸다 — epoch 마다 한 줄씩 쌓이면 로그가
     표식으로 찬다). 어림이 처음 나온 때와 10 epoch 마다는 로그에 사람이 읽는 한 줄을 남긴다(Windows 학습과 같은 줄).
@@ -461,12 +460,12 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
             s.stop_file.write_text("stop", encoding="utf-8")
         except OSError as exc:
             # \\wsl.localhost 가 잠깐 안 보일 때 — 여기서 예외가 나가면 지켜보기가 끝나 GPU 자리를 내줬는데 WSL 학습은 계속 돌았다
-            # (2026-11-29, Gemini 리뷰 #16). keep_stop 이 0.5초마다 다시 만든다
+            #. keep_stop 이 0.5초마다 다시 만든다
             print(f"[중단] STOP 파일을 아직 못 만들었습니다({exc}) — 곧 다시 시도합니다.", flush=True)
 
     def keep_stop() -> None:
         # train_wsl.py 는 시작할 때 STOP 을 '지난 학습의 잔재' 로 지운다 — 막 띄운 직후 [중단] 을 누르면 그 초기화가
-        # 방금 만든 STOP 을 지워 중단이 씹혔다 (2026-11-05). 그 동작은 다른 곳(DetectView)도 기대고 있어 train_wsl.py
+        # 방금 만든 STOP 을 지워 중단이 씹혔다. 그 동작은 다른 곳(DetectView)도 기대고 있어 train_wsl.py
         # 는 그대로 두고, 여기서 프로세스가 끝날 때까지 없으면 다시 만든다.
         try:
             if not s.stop_file.exists():

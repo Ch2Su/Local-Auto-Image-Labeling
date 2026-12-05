@@ -1,7 +1,7 @@
 """AI Hub '개인형 이동장치 안전 데이터'(PM) 프레임을 **검수 대기(pending)** 로 넣는다 — 운영 모델 예측 + AI Hub 의 PM
 박스를 단서로 보탠 후보.
 
-**사용자 결정(2026-11-22).** 시범으로 100장: 연출 CCTV 의 킥보드 프레임 60장 + 실증 CCTV 중 덜 붐비는 40장(오토바이·자전거,
+**사용자 결정.** 시범으로 100장: 연출 CCTV 의 킥보드 프레임 60장 + 실증 CCTV 중 덜 붐비는 40장(오토바이·자전거,
 야간 10장). 블랙박스는 뺀다(차 안 눈높이라 CCTV 가 아니다). 조사 기록은 docs/provenance.md '공개 데이터셋' 의 같은 이름 항목,
 그 수치를 낸 스크립트는 runs/aihub_pm/.
 
@@ -783,7 +783,7 @@ class Known:
 
 
 def odd_keys(cfg: Config) -> list[str]:
-    """등록 파일에서 `ah-` 로 시작하지만 `ah-NNNN` 꼴(`KEY_RE`)이 아닌 키 (2026-11-23 Gemini 리뷰). 이 도구의 train 고정
+    """등록 파일에서 `ah-` 로 시작하지만 `ah-NNNN` 꼴(`KEY_RE`)이 아닌 키. 이 도구의 train 고정
     (`pin_plan`)·겹침 점검과 '이미 넣은 그림'(`known`)은 `ah-NNNN` 만 보므로, 손으로 등록하다 틀린 키(`ah-101`·`ah-0101a`)의
     그림은 빠진다 — 그래서 알린다(고치지는 않는다). 밖으로 보내지 않는 규칙(label_qa_claude 의 `local_only`)은 이런 키도 막는다."""
     return sorted(k for k in load_cameras(cfg.cameras) if k.startswith("ah-") and not KEY_RE.match(k))
@@ -897,7 +897,7 @@ def backup(cfg: Config, stamp: str) -> Path:
 def undo_written(store: Store, written: list[Path]) -> list[Path]:
     """넣기가 실패했을 때 이번에 쓴 그림을 지우고 빈 폴더를 치운다 → 남긴 그림들.
 
-    **DB 의 행이 가리키는 그림은 남긴다** (2026-12-01, GPT-6.2 Astra 리뷰) — 그림을 쓴 뒤 넣기 전에 폴더 스캔이 그 파일을
+    **DB 의 행이 가리키는 그림은 남긴다** (GPT-6.2 Astra 리뷰) — 그림을 쓴 뒤 넣기 전에 폴더 스캔이 그 파일을
     등록했을 수 있다. 지우면 파일 없는 행이 되고, 정리 뒤의 prune 이 그 행을 지운다. DB 를 못 읽으면 전처럼 전부 지운다."""
     try:
         with store.connect() as con:
@@ -925,7 +925,7 @@ def apply(cfg: Config, store: Store, picks: list[Pick], version: str, stamp: str
     """카메라 등록 → 그림 쓰기 → DB. 도중에 실패하면 이번에 쓴 그림과 등록을 되돌린다. → (넣은 장수, 목록 파일).
 
     DB 에는 `ingest_batch(adopt=True)` 로 넣는다 — 그림을 쓴 뒤 넣기 전에 폴더 스캔이 그 파일을 박스 없이 먼저 등록했으면 그
-    행을 이 그림의 상태·박스로 채운다(2026-12-01, GPT-6.2 Astra 리뷰 — 전에는 박스 없이 '넣었다' 고 했다). 도메인도 같은
+    행을 이 그림의 상태·박스로 채운다(GPT-6.2 Astra 리뷰 — 전에는 박스 없이 '넣었다' 고 했다). 도메인도 같은
     트랜잭션으로 넣는다(전에는 따로 set_domain 을 불러, 그것만 실패하면 행은 들어가고 도메인은 비었다)."""
     backup_dir = cfg.db.parent / "backups"
     registered: list[str] = []
@@ -1244,7 +1244,7 @@ def check_main(cfg: Config, store: Store, paths: list[Path]) -> int:
 
 class ReadOnlyStore(Store):
     """보기만 하는 실행(`--check`·`--pin-train`·`--apply` 없는 넣기)의 DB — **읽기 전용으로 열고 표를 만들거나 열을 더하지
-    않는다** (2026-11-23 Gemini 리뷰). `Store(…)` 는 열 때마다 스키마를 맞춰(없는 표 만들기·옛 DB 에 열 더하기·WAL), 옛 사본
+    않는다**. `Store(…)` 는 열 때마다 스키마를 맞춰(없는 표 만들기·옛 DB 에 열 더하기·WAL), 옛 사본
     DB 에 돌리면 '아무것도 쓰지 않는다' 가 틀렸다. 이 실행들이 부르는 것은 `connect`·`camera_counts` 뿐이고, 쓰려 들면 sqlite 가
     막는다(attempt to write a readonly database). DB 파일은 그대로지만, WAL 로 쓰는 DB(진짜 DB)를 아무도 열고 있지 않을 때
     읽으면 옆에 `-shm`·빈 `-wal` 이 남는다 — sqlite 가 읽기 전용 연결로는 지우지 못한다(그날 진짜 DB 로 봤다. 해롭지 않고, 다음에
@@ -1264,7 +1264,7 @@ class ReadOnlyStore(Store):
 
 
 def open_store(cfg: Config, *, write: bool) -> Store:
-    """이 도구가 여는 DB. **없으면 멈춘다** (2026-11-23 Gemini 리뷰 — `Store` 는 없는 DB 를 새로 만들어서, `--config` 를 잘못
+    """이 도구가 여는 DB. **없으면 멈춘다** (`Store` 는 없는 DB 를 새로 만들어서, `--config` 를 잘못
     주면 빈 DB 와 견줘 '전부 새 것' 이라고 했다). DB 에 쓰는 것은 넣기(`--apply`)뿐이라 그때만 `Store`, 나머지는 읽기 전용."""
     if not cfg.db.is_file():
         raise SystemExit(f"DB 가 없습니다: {cfg.db} — --config 를 확인할 것(이 도구는 DB 를 새로 만들지 않는다)")

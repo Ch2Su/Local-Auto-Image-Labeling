@@ -1,4 +1,4 @@
-"""학습·자동 라벨링·예측 비교·SAM 이 쓸 장치 (2026-11-28 — 포터블 앱 3단계, docs/portable/m01-survey.md 7절).
+"""학습·자동 라벨링·예측 비교·SAM 이 쓸 장치 (포터블 앱 3단계, docs/portable/m01-survey.md 7절).
 
 설정 `model.device` 는 그 전처럼 Ultralytics 가 받는 꼴을 그대로 넘긴다 — `0`·`"0,1"`·`"cuda:1"`·`"cpu"`·`"mps"`. 여기에
 **`auto`** 를 더했다: CUDA 가 있으면 첫 GPU, 없으면 CPU. **설정에 키가 없으면 `auto`** 다(그 전에는 `0` — CUDA 가 없는 PC 에서는

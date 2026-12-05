@@ -76,7 +76,7 @@ def build_class_map(model_names: dict[int, str], our_classes: list[str],
 
     학습을 마친 모델이면 이름이 그대로 일치한다. COCO 사전학습 가중치로
     콜드스타트하는 경우에는 이름이 겹치는 클래스만 살아남는다. 이름을 바꿔 가져온 클래스는
-    프로젝트의 `class_map`(aliases — `Config.class_map`)으로 잇는다 (2026-11-29, 규칙은 classmap.py 머리말).
+    프로젝트의 `class_map`(aliases — `Config.class_map`)으로 잇는다 (규칙은 classmap.py 머리말).
     """
     return classmap.build_class_map(model_names, our_classes, aliases)
 
@@ -140,7 +140,7 @@ class AutoLabeler:
         work_batch 를 주면 그 작업 배치에서만. **고르기와 '시작 때 본 값' 뜨기는 한 읽기에서 한다**(`store.predict_snapshot`,
         2026-11-29 — 전에는 부르는 쪽이 대상 id 를 먼저 고르고 여기서 행을 다시 읽어, 그 사이 승인한 이미지를 덮었다).
 
-        **시작할 때 본 뒤로 사람이 손댄 이미지는 덮지 않는다** (2026-11-05). 시작 때의 (상태, 편집 버전)을 떠 두고,
+        **시작할 때 본 뒤로 사람이 손댄 이미지는 덮지 않는다**. 시작 때의 (상태, 편집 버전)을 떠 두고,
         쓸 때 `store.apply_prediction` 이 같은 트랜잭션에서 다시 견준다 — 예전에는 도는 동안 승인·휴지통·직접 수정한
         이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 건너뛴 수는 진행 로그와 report.skipped_changed 에 남는다.
 
@@ -225,8 +225,8 @@ class AutoLabeler:
                         + (f"v{t['verify_px']:g}" if t["verify_px"] > 0 else ""))
         # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
         # tiling.VEHICLES 에 드는 것. 옮겨지지 않는 번호는 넣지 않는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를
-        # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다(2026-11-29)
-        # 타일 모드의 차량 겹침 정리(tiling.detect 안)에도 같은 이름표를 준다 (2026-11-25, Gemini 리뷰 묶음 6: 전에는 타일 쪽만
+        # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다
+        # 타일 모드의 차량 겹침 정리(tiling.detect 안)에도 같은 이름표를 준다 (전에는 타일 쪽만
         # 모델의 차량 클래스를 전부 묶어, 저장 단계에서 버려질 박스가 같은 자리의 남을 박스를 먼저 지울 수 있었다)
         mapped_names = classmap.mapped_names(cmap, our_classes)
         group = tiling.vehicle_ids(mapped_names) if class_iou > 0 else frozenset()
@@ -275,7 +275,7 @@ class AutoLabeler:
                     report.tile_rejected = tile_stats.get("rejected", 0)
                 else:
                     # 프로젝트로 옮겨지지 않는 모델 클래스는 NMS·max_det 전에 거른다 — COCO·O365 처럼 클래스가 많은 모델에서 버릴
-                    # 클래스가 max_det 를 먼저 채워 정작 고른 클래스의 검출이 잘렸다(2026-11-29, Gemini 리뷰)
+                    # 클래스가 max_det 를 먼저 채워 정작 고른 클래스의 검출이 잘렸다
                     results = model.predict(source=str(path), conf=conf, iou=iou, max_det=max_det, imgsz=imgsz,
                                             device=self.cfg.device, verbose=False, classes=keep_ids)
                     found = []
@@ -302,7 +302,7 @@ class AutoLabeler:
                     boxes.append(box)
             if merged:
                 # 모델 클래스 여럿이 한 프로젝트 클래스로 합쳐졌다 — NMS 는 모델 클래스마다라 같은 물체에 두 박스가 남는다. 합친
-                # 클래스끼리 한 번 더 지운다(2026-11-29, Gemini 리뷰)
+                # 클래스끼리 한 번 더 지운다
                 before = len(boxes)
                 boxes = _nms_merged(boxes, merged, iou)
                 report.merged += before - len(boxes)
@@ -328,13 +328,13 @@ class AutoLabeler:
 # 프로세스에 올라와 있는 '예측 비교' 모델 하나. 프로젝트 탭마다 LiveDetector 가 있어도
 # 메모리에는 하나만 둔다 (segmenter._active 와 같은 이유).
 _live_active: "LiveDetector | None" = None
-# 모든 LiveDetector 가 함께 쥐는 잠금 (2026-11-29, Gemini 리뷰 — segmenter._SAM_LOCK 과 같은 이유: 탭마다 잠금이 따로면 두 탭이
+# 모든 LiveDetector 가 함께 쥐는 잠금 (segmenter._SAM_LOCK 과 같은 이유: 탭마다 잠금이 따로면 두 탭이
 # 동시에 처음 P 를 눌렀을 때 모델이 둘 올라갔다). 다른 탭 것은 같은 잠금 아래서 바로 내린다.
 _LIVE_LOCK = threading.Lock()
 
 
 class LiveDetector:
-    """검수 UI 의 '예측 비교'(P) — 지금 보는 이미지 한 장에 운영 가중치를 돌린다 (2026-09-23).
+    """검수 UI 의 '예측 비교'(P) — 지금 보는 이미지 한 장에 운영 가중치를 돌린다.
 
     자동 라벨링과 같은 가중치·해상도·NMS 를 쓰지만 **DB 에는 쓰지 않는다.** 라벨과 어긋나는
     곳을 고르는 비교는 브라우저가 한다(app.js `computeFindings`) — 사람이 박스를 고칠 때마다
@@ -395,7 +395,7 @@ class LiveDetector:
         from .jobs import gpu_busy
 
         with self._lock:
-            # 장치는 잠금을 쥔 뒤에 정한다 (2026-11-05). 밖에서 정하면 앞 요청을 기다리는 사이 학습이 시작돼
+            # 장치는 잠금을 쥔 뒤에 정한다. 밖에서 정하면 앞 요청을 기다리는 사이 학습이 시작돼
             # free_gpu() 가 모델을 내려도, 깨어난 요청이 예전 판단대로 GPU 에 다시 올렸다.
             device = "cpu" if gpu_busy() else self.cfg.device
             model = self._load(device)
@@ -410,7 +410,7 @@ class LiveDetector:
                 verbose=False,
             )[0]
             ms = (time.perf_counter() - t0) * 1000
-            names = classmap.names_dict(model.names)   # 목록 꼴 names 도(2026-12-01, Gemini 리뷰 묶음 10 — dict() 는 목록에서 멈췄다)
+            names = classmap.names_dict(model.names)   # 목록 꼴 names 도(dict() 는 목록에서 멈췄다)
             weights = Path(self._key[0]).name
 
         cmap = build_class_map(names, classes, self.cfg.class_map)

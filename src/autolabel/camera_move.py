@@ -1,4 +1,4 @@
-"""고른 이미지만 다른 카메라로 옮기기 (2026-11-15, 사용자 요청 — 이미지 보기 오른쪽 칸의 '카메라 옮기기').
+"""고른 이미지만 다른 카메라로 옮기기 (사용자 요청 — 이미지 보기 오른쪽 칸의 '카메라 옮기기').
 
 카메라 키 바꾸기(camera_rename.py)는 카메라를 **통째로** 새 키로 바꾼다. 이것은 **몇 장만** 이미 등록된 다른 카메라로
 옮긴다 — 같은 카메라가 화면을 돌린 동안과 제자리로 돌아온 뒤를 다른 키로 나눠 두는데 한 키로 몰아 넣었을 때처럼.
@@ -144,7 +144,7 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
         dst, lbl_src, lbl_dst = got
         has_file = Path(r["path"]).is_file()
         if has_file and not inside(r["path"], list(camera_roots(cfg, r["camera"]))):
-            # 글자로는 카메라 폴더 안인데 링크·정션을 풀면 밖이다 — 옮기면 바깥 파일을 옮기거나 지운다(2026-11-29, Gemini 리뷰)
+            # 글자로는 카메라 폴더 안인데 링크·정션을 풀면 밖이다 — 옮기면 바깥 파일을 옮기거나 지운다
             raise MoveBlocked(f"카메라 폴더 밖을 가리키는 링크 너머의 파일입니다(id {r['id']}): {r['path']}")
         plan.items.append(MoveItem(r["id"], r["camera"], r["path"], str(dst), r["captured_at"], r["grp"], has_file=has_file))
         plan.renamed += dst.name != Path(r["path"]).name
@@ -176,7 +176,7 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
         if k in seen:
             raise MoveBlocked(f"새 이름이 겹칩니다: id {seen[k]} 와 id {it.id} → {Path(it.dst).name}")
         if not it.has_file and os.path.lexists(it.dst):
-            # 파일이 없는 행도 새 자리에 DB 에 없는 파일이 이미 있으면 막는다 — 전에는 그 파일에 이 행의 라벨·분할이 씌워졌다(Gemini 리뷰)
+            # 파일이 없는 행도 새 자리에 DB 에 없는 파일이 이미 있으면 막는다 — 전에는 그 파일에 이 행의 라벨·분할이 씌워졌다
             raise MoveBlocked(f"새 경로에 이미 파일이 있습니다(DB 에 없는 파일): {it.dst} (id {it.id} 를 옮길 자리)")
         seen[k] = it.id
     return plan

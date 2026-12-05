@@ -1,6 +1,6 @@
 """OWLv2(이름만 주면 찾는 검출기)로 출동 차량·라바콘 후보를 찾아 JSONL 로 쓴다 — `tools/import_proposals.py` 가 읽어 검수 대기로 넣는다.
 
-**왜 따로 도나 (2026-11-09).** OWLv2 는 transformers 가 필요해 이 저장소의 .venv(Ultralytics)와 가상 환경을 나눈다. 그래서 이
+**왜 따로 도나.** OWLv2 는 transformers 가 필요해 이 저장소의 .venv(Ultralytics)와 가상 환경을 나눈다. 그래서 이
 스크립트는 `autolabel` 을 import 하지 않고 DB 도 열지 않는다 — `import_proposals.py list` 가 쓴 이미지 목록(TSV: id·경로)을 받아
 후보만 쓴다. 이 PC 의 가상 환경은 `E:\\OpenVocab\\.venv`(python 3.12 · torch 2.10 cu128 · transformers 5.5.3 · pillow),
 모델 캐시는 `HF_HOME=E:\\OpenVocab\\hf`.
