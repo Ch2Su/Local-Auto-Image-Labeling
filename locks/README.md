@@ -33,7 +33,8 @@ python -m venv .venv-new            # 그 OS 의 Python 3.14 (데스크탑 잠�
   `PYTORCH_ENABLE_MPS_FALLBACK=1` 이 기본이다). 이 저장소의 config.yaml 은 `0`(첫 CUDA GPU)이라, 다른 PC 에서는 `auto` 로 바꿔 쓴다.
 - 편집 설치는 `src/local_auto_labeling.egg-info/` 를 만든다(git 은 무시한다 — `.gitignore`).
 - **설치는 편집 모드(`-e`)만 된다** — `pip install .` 로 site-packages 에 넣으면 `paths.APP` 이 소스 폴더를 못 찾는다(pyproject.toml 머리말).
-- 데스크탑 잠금의 PyYAML 6.0.3 은 Python 3.15 휠이 없어 소스에서 만든다 — MSVC 가 없으면 `PYYAML_FORCE_LIBYAML=0` 을 두고 깐다.
+- 데스크탑 잠금의 PyYAML 은 6.0.4 부터 Python 3.15 휠이 있다(2026-12-06 — 6.0.3 은 소스에서 만들어 MSVC 가 없으면 `PYYAML_FORCE_LIBYAML=0` 이 필요했다).
+- **mpmath 는 1.3.0 에 둔다** — torch 가 쓰는 sympy 1.14 가 `mpmath<1.4` 를 요구한다(12-06 에 다른 패키지와 함께 올렸다가 `pip check` 에 걸려 되돌렸다).
 - WSL·Runpod 학습은 이 잠금이 아니라 conda 환경 `yolo_final` 이다(CLAUDE.md 'WSL 학습', docs/runpod.md).
 - 해시(`--require-hashes`)는 아직 넣지 않았다.
 
