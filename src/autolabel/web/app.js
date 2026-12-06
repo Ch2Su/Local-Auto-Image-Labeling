@@ -1119,12 +1119,13 @@ function onMouseUp(e) {
     return;
   }
 
-  // 다각형을 그리는 중의 누르기 — 거의 움직이지 않았으면 꼭짓점을 찍는다(끌었으면 버린다 — 화면 끌기는 Ctrl·가운데 버튼)
+  // 다각형을 그리는 중의 누르기 — 늘 **누른 자리**에 꼭짓점을 찍는다(닫기 판정도 그 자리). 커서를 옮기며 누르면 놓은 자리가
+  // 몇 px 벗어나는데, 전에는 가로+세로 4px 만 넘어도 알림 없이 버렸다(2026-12-07 사용자 보고). 다각형 중의 끌기에는 다른 뜻이
+  // 없다 — 화면 이동은 Ctrl·가운데 버튼·W·A·S·D 다.
   if (drag.mode === "poly") {
-    const [sx, sy] = mousePos(e);
     const d = drag;
     drag = null;
-    if (Math.abs(sx - d.sx) + Math.abs(sy - d.sy) < 4) polyClick(sx, sy);
+    polyClick(d.sx, d.sy);
     draw();
     return;
   }

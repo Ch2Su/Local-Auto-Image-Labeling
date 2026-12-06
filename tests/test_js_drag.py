@@ -11,6 +11,8 @@
    뗀 mousemove(`buttons === 0`)가 오면 놓은 것으로 끝낸다.
 3. (2026-12-04 코드 리뷰) 화면 끌기(가운데 버튼·끌기 모드·Ctrl+왼쪽)의 '클릭이면 박스 고르기' 가 놓은 자리를 보지 않아, mouseup 을 놓친 뒤
    박스 위로 다시 들어온 첫 움직임(2 의 끝내기)이 그 박스를 골랐다. 이제 놓은 자리도 누른 자리에서 `CLICK_SLOP` 안이어야 클릭이다.
+4. (2026-12-07 사용자 보고) 가릴 영역 다각형을 그리는 중에 커서를 옮기며 누르면 꼭짓점이 안 찍혔다 — 놓은 자리가 누른 자리에서
+   가로+세로 4px 만 벗어나도 알림 없이 버렸다. 이제 늘 **누른 자리**에 찍는다(`OLD_POLY` 가 옛 꼴).
 
 `onCanvasMouseDown`·`onMouseMove`·`onMouseUp`·`stopNativeDrag` 와 그것들이 쓰는 함수를 app.js 에서 글자로 떼어 **그대로** 돌리고,
 그리기·목록·저장 같은 화면 함수는 세기만 하는 대역이 받는다. 대조로 옛 규칙(가로+세로 3px, 버튼 확인 없음, dragstart 그대로)을
@@ -39,6 +41,11 @@ OLD = (
     # 화면 끌기의 '클릭' 판정에 놓은 자리를 보지 않던 꼴(2026-12-04 코드 리뷰)
     ("    if ((drag.moved || 0) < 4 && !pastClickSlop(drag, sx, sy)) selectBox(hitBox(sx, sy));",
      "    if ((drag.moved || 0) < 4) selectBox(hitBox(sx, sy));"),
+)
+# 다각형 중의 누르기를 놓은 자리로 보고 4px 넘게 움직였으면 버리던 꼴(2026-12-07 사용자 보고)
+OLD_POLY = (
+    ("    polyClick(d.sx, d.sy);",
+     "    const [sx, sy] = mousePos(e);\n    if (Math.abs(sx - d.sx) + Math.abs(sy - d.sy) < 4) polyClick(sx, sy);"),
 )
 
 W, H, SCALE = 1920, 1080, 0.5
@@ -98,6 +105,10 @@ SCENARIOS = {
     # 끌면 화면이 움직이고 박스는 그대로다 — Ctrl 이 정말 화면 끌기로 바꾸는지는 이것으로 가른다(위 둘은 박스 모드로 돌아도 답이
     # 같다: Ctrl 을 끊어 보니 그대로 통과했다)
     "pan_mode_drag": {"mode": "pan", "events": [down(275, 200), move(295, 200), up(295, 200)]},
+    # 다각형을 그리는 중(점 둘) — 가만히 누르기 / 커서를 옮기며 누르기(놓은 자리가 12·8px 벗어남) / 영역 위를 누르기
+    "poly_click": {"mode": "mask", "poly": True, "events": [down(400, 300), up(400, 300)]},
+    "poly_moving_click": {"mode": "mask", "poly": True, "events": [down(400, 300), move(406, 304), up(412, 308)]},
+    "poly_moving_on_mask": {"mode": "mask", "poly": True, "events": [down(675, 100), move(680, 103), up(690, 110)]},
     "pan_ctrl_drag": {"ctrl": True, "events": [down(275, 200), move(295, 200), up(295, 200)]},
 }
 
@@ -117,7 +128,8 @@ def build(app: str, old=()) -> str:
         "const nope = (n) => () => { throw new Error(n + ' 는 이 장면에서 불리면 안 된다'); };",
         "const polyVertices = nope('polyVertices'), polyMidpoints = nope('polyMidpoints'), hitPoint = nope('hitPoint');",
         "const editDragPoly = nope('editDragPoly'), polyTooSmall = nope('polyTooSmall'), inPoly = nope('inPoly');",
-        "const polyAreaPx = nope('polyAreaPx'), samBox = nope('samBox'), polyClick = nope('polyClick');",
+        "const polyAreaPx = nope('polyAreaPx'), samBox = nope('samBox');",
+        "const polyClick = (x, y) => { S.polyClicks.push([x, y]); };",
         "const draw = () => {}, renderMode = () => {}, renderBoxList = () => {}, toast = () => {}, polyStart = () => {};",
         "let S = null, drag = null, prevented = 0;",
         "const markDirty = () => { S.dirty = true; S.marks += 1; };",
@@ -134,7 +146,7 @@ def build(app: str, old=()) -> str:
         "  const events = Array.isArray(sc) ? sc : sc.events;",
         f"  S = {{ cur: {{ id: 1, width: W, height: H }}, imgId: 1, view: {{ scale: {SCALE}, ox: 0, oy: 0 }},",
         "        mode: (Array.isArray(sc) ? null : sc.mode) || 'box', ctrl: !Array.isArray(sc) && !!sc.ctrl, sel: -1, msel: -1,",
-        "        poly: null,",
+        "        poly: !Array.isArray(sc) && sc.poly ? { id: 1, pts: [[100, 100], [300, 120]], cur: null } : null, polyClicks: [],",
         "        boxes: [{ ...A }, { ...B }], masks: [{ ...M }], undo: [], masksTouched: false, dirty: false, marks: 0 };",
         "  drag = null; prevented = 0;",
         "  const marks = [];",
@@ -146,7 +158,8 @@ def build(app: str, old=()) -> str:
         "    else if (e.t === 'mark') marks.push({ drag: !!drag, box: { ...S.boxes[0] } });",
         "  }",
         "  out[name] = { boxes: S.boxes, masks: S.masks, sel: S.sel, msel: S.msel, marks: S.marks, undo: S.undo.length,",
-        "                drag: drag && drag.mode, prevented, ox: S.view.ox, mark: marks, masksTouched: S.masksTouched };",
+        "                drag: drag && drag.mode, prevented, ox: S.view.ox, mark: marks, masksTouched: S.masksTouched,",
+        "                polyClicks: S.polyClicks };",
         "}",
         "console.log(JSON.stringify(out));",
     ])
@@ -296,3 +309,26 @@ def test_the_old_pan_click_rule_reproduces_the_review(old_pan):
     assert old_pan["pan_lost_up_onto_box"]["sel"] == 0 and old_pan["pan_mode_lost_up_onto_box"]["sel"] == 0
     assert old_pan["pan_ctrl_lost_up_onto_box"]["sel"] == 0
     assert old_pan["pan_click"]["sel"] == 0 and old_pan["pan_mode_click"]["sel"] == 0 and old_pan["pan_ctrl_click"]["sel"] == 0
+
+
+@pytest.fixture(scope="module")
+def old_poly(node, tmp_path_factory) -> dict:
+    """대조 — 다각형 중의 누르기만 옛 꼴(OLD_POLY)."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build(app, OLD_POLY), tmp_path_factory.mktemp("drag_old_poly"))
+
+
+def test_a_polygon_click_while_moving_still_adds_the_point(got):
+    """다각형을 그리는 중에는 커서를 옮기며 눌러도 누른 자리에 꼭짓점을 찍는다 — 영역 위여도. 박스·영역은 그대로다."""
+    assert got["poly_click"]["polyClicks"] == [[400, 300]]
+    assert got["poly_moving_click"]["polyClicks"] == [[400, 300]]
+    assert got["poly_moving_on_mask"]["polyClicks"] == [[675, 100]]
+    for name in ("poly_click", "poly_moving_click", "poly_moving_on_mask"):
+        assert untouched(got[name]) and got[name]["drag"] is None, name
+
+
+def test_the_old_polygon_rule_reproduces_the_report(old_poly):
+    """대조: 옛 꼴은 가만히 누른 것만 찍고, 옮기며 누른 것은 알림 없이 버린다."""
+    assert old_poly["poly_click"]["polyClicks"] == [[400, 300]]
+    assert old_poly["poly_moving_click"]["polyClicks"] == []
+    assert old_poly["poly_moving_on_mask"]["polyClicks"] == []
