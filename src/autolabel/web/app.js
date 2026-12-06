@@ -80,6 +80,7 @@ const S = {
   tagN: {},                   // id -> 붙은 이미지 수 (좁은 태그를 앞에 — tagsNarrowFirst)
   tagsLoaded: false,          // 태그를 한 번이라도 받았나 — 목록이 먼저 그려졌으면 받은 뒤 다시 그린다
   curTag: null,               // T 로 붙일 태그 id (오른쪽 태그 목록에서 줄을 눌러 고른다)
+  tagPick: [],                // 이 탭에서 붙인 태그 id, 처음 붙인 차례대로 — 오른쪽 태그 목록의 순서(tagOrder), localStorage 에 남긴다
   // 태그 필터(2026-11-04 여러 개·제외): 넣을 태그 id·뺄 태그 id·넣을 것이 '하나라도' 면 any·'태그 없음' 이면 none
   tagF: { inc: [], exc: [], any: false, none: false },
   tagNoneCount: 0,            // 태그가 하나도 없는 이미지 수 (/api/tags 의 none)
@@ -2512,6 +2513,29 @@ function saveCurTag() {
   try { localStorage.setItem(CUR_TAG_KEY, S.curTag == null ? "" : String(S.curTag)); } catch { /* 그만 */ }
 }
 
+// 붙인 태그는 오른쪽 목록의 위로 올린다(2026-12-07 사용자 요청 — day 를 먼저, Japan 을 다음에 붙였으면 다른 이미지에서도
+// day → Japan 순서). 처음 붙인 차례만 남기고 떼어도 빼지 않는다(다른 이미지에서는 여전히 쓰는 태그다). 지운 태그는 loadTags 가 뺀다.
+const TAG_PICK_KEY = `tagPick:${BASE}`;
+function loadTagPick() {
+  try {
+    const v = JSON.parse(localStorage.getItem(TAG_PICK_KEY) || "[]");
+    S.tagPick = Array.isArray(v) ? v.filter((id) => Number.isInteger(id)) : [];
+  } catch { S.tagPick = []; }
+}
+function notePickedTag(tagId) {
+  if (S.tagPick.includes(tagId)) return;
+  S.tagPick = [...S.tagPick, tagId];
+  try { localStorage.setItem(TAG_PICK_KEY, JSON.stringify(S.tagPick)); } catch { /* 그만 */ }
+}
+
+/** 오른쪽 태그 목록의 순서: 이 이미지에 붙은 것 → 안 붙은 것. 각 무리 안에서는 붙인 차례(pick)에 든 것이 그 차례대로 먼저,
+ *  나머지는 받은 순서(서버의 이름순) 그대로. 예) pick [day, Japan] · 이 이미지에 night·Korea → Korea, night, day, Japan, 나머지. */
+function tagOrder(tags, mine, pick) {
+  const rank = new Map(pick.map((id, i) => [id, i]));
+  const key = (t) => (mine.has(t.id) ? 0 : 1) * (pick.length + 1) + (rank.has(t.id) ? rank.get(t.id) : pick.length);
+  return tags.map((t, i) => [key(t), i, t]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+}
+
 async function loadTags() {
   let data;
   const req = listRequest("loadTags", "/api/tags");
@@ -2526,6 +2550,10 @@ async function loadTags() {
     if (S.images.length) refreshRows(S.images.map((im) => im.id));
   }
   if (S.curTag != null && !(S.curTag in S.tagName)) S.curTag = null;   // 다른 창에서 지웠다
+  if (S.tagPick.some((id) => !(id in S.tagName))) {
+    S.tagPick = S.tagPick.filter((id) => id in S.tagName);
+    try { localStorage.setItem(TAG_PICK_KEY, JSON.stringify(S.tagPick)); } catch { /* 그만 */ }
+  }
   S.tagNoneCount = data.none;
   S.tagNoneKey = data.none_key;
   const tf = S.tagF;          // 지운 태그(다른 창에서도)는 태그 조건에서 뺀다
@@ -2568,7 +2596,7 @@ function renderTagList() {
     return;
   }
   const q = $("#tag-q").value;
-  for (const t of S.tags) {
+  for (const t of tagOrder(S.tags, mine, S.tagPick)) {
     if (!tagMatches(t, q)) continue;
     const li = document.createElement("li");
     li.className = t.id === S.curTag ? "active" : "";
@@ -2622,6 +2650,7 @@ async function toggleImageTag(tagId, on) {
     loadTags();
     return;
   }
+  if (on) notePickedTag(tagId);
   applyTagChange(tagId, on, [id]);
   refreshRows([id]);
 }
@@ -2644,6 +2673,7 @@ async function tagAndNext() {
         loadTags();
         return;
       }
+      notePickedTag(tagId);
       applyTagChange(tagId, true, [id]);
       // '태그 없음' 등 필터에서 빠져도 그 줄은 제자리에 둔다 — 다시 받으면 목록이 움직였다
       // (2026-11-04 사용자 요청). '↻ 새로 받기'(refreshList)가 걷어 낸다.
@@ -5794,6 +5824,7 @@ function renderProjects(list) {
   try { if (localStorage.getItem("histOpen") === "1") toggleHistory(true); } catch { /* 없으면 접힌 채로 */ }
   try { if (localStorage.getItem("predOn") === "1") togglePred(true); } catch { /* 없으면 꺼진 채로 */ }
   try { const v = localStorage.getItem(CUR_TAG_KEY); if (v) S.curTag = Number(v); } catch { /* 없으면 안 고른 채로 */ }
+  loadTagPick();
   try { if (localStorage.getItem("filtersOpen") === "1") toggleFilters(true); } catch { /* 없으면 접힌 채로 */ }
   loadProjects();       // 실패해도 검수는 되어야 하므로 기다리지 않는다
   try {
