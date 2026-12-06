@@ -27,6 +27,7 @@ def got(tmp_path_factory) -> dict:
         "const IMAGE_JOBS = new Set(['predict']);",
         "const jobTitle = (j) => j.kind, toast = () => {}, confirm = () => false;",
         "const loadState = async () => {}, refreshResumeButton = () => {}, loadImageList = async () => {};",
+        "const noteQueue = () => {};                    // 작업 대기열 (test_job_queue)",
         "const syncCurrentAfterJob = async () => {}, loadImage = async () => {}, refreshWslButtons = () => {};",
         "let timers = 0; const cleared = [];",
         "const setInterval = () => ++timers, clearInterval = (t) => { cleared.push(t); };",

@@ -3,6 +3,14 @@
 학습·추론은 오래 걸리므로 별도 스레드에서 돌리고, 그 스레드의 표준 출력만
 골라내어 UI 로그로 보여준다. 같은 시각에 도는 작업은 하나로 제한한다
 (GPU 8GB에서 학습과 추론을 동시에 돌리면 OOM 나기 쉽다).
+
+**대기열(2026-12-07 사용자 요청 — 작업 배치의 자동 라벨링을 여러 개 연달아 눌러 두면 차례로 돌게).** `submit` 으로 건 작업은
+돌 수 없을 때(이 프로젝트에 작업이 돌거나 다른 프로젝트가 GPU 를 쓴다) 거절하지 않고 대기열 끝에 선다. 같은 `key`(배치 자동 라벨링은
+'predict:<배치>')가 이미 돌거나 서 있으면 다시 넣지 않는다. 작업이 어떻게 끝나든(성공·실패·중단) 그 작업 스레드가 끝 처리에서 다음
+항목을 꺼내 시작하고(`_drain_locked` — 끝난 작업의 상태를 적기 **전에** 같은 잠금 안에서: 화면이 '끝남' 을 보고 다시 받으면 이미 다음
+작업이 돈다, 그리고 그 사이 들어온 요청이 대기열에 섰다가 아무도 꺼내지 않는 틈이 없다), GPU 를 놓았으면 다른 프로젝트의 대기열도
+깨운다(`_managers`). 대기열은 메모리에만 있다 — 서버를 다시 켜면 사라지고(아무것도 쓰지 않은 요청이라 잃는 것이 없다), 다시 누르면
+된다. `start` 는 그대로 '돌면 거절' 이다(학습·위쪽 메뉴의 전체 자동 라벨링 등) — 서 있는 항목은 그 작업들이 끝날 때까지 기다린다.
 """
 
 from __future__ import annotations
@@ -13,6 +21,7 @@ import re
 import sys
 import threading
 import traceback
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
@@ -143,6 +152,10 @@ class Job:
     # 출력 한 줄을 먼저 받아 보고 참을 돌려주면 그 줄을 로그에 넣지 않는다 — WSL 학습이 `EPOCH_DONE=k/N` 표식을 걷어 내는 데 쓴다
     on_line: Callable[[str], bool] | None = field(default=None, repr=False, compare=False)
 
+    # 대기열에서 같은 일을 가르는 이름(submit 의 key — 배치 자동 라벨링은 'predict:<배치>')과 그 배치. 대기열 밖 작업은 비어 있다
+    key: str = ""
+    work_batch: int | None = None
+
     def say(self, line: str) -> None:
         """작업 밖에서 로그에 알림 한 줄을 넣는다 — 진행 표시줄(같은 줄을 덮어쓰며 갱신되는 줄)이 이 줄을 덮어쓰지 않는다.
 
@@ -165,11 +178,42 @@ class Job:
             "error": self.error,
             "cancel_requested": self.cancel_requested,
             "eta": self.eta,
+            "work_batch": self.work_batch,
         }
+
+
+@dataclass
+class QueuedJob:
+    """대기열에 선 작업 — 아직 아무것도 하지 않았다(번호는 작업 번호와 따로 센다)."""
+    id: int
+    kind: str
+    fn: Callable[[Job], dict] = field(repr=False, compare=False)
+    scope: str = ""
+    key: str = ""
+    work_batch: int | None = None
+    queued_at: str = field(default_factory=lambda: datetime.now().strftime("%H:%M:%S"))
+
+    def to_dict(self, position: int) -> dict:
+        return {"id": self.id, "kind": self.kind, "scope": self.scope, "key": self.key, "work_batch": self.work_batch,
+                "queued_at": self.queued_at, "position": position}
 
 
 class JobBusy(RuntimeError):
     """JobManager.idle — 도는 작업이 있다. 인자는 그 작업의 종류(kind)."""
+
+
+# 대기열을 가진 관리자 전부(프로젝트마다 하나) — GPU 를 놓은 작업이 다른 프로젝트의 대기열을 깨운다. 약한 참조라 테스트가 만든
+# 관리자가 쌓이지 않는다
+_managers: "weakref.WeakSet[JobManager]" = weakref.WeakSet()
+_managers_lock = threading.Lock()
+
+
+def _wake_all(but: "JobManager | None" = None) -> None:
+    """GPU 를 놓았다 — 다른 프로젝트의 대기열 머리를 시작해 본다. 부르는 쪽은 어떤 관리자 잠금도 쥐지 않는다(잠금 순서가 엇갈리지 않게)."""
+    with _managers_lock:
+        managers = [m for m in _managers if m is not but]
+    for m in managers:
+        m.drain()
 
 
 class JobManager:
@@ -183,6 +227,10 @@ class JobManager:
         self._next_id = 1
         self._current: Job | None = None
         self._lock = threading.Lock()
+        self._queue: list[QueuedJob] = []       # 대기열 — 머리부터 꺼낸다(모듈 머리말)
+        self._next_qid = 1
+        with _managers_lock:
+            _managers.add(self)
 
     @property
     def busy(self) -> bool:
@@ -218,6 +266,7 @@ class JobManager:
         return True
 
     def start(self, kind: str, fn: Callable[[Job], dict], scope: str = "") -> Job:
+        """지금 시작한다 — 돌 수 없으면 RuntimeError(대기열에 세우지 않는다. 세우려면 `submit`)."""
         with self._lock:
             if self.busy:
                 raise RuntimeError(
@@ -225,11 +274,91 @@ class JobManager:
                 )
             if kind in _GPU_KINDS:
                 _claim_gpu(self.label, kind)     # 다른 프로젝트가 GPU 를 쓰면 여기서 막힌다
-            job = Job(id=self._next_id, kind=kind, scope=scope)
-            self._jobs[job.id] = job
-            self._next_id += 1
-            self._current = job
+            job = self._new_job(kind, scope)
+            self._launch(job, fn)
+        return job
 
+    # ------------------------------------------------------------------ 대기열
+
+    def submit(self, kind: str, fn: Callable[[Job], dict], scope: str = "", key: str = "",
+               work_batch: int | None = None) -> tuple[str, Job | QueuedJob]:
+        """돌 수 있으면 지금 시작하고, 아니면 대기열 끝에 세운다. 돌려주는 것은 (어떻게 됐나, 작업이나 대기 항목):
+        'started'(시작함) · 'queued'(세움) · 'running'(같은 key 의 작업이 이미 돈다 — 아무것도 안 함) · 'waiting'(같은 key 가 이미 서
+        있다 — 아무것도 안 함). 대기열에 앞 항목이 있으면 지금 돌 수 있어도 그 뒤에 선다(먼저 누른 것이 먼저)."""
+        with self._lock:
+            if key:
+                cur = self._current
+                if cur is not None and cur.status == "running" and cur.key == key:
+                    return "running", cur
+                for q in self._queue:
+                    if q.key == key:
+                        return "waiting", q
+            if not self.busy and not self._queue:
+                try:
+                    if kind in _GPU_KINDS:
+                        _claim_gpu(self.label, kind)
+                except RuntimeError:
+                    pass                        # 다른 프로젝트가 GPU 를 쓴다 — 그 작업이 끝날 때 깨운다(_wake_all)
+                else:
+                    job = self._new_job(kind, scope, key, work_batch)
+                    self._launch(job, fn)
+                    return "started", job
+            item = QueuedJob(id=self._next_qid, kind=kind, fn=fn, scope=scope, key=key, work_batch=work_batch)
+            self._next_qid += 1
+            self._queue.append(item)
+            return "queued", item
+
+    def queue(self) -> list[dict]:
+        """대기열 — 머리부터, position 은 1부터."""
+        with self._lock:
+            return [q.to_dict(i) for i, q in enumerate(self._queue, 1)]
+
+    def unqueue(self, qid: int) -> QueuedJob | None:
+        """대기 항목을 뺀다(시작하기 전에만). 없으면(이미 시작했거나 없는 번호) None."""
+        with self._lock:
+            for i, q in enumerate(self._queue):
+                if q.id == qid:
+                    return self._queue.pop(i)
+        return None
+
+    def drain(self) -> None:
+        """대기열 머리를 시작해 본다(돌 수 없으면 그대로 둔다)."""
+        with self._lock:
+            self._drain_locked()
+
+    def _drain_locked(self, after: Job | None = None) -> None:
+        """self._lock 을 쥐고 부른다. after = 지금 끝나는 중인 작업(상태를 아직 안 적었다 — 도는 것으로 치지 않는다)."""
+        while self._queue:
+            cur = self._current
+            if cur is not None and cur is not after and cur.status == "running":
+                return
+            item = self._queue[0]
+            if item.kind in _GPU_KINDS:
+                try:
+                    _claim_gpu(self.label, item.kind)
+                except RuntimeError:
+                    return                      # 다른 프로젝트가 GPU 를 쓴다 — 그 작업이 끝날 때 다시 깨운다
+            self._queue.pop(0)
+            job = self._new_job(item.kind, item.scope, item.key, item.work_batch)
+            job.log.append(f"[대기열] {item.queued_at} 에 건 작업 — 앞 작업이 끝나 시작합니다")
+            try:
+                self._launch(job, item.fn)
+            except BaseException:               # noqa: BLE001 — 스레드를 못 띄웠다(_launch 가 error 로 적고 GPU 를 내줬다) → 다음 항목
+                continue
+            return
+
+    def _new_job(self, kind: str, scope: str = "", key: str = "", work_batch: int | None = None) -> Job:
+        """self._lock 을 쥐고 부른다 — 작업을 만들어 '지금 작업' 으로 둔다."""
+        job = Job(id=self._next_id, kind=kind, scope=scope, key=key, work_batch=work_batch)
+        self._jobs[job.id] = job
+        self._next_id += 1
+        self._current = job
+        return job
+
+    def _launch(self, job: Job, fn: Callable[[Job], dict]) -> None:
+        """작업 스레드를 띄운다(self._lock 을 쥔 채 불러도 된다 — 스레드의 끝 처리는 그 잠금을 기다린다). GPU 작업이면 부르는 쪽이
+        GPU 를 이미 잡았다."""
+        kind = job.kind
         out_tee, err_tee = _install_tees()
         buf = io.StringIO()
 
@@ -306,7 +435,15 @@ class JobManager:
                     job.error = error
                     with job.log_lock:
                         job.log.extend(tb or [])
-                job.status = status
+                # 다음 대기 항목을 꺼내 시작한 **뒤에** 상태를 적는다 — 같은 잠금 안이라, 그 사이 들어온 요청은 (아직 도는 것으로 보고)
+                # 대기열에 서서 여기서 꺼내지거나, 상태를 적은 뒤에 와서 곧바로 시작한다. 꺼내기가 실패해도 상태는 적는다
+                with self._lock:
+                    try:
+                        self._drain_locked(after=job)
+                    finally:
+                        job.status = status
+                if kind in _GPU_KINDS:
+                    _wake_all(but=self)          # GPU 를 놓았다 — 다른 프로젝트에 서 있는 것
 
         try:
             threading.Thread(target=runner, name=f"job-{job.id}-{kind}", daemon=True).start()
@@ -317,4 +454,3 @@ class JobManager:
                 _release_gpu()
             job.status = "error"
             raise
-        return job

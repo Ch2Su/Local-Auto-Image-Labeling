@@ -5,7 +5,8 @@
  * S.works 를 그대로 그린다(loadWorks → workRender) — 여기서 따로 들고 있지 않는다.
  *
  * - 카드를 누르면(workOpen) 왼쪽 필터를 그 배치 하나로 바꾸고 라벨링으로 간다. 이미지 보기도 같은 필터를 쓴다.
- * - '자동 라벨링' 은 그 배치의 미라벨만 돌린다(POST /api/jobs/predict {work_batch}).
+ * - '자동 라벨링' 은 그 배치의 미라벨만 돌린다(POST /api/jobs/predict {work_batch}). 다른 작업이 돌면 서버가 대기열에 세우고
+ *   (jobs.py 머리말) 카드에 '대기 중 (N번째)' 와 '대기 취소'(DELETE /api/job-queue/{id})가 뜬다 — workQueueInfo.
  * - '모아서 한꺼번에' 를 켠 배치는 승인(Space)이 '검수 끝' 으로 가고(app.js approveTarget), '데이터셋에 추가' 가 검수 끝을
  *   전부 승인으로 올린다(POST /api/work-batches/{id}/add). 검수 대기·미라벨은 그대로다 — 보지 않은 장은 승인되지 않는다.
  * - '＋ 이미지 넣기'(서버 upload.py): 고른 파일을 임시 폴더에 올리고, 넣기 때만 unlabeled/<카메라>/ 로 옮겨 배치 하나로 등록한다.
@@ -94,6 +95,13 @@ function workCard(b) {
   const camText = !cams.length ? "" : cams.length > 1 ? `카메라 ${cams.length}대`
     : cams[0].key ? camLabel(cams[0]) : "출처 없음";
   const camTitle = cams.map((x) => `${x.key || "출처 없음"}${x.place ? ` · ${x.place}` : ""} (${x.n}장)`).join("\n");
+  // 이 배치의 자동 라벨링이 돌거나 대기열에 섰으면 다시 걸지 않는다(서버도 같은 배치는 하나만 받는다)
+  const qi = workQueueInfo(b.id, S.queue, S.jobNow);
+  const canPredict = c.unlabeled && !qi.item && !qi.running;
+  const predictTip = !c.unlabeled ? "이 배치에 미라벨 이미지가 없어 할 것이 없습니다"
+    : qi.running ? "이 배치의 자동 라벨링이 이미 도는 중입니다"
+      : qi.item ? "이 배치의 자동 라벨링이 이미 대기열에 있습니다"
+        : "이 배치의 미라벨 이미지만 자동 라벨링합니다(검수 대기로 들어갑니다). 다른 작업이 도는 중이면 대기열에 서서 앞 작업이 끝나면 이어서 시작합니다";
   // 진행 막대 — 상태별 몫(휴지통 제외)
   const segs = WK_STATUS.filter(([k]) => k !== "trashed" && c[k])
     .map(([k]) => `<i class="st-${k}" style="flex:${c[k]}"></i>`).join("");
@@ -113,8 +121,11 @@ function workCard(b) {
     + `<button class="btn btn-sm btn-primary" data-act="open" data-status="${workFirstStatus(b)}"`
     + ` title="이 배치를 라벨링에서 엽니다 — 할 일이 있는 상태부터(검수 대기 → 미라벨 → 검수 끝, 없으면 휴지통 빼고 전체). 다른 상태는 위의 칩을 누르세요">`
     + `${workOpenLabel(b)}</button>`
-    + `<button class="btn btn-sm" data-act="predict" ${c.unlabeled ? "" : "disabled"} title="이 배치의 미라벨 이미지만 자동 라벨링합니다(검수 대기로 들어갑니다). 미라벨이 없으면 할 것이 없습니다">자동 라벨링${c.unlabeled ? ` (미라벨 ${c.unlabeled}장)` : ""}</button>`
-    + `<button class="btn btn-sm" data-act="predict-tiles" ${c.unlabeled ? "" : "disabled"} title="같은 일을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡지만 오검출이 늘고 시간이 약 2배입니다">타일</button>`
+    + `<button class="btn btn-sm" data-act="predict" ${canPredict ? "" : "disabled"} title="${predictTip}">자동 라벨링${c.unlabeled ? ` (미라벨 ${c.unlabeled}장)` : ""}</button>`
+    + `<button class="btn btn-sm" data-act="predict-tiles" ${canPredict ? "" : "disabled"} title="같은 일을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡지만 오검출이 늘고 시간이 약 2배입니다">타일</button>`
+    + (qi.running ? '<span class="wk-q run" title="이 배치의 자동 라벨링이 도는 중입니다 — 진행은 위쪽 작업 칸에 뜹니다">자동 라벨링 중</span>'
+      : qi.item ? `<span class="wk-q" title="앞 작업이 끝나면 이어서 시작합니다(${qi.item.queued_at} 에 걸었습니다). 서버를 다시 켜면 대기열은 사라집니다">대기 중 (${qi.item.position}번째)</span>`
+        + `<button class="linkbtn" data-act="unqueue" data-qid="${qi.item.id}" title="시작하기 전에 대기열에서 뺍니다">대기 취소</button>` : "")
     + (c.reviewed ? `<button class="btn btn-sm wk-add" data-act="add" title="이 배치에서 '검수 끝' 인 이미지를 전부 승인(데이터셋)으로 올립니다 — 검수 대기·미라벨은 그대로 둡니다. 한 번 묻습니다">검수 끝 ${c.reviewed}장 데이터셋에 추가</button>` : "")
     + '<span class="spacer"></span>'
     + '<label class="wk-hold" title="켜면 이 배치에서 승인(Space)이 \'검수 끝\' 으로 갑니다 — 데이터셋(승인)에는 \'데이터셋에 추가\' 를 눌러 한꺼번에 넣습니다. 끄면 지금까지처럼 승인하는 대로 데이터셋에 들어갑니다. 이미 검수 끝·승인인 이미지는 바꾸지 않습니다">'
@@ -125,6 +136,27 @@ function workCard(b) {
   meta.textContent = [b.name ? b.kind_name : "", camText, wkWhen(b.created_at), `${live}장`].filter(Boolean).join(" · ");
   meta.title = [b.note, camTitle].filter(Boolean).join("\n");
   return el;
+}
+
+/** 이 배치가 작업 대기열의 어디에 섰나 — {item: 대기 항목(position·id·queued_at) 또는 null, running: 지금 도는 작업이 이 배치의
+ *  자동 라벨링인가}. queue·job 은 app.js noteQueue 가 받아 둔 S.queue·S.jobNow. */
+function workQueueInfo(id, queue, job) {
+  const item = (queue || []).find((q) => q.kind === "predict" && q.work_batch === id) || null;
+  const running = !!(job && job.status === "running" && job.kind === "predict" && job.work_batch === id);
+  return { item, running };
+}
+
+/** 대기 항목을 뺀다 — 그새 시작했으면 서버가 404: 알리고 상태를 다시 받는다(카드가 '자동 라벨링 중' 으로 바뀐다). */
+async function workUnqueue(qid) {
+  try {
+    const res = await api(`/api/job-queue/${qid}`, { method: "DELETE" });
+    noteQueue(res.queue, S.jobNow);
+    queuePollNext();
+    toast("대기열에서 뺐습니다");
+  } catch (err) {
+    toast(err.message, true);
+    loadState().catch(() => {});
+  }
 }
 
 function workRender() {
@@ -300,6 +332,7 @@ function workAct(e) {
   if (act === "open") workOpen(b.id, t.dataset.status || null);
   else if (act === "rename") workRename(b);
   else if (act === "add") workAddToDataset(b);
+  else if (act === "unqueue") workUnqueue(Number(t.dataset.qid));
   else if (act === "predict" || act === "predict-tiles") {
     // 자동 라벨링 작업 — 진행은 위쪽 작업 칸에 뜨고, 끝나면 app.js 가 상태·배치 목록을 다시 받는다(watchJob → loadState)
     startJob("predict", { include_pending: false, tiles: act === "predict-tiles", work_batch: b.id });

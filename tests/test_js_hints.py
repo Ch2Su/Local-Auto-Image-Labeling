@@ -479,6 +479,8 @@ def labels(node, app, tmp_path_factory) -> dict:
         *(js_function(app, n) for n in ("jobTitle", "predictMenuText")),
         *(js_function(work, n) for n in ("workFirstStatus", "workOpenLabel", "workCard")),
         "const W = { busy: new Set() };",
+        "const S = { queue: [], jobNow: null };",
+        js_function(work, "workQueueInfo"),
         "const camLabel = (c) => c.key, wkWhen = () => '';",
         "const fake = () => ({ textContent: '', title: '' });",
         "const document = { createElement: () => { const parts = { '.wk-name': fake(), '.wk-meta': fake() };",

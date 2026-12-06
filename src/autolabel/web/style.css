@@ -1268,6 +1268,12 @@ body:not(.view-work) #work { display: none; }
 .wk-chip.st-trashed i { background: var(--err); }
 .wk-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .wk-acts .wk-add { border-color: var(--ok); }
+/* 배치 자동 라벨링의 대기열 자리 — '대기 중 (N번째)'·'자동 라벨링 중' (work.js workQueueInfo) */
+.wk-q {
+  font-size: 12px; color: var(--warn); border: 1px solid var(--warn); border-radius: 4px; padding: 1px 7px; white-space: nowrap;
+}
+.wk-q.run { color: var(--accent); border-color: var(--accent); }
+.wk-acts .linkbtn[data-act="unqueue"] { font-size: 12px; }
 .wk-hold { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-dim); cursor: pointer; }
 .wk-done-head { cursor: pointer; color: var(--fg-dim); font-size: 12px; padding: 4px 2px; user-select: none; }
 .wk-done-head:hover { color: var(--fg); }

@@ -57,6 +57,10 @@ const S = {
   stateSeq: 0,        // 상태 받기 번호(loadState) — 마지막 것만 쓴다. 클래스 목록을 서버 응답으로 바꾸는 더하기·지우기도 올린다
   jobPoll: null,      // 작업 칸 감시 타이머 — 멈추면 늘 null 로(stopJobPoll)
   jobWatch: 0,        // 작업 칸 감시 번호(watchJob) — 늦은 tick 을 버린다
+  queue: [],          // 서버의 작업 대기열(배치 자동 라벨링 — jobs.py 머리말) [{id, work_batch, position, …}] — noteQueue 만 쓴다
+  jobNow: null,       // 지금 도는 작업(/api/state·작업 칸이 받은 것) — 배치 카드의 '자동 라벨링 중'
+  queueSig: "",       // 대기열·도는 작업이 바뀌었나(바뀌면 작업 배치 보기를 다시 그린다)
+  queuePoll: null,    // 대기열만 남고 따라가는 작업이 없을 때 상태를 다시 받는 타이머(queuePollNext)
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
   listAt: null,       // 지금 목록을 받았을 때의 상태·필터·정렬·묶음 크기 (listControls — reloadList 가 칸을 되돌릴 때 쓴다)
   filterClasses: new Set(),   // 클래스 필터: 고른 것을 **전부** 가진 이미지만 (교집합)
@@ -4147,7 +4151,9 @@ async function loadState({ lists = true } = {}) {
   const note = noteGoneClasses(gone);     // 다른 곳에서 지운 클래스 — 필터에서 뺐거나 고른 클래스가 바뀌었으면 알린다
   if (note) toast(note, true);
   if (lists) loadFilterLists();
+  noteQueue(st.queue, st.job);
   if (st.job && st.job.status === "running" && !S.jobPoll) watchJob(st.job.id);
+  queuePollNext();
 }
 
 /** 필터 칸의 장수 목록 다섯 — 기다리지 않는다(실패해도 검수는 되어야 한다). loadState 가 부른다. */
@@ -4638,12 +4644,50 @@ function setClass(i) {
 
 async function startJob(kind, body = {}) {
   try {
-    const job = await api(`/api/jobs/${kind}`, { method: "POST", body });
+    const res = await api(`/api/jobs/${kind}`, { method: "POST", body });
+    // 배치 자동 라벨링은 다른 작업이 돌면 서버가 대기열에 세운다(res.queued) — 그때는 작업 칸을 열지 않고 알리기만 한다
+    if (res.queue) noteQueue(res.queue, res.queued ? S.jobNow : res);
+    const note = queuedNote(res);
+    if (note) toast(note);
+    if (res.queued) { queuePollNext(); return; }
     $("#job").classList.remove("hidden");
-    watchJob(job.id);
+    watchJob(res.id);
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+/** 작업을 건 답의 알림 — 대기열에 섰다(앞 작업이 끝나면 시작)·같은 배치가 이미 돌거나 서 있다. 그냥 시작했으면 "". */
+function queuedNote(res) {
+  if (!res) return "";
+  const which = (wb) => (wb != null ? `작업 ${wb}의 자동 라벨링` : "자동 라벨링");
+  if (res.already === "running") return `${which(res.work_batch)}이 이미 도는 중입니다`;
+  const q = res.queued;
+  if (!q) return "";
+  if (res.already === "waiting") return `${which(q.work_batch)}은 이미 대기열 ${q.position}번째에 있습니다`;
+  return `${which(q.work_batch)}을 대기열 ${q.position}번째에 넣었습니다 — 앞 작업이 끝나면 이어서 시작합니다`;
+}
+
+/** 대기열과 지금 도는 작업을 받아 둔다(배치 카드의 '대기 중(N번째)'·'자동 라벨링 중'). 바뀌었으면 작업 배치 보기를 다시 그리고
+ *  참을 돌려준다. 옛 서버는 queue 를 주지 않는다 → 빈 대기열. */
+function noteQueue(queue, job) {
+  const q = Array.isArray(queue) ? queue : [];
+  const now = job && job.status === "running" ? job : null;
+  const sig = JSON.stringify([q.map((x) => [x.id, x.position]), now ? [now.id, now.kind, now.work_batch ?? null] : null]);
+  const changed = sig !== S.queueSig;
+  S.queue = q;
+  S.jobNow = now;
+  S.queueSig = sig;
+  if (changed && VIEW === "work" && typeof workRender === "function") workRender();
+  return changed;
+}
+
+/** 대기열이 남았는데 이 탭이 따라가는 작업이 없으면(다른 프로젝트가 GPU 를 쓰는 동안 서 있다 — 그 작업은 이 탭의 작업 칸에 안 뜬다)
+ *  3초 뒤 상태를 다시 받는다 — 서 있던 것이 시작하면 loadState 가 작업 칸으로 따라간다. */
+function queuePollNext() {
+  clearTimeout(S.queuePoll);
+  S.queuePoll = null;
+  if (S.queue.length && !S.jobPoll) S.queuePoll = setTimeout(() => loadState({ lists: false }).catch(() => {}), 3000);
 }
 
 /** 이미지를 바꾸는 작업 — 끝나면 지금 이미지를 서버와 맞춘다(syncCurrentAfterJob). 학습·스캔·내보내기는 보던 이미지를
@@ -4876,6 +4920,7 @@ function watchJob(id) {
     }
     if (token !== S.jobWatch) return;
     S.jobKind = job.status === "running" ? job.kind : null;     // 도는 작업 — 자동 라벨링 중 승인 확인(setStatusNow)
+    noteQueue(job.queue ?? S.queue, job);                       // 배치 카드의 대기 순번 (옛 서버는 queue 를 주지 않는다)
     $("#job-kind").textContent = jobTitle(job);
     $("#job-status").textContent = { running: "진행 중…", done: "완료", error: "실패" }[job.status];
     $("#job-status").className = job.status;

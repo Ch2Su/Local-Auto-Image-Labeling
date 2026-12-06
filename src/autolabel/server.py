@@ -726,6 +726,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "trained": cfg.weights.exists(),
             "confident_at": float(cfg.get("predict.confident_at", 0.90)),
             "job": job.to_dict() if job else None,
+            "queue": jobs.queue(),          # 대기열(배치 자동 라벨링 — jobs.py 머리말)
             "paths": ui_paths,
         }
 
@@ -1906,7 +1907,24 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         # 그 배치만인데 둘 다 '자동 라벨링' 이었다)
         what = "미라벨·검수 대기" if payload.include_pending else "미라벨"
         scope = (f"작업 {wb}의 {what}" if wb is not None else f"전체 {what}") + (" · 타일" if payload.tiles else "")
-        return _start(jobs, "predict", work, scope)
+        if wb is None:
+            return _start(jobs, "predict", work, scope)     # 위쪽 메뉴·영상 캡처 도구의 '미라벨 전부' — 돌면 그대로 409
+        # 배치 하나는 대기열로 (2026-12-07 사용자 요청 — jobs.py 머리말): 작업이 돌면 거절하지 않고 서서 앞 작업이 끝나면 시작한다.
+        # 같은 배치가 이미 돌거나 서 있으면 다시 넣지 않는다(타일·검수 대기 포함 여부가 달라도 — 한 배치에 하나)
+        how, it = jobs.submit("predict", work, scope, key=f"predict:{wb}", work_batch=wb)
+        queue = jobs.queue()
+        if how in ("started", "running"):
+            out = it.to_dict()
+            if how == "running":
+                out["already"] = "running"
+            return {**out, "queue": queue}
+        mine = next((q for q in queue if q["id"] == it.id), None)
+        if mine is None:
+            # 세운 뒤 대기열을 다시 읽는 사이 앞 작업이 끝나 이 항목이 시작했다 — 시작한 작업으로 답한다(화면이 작업 칸을 연다)
+            cur = jobs.current()
+            if cur is not None and cur.key == it.key:
+                return {**cur.to_dict(), "queue": queue}
+        return {"queued": mine, "already": "waiting" if how == "waiting" else None, "queue": queue}
 
     @app.post("/api/jobs/train")
     def job_train(payload: TrainIn) -> dict:
@@ -2078,7 +2096,21 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         job = jobs.get(job_id)
         if job is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
-        return job.to_dict()
+        # 대기열도 함께 — 화면이 작업 칸을 볼 때마다(1.2초) 배치 카드의 '대기 중(N번째)' 를 맞춘다
+        return {**job.to_dict(), "queue": jobs.queue()}
+
+    # 대기열 (jobs.py 머리말) — /api/jobs/{job_id} 와 겹치지 않게 따로 둔다(그 경로는 정수만 받아 'queue' 를 422 로 막는다).
+    # 메모리에만 있어 서버를 다시 켜면 사라진다(시작하기 전이라 아무것도 쓰지 않았다 — 다시 누르면 된다)
+    @app.get("/api/job-queue")
+    def get_job_queue() -> dict:
+        return {"queue": jobs.queue()}
+
+    @app.delete("/api/job-queue/{qid}")
+    def cancel_queued(qid: int) -> dict:
+        item = jobs.unqueue(qid)
+        if item is None:
+            raise HTTPException(404, "대기열에 없습니다 — 이미 시작했거나 취소된 항목입니다.")
+        return {"ok": True, "removed": item.to_dict(0), "queue": jobs.queue()}
 
     # ------------------------------------------------------------------ 영상 캡처 (capture.py)
     # 영상을 올려 몇 초마다 한 장 뽑고, 고른 것만 unlabeled/<카메라>/ 에 넣는다. 작업 큐(jobs)를 쓰지 않는다 — 학습이
