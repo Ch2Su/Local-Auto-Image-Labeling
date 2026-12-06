@@ -303,3 +303,109 @@ def test_bad_tile_imgsz_stops_before_the_model_runs(cfg, store, add_image, bad):
     assert labeler._model.calls == 0 and store.get_boxes(image_id) == []
     labeler.run([image_id])                                        # 통째 모드는 타일 설정을 보지 않는다
     assert labeler._model.sizes == [1280]
+
+
+# ── 사람이 그려 둔 박스를 남긴다 (2026-12-07 사용자 결정 '1: keep + add') ──────────────────────────────────────────────
+# 미라벨 이미지에 손으로 박스를 그린 뒤 자동 라벨링을 돌리면 그 박스가 예측으로 통째로 바뀌어 사라졌다 — 상태는 미라벨 그대로라
+# 대상에 들고, 쓰기(store.apply_prediction)가 박스를 통째로 바꿨다. 이제 origin 이 auto 가 아닌 박스(human·seed)는 남기고, 그것과
+# 클래스를 가리지 않고 IoU predict.keep_iou(0.5) 이상 겹친 예측만 빼고 더한다(predictor.keep_human_boxes).
+
+def px_box(x1, y1, x2, y2, cls, origin="human", conf=None):
+    from autolabel.yolo_io import Box
+    return Box(cls, (x1 + x2) / 2 / W, (y1 + y2) / 2 / H, (x2 - x1) / W, (y2 - y1) / H, conf, origin)
+
+
+def image_with(store, add_image, name, boxes, status="unlabeled"):
+    image_id = add_image(name, status=status, size=(W, H), boxes=boxes)
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    return image_id
+
+
+def saved_of(store, image_id):
+    return sorted((b.cls, b.origin, None if b.conf is None else round(b.conf, 2)) for b in store.get_boxes(image_id))
+
+
+def test_hand_drawn_boxes_on_an_unlabeled_image_survive_autolabel(cfg, store, add_image):
+    """그 버그를 다시 내는 입력: 미라벨 이미지에 사람이 그린 car(가짜 모델의 car 자리)와 seed 박스(검출이 없는 자리)가 있다.
+    고치기 전에는 저장된 박스가 예측 넷뿐이었다(사람 박스 둘이 사라짐)."""
+    human = px_box(100, 100, 300, 260, CAR)
+    seed = px_box(400, 500, 500, 600, PERSON, origin="seed")
+    image_id = image_with(store, add_image, "h1.jpg", [human, seed])
+    report = labeler_for(cfg, store).run(statuses=("unlabeled",))
+    # car 0.8·0.3 은 사람 car 와 같은 자리라 빠지고(responder 는 차량 겹침 정리로 먼저 빠진다), 사람(IoU 약 0.31)·트럭은 더해진다
+    assert saved_of(store, image_id) == sorted([(CAR, "human", None), (PERSON, "seed", None),
+                                                (PERSON, "auto", 0.7), (TRUCK, "auto", 0.6)])
+    assert (report.processed, report.boxes, report.kept_images, report.kept_boxes, report.keep_dropped) == (1, 2, 1, 2, 2)
+    assert "사람이 그린 박스 2개를 1장에서" in report.summary()
+    row = store.get_image(image_id)
+    assert row["status"] == "pending" and row["uncertainty"] > 0     # 우선순위는 더한 예측의 신뢰도로
+
+
+def test_overlap_with_a_hand_drawn_box_ignores_the_class(cfg, store, add_image):
+    """사람이 같은 차를 truck 으로 그렸으면 그 자리의 car 예측은 클래스가 달라도 더하지 않는다(사람 박스가 정답)."""
+    image_id = image_with(store, add_image, "h2.jpg", [px_box(102, 98, 298, 262, TRUCK)])
+    labeler_for(cfg, store).run(statuses=("unlabeled",))
+    assert saved_of(store, image_id) == sorted([(TRUCK, "human", None), (PERSON, "auto", 0.7), (TRUCK, "auto", 0.6)])
+
+
+def test_rerunning_pending_replaces_old_predictions_but_keeps_human_ones(cfg, store, add_image):
+    """검수 대기를 다시 돌리면(--all·include_pending) 지난 예측(auto)은 이번 예측으로 바뀌고, 사람이 그리거나 고친 박스만 남는다."""
+    old_auto = px_box(700, 600, 760, 660, CAR, origin="auto", conf=0.4)
+    fixed = px_box(600, 100, 800, 300, TRUCK)                            # 사람이 고친 트럭 — 같은 자리 트럭 예측은 더하지 않는다
+    image_id = image_with(store, add_image, "h3.jpg", [old_auto, fixed], status="pending")
+    labeler_for(cfg, store).run(statuses=("unlabeled", "pending"))
+    assert saved_of(store, image_id) == sorted([(TRUCK, "human", None), (CAR, "auto", 0.8), (CAR, "auto", 0.3),
+                                                (PERSON, "auto", 0.7)])
+
+
+def test_when_every_prediction_overlaps_a_hand_box_the_image_ranks_low(cfg, store, add_image, monkeypatch):
+    """예측이 모두 사람 박스에 겹쳐 빠지면 conf 없는 박스뿐 — 우선순위 0(scoring: 사람이 손본 라벨). '검출 0' 으로도 세지 않는다."""
+    image_id = image_with(store, add_image, "h4.jpg", [px_box(100, 100, 300, 260, CAR)])
+    labeler = labeler_for(cfg, store)
+    labeler._model.predict = lambda source=None, **kw: [SimpleNamespace(boxes=results.Boxes(
+        torch.tensor([[101, 99, 301, 259, 0.9, CAR]], dtype=torch.float32), orig_shape=(H, W)))]
+    report = labeler.run(statuses=("unlabeled",))
+    assert saved_of(store, image_id) == [(CAR, "human", None)]
+    assert store.get_image(image_id)["uncertainty"] == 0.0
+    assert (report.boxes, report.empty_images, report.keep_dropped) == (0, 0, 1)
+
+
+def test_boxes_edited_while_merging_are_not_overwritten(cfg, store, add_image, monkeypatch):
+    """합칠 박스를 읽는 바로 그때 사람이 박스를 고쳐도 덮지 않는다 — 읽기는 쓰기 트랜잭션 밖이지만 쓰기가 편집 버전(rev)을 견줘
+    '바뀐 장' 으로 건너뛴다. 읽기를 갈아 끼워 그 사이에 저장이 끼어들게 만든다."""
+    from autolabel.store import Store
+
+    image_id = image_with(store, add_image, "h5.jpg", [px_box(100, 100, 300, 260, CAR)])
+    edited = [px_box(10, 10, 50, 50, PERSON)]
+    real = Store.get_boxes
+
+    def read_then_edit(self, iid):
+        got = real(self, iid)
+        self.set_boxes(iid, edited)                 # 읽은 직후 사람이 저장했다
+        return got
+
+    monkeypatch.setattr(Store, "get_boxes", read_then_edit)
+    report = labeler_for(cfg, store).run(statuses=("unlabeled",))
+    monkeypatch.setattr(Store, "get_boxes", real)
+    assert report.skipped_changed == 1 and report.processed == 0
+    assert saved_of(store, image_id) == [(PERSON, "human", None)]
+    assert store.get_image(image_id)["status"] == "unlabeled"
+
+
+def test_keep_iou_default_matches_config_yaml_and_bad_value_stops_before_the_model(cfg, store, add_image):
+    import yaml
+
+    from autolabel.predictor import KEEP_IOU
+
+    shipped = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.yaml").read_text(encoding="utf-8"))
+    assert shipped["predict"]["keep_iou"] == KEEP_IOU
+    image_id = image_with(store, add_image, "h6.jpg", [px_box(100, 100, 300, 260, CAR)])
+    for bad in (0, 1.5, "x"):
+        cfg.raw["predict"] = {"keep_iou": bad}
+        labeler = labeler_for(cfg, store)
+        with pytest.raises(ValueError, match="keep_iou"):
+            labeler.run(statuses=("unlabeled",))
+        assert labeler._model.calls == 0
+    assert saved_of(store, image_id) == [(CAR, "human", None)]

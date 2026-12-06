@@ -34,6 +34,10 @@ class PredictReport:
     tile_rejected: int = 0       # 그중 같은 자리 신뢰도가 verify_conf 미만이라 버린 것
     class_iou: float = 0.0       # 통째 모드의 차량 겹침 정리 기준 (tiling.plain_class_iou — 0 이면 끔)
     merged: int = 0              # 그 정리로 뺀 박스 (통째 모드만 센다 — 타일 모드는 tiling.detect 안에서 정리한다)
+    kept_images: int = 0         # 자동 라벨링이 낸 것이 아닌(origin 이 auto 가 아닌) 박스가 있어 그것을 남기고 예측을 더한 이미지 (keep_human_boxes)
+    kept_boxes: int = 0          # 그렇게 남긴 박스
+    keep_dropped: int = 0        # 남긴 박스와 IoU predict.keep_iou 이상 겹쳐 더하지 않은 예측
+    keep_iou: float = 0.0        # 그 기준
     errors: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -54,6 +58,11 @@ class PredictReport:
             lines.append(
                 f"  겹친 차량 박스 {self.merged}개를 뺐습니다: 같은 자리(IoU {self.class_iou} 이상)에 클래스만 다른 차량 박스 — "
                 "신뢰도 높은 쪽만 남김(predict.class_iou)"
+            )
+        if self.kept_images:
+            lines.append(
+                f"  사람이 그린 박스 {self.kept_boxes}개를 {self.kept_images}장에서 그대로 두고 예측을 더했습니다 — 그 박스와"
+                f" IoU {self.keep_iou:g} 이상 겹친 예측 {self.keep_dropped}개는 더하지 않음(predict.keep_iou)"
             )
         if self.skipped_changed:
             lines.append(
@@ -111,6 +120,38 @@ def _nms_merged(boxes: list[Box], merged: set[int], iou: float) -> list[Box]:
     return [b for i, b in enumerate(boxes) if i in keep]
 
 
+KEEP_IOU = 0.5   # predict.keep_iou 의 기본값
+
+
+def keep_iou_setting(cfg: Config) -> float:
+    """`predict.keep_iou` — 사람 박스와 이만큼(IoU) 겹친 예측은 더하지 않는다. 0 초과 1 이하가 아니면 모델을 올리기 전에 멈춘다."""
+    raw = cfg.get("predict.keep_iou", KEEP_IOU)
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        v = float("nan")
+    if not 0.0 < v <= 1.0:
+        raise ValueError(f"predict.keep_iou 는 0 초과 1 이하의 수여야 합니다(지금 {raw!r})")
+    return v
+
+
+def keep_human_boxes(current: list[Box], predicted: list[Box], iou: float) -> tuple[list[Box], list[Box], int]:
+    """자동 라벨링이 쓸 박스 — 지금 박스 가운데 자동 라벨링이 낸 것이 아닌 것(origin 이 auto 가 아닌 것 — 사람이 그리거나 고친
+    human, 시드 seed, AI Hub 단서 aihub, OWLv2 후보 owl)은 그대로 두고, 예측 가운데
+    그 박스 어느 것과도 IoU 가 `iou` 미만인 것만 뒤에 더한다. (쓸 박스, 남긴 박스, 더하지 않은 예측 수) 를 돌려준다.
+
+    2026-12-07 사용자 결정('1: keep + add'): 미라벨 이미지에 손으로 박스를 그려 둔 뒤 자동 라벨링을 돌리면 그 박스가 예측으로
+    통째로 바뀌어 사라졌다 — 상태는 미라벨 그대로라 대상에 들고, 쓰기가 박스를 통째로 바꿨다. 겹침은 **클래스를 가리지 않는다** —
+    사람 박스를 정답으로 보고, 같은 물체에 다른 클래스(차량끼리 등)로 낸 예측도 더하지 않는다. 지금 박스 가운데 origin 이 auto 인
+    것(검수 대기를 다시 돌릴 때의 지난 예측)은 이번 예측으로 바뀐다 — 사람이 고친 박스는 화면이 origin 을 human 으로 바꾼다.
+    """
+    kept = [b for b in current if b.origin != "auto"]
+    if not kept:
+        return list(predicted), [], 0
+    add = [p for p in predicted if all(_iou_xywh(p, k) < iou for k in kept)]
+    return kept + add, kept, len(predicted) - len(add)
+
+
 class AutoLabeler:
     def __init__(self, cfg: Config, store: Store):
         self.cfg = cfg
@@ -144,6 +185,9 @@ class AutoLabeler:
         쓸 때 `store.apply_prediction` 이 같은 트랜잭션에서 다시 견준다 — 예전에는 도는 동안 승인·휴지통·직접 수정한
         이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 건너뛴 수는 진행 로그와 report.skipped_changed 에 남는다.
 
+        **시작 전에 있던 박스 가운데 자동 라벨링이 낸 것이 아닌 것(origin 이 auto 가 아닌 것 — human·seed·aihub·owl)은 남기고, 그것과 겹치지 않는 예측만 더한다**(`keep_human_boxes`,
+        `predict.keep_iou` 0.5 — 2026-12-07 사용자 결정. 예전에는 미라벨 이미지에 손으로 그린 박스가 예측으로 통째로 바뀌었다).
+
         tiles=True 면 타일 추론(`tiling.detect` — 통째 + 긴 변이 큰 이미지에 K×K 조각, 2026-11-10 선택지)으로 돈다. 12-02 부터
         조각에서는 작은 박스(긴 변 predict.tiles.small_px 32 미만)만 받는다 — 놓침이 줄고 큰 물체는 통째 그대로지만 헛 박스가 조금
         늘고 GPU 시간이 약 2.7배라 기본은 통째다(tiling 머리말·docs/experiments.md '통째 1280 + 작은 박스만 타일'). 같은 날부터
@@ -165,6 +209,8 @@ class AutoLabeler:
         # 설정이 틀렸으면 대상을 고르거나 모델을 올리기 전에 멈춘다(tiling.settings 와 같이)
         class_iou = 0.0 if tile_cfg else tiling.plain_class_iou(self.cfg)
         report.class_iou = class_iou
+        keep_iou = keep_iou_setting(self.cfg)
+        report.keep_iou = keep_iou
 
         # 시작 때의 행. 모델을 올리는 몇 초 사이에 사람이 바꾼 것도 놓치지 않게 대상을 고르는 같은 읽기에서 뜬다.
         want = tuple(statuses) if statuses is not None else (("unlabeled",) if image_ids is None else None)
@@ -307,18 +353,27 @@ class AutoLabeler:
                 boxes = _nms_merged(boxes, merged, iou)
                 report.merged += before - len(boxes)
 
+            # 사람이 그린 박스는 남기고 겹치지 않는 예측만 더한다(keep_human_boxes). 지금 박스를 여기서 따로 읽어도 되는 것은 아래
+            # apply_prediction 이 같은 트랜잭션에서 (상태, 편집 버전)을 시작 때 본 값과 견주기 때문이다 — 박스가 바뀌면 rev 가 오르니,
+            # 그 사이 바뀐 박스로 합친 결과는 쓰이지 않고 '바뀐 장' 으로 건너뛴다
+            final, kept, dropped = keep_human_boxes(self.store.get_boxes(image_id), boxes, keep_iou)
+            # 우선순위는 쓸 박스 전부로 — 예측이 모두 사람 박스에 겹쳐 빠지면 conf 가 없는 박스뿐이라 0(볼 필요 낮음, scoring)
             score = image_uncertainty(
-                [b.conf for b in boxes], low=low, high=high, empty=empty_score
+                [b.conf for b in final], low=low, high=high, empty=empty_score
             )
             if not self.store.apply_prediction(
-                image_id, boxes, expect=expect, uncertainty=score,
+                image_id, final, expect=expect, uncertainty=score,
                 model_version=version,
             ):
                 changed(path)            # 추론하는 사이에 사람이 바꿨다
                 continue
 
             report.processed += 1
-            report.boxes += len(boxes)
+            report.boxes += len(final) - len(kept)
+            if kept:
+                report.kept_images += 1
+                report.kept_boxes += len(kept)
+                report.keep_dropped += dropped
             if not boxes:
                 report.empty_images += 1
 

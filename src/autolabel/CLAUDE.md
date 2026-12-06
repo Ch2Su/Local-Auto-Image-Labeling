@@ -35,6 +35,9 @@
   409(아무것도 안 씀), rev 를 안 보내는 옛 화면·도구는 덮는다. 화면 쪽 약속(`S.cur.rev` 를 받는 곳)은 web/CLAUDE.md. **자동 라벨링의
   대상 고르기와 '시작 때 본 값' 은 `store.predict_snapshot` 한 읽기다** — 부르는 쪽이 id 를 먼저 고르지 말고 `run(statuses=, work_batch=)`
   로. `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
+- **자동 라벨링은 이미지에 있던 박스 가운데 origin 이 auto 가 아닌 것(human·seed·aihub·owl)을 지우지 않는다**(`predictor.keep_human_boxes`
+  — 남기고, 클래스를 가리지 않고 `predict.keep_iou` 이상 겹친 예측만 빼고 더한다). 지금 박스는 쓰기 트랜잭션 밖에서 읽지만
+  `apply_prediction` 의 rev 견주기가 그 사이의 저장을 막는다. 예측을 쓰는 새 길도 이것을 거칠 것. `tests/test_predictor.py`.
 - UI 를 실제 DB 로 만져야 하면 먼저 `GET /api/images/{id}` 로 떠 두고 끝나면 `PUT /api/images/{id}/boxes` 로 되돌릴 것(자동 저장 — 루트 'UI 조작').
 - **박스를 바꾸는 길은 전부 `store._replace_boxes` 를 지난다**(변경 이력). 새 경로도 그걸 거치게 하고, `_write_lock` 은 **부르는 쪽이**
   쥔다(안에서 다시 잡으면 멈춘다). `_replace_boxes` 는 박스가 그대로면 boxes 행을 다시 넣지 않는다(영역만 바꾸는 저장에서 박스 행 id 가 남는다).
