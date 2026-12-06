@@ -88,6 +88,12 @@
   영상 캡처·이미지 넣기의 스캔도 `class_lock` 을 쥔다(작업 큐 밖이라 `jobs.idle` 이 못 막는다). **잠금 순서는 `capman.commit_lock` →
   `ingest_lock` → `class_lock`** — `class_lock` 을 쥔 길은 앞의 둘을 쥐지 않는다. '폴더 스캔' 작업은 작업 큐에서 돌아 쥐지 않는다.
   **스캔(`ingest`)을 부르는 새 길은 `server.ingest_lock` 을 쥘 것**(`job_scan`·영상 캡처 넣기가 쥔다).
+- **작업 대기열(`JobManager.submit` — 흐름은 jobs.py 머리말)**: 지금은 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`, key
+  `predict:<배치>`)만 쓴다 — 돌 수 없으면 서고, 같은 key 는 하나만. 다른 작업(`start`)은 그대로 '돌면 409' 이고 서 있는 항목은 그 뒤를
+  기다린다. 다음 항목은 끝나는 작업 스레드가 **상태를 적기 전에, 그 관리자의 잠금 안에서** 꺼낸다(`_drain_locked` — 떼어 놓으면 그 틈에 선
+  항목을 아무도 꺼내지 않는다), GPU 를 놓았으면 잠금 밖에서 다른 프로젝트를 깨운다(`_wake_all`). **대기열은 메모리에만 둔다**(서버를 다시
+  켜면 사라진다 — 시작 전이라 쓴 것이 없다). 대기열에 다른 종류를 더하면 그 작업 함수가 '시작할 때' 설정·대상을 읽는지 볼 것(선 사이
+  클래스·시작 모델이 바뀔 수 있다). `tests/test_job_queue.py`.
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
@@ -233,4 +239,5 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 | `eta.parse_mark`(`EPOCH_DONE=k/N`) | `wsl/train_wsl.py` 의 `mark_epochs` |
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
+| `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |
 | `autopick.Params.gap` 기본값(20) | `tools/auto_capture.py` 의 `--gap` 기본값 |
