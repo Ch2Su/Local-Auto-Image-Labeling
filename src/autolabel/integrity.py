@@ -2,10 +2,10 @@
 
 설계는 docs/db-integrity-design.md (사용자 결정: 손상이 있으면 열지 않고 알린다 · 범위는 D1·D3·D5). 지키는 것:
 
-- D1 `boxes` — 클래스 번호는 정수, 좌표(cx·cy·w·h)는 숫자다(INTEGER·REAL 친화성이 `1.0`·`'1'` 을 먼저 바꾼다 — 남는 것은
-  2.5·'car'·BLOB 같은 줄뿐이다).
+- D1 `boxes` — 클래스 번호는 정수, 좌표(cx·cy·w·h)는 유한한 숫자다(INTEGER·REAL 친화성이 `1.0`·`'1'` 을 먼저 바꾼다 — 남는 것은
+  2.5·'car'·BLOB·inf 같은 줄뿐이다).
 - D3 `boxes`·`masks` — 그 이미지 행이 있다(외래 키를 끈 연결이 images 를 지워도 `gone_images` 트리거가 함께 지운다).
-- D5 `masks` — 좌표는 숫자, `poly` 는 NULL(사각형)이거나 float 범위의 [x, y] 숫자 쌍 3개 이상을 담은 TEXT 의 JSON 배열(앱이 쓰는 꼴 — `masks.from_row` 가 늘 읽는다).
+- D5 `masks` — 좌표는 유한한 숫자, `poly` 는 NULL(사각형)이거나 float 범위의 [x, y] 숫자 쌍 3개 이상을 담은 TEXT 의 JSON 배열(앱이 쓰는 꼴 — `masks.from_row` 가 늘 읽는다).
 
 그래서 이 아래의 코드(store·health·split·export·trainer·도구)는 그런 줄이 없다고 보고 쓴다 — 쓰는 곳마다 다시 막지 않는다.
 
@@ -27,14 +27,21 @@ from pathlib import Path
 
 _NUM = "IN ('integer', 'real')"
 # float 로 읽히는 가장 큰 값 — 다각형 JSON 의 숫자는 json_type 이 'integer' 여도 400자리일 수 있다(SQLite 는 inf 로 읽는다). 그런 수는
-# `masks.from_row` 의 float() 가 OverflowError(4300자리가 넘으면 json.loads 의 ValueError)로 멈추고, 1e999 는 inf 가 된다.
+# `masks.from_row` 의 float() 가 OverflowError(4300자리가 넘으면 json.loads 의 ValueError)로 멈추고, 1e999 는 inf 가 된다. 사각형·박스
+# 좌표의 inf(9e999)도 앱은 쓰지 않는다(`yolo_io.Box.is_valid`·`masks._clean_rect`) — 화면에는 null 로 나간다.
 _MAX = "1.7976931348623157e308"
+
+
+def _finite(x: str) -> str:
+    """x 가 유한한 float 범위인가 — abs() 를 쓰지 않는다(abs(-9223372036854775808) 은 SQLite 가 'integer overflow' 오류를 낸다)."""
+    return f"{x} BETWEEN -{_MAX} AND {_MAX}"
 
 
 def box_ok(p: str = "") -> str:
     """박스 줄이 앱이 쓰는 꼴인가(D1)의 SQL 식 — p 는 열 앞에 붙일 것(트리거의 'NEW.', 별칭 'b.')."""
     return (f"typeof({p}cls) = 'integer' AND typeof({p}cx) {_NUM} AND typeof({p}cy) {_NUM}"
-            f" AND typeof({p}w) {_NUM} AND typeof({p}h) {_NUM}")
+            f" AND typeof({p}w) {_NUM} AND typeof({p}h) {_NUM}"
+            f" AND {_finite(p + 'cx')} AND {_finite(p + 'cy')} AND {_finite(p + 'w')} AND {_finite(p + 'h')}")
 
 
 def mask_ok(p: str = "", poly: bool = True) -> str:
@@ -42,7 +49,8 @@ def mask_ok(p: str = "", poly: bool = True) -> str:
     꼭짓점은 유한한 float 범위의 숫자여야 한다(`_MAX`). poly 는 앱이 쓰는 꼴(TEXT 의 JSON 배열)만 받는다 — 앱 밖에서 쓴 BLOB·빈 글자는
     `masks.from_row` 가 읽더라도 손상으로 센다(repair 가 영역째 지우니 그 아래 박스가 학습 라벨로 돌아온다 — README 'repair').
     poly=False 는 poly 열이 아직 없는 옛 DB(열 때 더하기 전에 본다) — 좌표만 본다."""
-    coords = f"typeof({p}x1) {_NUM} AND typeof({p}y1) {_NUM} AND typeof({p}x2) {_NUM} AND typeof({p}y2) {_NUM}"
+    coords = (f"typeof({p}x1) {_NUM} AND typeof({p}y1) {_NUM} AND typeof({p}x2) {_NUM} AND typeof({p}y2) {_NUM}"
+              f" AND {_finite(p + 'x1')} AND {_finite(p + 'y1')} AND {_finite(p + 'x2')} AND {_finite(p + 'y2')}")
     if not poly:
         return coords
     return (f"{coords} AND "
@@ -50,16 +58,16 @@ def mask_ok(p: str = "", poly: bool = True) -> str:
             f"WHEN json_type({p}poly) <> 'array' THEN 0 WHEN json_array_length({p}poly) < 3 THEN 0 "
             f"ELSE NOT EXISTS (SELECT 1 FROM json_each({p}poly) e WHERE e.type <> 'array' OR json_array_length(e.value) <> 2"
             f" OR json_type(e.value, '$[0]') NOT {_NUM} OR json_type(e.value, '$[1]') NOT {_NUM}"
-            f" OR abs(json_extract(e.value, '$[0]')) > {_MAX} OR abs(json_extract(e.value, '$[1]')) > {_MAX}) END)")
+            f" OR NOT ({_finite("json_extract(e.value, '$[0]')")}) OR NOT ({_finite("json_extract(e.value, '$[1]')")})) END)")
 
 
 # (키, 사람이 읽을 이름, 그 줄의 (id, image_id) 를 고르는 SQL, 그 줄을 찾는 SQL(사람에게 보일 것))
 _CHECKS = (
-    ("odd_boxes", "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스",
+    ("odd_boxes", "클래스 번호가 정수가 아니거나 좌표가 유한한 숫자가 아닌 박스",
      f"SELECT id, image_id FROM boxes WHERE NOT ({box_ok()})"),
     ("orphan_boxes", "이미지 행이 없는 박스",
      "SELECT id, image_id FROM boxes b WHERE NOT EXISTS (SELECT 1 FROM images i WHERE i.id = b.image_id)"),
-    ("bad_masks", "읽을 수 없는 가릴 영역(좌표가 숫자가 아니거나 다각형 JSON 이 깨짐)",
+    ("bad_masks", "읽을 수 없는 가릴 영역(좌표가 유한한 숫자가 아니거나 다각형 JSON 이 깨짐)",
      f"SELECT id, image_id FROM masks WHERE NOT ({mask_ok()})"),
     ("orphan_masks", "이미지 행이 없는 가릴 영역",
      "SELECT id, image_id FROM masks m WHERE NOT EXISTS (SELECT 1 FROM images i WHERE i.id = m.image_id)"),
@@ -68,7 +76,7 @@ _TABLE = {"odd_boxes": "boxes", "orphan_boxes": "boxes", "bad_masks": "masks", "
 
 # 스키마 4 의 트리거(Store.__init__ 이 `install` 로 만든다). 트리거는 DB 파일에 들어 있어 앱 밖 sqlite3 의 쓰기도 막고, 외래 키 설정과
 # 상관없이 돈다. ok_images_id 는 열 목록(`UPDATE OF id`) 없이 건다 — 있으면 `SET rowid=…`(id 의 다른 이름)가 트리거를 비켜 간다.
-_BOX_MSG = "'boxes: 클래스 번호는 정수, 좌표는 숫자, image_id 는 있는 이미지여야 합니다'"
+_BOX_MSG = "'boxes: 클래스 번호는 정수, 좌표는 유한한 숫자, image_id 는 있는 이미지여야 합니다'"
 _MASK_MSG = "'masks: 좌표는 유한한 숫자, poly 는 [x, y] 3개 이상의 JSON 배열, image_id 는 있는 이미지여야 합니다'"
 _TRIGGER_DEFS = (
     ("ok_boxes_ins", f"CREATE TRIGGER ok_boxes_ins BEFORE INSERT ON boxes\n"
@@ -110,8 +118,8 @@ def install(con: sqlite3.Connection) -> list[str]:
 
 @dataclass
 class Found:
-    """열 때 본 손상 — {키: [(줄 id, image_id)]}. 비었으면 손상이 없다. 한 줄은 한 키에만 든다(`check`)."""
-    rows: dict[str, list[tuple[int, int]]] = field(default_factory=dict)
+    """열 때 본 손상 — {키: [(줄 id, image_id — 정수가 아니면 None)]}. 비었으면 손상이 없다. 한 줄은 한 키에만 든다(`check`)."""
+    rows: dict[str, list[tuple[int, int | None]]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
         return any(self.rows.values())
@@ -131,7 +139,9 @@ def check(con: sqlite3.Connection) -> Found:
             continue
         if key == "bad_masks" and "poly" not in {r[1] for r in con.execute("PRAGMA table_info(masks)")}:
             sql = f"SELECT id, image_id FROM masks WHERE NOT ({mask_ok(poly=False)})"
-        rows = [(int(r[0]), int(r[1]) if isinstance(r[1], int) else r[1]) for r in con.execute(sql)]
+        # image_id 는 정수만 꺼낸다 — 앱 밖에서 쓴 깨진 UTF-8 글자를 그대로 고르면 sqlite3 가 읽다 멈춘다(OperationalError).
+        sql = sql.replace("SELECT id, image_id", "SELECT id, CASE WHEN typeof(image_id) = 'integer' THEN image_id END", 1)
+        rows = [(int(r[0]), r[1]) for r in con.execute(sql)]
         out.rows[key] = [r for r in rows if r[0] not in seen[_TABLE[key]]]
         seen[_TABLE[key]].update(r[0] for r in rows)
     return out
@@ -145,7 +155,11 @@ def describe(found: Found, db: Path | str) -> str:
         if rows:
             ids = sorted({i for _r, i in rows if isinstance(i, int)})
             more = f" 외 {len(ids) - 10}장" if len(ids) > 10 else ""
-            lines.append(f"  - {what} {len(rows)}개 (이미지 id {', '.join(map(str, ids[:10]))}{more})")
+            odd = sum(1 for _r, i in rows if not isinstance(i, int))
+            where = [f"이미지 id {', '.join(map(str, ids[:10]))}{more}"] if ids else []
+            if odd:
+                where.append(f"image_id 가 정수가 아닌 줄 {odd}개")
+            lines.append(f"  - {what} {len(rows)}개 ({' · '.join(where)})")
     lines.append("  고치기: 검수 서버를 끈 뒤 `labeler.py --config <설정> repair` 로 무엇을 지울지 보고, `repair --apply` 로 지운다"
                  "(지우기 전에 DB 사본을 뜬다). 직접 고치려면 같은 줄을 sqlite3 로 고친 뒤 다시 연다.")
     return "\n".join(lines)
@@ -181,6 +195,19 @@ def open_readonly(db: Path | str) -> sqlite3.Connection:
     return con
 
 
+def _logged(value, kind):
+    """repair 기록에 적을 값 — 글자·BLOB·깨진 UTF-8 글자가 서로 갈리게(`text_factory = bytes` 로 읽은 값과 그 typeof)."""
+    kind = kind.decode() if isinstance(kind, bytes) else kind
+    if kind == "blob":
+        return {"blob_hex": value.hex()}
+    if kind == "text":
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"raw_text_hex": value.hex()}
+    return value
+
+
 def repair(db: Path | str, apply: bool = False) -> dict:
     """손상된 줄을 지운다 — apply=False 면 보기만. 지우기 전에 `backups/<이름>_before_repair_<시각>.db` 로 DB 를 뜨고, 지운 줄의 값을
     그 옆의 `.txt` 에 남긴다(되살리기는 사본에서). 돌려주는 것: {"counts": {키: 수}, "backup": 사본 경로 | None, "log": 기록 경로 | None}.
@@ -194,7 +221,7 @@ def repair(db: Path | str, apply: bool = False) -> dict:
     db = Path(db)
     if not db.is_file():
         raise FileNotFoundError(f"DB 가 없습니다: {db}")
-    con = sqlite3.connect(db, timeout=30.0)
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)   # 보기만 할 때는 쓰지 않는 연결로
     try:
         found = check(con)
         result = {"counts": found.counts(), "backup": None, "log": None}
@@ -218,15 +245,20 @@ def repair(db: Path | str, apply: bool = False) -> dict:
             if not ids:
                 continue
             table = _TABLE[key]
+            cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+            picks = ", ".join(f'"{c}", typeof("{c}")' for c in cols)
             lines.append(f"[{what}] {len(ids)}개")
             for i in range(0, len(ids), 500):
                 part = ids[i:i + 500]
                 marks = ",".join("?" * len(part))
-                cur = con.execute(f"SELECT * FROM {table} WHERE id IN ({marks})", part)
-                cols = [d[0] for d in cur.description]
-                for row in cur.fetchall():
-                    lines.append("  " + json.dumps({c: ({"blob_hex": v.hex()} if isinstance(v, bytes) else v)   # 글자와 갈리게
-                                                    for c, v in zip(cols, row)}, ensure_ascii=False))
+                con.text_factory = bytes        # 깨진 UTF-8 글자도 읽는다 — str 로 읽으면 sqlite3 가 지우기 전에 멈춘다
+                try:
+                    rows = con.execute(f"SELECT {picks} FROM {table} WHERE id IN ({marks})", part).fetchall()
+                finally:
+                    con.text_factory = str
+                for row in rows:
+                    lines.append("  " + json.dumps({c: _logged(row[2 * k], row[2 * k + 1]) for k, c in enumerate(cols)},
+                                                   ensure_ascii=False))
                 con.execute(f"DELETE FROM {table} WHERE id IN ({marks})", part)
         con.commit()
         log.write_text("\n".join(lines) + "\n", encoding="utf-8")

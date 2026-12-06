@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 
+import pytest
 import yaml
 
 from helpers import ROOT
@@ -235,3 +236,47 @@ def test_project_classes_stops_when_the_config_classes_is_not_a_name_list(tmp_pa
         with pytest.raises(SystemExit, match=r"설정 파일\(c.yaml\)의 classes"):
             te.project_classes(Config({"data": {"db": db}, "classes": bad}, tmp_path / "c.yaml"))
     assert te.project_classes(Config({"data": {"db": db}, "classes": ["car", "bus"]}, tmp_path / "c.yaml")) == ["car", "bus"]
+
+
+def test_find_videos_stops_on_two_videos_with_the_same_name(tmp_path):
+    """하위 폴더의 같은 이름 영상은 `<이름>.csv`·summary 를 서로 덮었다 — 확장자·대소문자만 다른 것도. 같은 파일을 두 번 준 것은 하나다."""
+    for n in ("x/a.mp4", "y/a.mp4", "z/B.mp4", "z/b.avi", "w/c.mp4"):
+        (tmp_path / n).parent.mkdir(exist_ok=True)
+        (tmp_path / n).write_bytes(b"")
+    for dirs in (["x", "y"], ["z"]):
+        with pytest.raises(SystemExit, match="이름이 같은 영상"):
+            te.find_videos([str(tmp_path / d) for d in dirs])
+    got = te.find_videos([str(tmp_path / "w"), str(tmp_path / "w" / "c.mp4")])
+    assert [p.name for p in got] == ["c.mp4"]
+
+
+@pytest.mark.parametrize("tag", ["../x", "..", ".", "a/b", "a\\b", "C:x", ""])
+def test_a_tag_must_be_one_folder_name(tag):
+    assert te.tag_problem(tag)
+
+
+def test_plain_tags_are_fine():
+    assert te.tag_problem("base") is None and te.tag_problem("best_botsort_f10_s1280_b2_dd_fuse_score=False") is None
+
+
+def test_a_break_off_the_frame_gives_a_blank_crop_not_a_crash(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+
+    class Cap:
+        def __init__(self, _path):
+            pass
+
+        def set(self, *_a):
+            pass
+
+        def read(self):
+            return True, np.zeros((360, 640, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Cap)
+    tracks = {1: [Det(0, 1, "car", 0.9, 5000, 300, 5004, 304)], 2: [Det(5, 2, "car", 0.9, 5001, 300, 5005, 304)]}
+    s = {"break_list": [{"end": 1, "start": 2, "gap_s": 0.1, "dist": 1.0}]}
+    assert te.make_sheet([(tmp_path / "v.mp4", s, tracks, 1)], tmp_path / "s.jpg", 1) == 1

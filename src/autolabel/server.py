@@ -2615,6 +2615,9 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
     from . import classmap as _classmap, projects as _projects
 
     projects = list(projects)         # 새 프로젝트를 만들면 여기에 더한다(탭 목록)
+    # 손상돼 띄우지 않은 프로젝트도 이름·학습 폴더·WSL 이름·데이터 폴더는 그대로 그것의 것이다 — 새 프로젝트가 겹쳐 가져가면 고친 뒤
+    # 다시 켤 때 서로 덮는다. 그래서 겹침 검사(`create_project` 의 `name_taken`)는 띄운 것이 아니라 이 목록 전부를 본다.
+    known = list(projects)
 
     @root.get("/api/projects")
     def list_projects() -> dict:
@@ -2649,7 +2652,7 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
         try:
             p, summary = _projects.create_project(
                 name=payload.name, title=payload.title, weights=payload.weights,
-                picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=projects)
+                picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=known)
         except FileExistsError as exc:
             raise HTTPException(409, str(exc)) from exc
         except FileNotFoundError as exc:
@@ -2659,6 +2662,7 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
         # 서버를 다시 켜지 않고 붙인다 — 앱이 따로라 다른 프로젝트의 Store·작업은 그대로다
         root.mount(f"/p/{p.name}", create_app(p.cfg, label=p.title, guard=False))
         projects.append(p)
+        known.append(p)
         print(f"[새 프로젝트] {p.title}: /p/{p.name}/ ({summary['config']}) — 클래스 {len(summary['classes'])}개, "
               f"시작 가중치 {summary['base']}")
         return {**summary, "base_url": f"/p/{p.name}/"}

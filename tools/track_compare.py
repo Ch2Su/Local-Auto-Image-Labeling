@@ -40,7 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from autolabel.config import resolve  # noqa: E402
-from track_eval import DEFAULT_OUT, Det, find_videos, group_tracks, iou, read_tracks, short_side, size_bin, size_bins  # noqa: E402
+from track_eval import (DEFAULT_OUT, Det, find_videos, fmt, group_tracks, iou, read_tracks, short_side, size_bin,  # noqa: E402
+                        size_bins, tag_problem)
 
 
 def match_frames(base: list[Det], other: list[Det], thr: float = 0.5) -> dict[tuple[int, int], int]:
@@ -184,6 +185,9 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
                 cv2.rectangle(img, (int(other.x1), int(other.y1)), (int(other.x2), int(other.y2)), yellow, 1)
             cv2.rectangle(img, (int(main.x1), int(main.y1)), (int(main.x2), int(main.y2)), color, 2)
             crop = img[y1:y2, x1:x2]
+            if crop.size == 0:          # 박스가 화면 밖이면 자를 자리가 없다 — cv2.resize 가 빈 그림에서 멈춘다
+                crops.append(np.zeros((height, height, 3), np.uint8))
+                continue
             crops.append(cv2.resize(crop, (max(1, int(crop.shape[1] * height / max(1, crop.shape[0]))), height)))
         row = np.hstack([crops[0], np.full((height, 6, 3), 255, np.uint8), crops[1]])
         cv2.putText(row, str(k), (4, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
@@ -204,6 +208,8 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
 
 
 def load_run(root: Path, tag: str) -> tuple[dict, dict[str, dict]]:
+    if why := tag_problem(tag):
+        raise SystemExit(why)
     run = root / tag
     if not (run / "summary.jsonl").is_file():
         raise SystemExit(f"[중단] 실행 결과가 없습니다: {run}")
@@ -276,7 +282,8 @@ def main() -> None:
               f"{'오래간 repair':>12} {'오래간 cross':>11} {'그 cross/분':>10}")
         for g, a in groups.items():
             print(f"{g:<11} {a['videos']:>4} {a['minutes']:>6} {a['joins']:>7} {a['repair']:>7} {a['cross']:>6} "
-                  f"{a['cross_per_min']:>8} {a['repair_lasting']:>12} {a['cross_lasting']:>11} {a['cross_lasting_per_min']:>10}")
+                  f"{fmt(a['cross_per_min']):>8} {a['repair_lasting']:>12} {a['cross_lasting']:>11} "
+                  f"{fmt(a['cross_lasting_per_min']):>10}")     # 0분(프레임 없는 영상만)이면 None — fmt 가 '-' 로
         a = groups["all"]
         print("크기별(작은 쪽 짧은 변, 입력 기준) repair·cross: " + "  ".join(
             f"{b} {v.get('repair', 0)}·{v.get('cross', 0)}" for b, v in a["by_size"].items()))

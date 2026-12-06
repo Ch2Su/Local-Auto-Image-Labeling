@@ -184,7 +184,7 @@ def test_a_damaged_db_is_not_opened_and_nothing_is_written(store, one):
     with pytest.raises(DamagedDB) as err:
         Store(store.db_path)
     msg = str(err.value)
-    assert "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스 1개" in msg and "이미지 행이 없는 박스 1개" in msg
+    assert "클래스 번호가 정수가 아니거나 좌표가 유한한 숫자가 아닌 박스 1개" in msg and "이미지 행이 없는 박스 1개" in msg
     assert "다각형 JSON 이 깨짐) 1개" in msg and "이미지 행이 없는 가릴 영역 1개 (이미지 id 88888)" in msg
     assert str(one) in msg and "repair" in msg
     assert err.value.found.counts() == ALL
@@ -337,3 +337,125 @@ def test_an_old_db_without_the_polygon_column_is_checked_by_its_coordinates(tmp_
         assert not integrity.check(con)
         con.execute("INSERT INTO masks (image_id, x1, y1, x2, y2) VALUES (?, 'a', 0.1, 0.2, 0.2)", (i,))
         assert integrity.check(con).counts() == {"bad_masks": 1}
+
+
+def test_repair_deletes_a_polygon_that_is_not_utf8(store, one):
+    """앱 밖에서 TEXT 로 넣은 깨진 UTF-8 poly — 검사는 잡는데 repair --apply 가 지울 줄을 기록하려고 읽다 sqlite3 의 'Could not decode
+    to UTF-8' 로 지우기 전에 멈춰, 앱으로는 고칠 수 없었다. 이제 그 값은 {"raw_text_hex": …} 로 적고 지운다."""
+    drop_triggers(store.db_path)
+    with raw(store.db_path) as con:
+        con.execute("INSERT INTO masks (image_id, x1, y1, x2, y2, poly) VALUES (?, 0.1, 0.1, 0.2, 0.2, CAST(X'808182' AS TEXT))",
+                    (one,))
+    assert found(store.db_path) == {"bad_masks": 1}
+    done = repair(store.db_path, apply=True)
+    assert done["counts"] == {"bad_masks": 1}
+    log = done["log"].read_text(encoding="utf-8")
+    assert '"poly": {"raw_text_hex": "808182"}' in log, log
+    assert len(Store(store.db_path).get_masks(one)) == 1
+
+
+def test_an_image_id_that_is_not_utf8_text_is_found_not_a_crash(store, one):
+    """이미지 행이 없는 박스의 image_id 가 깨진 UTF-8 글자여도 열 때 검사가 sqlite3 오류로 멈추지 않고 손상으로 센다. 알림에 정수
+    id 가 없으면 빈 괄호 '(이미지 id )' 대신 그런 줄의 수를 말한다."""
+    drop_triggers(store.db_path)
+    with raw(store.db_path) as con:
+        con.execute("INSERT INTO boxes (image_id, cls, cx, cy, w, h) VALUES (CAST(X'80' AS TEXT), 1, 0.5, 0.5, 0.1, 0.1)")
+    with pytest.raises(DamagedDB) as err:
+        Store(store.db_path)
+    msg = str(err.value)
+    assert "이미지 행이 없는 박스 1개 (image_id 가 정수가 아닌 줄 1개)" in msg and "이미지 id )" not in msg, msg
+    assert repair(store.db_path, apply=True)["counts"] == {"orphan_boxes": 1}
+    Store(store.db_path)
+
+
+def test_describe_names_integer_ids_and_counts_the_rest():
+    msg = integrity.describe(integrity.Found({"orphan_boxes": [(1, 5), (2, None), (3, None)]}), "x.db")
+    assert "이미지 행이 없는 박스 3개 (이미지 id 5 · image_id 가 정수가 아닌 줄 2개)" in msg, msg
+
+
+INF = ["9e999", "-9e999"]
+
+
+@pytest.mark.parametrize("value", INF)
+def test_infinite_box_and_rectangle_coordinates_are_refused(store, one, value):
+    """박스·사각형 좌표의 inf 는 숫자라 전에는 트리거도 검사도 지났다 — 앱은 쓰지 않고(`Box.is_valid`·`masks._clean_rect`), 화면에는
+    null 로 나가 그림·라벨 파일을 깨뜨렸다."""
+    with raw(store.db_path) as con:
+        with pytest.raises(sqlite3.DatabaseError, match="유한한 숫자"):
+            con.execute(f"INSERT INTO boxes (image_id, cls, cx, cy, w, h) VALUES (?, 1, 0.5, {value}, 0.1, 0.1)", (one,))
+        with pytest.raises(sqlite3.DatabaseError, match="유한한 숫자"):
+            con.execute(f"UPDATE boxes SET w = {value} WHERE image_id = ?", (one,))
+        with pytest.raises(sqlite3.DatabaseError, match="유한한 숫자"):
+            con.execute(f"INSERT INTO masks (image_id, x1, y1, x2, y2) VALUES (?, 0.1, 0.1, {value}, 0.2)", (one,))
+        with pytest.raises(sqlite3.DatabaseError, match="유한한 숫자"):
+            con.execute(f"UPDATE masks SET y1 = {value} WHERE image_id = ?", (one,))
+
+
+def test_infinite_coordinates_written_without_triggers_are_damage(store, one):
+    drop_triggers(store.db_path)
+    with raw(store.db_path) as con:
+        con.execute("INSERT INTO boxes (image_id, cls, cx, cy, w, h) VALUES (?, 1, 9e999, 0.5, 0.1, 0.1)", (one,))
+        con.execute("INSERT INTO masks (image_id, x1, y1, x2, y2) VALUES (?, 0.1, -9e999, 0.2, 0.2)", (one,))
+    assert found(store.db_path) == {"odd_boxes": 1, "bad_masks": 1}
+    with pytest.raises(DamagedDB, match="좌표가 유한한 숫자가 아닌 박스 1개"):
+        Store(store.db_path)
+    assert repair(store.db_path, apply=True)["counts"] == {"odd_boxes": 1, "bad_masks": 1}
+    s = Store(store.db_path)
+    assert [b.cls for b in s.get_boxes(one)] == [2] and len(s.get_masks(one)) == 1
+
+
+def test_the_smallest_64bit_integer_is_a_polygon_number_not_an_overflow(store, one):
+    """-9223372036854775808 은 float 로 읽히는 꼭짓점이다 — 전에는 abs() 가 SQLite 의 'integer overflow' 오류를 내 트리거가 이 줄을
+    막고, 트리거 없이 들어간 DB 는 열 때 검사가 sqlite3 오류로 멈췄다(DamagedDB 가 아니라)."""
+    poly = "[[-9223372036854775808, 0.1], [0.2, 0.3], [9223372036854775807, 0.5]]"
+    with raw(store.db_path) as con:
+        con.execute("INSERT INTO masks (image_id, x1, y1, x2, y2, poly) VALUES (?, 0.1, 0.1, 0.3, 0.2, ?)", (one, poly))
+    assert found(store.db_path) == {}
+    assert len(store.get_masks(one)) == 2
+
+
+def test_repair_only_looking_opens_the_db_read_only(store, one, monkeypatch):
+    damage(store.db_path, one)
+    opened = []
+    real = sqlite3.connect
+    monkeypatch.setattr(integrity.sqlite3, "connect", lambda *a, **k: opened.append((a, k)) or real(*a, **k))
+    assert repair(store.db_path)["counts"] == ALL
+    assert len(opened) == 1 and str(opened[0][0][0]).endswith("?mode=ro") and opened[0][1].get("uri") is True
+
+
+def test_a_new_project_cannot_take_the_names_of_a_skipped_damaged_project(cfg, tmp_path, monkeypatch, capsys):
+    """손상돼 띄우지 않은 프로젝트도 이름·학습 폴더·WSL 이름·데이터 폴더는 그것의 것이다 — 전에는 겹침 검사가 띄운 목록만 보아 새
+    프로젝트가 그 이름을 가져갔고, 손상을 고친 뒤 다시 켜면 서로 덮었다."""
+    import copy
+
+    from fastapi.testclient import TestClient
+
+    from autolabel import config as config_mod
+    from autolabel.config import Config
+    from autolabel.projects import Project
+    from autolabel.server import create_multi_app
+
+    monkeypatch.setattr(config_mod, "ROOT", tmp_path / "root")
+    projects = []
+    for name in ("good", "bad"):
+        raw_cfg = copy.deepcopy(cfg.raw)
+        d = tmp_path / name
+        d.mkdir()
+        raw_cfg["data"].update(db=str(d / "labeling.db"), classes_txt=str(d / "classes.txt"), cameras=str(d / "cameras.yaml"))
+        raw_cfg.setdefault("wsl", {}).update(name=f"{name}_wsl", dataset=f"~/datasets/{name}_ds")
+        raw_cfg.setdefault("train", {}).setdefault("overrides", {})["name"] = f"{name}_run"
+        c = Config(raw_cfg, tmp_path / f"{name}.yaml")
+        Store(c.db).set_classes(["car", "person"])
+        projects.append(Project(name, name.upper(), c.path, c))
+    drop_triggers(projects[1].cfg.db)
+    with raw(projects[1].cfg.db) as con:
+        con.execute("INSERT INTO boxes (image_id, cls, cx, cy, w, h) VALUES (77777, 1, 0.5, 0.5, 0.1, 0.1)")
+    app = create_multi_app(projects, bind_host="127.0.0.1")
+    capsys.readouterr()
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"x")
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    for taken in ("bad", "bad_run", "bad_wsl", "bad_ds"):
+        r = client.post("/api/projects", json={"name": taken, "title": "", "weights": str(weights), "classes": []})
+        assert r.status_code == 409 and "'BAD'" in r.json()["detail"], (taken, r.text)
+    assert not (tmp_path / "root").exists()

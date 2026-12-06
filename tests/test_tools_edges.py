@@ -525,7 +525,7 @@ def test_tools_refuse_a_damaged_db_before_writing_anything(tmp_path, monkeypatch
     with pytest.raises(SystemExit) as caught:
         module.main()
     said = str(caught.value.code)
-    assert "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스 1개" in said and "labeler.py" in said and "repair" in said, said
+    assert "클래스 번호가 정수가 아니거나 좌표가 유한한 숫자가 아닌 박스 1개" in said and "labeler.py" in said and "repair" in said, said
     assert f": {db}\n" in said, said           # 고칠 DB 를 가리킨다 — 보기만의 임시 사본이 아니라
     assert state() == before
 
@@ -549,7 +549,7 @@ def test_import_aihub_and_domain_review_refuse_a_damaged_db(tmp_path):
     cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
     for call in (lambda: import_aihub_pm.open_store(cfg, write=False), lambda: import_aihub_pm.open_store(cfg, write=True),
                  lambda: domain_review.load(cfg)):
-        with pytest.raises(SystemExit, match=r"(?s)^\[중단\] .*정수가 아니거나 좌표가 숫자가 아닌 박스 1개.*repair"):
+        with pytest.raises(SystemExit, match=r"(?s)^\[중단\] .*정수가 아니거나 좌표가 유한한 숫자가 아닌 박스 1개.*repair"):
             call()
 
 
@@ -584,3 +584,43 @@ def test_test_baseline_refuses_a_damaged_db_before_clearing_its_folder(tmp_path,
     with pytest.raises(SystemExit, match=r"(?s)\[중단\] .*이미지 행이 없는 박스 1개"):
         tb.build_split(cfg, "test", out)
     assert {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_domain_review_keeps_the_old_embedding_cache_when_saving_fails(tmp_path, monkeypatch):
+    """임베딩 캐시는 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 전에는 그 자리에 바로 써서, 쓰는 도중에 멈추면 이미 잰 임베딩까지 읽을 수 없는
+    캐시가 남았다(embed_overlap 과 같은 방식)."""
+    import types
+
+    import numpy as np
+
+    import domain_review as dr
+
+    cache = tmp_path / "emb.npz"
+    np.savez(cache, ids=np.array([1]), emb=np.ones((1, 4), np.float32))
+
+    class FakeYOLO:
+        def __init__(self, _w):
+            pass
+
+        def embed(self, paths, **_k):
+            class E:                     # torch 텐서의 detach().float().cpu().numpy() 만 흉내
+                def detach(self):
+                    return self
+                float = cpu = detach
+
+                def numpy(self):
+                    return np.ones(4, np.float32)
+            return [E() for _ in paths]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+
+    def broken_savez(f, **_k):
+        (f if hasattr(f, "write") else open(f, "wb")).write(b"half")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(dr.np, "savez", broken_savez)
+    rows = [{"id": 1, "path": "a.jpg"}, {"id": 2, "path": "b.jpg"}]
+    with pytest.raises(OSError, match="disk full"):
+        dr.embeddings(rows, tmp_path / "w.pt", 64, cache)
+    with np.load(cache, allow_pickle=False) as z:
+        assert z["ids"].tolist() == [1]

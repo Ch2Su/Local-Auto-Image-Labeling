@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import os
 import re
 import sqlite3
 import sys
@@ -81,8 +82,8 @@ def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.n
     """(n, d) 임베딩 — 정규화 → 전체 평균을 빼고 → 다시 정규화. 캐시에 있는 id 는 다시 재지 않는다."""
     have: dict[int, np.ndarray] = {}
     if cache.exists():
-        z = np.load(cache)
-        have = dict(zip(z["ids"].tolist(), z["emb"]))
+        with np.load(cache, allow_pickle=False) as z:      # 닫는다(Windows 는 연 파일을 바꿔 끼우지 못한다), 피클은 읽지 않는다
+            have = dict(zip(z["ids"].tolist(), z["emb"]))
     todo = [r for r in rows if r["id"] not in have]
     if todo:
         from ultralytics import YOLO
@@ -96,7 +97,11 @@ def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.n
             print(f"\r  임베딩 {min(i + step, len(todo))}/{len(todo)}", end="", flush=True)
         print()
         ids = np.array(sorted(have))
-        np.savez(cache, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
+        # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다(embed_overlap 과 같다). 파일 객체로 넘긴다(경로면 .npz 가 붙는다)
+        tmp = cache.with_name(cache.name + ".tmp")
+        with open(tmp, "wb") as fh:
+            np.savez(fh, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
+        os.replace(tmp, cache)
     emb = np.stack([have[r["id"]] for r in rows]).astype(np.float32)
     emb /= np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-8)
     emb -= emb.mean(0)

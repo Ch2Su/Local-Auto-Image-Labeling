@@ -249,7 +249,7 @@ def test_a_damaged_source_stops_before_the_out_folder_and_builds_once_repaired(s
                                           *apply] + (["--force-split", "test"] if force else []))
         assert bsd.main() == 1
         said = capsys.readouterr().out
-        assert "[중단]" in said and "클래스 번호가 정수가 아니거나 좌표가 숫자가 아닌 박스 1개" in said and "repair" in said, said
+        assert "[중단]" in said and "클래스 번호가 정수가 아니거나 좌표가 유한한 숫자가 아닌 박스 1개" in said and "repair" in said, said
     with pytest.raises(DamagedDB, match=rf"이미지 id {ids['b']}"):
         bsd.build(source["db"], out, force_split=split)
     assert not (tmp_path / "runs").exists()

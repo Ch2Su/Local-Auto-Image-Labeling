@@ -385,6 +385,9 @@ def group_of(video: Path, review: dict[str, str]) -> str:
 
 
 def find_videos(paths: list[str]) -> list[Path]:
+    """위치 인자의 영상(폴더는 하위 폴더까지). 같은 파일을 두 번 주면 한 번만. 결과는 영상 이름(`summary.jsonl` 의 video)과 확장자를
+    뗀 이름(`<이름>.csv`)으로 찾으니, 다른 폴더에 같은 이름(대소문자만 다른 것 — Windows 는 같은 파일 이름이다 — 과 확장자만 다른 것
+    포함)이 있으면 멈춘다 — 그냥 두면 뒤의 영상이 앞의 결과를 말없이 덮는다."""
     out: list[Path] = []
     for p in map(Path, paths):
         if p.is_dir():
@@ -393,7 +396,24 @@ def find_videos(paths: list[str]) -> list[Path]:
             out.append(p)
         else:
             raise SystemExit(f"[중단] 영상이 아닙니다: {p}")
+    seen: set[str] = set()
+    out = [q for q in out if not (str(q.resolve()) in seen or seen.add(str(q.resolve())))]
+    by_stem: dict[str, list[Path]] = defaultdict(list)
+    for q in out:
+        by_stem[q.stem.casefold()].append(q)
+    clash = [v for v in by_stem.values() if len(v) > 1]
+    if clash:
+        raise SystemExit("[중단] 이름이 같은 영상이 여러 개입니다 — 결과(<이름>.csv·summary.jsonl)가 서로 덮습니다. 이름을 바꾸거나 "
+                         "따로 돌릴 것: " + "; ".join(" · ".join(map(str, v)) for v in clash[:5]))
     return out
+
+
+def tag_problem(tag: str) -> str | None:
+    """결과 폴더 이름(`--tag`, track_compare 의 `--base`·`--other`)이 `--out` 바로 아래 폴더 하나가 아니면 그 까닭 — '../x' 나 절대경로가
+    결과 폴더 밖에 쓰거나 읽지 않게."""
+    if not tag or tag in (".", "..") or any(c in tag for c in "/\\:") or Path(tag).name != tag:
+        return f"[중단] 태그는 결과 폴더 바로 아래의 이름 하나여야 합니다('/'·'\\'·':'·'..' 없이): {tag!r}"
+    return None
 
 
 def project_classes(cfg: Config) -> list[str]:
@@ -566,6 +586,9 @@ def make_sheet(items: list[tuple[Path, dict, dict[int, list[Det]], int]], out: P
             x2, y2 = min(ww, int(x2 + pad)), min(hh, int(y2 + pad))
             cv2.rectangle(img, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), color, 2)
             crop = img[y1:y2, x1:x2]
+            if crop.size == 0:          # 박스가 화면 밖이면 자를 자리가 없다 — cv2.resize 가 빈 그림에서 멈춘다
+                crops.append(np.zeros((180, 240, 3), np.uint8))
+                continue
             crop = cv2.resize(crop, (max(1, int(crop.shape[1] * 180 / max(1, crop.shape[0]))), 180))
             cv2.putText(crop, f"#{d.tid} {d.cls} {d.conf:.2f}", (4, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
             crops.append(crop)
@@ -658,6 +681,8 @@ def main() -> None:
     tag = args.tag or f"{weights.stem}_{tracker_name}_f{args.fps:g}_s{args.imgsz}_b{args.buffer_sec:g}" + (
         f"_c{args.conf:g}" if args.conf is not None else "") + ("_dd" if args.dedup else "") + "".join(
         f"_{k}={v}" for k, v in args.sets.items())
+    if why := tag_problem(tag):
+        raise SystemExit(why)
     # 추적 콜백(register_tracker 가 track() 안에서 붙인다)보다 먼저 돌게 지금 붙인다 — 같은 목록의 뒤에 붙고, 다시 불러도 제자리다
     hook = {"fn": None, "group": vehicle_ids(name_of), "class_iou": plain_class_iou(cfg)}
     model.add_callback("on_predict_postprocess_end", lambda p: hook["fn"] and hook["fn"](p))

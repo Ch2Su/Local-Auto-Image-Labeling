@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import sys
+from pathlib import Path
+
+import pytest
 
 from helpers import ROOT
 
@@ -116,3 +120,57 @@ def test_track_csv_round_trip(tmp_path):
     dets = [box(0, 1, 300), box(3, 2, 400, cls="truck")]
     te.write_tracks(tmp_path / "v.csv", dets)
     assert te.read_tracks(tmp_path / "v.csv") == dets
+
+
+def run_dir(root, tag, video="v.mp4", seconds=0.0):
+    d = root / tag
+    d.mkdir(parents=True)
+    (d / "groups.json").write_text(json.dumps({"config": {"imgsz": 640, "weights": "w.pt"}}), encoding="utf-8")
+    (d / "summary.jsonl").write_text(json.dumps({"video": video, "group": "g", "stride": 1, "fps_proc": 30.0,
+                                                 "seconds": seconds, "width": 640, "height": 360}) + "\n", encoding="utf-8")
+    te.write_tracks(d / f"{Path(video).stem}.csv", [])
+
+
+def test_a_run_of_zero_minutes_prints_dashes_instead_of_stopping(tmp_path, monkeypatch, capsys):
+    """프레임이 없는 영상만 든 실행은 분당 수가 None — 전에는 표를 찍다 `None.__format__` TypeError 로 멈췄다."""
+    run_dir(tmp_path, "a")
+    run_dir(tmp_path, "b")
+    (tmp_path / "v.mp4").write_bytes(b"")
+    monkeypatch.setattr(sys, "argv", ["track_compare", str(tmp_path / "v.mp4"), "--base", "a", "--other", "b",
+                                      "--out", str(tmp_path), "--sheet-cross", "0", "--sheet-repair", "0"])
+    tc.main()
+    out = capsys.readouterr().out
+    assert "\nall " in out and " - " in out, out
+
+
+@pytest.mark.parametrize("tag", ["../x", "..", "a/b", "a\\b", "C:x", ""])
+def test_tags_outside_the_result_folder_stop(tmp_path, tag):
+    with pytest.raises(SystemExit, match="태그는 결과 폴더 바로 아래"):
+        tc.load_run(tmp_path, tag)
+
+
+def test_a_box_off_the_frame_gives_a_blank_crop_not_a_crash(tmp_path, monkeypatch):
+    """화면 밖 박스는 자를 자리가 비어 cv2.resize 가 멈췄다 — 이제 그 칸은 검은 칸이다."""
+    import cv2
+    import numpy as np
+
+    class Cap:
+        def __init__(self, _path):
+            pass
+
+        def set(self, *_a):
+            pass
+
+        def read(self):
+            return True, np.zeros((360, 640, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Cap)
+    a, b = box(0, 1, 5000, w=4, h=4), box(5, 2, 5000, w=4, h=4)
+    j = {"a": a, "b": b, "A": 1, "B": 2, "kind": "repair", "other_tid": 9, "gap_s": 0.1, "together": 0,
+         "a_after": False, "b_before": False, "a_run_s": 1.0, "b_run_s": 1.0}
+    assert tc.make_sheet([("v.mp4", j)], {"v.mp4": tmp_path / "v.mp4"}, {"v.mp4": 1}, {"v.mp4": {}},
+                         tmp_path / "s.jpg") == 1
+    assert (tmp_path / "s.jpg").is_file()
