@@ -675,7 +675,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
         expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
         아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다)."""
-        return store.set_boxes_rev(image_id, boxes, uncertainty=score_of(boxes), source=source, batch=batch,
+        # 우선순위는 store 가 쓴 뒤의 가릴 영역으로 매긴다(가려져 학습에서 빠지는 박스는 세지 않는다 — store.scored_boxes)
+        return store.set_boxes_rev(image_id, boxes, score=score_of, source=source, batch=batch,
                                    masks=masks, expect_rev=expect_rev, check_classes=True)
 
     def check_mask_count(masks_in: list[MaskIn]) -> None:
@@ -1143,7 +1144,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         verb = "더하기" if payload.mode == "add" else "빼기"
         batch = (f"{datetime.now():%m-%d %H:%M:%S} 가릴 영역 템플릿 '{tpl['name']}' {verb}"
                  f" (고른 {len(payload.ids)}장) #{secrets.token_hex(2)}")
-        res = store.apply_mask_template(ids, tpl["rects"], mode=payload.mode, batch=batch)
+        res = store.apply_mask_template(ids, tpl["rects"], mode=payload.mode, batch=batch, score=score_of)
         return {**res, "aspect": n_aspect, "unreadable": n_unreadable,
                 "batch": batch if res["changed"] else None}
 

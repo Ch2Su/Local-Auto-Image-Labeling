@@ -156,6 +156,9 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 `masks.py` — 규칙·이유는 그 머리말. 무엇을 덮는지는 docs/label-rules.md 한 곳이다(기준을 바꾸면 거기와 화면 문구 `index.html`·`app.js`
 를 볼 것). DB `masks` 표에만 있고 원본 그림은 그대로다. 박스가 빠지는가(`masks.drops`)·칠하는가(`masks.paints`)는 masks.py 한 곳 —
 다른 곳에 따로 적지 말 것(trainer·export·health 가 함께 쓴다 — `tests/test_health_dataset.py` 가 진짜 학습 세트·내보내기의 라벨 줄 수와 견준다).
+- **검수 우선순위(uncertainty — 목록의 색)는 가려져 학습에서 빠지는 박스를 세지 않는다**(`store.scored_boxes` — `masks.drops`). 다시 매기는
+  store 의 길은 `score=` 를 받아 쓰는 트랜잭션 안에서 **쓴 뒤의** 영역으로 센다(`_score_now` — 저장·일괄 클래스·되돌리기·영역 템플릿).
+  자동 라벨링은 `scored_boxes(최종 박스, get_masks)`. 우선순위를 새로 매기는 길도. `tests/test_uncertainty_masks.py`.
 - 덮는 몫·같은 자리·한도·다각형 넓이는 화면과 **고치면 둘 다**(아래 표, `tests/test_js_parity.py`). 화면은 그릴 때마다 박스마다 부른다 —
   '칸마다 모든 영역 견주기'(영역 수의 세제곱)를 되살리지 말 것.
 - 다각형은 DB `masks.poly` 열(꼭짓점 JSON)이고 x1·y1·x2·y2 는 바깥 사각형이다. **`masks` 를 SQL 로 바로 읽는 새 코드는 poly 도 읽을

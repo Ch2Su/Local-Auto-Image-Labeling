@@ -12,7 +12,7 @@ from typing import Callable, Iterable
 from . import classmap, tiling
 from .config import Config
 from .scoring import image_uncertainty
-from .store import Store
+from .store import Store, scored_boxes
 from .yolo_io import Box
 
 ProgressFn = Callable[[int, int, str], None]
@@ -357,9 +357,11 @@ class AutoLabeler:
             # apply_prediction 이 같은 트랜잭션에서 (상태, 편집 버전)을 시작 때 본 값과 견주기 때문이다 — 박스가 바뀌면 rev 가 오르니,
             # 그 사이 바뀐 박스로 합친 결과는 쓰이지 않고 '바뀐 장' 으로 건너뛴다
             final, kept, dropped = keep_human_boxes(self.store.get_boxes(image_id), boxes, keep_iou)
-            # 우선순위는 쓸 박스 전부로 — 예측이 모두 사람 박스에 겹쳐 빠지면 conf 가 없는 박스뿐이라 0(볼 필요 낮음, scoring)
+            # 우선순위는 쓸 박스 가운데 가릴 영역이 학습에서 빼지 않는 것으로(store.scored_boxes — 영역도 rev 를 올리니 위와 같은 이유로
+            # 따로 읽어도 된다). 예측이 모두 사람 박스에 겹쳐 빠지면 conf 가 없는 박스뿐이라 0(볼 필요 낮음, scoring)
             score = image_uncertainty(
-                [b.conf for b in final], low=low, high=high, empty=empty_score
+                [b.conf for b in scored_boxes(final, self.store.get_masks(image_id))],
+                low=low, high=high, empty=empty_score
             )
             if not self.store.apply_prediction(
                 image_id, final, expect=expect, uncertainty=score,

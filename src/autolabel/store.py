@@ -246,6 +246,19 @@ def _read_masks(con: sqlite3.Connection, image_id: int) -> list:
         f"SELECT {_MASK_COLS} FROM masks WHERE image_id=? ORDER BY id", (image_id,))]
 
 
+def scored_boxes(boxes: list[Box], rects: list) -> list[Box]:
+    """검수 우선순위(uncertainty)를 매길 박스 — 가릴 영역이 학습 라벨에서 빼는 박스(`masks.drops`)는 뺀다.
+
+    2026-12-07 사용자 요청: 애매한 자동 박스를 가릴 영역으로 덮어도 목록의 색(불확실도)이 그 박스의 낮은 신뢰도로 매겨져 그대로
+    주황·빨강으로 남았다. 학습에 안 들어가는 박스는 '검수할 거리' 도 아니다. 남는 박스가 없으면 빈 이미지와 같이 센다(scoring)."""
+    return [b for b in boxes if not drops(b, rects)] if rects else list(boxes)
+
+
+def _score_now(con: sqlite3.Connection, image_id: int, boxes: list[Box], score: Callable[[list[Box]], float]) -> float:
+    """쓰는 트랜잭션 안에서, **쓴 뒤의** 가릴 영역으로 `score(scored_boxes(...))` — 영역만 바꾼 저장·되돌리기도 맞게."""
+    return float(score(scored_boxes(boxes, _read_masks(con, image_id))))
+
+
 def _approved_masks(con: sqlite3.Connection) -> dict[int, list]:
     """승인 이미지의 가릴 영역 {이미지 id: [영역, …]} — 박스를 읽은 그 연결(같은 읽기 시점)로 읽는다."""
     return _masks_where(con, " WHERE i.status='approved'", ())
@@ -2098,7 +2111,8 @@ class Store:
         with _write_lock, self.connect() as con:
             return con.execute("DELETE FROM mask_templates WHERE id=?", (template_id,)).rowcount > 0
 
-    def apply_mask_template(self, image_ids: list[int], rects: list, *, mode: str, batch: str) -> dict:
+    def apply_mask_template(self, image_ids: list[int], rects: list, *, mode: str, batch: str,
+                            score: Callable[[list[Box]], float] | None = None) -> dict:
         """템플릿 영역을 이미지들에 더하거나(add) 뺀다(remove) — 한 트랜잭션, 이미지마다 이력(source='bulk', 같은 batch).
 
         더하기는 이미 같은 좌표의 영역이 있으면 그것은 건너뛰고(masks.merge), 빼기는 템플릿과 좌표가 같은 영역만 뺀다
@@ -2130,7 +2144,11 @@ class Store:
                 boxes = [Box(**dict(r)) for r in con.execute(
                     "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id", (image_id,))]
                 self._replace_boxes(con, image_id, boxes, source="bulk", batch=batch, masks=new)
-                con.execute("UPDATE images SET updated_at=? WHERE id=?", (now, image_id))
+                if score is not None:          # 덮이거나 풀린 박스로 검수 우선순위를 다시(_score_now)
+                    con.execute("UPDATE images SET updated_at=?, uncertainty=? WHERE id=?",
+                                (now, _score_now(con, image_id, boxes, score), image_id))
+                else:
+                    con.execute("UPDATE images SET updated_at=? WHERE id=?", (now, image_id))
                 out["changed"] += 1
         return out
 
@@ -2168,11 +2186,13 @@ class Store:
         masks: list | None = None,
         expect_rev: int | None = None,
         check_classes: bool = False,
+        score: Callable[[list[Box]], float] | None = None,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
         돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다. check_classes 면 같은 트랜잭션 안에서 박스의 클래스 번호가 지금
-        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기."""
+        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기. score 를 주면 uncertainty 대신
+        같은 트랜잭션에서 쓴 뒤의 가릴 영역으로 다시 매긴다(`_score_now` — 가려져 학습에서 빠지는 박스는 세지 않는다)."""
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
@@ -2189,6 +2209,8 @@ class Store:
                     raise UnknownClass(missing)
             n_old = self._replace_boxes(con, image_id, new, source=source, batch=batch,
                                         masks=None if masks is None else clean_masks(masks))
+            if score is not None:
+                uncertainty = _score_now(con, image_id, new, score)
             fields = ["updated_at=?"]
             args: list = [_now()]
             if uncertainty is not None:
@@ -2445,7 +2467,7 @@ class Store:
                                 [(to_cls, i, image_id) for i in target])
                 if score is not None:
                     con.execute("UPDATE images SET updated_at=?, uncertainty=? WHERE id=?",
-                                (now, float(score(new)), image_id))
+                                (now, _score_now(con, image_id, new, score), image_id))
                 else:
                     con.execute("UPDATE images SET updated_at=? WHERE id=?", (now, image_id))
                 changed += 1
@@ -2504,7 +2526,7 @@ class Store:
                                     masks=masks_before)
                 if score is not None:
                     con.execute("UPDATE images SET updated_at=?, uncertainty=? WHERE id=?",
-                                (_now(), float(score(before)), image_id))
+                                (_now(), _score_now(con, image_id, before, score), image_id))
                 else:
                     con.execute("UPDATE images SET updated_at=? WHERE id=?", (_now(), image_id))
         return len(todo), skipped
