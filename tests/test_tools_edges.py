@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import sys
 
@@ -170,6 +171,19 @@ def test_other_tools_read_a_db_whose_path_has_a_hash(tmp_path):
     cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
     assert test_baseline.class_names(cfg) == ["car", "bus"]
     assert not (tmp_path / "a").exists() and db.read_bytes() == raw
+
+
+def test_baseline_domain_keys_become_plain_file_names():
+    """test_baseline 의 카메라·형태·설치 도메인(`cam:<키>`·`kind:dataset`)은 ':' 를 빼고 파일·폴더 이름에 쓴다 (2026-12-06) — 그대로
+    쓰던 때 Windows 에서 `--domain kind:dataset` 이 목록·yaml 을 NTFS 대체 스트림으로 조용히 쓰고 결과 폴더를 만들다 멈췄다
+    (`--domains` 도 첫 `cam:` 에서). 이름이 서로 겹치지 않는지도 본다."""
+    import test_baseline as tb
+
+    keys = list(tb.DOMAINS) + ["cam:ah-0001", "cam:vid-05", "kind:dataset", "kind:cctv", "mount:pole"]
+    names = [tb.file_key(k) for k in keys]
+    assert all(re.fullmatch(r"[\w.-]+", n) for n in names), names
+    assert len(set(names)) == len(keys)
+    assert tb.file_key("all") == "all" and tb.file_key("kind:dataset") == "kind_dataset"
 
 
 def test_no_tool_builds_a_sqlite_uri_by_pasting_a_path():

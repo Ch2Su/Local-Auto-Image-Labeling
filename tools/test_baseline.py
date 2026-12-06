@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 import sys
@@ -88,6 +89,13 @@ DOMAINS = {
 # 11-04 에 images.domain 으로 뜻이 바뀐 도메인 — 기록에 규칙을 남기고 같은 규칙의 기록끼리만 견준다
 DOMAIN_RULE = "images.domain"
 MANUAL = {"cctv", "drone", "noncctv", "nodrone", "undomain"}
+
+
+def file_key(key: str) -> str:
+    """도메인 키를 파일·폴더 이름에 쓸 꼴로. `cam:<키>`·`kind:`·`mount:` 의 ':' 를 그대로 쓰면 Windows 에서 목록·yaml 이
+    NTFS 대체 스트림(`test_kind` 의 숨은 스트림)으로 조용히 써지고 결과 폴더를 만들다 멈췄다(2026-12-06 `--domain kind:dataset`).
+    기록의 `domain` 은 원래 키 그대로 둔다."""
+    return re.sub(r"[^\w.-]", "_", key)
 
 
 def registry(cfg: Config, items: list[dict]) -> dict | None:
@@ -411,9 +419,9 @@ def main():
             if not sub:
                 print(f"  [{label}] 해당 이미지가 0장이라 건너뜁니다.")
                 continue
-            listing = out / f"{args.split}_{key}.txt"
+            listing = out / f"{args.split}_{file_key(key)}.txt"
             listing.write_text("\n".join(str(it["img"]) for it in sub) + "\n", encoding="utf-8")
-            plan.append((key, label, sub, write_yaml(out / f"data_{key}.yaml", out, listing.name, names)))
+            plan.append((key, label, sub, write_yaml(out / f"data_{file_key(key)}.yaml", out, listing.name, names)))
 
     if not plan:
         print("잴 것이 없습니다.")
@@ -432,7 +440,7 @@ def main():
     for key, label, sub, data in plan:
         res = model.val(data=str(data), split="val", imgsz=imgsz, device=cfg.device,
                         workers=0, plots=False, verbose=False, validator=validator,
-                        project=str(out.parent), name=f"{out.name}_{key}_val", exist_ok=True)
+                        project=str(out.parent), name=f"{out.name}_{file_key(key)}_val", exist_ok=True)
         counts = sum((it["counts"] for it in sub), Counter()) if sub is not None else None
         rec = {
             "at": datetime.now().isoformat(timespec="seconds"),

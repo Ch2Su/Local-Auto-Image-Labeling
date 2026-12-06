@@ -97,8 +97,8 @@
 
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
 여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_10cls_split1.pt`** 다(2026-12-06 사용자 결정 — 실제 DB 의 첫 분할로
-학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 비교는 아직 —
-docs/experiments.md '새 데이터 첫 분할·첫 학습'). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
+학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 의 공통 8클래스는
+이전 운영보다 낮다(0.621 대 0.663) — docs/experiments.md '새 데이터 첫 분할·첫 학습'). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
 sha256 `f09f02f4…`)는 그 이름과 `best.prev.pt` 에 있고, 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
 `best_visible3.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
 셋의 test 비교는 docs/experiments.md '8클래스 첫 학습'. 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10 이고,

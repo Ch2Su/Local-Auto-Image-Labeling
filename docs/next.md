@@ -106,8 +106,10 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
      AI Hub — scooter 26 · bicycle 21 · motorcycle 15), test 의 AI Hub 몫 43%. 쓰기 전 사본 `data/visible/backups/labeling_before_first_split_*.db`
      (무결성 ok), 같은 때 서버가 스키마 3 → 4 로 올리며 `labeling_before_integrity_20261206_192244.db` 도 남겼다.
      같은 날 이 분할로 WSL 학습(yolo26m 1280 · COCO 출발 · 100 epoch, 38분)을 끝까지 돌려 **운영 가중치로 그대로 두었다**(사용자
-     결정 — `models/best_y26m_10cls_split1.pt`, 수치는 docs/experiments.md '새 데이터 첫 분할·첫 학습'). **test 비교는 아직이다** —
-     `tools/test_baseline.py` 로 이전 운영 `best_y26m_8cls.pt` 와 클래스별로, `--domains` 로 직접 모은 것과 AI Hub 를 나눠 잴 것.
+     결정 — `models/best_y26m_10cls_split1.pt`, 수치는 docs/experiments.md '새 데이터 첫 분할·첫 학습'). **같은 날 test 로 견주니 이전
+     운영 `best_y26m_8cls.pt` 가 앞선다** — 공통 8클래스 mAP50-95 0.663 대 0.621(직접 모은 41장 0.662 대 0.566, AI Hub 31장 0.665 대 0.620),
+     car·person 의 recall 도 5점씩 높다. 새 모델만 내는 responder·cone 은 0.29 · 0.15(라벨이 이전 모델의 자동 라벨에서 나와 그쪽에 유리한
+     것은 그대로 — 표는 docs/experiments.md 같은 절).
 6. **라벨링 모델을 DetectView 배포 모델과 떼어 무겁게 (11-10 사용자 결정 — 새 데이터의 검수가 쌓이면 준비).** 자동 라벨링·
    P·label_qa 가 쓰는 `best.pt` 는 DetectView(m 640×384 — 그쪽이 `~/rfdetr_work` 에서 따로 학습)에 맞출 필요가 없다. 근거는
    09-18 A40 비교(docs/experiments.md — s640 대조 0.6515 → l960 0.7264·x960 0.7243, 크기와 해상도를 함께 바꿔 어느 쪽 덕인지는 모름).

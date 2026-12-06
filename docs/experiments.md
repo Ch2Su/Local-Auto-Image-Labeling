@@ -2363,7 +2363,27 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
   | bus | 9 | 10 | 0.855 | 0.790 | 0.800 |
   | responder | 7 | 8 | 0.793 | 0.540 | 0.625 |
 
-- **한계.** ① val 은 best.pt 고르기에 쓴 세트라 이 수치는 후하다 — **test 는 아직 안 쟀다**(`tools/test_baseline.py`, 직접 모은 것과
-  AI Hub 를 `--domains` 로 나눠). ② val 의 scooter·bicycle·motorcycle 은 거의 AI Hub 다(직접 모은 것은 0 · 1 · 3개) — 그 셋의 val 점수는
+- **test(같은 날, `tools/test_baseline.py` — 1280 · 가릴 영역은 채점에서 뺌, 기록 `runs/test_baseline/history.jsonl` 의 12-06 여섯 줄):**
+  직접 모은 것은 `--domain collected`(41장 · 박스 360), AI Hub 는 `--domain kind:dataset`(31장 · 157 — 카메라 형태 dataset 이 test 에서는
+  AI Hub 뿐). 이전 운영 8클래스는 responder·cone 을 못 내니(그 박스는 Ultralytics 가 뺀다) **둘 다 가진 8클래스의 평균으로** 견준다
+  (AI Hub 는 bus·pickup 박스가 없어 6클래스):
+
+  | mAP50-95 (공통 클래스 평균) | 전체 72장 | 직접 모은 41장 | AI Hub 31장 |
+  |---|---|---|---|
+  | 새 10클래스(`best_y26m_10cls_split1`) | 0.621 | 0.566 | 0.620 |
+  | 이전 운영 8클래스(`best_y26m_8cls`) | **0.663** | **0.662** | **0.665** |
+
+  - 클래스별(전체 72장, 새 → 이전, mAP50-95 · R): car(176) 0.798 · 0.875 → 0.813 · 0.926, person(214) 0.625 · 0.800 → 0.636 · 0.851,
+    truck(23) 0.720 → 0.805, pickup(15) 0.622 → 0.814(새 모델 P 0.39), bicycle(18) 0.442 → 0.509, scooter(25) 0.489 → 0.559,
+    bus(10) 0.702 → 0.687, motorcycle(16) 0.571 → 0.479. **새 모델이 앞선 것은 bus·motorcycle 둘뿐이고, 박스가 많은 car·person 도
+    recall 이 5점씩 낮다.** 새 모델만 내는 responder(7)·cone(13)은 0.293 · 0.150(R 0.26 · 0.31) — 아직 쓸 만한 수준이 아니다.
+  - 직접 모은 41장에서는 차이가 더 크다(0.566 대 0.662) — motorcycle 박스 2개(0.079 대 0.396)를 빼도 0.636 대 0.700. AI Hub 에서는
+    truck 3개(0.552 대 0.929)를 빼면 새 모델이 조금 낫다(0.633 대 0.612 — 박스가 적어 흔들림 안쪽).
+  - **치우침:** 지금 라벨은 이전 운영 모델의 자동 라벨을 고친 것이라 그 모델에 유리하게 잰다(앞 절들의 '한계' 와 같다 — 얼마나인지는
+    모른다). 그래도 car·person 처럼 박스가 많은 클래스까지 같은 방향이다. 11-18–19 의 '새로 학습한 모델이 운영 가중치를 넘지 못했다'
+    와도 같은 방향이다 — 이번은 COCO 출발 · 얼리기 없음.
+  - `--domain kind:dataset` 은 처음에 Windows 에서 멈췄다(도메인 키의 ':' 가 파일 이름에 들어가 목록이 NTFS 대체 스트림으로 써짐) —
+    `test_baseline.file_key` 로 고치고 `tests/test_tools_edges.py` 에 남겼다.
+- **한계.** ① val 은 best.pt 고르기에 쓴 세트라 val 수치는 후하다(test 는 위). ② val 의 scooter·bicycle·motorcycle 은 거의 AI Hub 다(직접 모은 것은 0 · 1 · 3개) — 그 셋의 val 점수는
   직접 모은 CCTV 의 점수가 아니다. ③ responder·pickup·bus 는 박스 8–11개라 한두 개로 크게 흔들린다. seed 하나. ④ 이전 운영
   `best_y26m_8cls.pt` 는 8클래스·옛 데이터 val 로 잰 0.693 이라 이 val 과 견주지 않는다 — 비교는 같은 test 에서 클래스별로.
