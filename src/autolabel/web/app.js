@@ -80,7 +80,7 @@ const S = {
   tagN: {},                   // id -> 붙은 이미지 수 (좁은 태그를 앞에 — tagsNarrowFirst)
   tagsLoaded: false,          // 태그를 한 번이라도 받았나 — 목록이 먼저 그려졌으면 받은 뒤 다시 그린다
   curTag: null,               // T 로 붙일 태그 id (오른쪽 태그 목록에서 줄을 눌러 고른다)
-  tagPick: [],                // 이 탭에서 붙인 태그 id, 처음 붙인 차례대로 — 오른쪽 태그 목록의 순서(tagOrder), localStorage 에 남긴다
+  tagPick: { ids: [], round: 0, img: null },   // 최근 이미지의 묶음부터 붙인 태그 차례 — 오른쪽 태그 목록의 순서(pickAfter·tagOrder), localStorage 에 남긴다
   // 태그 필터(2026-11-04 여러 개·제외): 넣을 태그 id·뺄 태그 id·넣을 것이 '하나라도' 면 any·'태그 없음' 이면 none
   tagF: { inc: [], exc: [], any: false, none: false },
   tagNoneCount: 0,            // 태그가 하나도 없는 이미지 수 (/api/tags 의 none)
@@ -1906,13 +1906,19 @@ function confClass(b) {
  *  새로 하나 더 그린 흔적이다. 모델은 예측과만 견주므로 이것은 따로 본다.
  *  오토바이와 탄 사람(person·motorcycle) 처럼 진짜로 겹치는 물체도 0.85 를 넘을 수 있다. */
 const SELF_OVERLAP = 0.85;
-function selfOverlaps(boxes = S.boxes) {
+// 가릴 영역이 반 이상 덮어 학습 라벨에서 빠지는 박스(maskCover ≥ MASK_DROP)는 견주지 않는다(2026-12-07 사용자 요청 — 학습에
+// 두 번 들어가지 않으니 경고할 것이 없다. tools/label_qa.py 의 duplicate 도 그런 박스를 뺀 뒤에 센다).
+function selfOverlaps(boxes = S.boxes, masks = S.masks) {
   const out = [];
-  for (let i = 0; i < boxes.length; i++)
+  const dropped = masks.length ? boxes.map((b) => maskCover(b, masks) >= MASK_DROP) : null;
+  for (let i = 0; i < boxes.length; i++) {
+    if (dropped && dropped[i]) continue;
     for (let j = i + 1; j < boxes.length; j++) {
+      if (dropped && dropped[j]) continue;
       const v = iouN(boxes[i], boxes[j]);
       if (v >= SELF_OVERLAP) out.push([i, j, v]);
     }
+  }
   return out;
 }
 
@@ -2513,23 +2519,47 @@ function saveCurTag() {
   try { localStorage.setItem(CUR_TAG_KEY, S.curTag == null ? "" : String(S.curTag)); } catch { /* 그만 */ }
 }
 
-// 붙인 태그는 오른쪽 목록의 위로 올린다(2026-12-07 사용자 요청 — day 를 먼저, Japan 을 다음에 붙였으면 다른 이미지에서도
-// day → Japan 순서). 처음 붙인 차례만 남기고 떼어도 빼지 않는다(다른 이미지에서는 여전히 쓰는 태그다). 지운 태그는 loadTags 가 뺀다.
+// 최근에 붙인 태그를 오른쪽 목록의 위로 올린다(2026-12-07 사용자 요청 — 같은 CCTV 를 여러 장 할 때 Japan·day·snow 처럼 떨어진
+// 태그를 매번 찾지 않게). 한 이미지에서 붙인 태그가 한 묶음이고, **가장 최근에 태그를 붙인 이미지의 묶음이 맨 위**(그 안은 누른
+// 차례), 그 아래로 그 전 이미지들의 묶음이 최근 것부터 이어진다. 칸과 T 로 붙인 것만 적고, 떼기는 차례를 바꾸지 않는다.
+// 지운 태그는 loadTags 가 뺀다. S.tagPick = {ids: 위에서부터의 순서, round: ids 의 앞 몇 개가 지금 묶음인가, img: 그 묶음의 이미지 id}.
 const TAG_PICK_KEY = `tagPick:${BASE}`;
 function loadTagPick() {
-  try {
-    const v = JSON.parse(localStorage.getItem(TAG_PICK_KEY) || "[]");
-    S.tagPick = Array.isArray(v) ? v.filter((id) => Number.isInteger(id)) : [];
-  } catch { S.tagPick = []; }
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(TAG_PICK_KEY) || "null"); } catch { /* 깨졌으면 비운다 */ }
+  if (Array.isArray(v)) v = { ids: v };     // 처음 판(처음 붙인 차례만 적던 목록)
+  const ids = v && Array.isArray(v.ids) ? [...new Set(v.ids.filter((id) => Number.isInteger(id)))] : [];
+  const round = v && Number.isInteger(v.round) ? Math.max(0, Math.min(v.round, ids.length)) : 0;
+  S.tagPick = { ids, round, img: v && Number.isInteger(v.img) ? v.img : null };
 }
-function notePickedTag(tagId) {
-  if (S.tagPick.includes(tagId)) return;
-  S.tagPick = [...S.tagPick, tagId];
+function saveTagPick() {
   try { localStorage.setItem(TAG_PICK_KEY, JSON.stringify(S.tagPick)); } catch { /* 그만 */ }
 }
+/** 이미지 imageId 에 tagId 를 붙인 뒤의 차례(순수 함수). 다른 이미지면 새 묶음을 맨 위에 시작하고, 지금 묶음에 이미 든 태그는
+ *  그 자리에 둔다(떼었다 다시 붙여도). 예) [day, Japan, snow] 에서 다른 이미지에 night → [night, day, Japan, snow]. */
+function pickAfter(p, tagId, imageId) {
+  const fresh = p.img !== imageId;
+  const round = fresh ? 0 : p.round;
+  const at = p.ids.indexOf(tagId);
+  if (!fresh && at >= 0 && at < round) return p;
+  const ids = p.ids.filter((id) => id !== tagId);
+  ids.splice(round, 0, tagId);
+  return { ids, round: round + 1, img: imageId };
+}
+/** 남은 태그(alive — id → 이름)만 남긴 차례. 지금 묶음의 길이도 줄인다. */
+function pickPrune(p, alive) {
+  const keep = (id) => id in alive;
+  return { ids: p.ids.filter(keep), round: p.ids.slice(0, p.round).filter(keep).length, img: p.img };
+}
+function notePickedTag(tagId, imageId) {
+  const next = pickAfter(S.tagPick, tagId, imageId);
+  if (next === S.tagPick) return;
+  S.tagPick = next;
+  saveTagPick();
+}
 
-/** 오른쪽 태그 목록의 순서: 이 이미지에 붙은 것 → 안 붙은 것. 각 무리 안에서는 붙인 차례(pick)에 든 것이 그 차례대로 먼저,
- *  나머지는 받은 순서(서버의 이름순) 그대로. 예) pick [day, Japan] · 이 이미지에 night·Korea → Korea, night, day, Japan, 나머지. */
+/** 오른쪽 태그 목록의 순서: 이 이미지에 붙은 것 → 안 붙은 것. 각 무리 안에서는 차례(pick — S.tagPick.ids)에 든 것이 그 차례대로
+ *  먼저, 나머지는 받은 순서(서버의 이름순) 그대로. 예) pick [day, Japan] · 이 이미지에 night·Korea → Korea, night, day, Japan, 나머지. */
 function tagOrder(tags, mine, pick) {
   const rank = new Map(pick.map((id, i) => [id, i]));
   const key = (t) => (mine.has(t.id) ? 0 : 1) * (pick.length + 1) + (rank.has(t.id) ? rank.get(t.id) : pick.length);
@@ -2550,9 +2580,9 @@ async function loadTags() {
     if (S.images.length) refreshRows(S.images.map((im) => im.id));
   }
   if (S.curTag != null && !(S.curTag in S.tagName)) S.curTag = null;   // 다른 창에서 지웠다
-  if (S.tagPick.some((id) => !(id in S.tagName))) {
-    S.tagPick = S.tagPick.filter((id) => id in S.tagName);
-    try { localStorage.setItem(TAG_PICK_KEY, JSON.stringify(S.tagPick)); } catch { /* 그만 */ }
+  if (S.tagPick.ids.some((id) => !(id in S.tagName))) {   // 다른 창에서 지웠다
+    S.tagPick = pickPrune(S.tagPick, S.tagName);
+    saveTagPick();
   }
   S.tagNoneCount = data.none;
   S.tagNoneKey = data.none_key;
@@ -2596,7 +2626,7 @@ function renderTagList() {
     return;
   }
   const q = $("#tag-q").value;
-  for (const t of tagOrder(S.tags, mine, S.tagPick)) {
+  for (const t of tagOrder(S.tags, mine, S.tagPick.ids)) {
     if (!tagMatches(t, q)) continue;
     const li = document.createElement("li");
     li.className = t.id === S.curTag ? "active" : "";
@@ -2650,7 +2680,7 @@ async function toggleImageTag(tagId, on) {
     loadTags();
     return;
   }
-  if (on) notePickedTag(tagId);
+  if (on) notePickedTag(tagId, id);
   applyTagChange(tagId, on, [id]);
   refreshRows([id]);
 }
@@ -2673,7 +2703,7 @@ async function tagAndNext() {
         loadTags();
         return;
       }
-      notePickedTag(tagId);
+      notePickedTag(tagId, id);
       applyTagChange(tagId, true, [id]);
       // '태그 없음' 등 필터에서 빠져도 그 줄은 제자리에 둔다 — 다시 받으면 목록이 움직였다
       // (2026-11-04 사용자 요청). '↻ 새로 받기'(refreshList)가 걷어 낸다.
