@@ -2391,3 +2391,32 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
 - **한계.** ① val 은 best.pt 고르기에 쓴 세트라 val 수치는 후하다(test 는 위). ② val 의 scooter·bicycle·motorcycle 은 거의 AI Hub 다(직접 모은 것은 0 · 1 · 3개) — 그 셋의 val 점수는
   직접 모은 CCTV 의 점수가 아니다. ③ responder·pickup·bus 는 박스 8–11개라 한두 개로 크게 흔들린다. seed 하나. ④ 이전 운영
   `best_y26m_8cls.pt` 는 8클래스·옛 데이터 val 로 잰 0.693 이라 이 val 과 견주지 않는다 — 비교는 같은 test 에서 클래스별로.
+
+### 다시 학습 (12-07) — 승인 498장, 같은 설정 (사용자 '학습 돌려주세요' · '새 모델 그대로 두기')
+
+- **데이터.** 승인 498장 — 12-06 뒤 승인된 20장만 새로 배정(train 12 · val 3 · test 5), 이미 배정된 이미지는 그대로: train 346 · val 75 ·
+  test 77. 가릴 영역 373장(반 이상 가려진 박스 3,949개를 라벨에서 뺌, 학습 박스 3,547개).
+- **설정.** 12-06 과 같다(yolo26m 1280 · batch 5 · COCO 출발 · 100 epoch · cos_lr · close_mosaic 10, WSL `cache: ram`). 다른 것은 WSL
+  Ultralytics 8.4.212 → **8.4.228**(같은 날 올림 — 이 판의 첫 실제 학습). 23초/epoch, 38분. 기록 `runs/train_1207/`(args.yaml · results.csv).
+- **결과.** best epoch 70, 학습 끝 val mAP50 0.788 · mAP50-95 0.622(8.4.228 의 셈). 같은 val 75장을 같은 코드(`tools/test_baseline.py
+  --split val --no-record`, 1280)로 두 모델을 재면:
+
+| 클래스(박스) | 12-06 split1 mAP50-95 | 12-07 mAP50-95 |
+|---|---|---|
+| 전체 (432) | **0.650** | 0.612 |
+| bicycle (24) | 0.598 | 0.595 |
+| bus (10) | 0.816 | 0.826 |
+| car (170) | 0.818 | 0.833 |
+| motorcycle (18) | 0.780 | 0.756 |
+| person (121) | 0.688 | 0.666 |
+| scooter (26) | 0.417 | 0.366 |
+| truck (27) | 0.767 | 0.771 |
+| pickup (14) | 0.566 | 0.501 |
+| responder (8) | 0.580 | 0.330 |
+| cone (14) | 0.474 | 0.476 |
+
+  (전체 mAP50 0.810 대 0.781.) 두 모델 모두 best.pt 를 이 val 로 골랐다(12-06 은 새 3장을 뺀 72장) — 둘 다 후하게 나온 val 수치다.
+- **판단.** 사용자가 이 표를 본 뒤 **새 모델을 운영에 둔다**(`models/best_y26m_10cls_1207.pt` = `best.pt`, sha256 `265c5b0e…`). test 비교는
+  하지 않았다.
+- **한계.** 학습 이미지 12장 차이·Ultralytics 판 차이·seed 하나가 섞여 어느 탓인지 가를 수 없다. responder 는 val 박스 8개라 크게
+  흔들린다. WSL `cache: ram` 은 결정적이지 않다는 Ultralytics 경고가 있다.

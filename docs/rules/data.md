@@ -96,10 +96,14 @@
 `.jpg .jpeg .png .bmp .webp .tif .tiff .avif`. AVIF 는 Pillow 11.3+ 에서 된다. `.heic` 를 받으려면 `pillow-heif` 를 먼저 깔고 추가할 것.
 
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
-여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_10cls_split1.pt`** 다(2026-12-06 사용자 결정 — 실제 DB 의 첫 분할로
+여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_10cls_1207.pt`** 다(2026-12-07 사용자 결정 '새 모델 그대로' — 승인 498장
+(train 346 · val 75 · test 77, 새로 승인된 20장만 새로 배정)으로 같은 설정 다시 학습, WSL Ultralytics 8.4.228 첫 학습, epoch 70, sha256
+`265c5b0e…`. **같은 val 75장에서 직전 운영보다 낮다** — mAP50-95 0.612 대 0.650(responder 0.330 대 0.580 · scooter · pickup · person 이
+낮고 car · motorcycle · bus · truck 이 높다, docs/experiments.md '다시 학습 (12-07)'). 그 결과를 본 뒤에도 사용자가 새 모델을 골랐다 —
+되돌리자고 다시 권하지 말 것. test 비교는 아직이다). 직전 운영 `best_y26m_10cls_split1.pt`(그 이름과 `best.prev.pt` — 2026-12-06 실제 DB 의 첫 분할로
 학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 의 공통 8클래스는
 이전 운영보다 낮다(0.621 대 0.663) — docs/experiments.md '새 데이터 첫 분할·첫 학습'. 그 결과를 본 뒤에도 사용자가 유지를 골랐다). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
-sha256 `f09f02f4…`)는 그 이름과 `best.prev.pt` 에 있고, 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
+sha256 `f09f02f4…`)는 그 이름으로만 있고(12-07 학습이 `best.prev.pt` 를 밀어냈다), 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
 `best_visible3.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
 셋의 test 비교는 docs/experiments.md '8클래스 첫 학습'. 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10 이고,
 **학습 입력은 1280·batch 5 다**(사용자 결정 — 16GB 에서 m 1280 이 들어가는 최대, 노트북 8GB 에서는 640·10 으로 되돌릴 것. config.yaml 주석).
