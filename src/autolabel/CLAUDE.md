@@ -209,7 +209,7 @@
 
 `integrity.py` — 설계는 docs/db-integrity-design.md(사용자 결정: 손상이 있으면 열지 않고 알린다 · 범위 D1·D3·D5). **DB 트리거가 앱 밖
 sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 store·health·split·export·trainer·도구는 그런 줄이 없다고 보고 쓴다.
-- 막는 것: 정수가 아닌 클래스 번호·숫자가 아닌 박스 좌표(D1), 이미지 행이 없는 박스·영역(D3 — 외래 키를 끈 연결이 images 를 지워도
+- 막는 것: 정수가 아닌 클래스 번호·유한한 숫자가 아닌 박스 좌표(D1 — inf 도), 이미지 행이 없는 박스·영역(D3 — 외래 키를 끈 연결이 images 를 지워도
   `gone_images` 가 함께 지운다. id 바꾸기는 `SET rowid=…` 도 막는다 — 트리거에 열 목록을 달지 말 것), 못 읽는 가릴 영역(D5 — 좌표·`poly`
   JSON, 꼭짓점은 float 범위의 유한한 수 — 400자리 정수·1e999 는 json_type 을 지나도 `masks.from_row` 의 float() 가 멈춘다. 앱 밖에서 쓴
   BLOB·빈 글자 poly 는 from_row 가 읽더라도 손상으로 센다). 두 가지에 걸린 줄은 앞의 키에만 센다. 클래스 번호의 빈 자리(D2)·목록 밖
@@ -222,7 +222,10 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 - 고치기는 `labeler.py repair`(보기만, `--apply` 면 `backups/<이름>_before_repair_<시각>.db` 사본과 지운 줄의 `.txt` 를 남기고 지운다 —
   변경 이력을 거치지 않는다).
 - **지키지 않는 것**: 앱이 켜져 있는 동안 밖에서 트리거까지 지운 뒤의 쓰기, images 를 `INSERT OR REPLACE` 로 바꾼 것(DELETE 트리거가 안
-  돈다) — 둘 다 다음에 열 때 잡힌다. 박스 좌표의 inf 는 숫자라 막지 않는다(NaN 은 SQLite 가 NULL 로 넣어 NOT NULL 에 걸린다).
+  돈다) — 둘 다 다음에 열 때 잡힌다. NaN 은 SQLite 가 NULL 로 넣어 NOT NULL 에 걸린다. 수의 범위는 `integrity._finite`(BETWEEN)로 본다 —
+  **abs() 를 쓰지 말 것**(abs(-9223372036854775808) 은 SQLite 오류라 트리거가 멀쩡한 줄을 막고 열 때 검사가 멈춘다). 검사·repair 는 깨진
+  UTF-8 글자도 읽어야 한다 — 고르는 image_id 는 정수만, repair 의 기록은 `text_factory = bytes` 로 읽어 `raw_text_hex` 로 적는다.
+  `create_multi_app` 이 손상으로 뺀 프로젝트도 새 프로젝트 이름 겹침 검사(`name_taken`)에는 든다(`known`).
 - 트리거 정의는 `integrity._TRIGGER_DEFS` 한 곳이다 — `Store` 가 열 때마다 `integrity.install` 로 없는 것은 만들고 **정의가 다른 것은 바꿔
   단다**(행은 그대로라 사본·스키마 번호가 필요 없다). 트리거를 더하거나 빼면 `store.needs_integrity_migration`·`SCHEMA_VERSION` 도 볼 것
   (`tests/test_integrity.py`·`tests/test_schema_version.py`).

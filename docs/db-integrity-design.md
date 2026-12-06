@@ -3,7 +3,7 @@
 > **구현 상태 (2026-12-06, 사용자 결정 '1 a, 범위는 D1·D3·D5 만'):** D1·D3·D5 를 스키마 4 로 구현했다 — 정책 (a) 손상된 DB 는
 > 열 때 거절한다. 코드는 `src/autolabel/integrity.py`(트리거·검사·`repair`), 규칙은 src/autolabel/CLAUDE.md '앱 밖에서 쓴 줄'.
 > 이 안과 다른 점: D1 의 트리거는 클래스 번호가 정수인지만 보고(목록에 없는 번호는 D4 라 그대로 adopt 흐름이 다룬다) 박스 좌표가 숫자인지도
-> 본다(inf 는 숫자라 막지 않는다). **D2(번호 빈자리)·D4(목록 밖 번호 — adopt 흐름)는 손대지 않았다.** 아래는 고르기 전의 안 그대로다.
+> 본다(박스·사각형 좌표의 inf 도 — 처음 구현은 inf 를 숫자로 보아 지나보냈고 리뷰 뒤 막았다). **D2(번호 빈자리)·D4(목록 밖 번호 — adopt 흐름)는 손대지 않았다.** 아래는 고르기 전의 안 그대로다.
 
 지금 코드는 **앱 밖(sqlite3 등)에서 DB 를 손으로 고쳐 생긴 상태**를 쓰는 곳마다 따로 막는다. 이 문서는 그것을 "DB 가 스스로
 막고, 열 때 한 번 검사한다" 로 바꾸는 안이다. 고를 것은 맨 아래 '정할 것'.
@@ -43,7 +43,7 @@
 |---|---|
 | `boxes` BEFORE INSERT / UPDATE OF cls | D1·D4 — 정수가 아니거나 `classes` 에 없는 번호 |
 | `images` AFTER DELETE → 그 이미지의 boxes·masks 지우기 | D3 |
-| `masks` BEFORE INSERT / UPDATE | D5 — 좌표가 숫자가 아니거나, `poly` 가 `json_valid`·배열·꼭짓점 3개 이상이 아님 |
+| `masks` BEFORE INSERT / UPDATE | D5 — 좌표가 유한한 숫자가 아니거나, `poly` 가 `json_valid`·배열·꼭짓점 3개 이상이 아님 |
 | `classes` BEFORE DELETE | D4 — 그 번호를 쓰는 박스가 있으면 거절 |
 
 - **D2(빈 자리)는 트리거로 막지 않는다.**
