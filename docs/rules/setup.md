@@ -17,7 +17,7 @@
 **의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). `requirements.txt` 는 노트북의 개발
 잠금으로 그대로 두고, 이 데스크탑 `.venv` 는 `locks/win-cu134-py315.txt` 와 같은 판이다. **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위를 바꾸거나 `.venv` 의 패키지를 올리면 `python locks/compile.py`
-(`--dev-venv .venv`) 로 잠금을 다시 만들고 `tests/test_deps.py` 를 돌린다. Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.212)이다
+(`--dev-venv .venv`) 로 잠금을 다시 만들고 `tests/test_deps.py` 를 돌린다. Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv` 만, WSL `yolo_final` 은 8.4.212)이다
 — 올리려면 확인한 뒤 위쪽을 고친다.
 
 **`autolabel` 패키지를 import 하면 `YOLO_AUTOINSTALL=false` 가 기본으로 놓인다** — Ultralytics 가 모자란 패키지를 이 `.venv` 에 스스로 깔지

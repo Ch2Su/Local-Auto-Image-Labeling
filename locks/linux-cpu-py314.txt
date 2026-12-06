@@ -192,10 +192,10 @@ typing-inspection==0.4.5
 tzdata==2026.6
     # via
     #   python-dateutil
-ultralytics==8.4.212
+ultralytics==8.4.228
     # via
     #   local-auto-labeling (pyproject.toml)
-ultralytics-platform==0.1.111
+ultralytics-platform==0.1.136
     # via
     #   ultralytics
 ultralytics-thop==2.2.5
