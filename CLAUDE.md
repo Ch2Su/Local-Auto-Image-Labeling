@@ -55,7 +55,7 @@
   만 적으면 CPU 빌드가 깔렸어도 '이미 설치됨' 으로 넘어간다 — 명령은 setup.md).
 - **의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/`**([locks/README.md](locks/README.md)). **이 `.venv` 에 `pip install -e .`·
   `-r locks/…` 를 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위나 `.venv` 패키지를 바꾸면 `python locks/compile.py`
-  (`--dev-venv .venv`) → `tests/test_deps.py`. Ultralytics 위쪽은 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv` 만, WSL `yolo_final` 은 8.4.212) — 올리려면 확인한 뒤
+  (`--dev-venv .venv`) → `tests/test_deps.py`. Ultralytics 위쪽은 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv`·WSL `yolo_final` 둘 다, 12-06) — 올리려면 확인한 뒤
   고친다. 8.4.228 은 같은 예측에서 mAP 를 0.001–0.01 다르게 센다(docs/experiments.md '새 데이터 첫 분할·첫 학습').
 - **`autolabel` 을 import 하면 `YOLO_AUTOINSTALL=false` 가 기본** — Ultralytics 가 이 `.venv` 에 패키지를 스스로 깔지 않는다.
 - 블루스크린(`0x133 DPC_WATCHDOG_VIOLATION`, Ultralytics `val` 무렵)·버그체크 0 종료가 한 번씩 있었다 — 원인은 모르고 재발은 없었다.

@@ -56,7 +56,7 @@ GitHub Actions 가 세 OS 에서 회귀 테스트를 돌립니다 — 다만 그
 | 설치 목록 | `requirements.txt` | `locks/win-cu134-py315.txt` |
 | Python | 3.14.3 | 3.15.2 |
 | PyTorch | 2.14.0+cu130 (CUDA 13.0) | 2.15.0+cu134 (CUDA 13.4) |
-| Ultralytics | 8.4.142 (WSL 학습 환경도 같은 판) | 8.4.212 (WSL 학습 환경도 같은 판) |
+| Ultralytics | 8.4.142 (WSL 학습 환경도 같은 판) | 8.4.228 (WSL 학습 환경도 같은 판) |
 | GPU | NVIDIA RTX 50 계열(sm_120) 8GB | NVIDIA RTX 50 계열(sm_120) 16GB |
 
 | 모델 | |

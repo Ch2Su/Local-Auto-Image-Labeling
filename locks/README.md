@@ -46,5 +46,5 @@ python -m venv .venv-new            # 그 OS 의 Python 3.14 (데스크탑 잠�
 .venv/Scripts/python -m pytest tests/test_deps.py        # 범위·잠금·import 가 서로 맞는지
 ```
 
-`pyproject.toml` 의 범위를 바꾸거나 `.venv` 의 패키지를 올렸으면 둘 다 돌린다. **Ultralytics 는 범위의 위쪽이 확인한 판(8.4.228 — Windows `.venv` 만, WSL `yolo_final` 은 8.4.212)이다** —
+`pyproject.toml` 의 범위를 바꾸거나 `.venv` 의 패키지를 올렸으면 둘 다 돌린다. **Ultralytics 는 범위의 위쪽이 확인한 판(8.4.228 — Windows `.venv`·WSL `yolo_final` 둘 다, 12-06)이다** —
 올리려면 CLAUDE.md 함정 8 의 순서를 소스로 다시 보고 위쪽을 고칠 것.

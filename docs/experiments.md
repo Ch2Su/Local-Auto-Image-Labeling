@@ -2385,7 +2385,7 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
   - **같은 날 Windows `.venv` 의 Ultralytics 를 8.4.212 → 8.4.228 로 올리고 새 모델의 전체 72장을 다시 쟀다(기록 안 함)** — P · R 은 네 자리까지
     같고(예측은 같다) mAP50-95 0.5411 → 0.5426 · mAP50 0.7030 → 0.7034, 클래스별로는 −0.003 – +0.010(scooter 0.489 → 0.499, bus 0.702 → 0.710).
     8.4.228 이 `ap_per_class` 를 다시 짰다(클래스마다 안정 정렬 · COCO 식 정밀도 곡선). **8.4.212 로 잰 기록과 견줄 때는 이만큼이 섞인다** —
-    WSL 학습(best.pt 고르기)은 8.4.212 그대로다. 위 표는 8.4.212 로 잰 것이다.
+    WSL `yolo_final` 도 같은 날 8.4.228 로 올렸다(그 뒤 학습의 best.pt 고르기도 새 셈). 위 표는 8.4.212 로 잰 것이다.
   - `--domain kind:dataset` 은 처음에 Windows 에서 멈췄다(도메인 키의 ':' 가 파일 이름에 들어가 목록이 NTFS 대체 스트림으로 써짐) —
     `test_baseline.file_key` 로 고치고 `tests/test_tools_edges.py` 에 남겼다.
 - **한계.** ① val 은 best.pt 고르기에 쓴 세트라 val 수치는 후하다(test 는 위). ② val 의 scooter·bicycle·motorcycle 은 거의 AI Hub 다(직접 모은 것은 0 · 1 · 3개) — 그 셋의 val 점수는

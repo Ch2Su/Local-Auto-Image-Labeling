@@ -11,7 +11,7 @@
   진짜 박스 안에도 없는 앵커**의 분류 손실 가중을 0 으로 해 Ultralytics 의 `class_weights` 훅(`bce_loss *= self.class_weights`)에
   호출 동안만 넣는다. −1 줄을 뺀 배치로 부모를 부르니 배정기·박스 손실은 진짜 박스만 본다. YOLO26 의 `E2ELoss(model, loss_fn=…)` 로
   one2many·one2one 둘 다 이 손실을 쓴다.
-- **Ultralytics 8.4.212 에 묶여 있다** — `v8DetectionLoss.get_assigned_targets_and_loss` 의 `class_weights` 곱, `YOLODataset.
+- **Ultralytics 판에 묶여 있다**(8.4.212 에서 만들고 8.4.228 에서 아래 자리를 소스로 다시 보고 `tests/test_train_ignore.py` 통과, 2026-12-06) — `v8DetectionLoss.get_assigned_targets_and_loss` 의 `class_weights` 곱, `YOLODataset.
   update_labels_info`, `E2ELoss` 의 `loss_fn`, `DetectionTrainer.get_model`/`build_dataset`/`plot_training_samples`. 판을 올리면 이것들과
   `tests/test_train_ignore.py` 부터 볼 것. 시작 때 판이 다르면 알린다.
 - 이어 학습(resume.pt)·정지 파일은 넣지 않았다(실험용 — 정해 둔 epoch 끝까지 돌고 last.pt 로 잰다).
@@ -29,7 +29,7 @@ from pathlib import Path
 
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")       # Ultralytics 를 import 하기 전에 (train_wsl.py 와 같은 까닭)
 
-TESTED_ULTRALYTICS = "8.4.212"
+TESTED_ULTRALYTICS = "8.4.228"
 IGNORE_CLS = -1.0
 IGNORE_DIR = "ignore_boxes"
 
