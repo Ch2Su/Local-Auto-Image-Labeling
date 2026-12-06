@@ -173,8 +173,9 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 - **2026-11-10 에 이미지를 전부 비우고 처음부터 다시 모은다**(풀 해상도 캡처를 통째로 쓰고 필요 없는 곳은 가릴 영역으로 덮으려고). 옛
   데이터는 `E:\local_auto_labeling_archive\20261110\`(`ARCHIVE_INFO.txt`)와 C: 백업. **문서의 이미지 번호(8,031 이하)는 옛 DB 의 것**이고 옛
   test 점수는 새 test 와 견주지 않는다. responder·cone 은 운영 모델이 모르니 OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로.
-- **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0100`)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215`)** 는 시범이고 밖으로 보내지
-  않는다(위 '먼저 물을 것'). 박스는 전부 사람이 봐야 한다. 같은 장소가 val·test 와 train 에 갈린 것이 나오면 **val·test 쪽을 train 으로**
+- **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0100`)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215` 중 남은 10대)** 는 시범이고
+  밖으로 보내지 않는다(위 '먼저 물을 것'). 박스는 전부 사람이 봐야 한다. **test 의 40% 남짓이 AI Hub 라 test 점수는 직접 모은 것과
+  AI Hub 를 나눠 볼 것.** 같은 장소가 val·test 와 train 에 갈린 것이 나오면 **val·test 쪽을 train 으로**
   옮긴다(반대 금지). 손으로 더 넣으면 **카메라 키를 `ah-NNNN` 으로** 등록하고 겹침은 `import_aihub_pm.py --check <폴더>` 로 잰다. **mv 키에서는
   같은 자리 일괄 수정·가릴 영역 템플릿을 쓰지 말 것**(한 키에 다른 화면이 섞였다 — 화면별 키를 다시 권하지 말 것). **mv 는 12-02 에 승인
   22장만 남겼다 — 더 넣자고 권하지 말 것.**
@@ -182,13 +183,16 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   **뒤에만 붙이고** 중간에 끼우거나 빼지 말 것. 맨 끝 클래스를 없앨 때는 `tools/merge_class.py`(박스가 없으면 클래스 칸의 `×`).
 - **점수는 클래스별로 비교할 것**(클래스 수·라벨 기준이 다른 모델끼리는 전체 평균이 다른 것을 잰다). `labeler.py split` 은 읽기 전용이
   아니다 — DB 만 보려면 `sqlite3` 를 `mode=ro` 로.
-- **분할(`split.py`·`grouping.py`)**: test(15%)는 학습에도 best.pt 고르기에도 쓰지 않는다(비교는 `tools/test_baseline.py`). 같은 장면·같은
-  카메라는 통째로 한쪽에, 기존 이미지는 움직이지 않는다(누수는 `labeler.py split --leak`). **손으로 옮길 때는 val·test → train 방향만.**
+- **분할(`split.py`·`grouping.py`)**: test(15%)는 학습에도 best.pt 고르기에도 쓰지 않는다 — **test 는 `dataset/` 말고 `tools/test_baseline.py`
+  로 잰다.** 같은 장면·같은 카메라는 통째로 한쪽에, 기존 이미지는 움직이지 않는다(누수는 `labeler.py split --leak`). 계층화는 클래스 비중만
+  맞춘다(가릴 영역이 반 이상 덮은 박스는 빼고 센다) — **출처·도메인 쏠림은 따로 볼 것.** 배정된 분할을 비율 0 으로 빼면 reset 이 아닌 한
+  아무것도 쓰기 전에 멈춘다. **손으로 옮길 때는 val·test → train 방향만.**
 - **DB 는 `data/visible/labeling.db` — 작업물 그 자체다**(함정 5). 이미지를 `images.path`(절대)·`images.rel` 로 든다. **경로가 맞기 전에는
   스캔·학습·`prune`·정리 버튼을 쓰지 말 것**(라벨째 지운다). 스키마는 `PRAGMA user_version`(지금 `store.SCHEMA_VERSION` 4) — 새 코드가 열 때
-  사본을 뜨고 올린다. **손상이 있으면 아무것도 쓰지 않고 열기를 거절한다** — 고치기는 서버를 끈 뒤 `labeler.py repair` → `repair --apply`.
+  사본을 뜨고 올리고, **더 새 번호의 DB 는 열지 않는다.** **손상이 있으면 아무것도 쓰지 않고 열기를 거절한다** — 고치기는 서버를 끈 뒤 `labeler.py repair` → `repair --apply`.
 - **새 수집은 전부 출처(카메라)를 밝힌다** — `unlabeled/<카메라키>/…` 에 두고 `data/visible/cameras.yaml`(실제 장소 — git 금지)에 먼저
-  등록한다. 시드 폴더(`seed_coco`) 아래의 COCO json 은 전부 검수 없이 승인으로 들어가니 검토 전 데이터를 두지 말 것.
+  등록한다 — 등록 안 된 폴더가 있으면 scan 이 아무것도 넣지 않고 멈추고, `split:` 고정이 다른 카메라가 dHash 로 이어지면
+  분할이 멈춘다. 시드 폴더(`seed_coco`) 아래의 COCO json 은 전부 검수 없이 승인으로 들어가니 검토 전 데이터를 두지 말 것.
 - **받는 이미지 형식은 `yolo_io.IMG_EXTS` 하나**(없는 확장자는 scan 이 조용히 건너뛴다).
 - **가중치:** `models/best.pt`(운영)는 `best_y26m_8cls.pt`(사용자 결정 — 수치·이전 운영 가중치는 data.md). **학습 입력은 1280·batch 5**
   (16GB 에서 m 1280 최대 — 노트북 8GB 는 640·10). **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다** — 운영할 가중치는 늘

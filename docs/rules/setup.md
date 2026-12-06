@@ -98,7 +98,7 @@ RTX 5060 Ti 16GB)에서 직접 세팅·운영하는 길은 [docs/desktop-setup.m
   '시작 모델 바꾸기'). 목록은 git 밖 `data/projects_added.yaml`(사람이 적은 제목이 공개 저장소에 안 들어가게), 설정은
   `data/<이름>/project.yaml` — 설정을 다시 쓰는 것은 `project.yaml` 뿐(사람이 쓰는 config.yaml 은 주석이 지워지니 고치지 않는다).
   **모델 출력 번호와 프로젝트 클래스 번호는 다르다** — 이름(또는 설정의 `class_map`)으로 잇고 출력 번호는 저장하지 않는다. 클래스
-  번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로. 규칙·지킬 것은 src/autolabel/CLAUDE.md 와 `classmap.py` 머리말.
+  번호를 잇는 새 코드는 `build_class_map(…, cfg.class_map)` 으로. 규칙·지킬 것은 docs/rules/classes.md 와 `classmap.py` 머리말.
 - 다른 명령은 `labeler.py --config <설정> scan` 처럼 고른다(`--config` 는 하위 명령 **앞**). 새 프로젝트의 클래스는 첫 `scan`
   때 DB 에 들어간다. 새 프로젝트는 `data:`·`model.weights`·`train.overrides.name`·`wsl.dataset`·`wsl.name` 을 **전부** 새
   이름으로 — 하나라도 겹치면 가중치·학습 폴더·WSL 데이터셋을 서로 덮는다.
@@ -134,7 +134,8 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
 
 ## UI 조작
 
-전문은 [src/autolabel/CLAUDE.md](src/autolabel/CLAUDE.md)(그 폴더의 파일을 다룰 때 읽힌다. `tools/` 만 고치더라도 박스 저장·가릴 영역·검수
+전문은 [src/autolabel/CLAUDE.md](src/autolabel/CLAUDE.md)·화면 규칙은 [src/autolabel/web/CLAUDE.md](src/autolabel/web/CLAUDE.md)(그 폴더의 파일을 다룰 때 읽힌다.
+  클래스·캡처 규칙은 docs/rules/classes.md·capture.md. `tools/` 만 고치더라도 박스 저장·가릴 영역·검수
 서버를 건드리면 먼저 읽을 것). 늘 알아야 할 것만:
 - **편집은 0.6초 뒤 자동 저장된다** — UI 를 시험하면 실제 작업물이 바뀐다. 시험은 **DB 복사본** 서버에서, `backup.keep: 0` 으로. **같은
   이미지를 두 탭에서 고치면 나중 저장이 409(충돌)로 막히고 그린 것은 화면에 남는다**(편집 버전 `images.rev`). 서버는 프로젝트 그림 폴더
@@ -153,7 +154,7 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
   대기·미라벨을 올리는 길을 만들지 말 것). **실제 DB 에는 새 코드가 `Store` 를 처음 열 때 표·열을 더한다** — 직전에
   `backups/labeling_before_workbatch_<시각>.db` 로 뜬다(사용자 결정). `ingest` 를 부르는 새 길은 `workbatch.ingest_as_batch` 로.
 - **영상 캡처 탭·카메라 등록/고치기/지우기/키 바꾸기(`capture.py`·`provenance.py`·`camera_rename.py`)·몇 장만 다른 카메라로 옮기기
-  (`camera_move.py`)·데이터 점검 보기(`health.py`)** 의 규칙은 src/autolabel/CLAUDE.md 에 있다. 늘 지킬 것만: 출처(카메라) 없이는 이미지를
+  (`camera_move.py`)·데이터 점검 보기(`health.py`)** 의 규칙은 docs/rules/capture.md(데이터 점검은 src/autolabel/CLAUDE.md '데이터 점검')에 있다. 늘 지킬 것만: 출처(카메라) 없이는 이미지를
   넣지 않는다(분할이 카메라째다 — 모르면 자동 카메라 `vid-NN`) · **DB 의 `camera` 만 SQL 로 바꾸지 말 것**(파일은 옛 카메라 폴더에 남아
   정리(tidy)·분할 묶음이 어긋난다 — 이미지 보기의 `옮기기`) · **데이터의 박스 수·크기를 말할 때는 데이터 점검(`health.report`)의 수치를
   쓰고, SQL 로 바로 셌으면 가려진 박스를 뺐는지 밝힐 것.**

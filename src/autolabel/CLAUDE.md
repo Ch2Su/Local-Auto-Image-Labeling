@@ -219,7 +219,7 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 | SAM 의 '작게 나오면 주변만 잘라 다시'(segmenter.py 머리말) | `runs/sam_click_bench/bench.py --variant thybrid` |
 | `projects.weights_path`(가중치를 '있다' 고 알리기) | `config.pretrained_path`(여는 곳 — `weights/<이름>` 도 본다) |
 | `classmap.plan_classes` | 화면 `npPlan` (`test_js_project`) |
-| `classmap.name_problem`(NEL·LS·PS 까지)·서버 `str.strip()` | 화면 `ctl`·`npStrip` |
+| `classmap.name_problem`(NEL·LS·PS 까지)·서버 `str.strip()` | 화면 `npNameProblem`·`ctl`·`npStrip` |
 | `capture.py` 의 `frame_name`·`parse_start`·`small_gray`·`changed_pct`·이름의 시각 꼴 | `tools/extract_frames.py`(바이트까지)·provenance `_COMPACT` |
 | `capture.notime_name` | provenance `_from_name`(None 인지)·화면 `capNoTimeName` |
 | `capture._auto_camera` | 화면 `capAutoCamera` |
@@ -229,4 +229,8 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 | 단축키 처리기 | 단축키 전체 `KEY_SHEET` |
 | 화면 `workOpen` | 화면 `hcOpenFiltered`(같은 약속) |
 | 영상 캡처 API(`capture/…`·`state`·`jobs/predict`) | `tools/auto_capture.py` |
-| `trainer.py` 의 resume.pt 남기기·이어하기 | `wsl/train_wsl.py`(Windows 코드를 import 하지 않는다 — 루트 함정 8) |
+| `trainer.py` 의 resume.pt 남기기·이어하기·`trim_results_csv`·`attach_callbacks` | `wsl/train_wsl.py` 의 같은 일·`trim_results_csv`·`attach`(Windows 코드를 import 하지 않는다 — 루트 함정 8) |
+| `eta.parse_mark`(`EPOCH_DONE=k/N`) | `wsl/train_wsl.py` 의 `mark_epochs` |
+| `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
+| `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
+| `autopick.Params.gap` 기본값(20) | `tools/auto_capture.py` 의 `--gap` 기본값 |
