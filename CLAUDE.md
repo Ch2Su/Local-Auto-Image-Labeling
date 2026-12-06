@@ -172,7 +172,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 **데이터를 넣거나 옮기거나, 분할·DB 경로·스키마·가중치·백업을 손대기 전에 전문 `docs/rules/data.md` 를 읽을 것.** 늘 지킬 것:
 - **2026-11-10 에 이미지를 전부 비우고 처음부터 다시 모은다**(풀 해상도 캡처를 통째로 쓰고 필요 없는 곳은 가릴 영역으로 덮으려고). 옛
   데이터는 `E:\local_auto_labeling_archive\20261110\`(`ARCHIVE_INFO.txt`)와 C: 백업. **문서의 이미지 번호(8,031 이하)는 옛 DB 의 것**이고 옛
-  test 점수는 새 test 와 견주지 않는다. responder·cone 은 운영 모델이 모르니 OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로.
+  test 점수는 새 test 와 견주지 않는다. responder·cone 은 12-06 운영 모델부터 배웠지만 박스가 적어 약하다 — 후보는 OWLv2(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로도.
 - **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0100`)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215` 중 남은 10대)** 는 시범이고
   밖으로 보내지 않는다(위 '먼저 물을 것'). 박스는 전부 사람이 봐야 한다. **test 의 40% 남짓이 AI Hub 라 test 점수는 직접 모은 것과
   AI Hub 를 나눠 볼 것.** 같은 장소가 val·test 와 train 에 갈린 것이 나오면 **val·test 쪽을 train 으로**
@@ -194,7 +194,8 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   등록한다 — 등록 안 된 폴더가 있으면 scan 이 아무것도 넣지 않고 멈추고, `split:` 고정이 다른 카메라가 dHash 로 이어지면
   분할이 멈춘다. 시드 폴더(`seed_coco`) 아래의 COCO json 은 전부 검수 없이 승인으로 들어가니 검토 전 데이터를 두지 말 것.
 - **받는 이미지 형식은 `yolo_io.IMG_EXTS` 하나**(없는 확장자는 scan 이 조용히 건너뛴다).
-- **가중치:** `models/best.pt`(운영)는 `best_y26m_8cls.pt`(사용자 결정 — 수치·이전 운영 가중치는 data.md). **학습 입력은 1280·batch 5**
+- **가중치:** `models/best.pt`(운영)는 `best_y26m_10cls_split1.pt`(12-06 첫 분할로 학습한 10클래스, 사용자 결정 — 수치·이전 운영 가중치
+  `best_y26m_8cls.pt` 는 data.md). **학습 입력은 1280·batch 5**
   (16GB 에서 m 1280 최대 — 노트북 8GB 는 640·10). **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다** — 운영할 가중치는 늘
   `best_<이름>.pt` 로 따로 둔다.
 - **다른 디스크 백업은 C: 의 세 날짜 폴더**(docs/backup.md) — **11-10 뒤에 새로 모은 데이터는 아직 C: 에 없다.**
@@ -271,8 +272,9 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 
 목록·수치·경위는 [docs/next.md](docs/next.md)(번호는 그대로다). **다음 일을 고르거나 학습·데이터 수집·분할·Runpod·자동 캡처를 손대기 전에
 읽을 것.** 늘 지킬 것만:
-- **첫 학습 전에 분할을 사용자와 정할 것** — DB 사본으로 미리 돌리니 val 이 카메라 한 대였고 val·test 에 박스가 하나도 없는 클래스가
-  여럿이었다. 다시 돌린 수치와 남은 결정(고정한 AI Hub 카메라를 비율에 넣을지 · scooter 는 지금 val·test 둘 다에 들어갈 수 없다)은 5번.
+- **첫 분할은 12-06 에 실제 DB 에 썼다**(사용자 결정 — 사본으로 미리 견준 안 중 B, train 334 · val 72 · test 72). 경위·`split:` 고정·
+  남은 쏠림(val 의 직접 모은 scooter 0)은 5번. 이제 배정은 움직이지 않고 새 이미지만 나뉜다 — `split:` 고정을 바꿔도 이미 배정된 이미지는 그대로고
+  새 이미지만 그리로 가서 한 카메라가 두 분할로 갈린다(바꾸기 전에 물을 것).
 - **Runpod 로 x·1280 을 재 보는 일은 사용자가 다시 꺼내기 전에는 띄우자고 권하지 말 것**(6번).
 - 새로 모은 사진은 C: 백업에 없다 — 새 날짜 폴더로 뜨기 전에 물을 것(5번).
 - `tools/auto_capture.py` 는 진짜 서버·진짜 DB 로는 아직 안 돌렸다 — 사용자가 한다(7번).

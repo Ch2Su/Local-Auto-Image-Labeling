@@ -2335,3 +2335,35 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
   같은 사람에게 타일 모드 박스가 남았거나 두 사람을 묶은 큰 박스였고, 사람을 아예 잃은 것으로 보이는 칸은 몇 개였다(작은 크롭이라 확실하지 않다).
 - 덜 붐비는 카메라(8장)는 한도와 무관하게 194 → 205(새로 찾음 11, 빠짐 0).
 - 사람이 많은 장면을 잴 때는 먼저 장당 박스 수가 한도에 닿았는지 볼 것.
+
+## 새 데이터 첫 분할·첫 학습 — 실제 DB 의 분할로 yolo26m 1280 (2026-12-06, 집 데스크탑, 사용자 'B로' · '새 모델 유지')
+
+실제 DB 에 처음 쓴 분할(docs/next.md 5번의 12-06 항목 — 고정 안 B, 비중 최대 어긋남 5.6%p)로 웹 UI 의 'WSL 학습' 을 그대로 돌렸다.
+승인 478장 = train 334(직접 모은 191 · AI Hub 143) · val 72(39 · 33) · test 72(41 · 31). 설정은 config 그대로 — `weights/yolo26m.pt`(COCO)
+출발 · 1280 · batch 5 · 100 epoch · close_mosaic 10 · seed 0 · cache ram · optimizer auto(WSL, GPU 0). `results.csv`·`args.yaml` 은
+`runs/split1_1206/`.
+
+- **끝까지 갔다**(조기 종료 없음 — patience 120). 100 epoch 37분(epoch 당 약 22초, 12-02 의 train 283장 약 25초와 맞아 VRAM 넘침 없음).
+  `trainer.promote_if_finished` 가 `models/best.pt` 로 올렸고, **사용자 결정으로 운영 가중치로 그대로 둔다** — `models/best_y26m_10cls_split1.pt`
+  (sha256 `678edce4…`, 이전 운영 `best_y26m_8cls.pt` 는 `best.prev.pt` 에도 있다).
+- **best = epoch 81 — val mAP50 0.833 · mAP50-95 0.669**(P 0.862 · R 0.722). 마지막 epoch 은 0.808 · 0.630. 첫 3 epoch 의 mAP50 은
+  0.57 · 0.58 · 0.60.
+- best 의 val 클래스별(이미지 · 박스 · mAP50 · mAP50-95 — 학습 끝의 최종 검증):
+
+  | 클래스 | 이미지 | 박스 | mAP50 | mAP50-95 | R |
+  |---|---|---|---|---|---|
+  | car | 55 | 168 | 0.939 | 0.850 | 0.887 |
+  | person | 42 | 120 | 0.920 | 0.706 | 0.816 |
+  | truck | 18 | 27 | 0.868 | 0.783 | 0.741 |
+  | scooter | 19 | 26 | 0.638 | 0.427 | 0.481 |
+  | bicycle | 12 | 22 | 0.893 | 0.607 | 0.682 |
+  | motorcycle | 14 | 18 | 0.985 | 0.785 | 0.917 |
+  | cone | 8 | 14 | 0.708 | 0.491 | 0.528 |
+  | pickup | 11 | 11 | 0.730 | 0.701 | 0.727 |
+  | bus | 9 | 10 | 0.855 | 0.790 | 0.800 |
+  | responder | 7 | 8 | 0.793 | 0.540 | 0.625 |
+
+- **한계.** ① val 은 best.pt 고르기에 쓴 세트라 이 수치는 후하다 — **test 는 아직 안 쟀다**(`tools/test_baseline.py`, 직접 모은 것과
+  AI Hub 를 `--domains` 로 나눠). ② val 의 scooter·bicycle·motorcycle 은 거의 AI Hub 다(직접 모은 것은 0 · 1 · 3개) — 그 셋의 val 점수는
+  직접 모은 CCTV 의 점수가 아니다. ③ responder·pickup·bus 는 박스 8–11개라 한두 개로 크게 흔들린다. seed 하나. ④ 이전 운영
+  `best_y26m_8cls.pt` 는 8클래스·옛 데이터 val 로 잰 0.693 이라 이 val 과 견주지 않는다 — 비교는 같은 test 에서 클래스별로.

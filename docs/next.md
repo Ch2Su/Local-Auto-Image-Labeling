@@ -94,6 +94,20 @@ Runpod 를 먼저 권하지 않기·백업 전에 묻기)은 루트에도 남겼
      고정할지 정할 것(val·test 에 들면 운영 m 출발 모델의 점수가 그만큼 후해진다). **사용자 결정(11-29): 지금은 고정하지 않고 분할을
      정할 때 함께 정한다** — 그때 이 다섯 카메라를 다시 꺼낼 것. `ah-0049`·
      `ah-0050`·`ah-0149` 는 사람이 시트로 볼 후보.
+     **12-06 — 실제 DB 에 첫 분할을 썼다 (사용자 결정 'B로').** 승인 478장. 사용자는 처음에 '겹치는 카메라 4대만 고정하고 나머지는
+     분할에 맡기기' 를 골랐는데, 사본에서 미리 돌리니 비중 최대 어긋남 15.3%p · test 72장 중 AI Hub 45장 · 직접 모은 test 에
+     bicycle·scooter 0 이라 쓰기 전에 네 안을 사본으로 견줬다(scratchpad 의 일회용 스크립트 — 모두 11-27 의 같은 자리 6대 고정은 그대로):
+     A 겹치는 4대만 15.3%p · B A + `vid-05` 5.6%p · C A + AI Hub 전부 train 17.3%p(test 가 직접 모은 것뿐, train 의 직접 모은 것 128장) ·
+     D C + `vid-05` 27.1%p. **B 를 골랐다** — `cameras.yaml` 에 `split: train` 을 5대 더했다: 11-29 의 겹치는 카메라 중 남은 넷
+     (CCTV `c01`·`c02`·`c03`, `ah-0052` — `ah-0153` 은 분할이 train 에 넣었다)과 걷기 사진 `vid-05`(위 11-29 — 그때는 고정하지
+     않기로 했으나 이번에 B 로 고정). 실제 DB 결과는 사본의 B 와 이미지 하나 다르지 않다:
+     train 334(직접 모은 191 · AI Hub 143) · val 72(39 · 33) · test 72(41 · 31). 직접 모은 카메라는 val 9대 · test 8대, test 의
+     직접 모은 것에 10클래스가 다 있다. **남은 쏠림:** val 의 직접 모은 것에 scooter 0 · bicycle 1 · motorcycle 3(val 의 그 셋은 대부분
+     AI Hub — scooter 26 · bicycle 21 · motorcycle 15), test 의 AI Hub 몫 43%. 쓰기 전 사본 `data/visible/backups/labeling_before_first_split_*.db`
+     (무결성 ok), 같은 때 서버가 스키마 3 → 4 로 올리며 `labeling_before_integrity_20261206_192244.db` 도 남겼다.
+     같은 날 이 분할로 WSL 학습(yolo26m 1280 · COCO 출발 · 100 epoch, 38분)을 끝까지 돌려 **운영 가중치로 그대로 두었다**(사용자
+     결정 — `models/best_y26m_10cls_split1.pt`, 수치는 docs/experiments.md '새 데이터 첫 분할·첫 학습'). **test 비교는 아직이다** —
+     `tools/test_baseline.py` 로 이전 운영 `best_y26m_8cls.pt` 와 클래스별로, `--domains` 로 직접 모은 것과 AI Hub 를 나눠 잴 것.
 6. **라벨링 모델을 DetectView 배포 모델과 떼어 무겁게 (11-10 사용자 결정 — 새 데이터의 검수가 쌓이면 준비).** 자동 라벨링·
    P·label_qa 가 쓰는 `best.pt` 는 DetectView(m 640×384 — 그쪽이 `~/rfdetr_work` 에서 따로 학습)에 맞출 필요가 없다. 근거는
    09-18 A40 비교(docs/experiments.md — s640 대조 0.6515 → l960 0.7264·x960 0.7243, 크기와 해상도를 함께 바꿔 어느 쪽 덕인지는 모름).

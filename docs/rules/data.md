@@ -15,8 +15,9 @@
 - DB 는 같은 파일을 비웠다 — 클래스 10개와 id 번호(AUTOINCREMENT)는 이어지고 태그는 지웠다. **문서에 적힌 이미지 번호(8,031 이하)는 옛
   DB 의 것**이다 — 보관 폴더의 `labeling.db` 에서 찾는다. 비우기 전의 이 절은 `git show 25a3de6:CLAUDE.md`. 옛 test 점수
   (`runs/test_baseline/history.jsonl`, docs/experiments.md)는 새 test 와 견주지 않는다.
-- 운영 가중치(`models/best.pt` — 아래 '가중치')로 새 이미지를 자동 라벨링한다. responder·cone 은 모르니 그 둘은 OWLv2 후보
-  (`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로 채운다.
+- 운영 가중치(`models/best.pt` — 아래 '가중치')로 새 이미지를 자동 라벨링한다. responder·cone 은 12-06 운영 가중치부터 배웠지만
+  학습 박스가 적어(val 에 8·14개, recall 0.6·0.5) 놓치는 것이 많다 — OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나
+  손으로도 채운다.
 - **AI Hub '개인형 이동장치 안전 데이터'**(사용자 결정 — 시범, source `aihub_pm`, 카메라 `ah-0001`–`ah-0100`, `tools/import_aihub_pm.py`,
   경위·수치는 docs/provenance.md '공개 데이터셋'). 박스는 운영 모델 예측 + AI Hub 단서로 넣은 후보(출처 `aihub`)라 전부 사람이 봐야 한다.
   - **카메라 키는 '화면이 다른 것만 골랐다' 는 어림이다**(이 데이터에는 카메라 번호가 없고 같은 장소를 여러 자리에서 찍었다). **AI Hub
@@ -95,9 +96,11 @@
 `.jpg .jpeg .png .bmp .webp .tif .tiff .avif`. AVIF 는 Pillow 11.3+ 에서 된다. `.heic` 를 받으려면 `pillow-heif` 를 먼저 깔고 추가할 것.
 
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
-여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_8cls.pt`** 다(8클래스 첫 학습, yolo26m
-640, epoch 84, val 0.693, sha256 `f09f02f4…` — 사용자 결정). 그 전 운영 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
-`best_visible3.pt`·`best.prev.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
+여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_10cls_split1.pt`** 다(2026-12-06 사용자 결정 — 실제 DB 의 첫 분할로
+학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 비교는 아직 —
+docs/experiments.md '새 데이터 첫 분할·첫 학습'). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
+sha256 `f09f02f4…`)는 그 이름과 `best.prev.pt` 에 있고, 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
+`best_visible3.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
 셋의 test 비교는 docs/experiments.md '8클래스 첫 학습'. 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10 이고,
 **학습 입력은 1280·batch 5 다**(사용자 결정 — 16GB 에서 m 1280 이 들어가는 최대, 노트북 8GB 에서는 640·10 으로 되돌릴 것. config.yaml 주석).
 학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은 `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
