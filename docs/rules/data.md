@@ -100,7 +100,7 @@
 (train 346 · val 75 · test 77, 새로 승인된 20장만 새로 배정)으로 같은 설정 다시 학습, WSL Ultralytics 8.4.228 첫 학습, epoch 70, sha256
 `265c5b0e…`. **같은 val 75장에서 직전 운영보다 낮다** — mAP50-95 0.612 대 0.650(responder 0.330 대 0.580 · scooter · pickup · person 이
 낮고 car · motorcycle · bus · truck 이 높다, docs/experiments.md '다시 학습 (12-07)'). 그 결과를 본 뒤에도 사용자가 새 모델을 골랐다 —
-되돌리자고 다시 권하지 말 것. test 비교는 아직이다). 직전 운영 `best_y26m_10cls_split1.pt`(그 이름과 `best.prev.pt` — 2026-12-06 실제 DB 의 첫 분할로
+되돌리자고 다시 권하지 말 것. test 비교는 아직이다. 그 뒤 같은 카메라의 val 3장을 train 으로 옮겨 지금 val 은 72장 — docs/next.md 5번). 직전 운영 `best_y26m_10cls_split1.pt`(그 이름과 `best.prev.pt` — 2026-12-06 실제 DB 의 첫 분할로
 학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 의 공통 8클래스는
 이전 운영보다 낮다(0.621 대 0.663) — docs/experiments.md '새 데이터 첫 분할·첫 학습'. 그 결과를 본 뒤에도 사용자가 유지를 골랐다). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
 sha256 `f09f02f4…`)는 그 이름으로만 있고(12-07 학습이 `best.prev.pt` 를 밀어냈다), 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
