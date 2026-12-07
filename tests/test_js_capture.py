@@ -50,7 +50,7 @@ def got(tmp_path_factory) -> dict:
     return run_node(node, script, tmp_path_factory.mktemp("capture"))
 
 
-CAMS_FUNCS = ("capCamFlags", "capCamNote", "capCamTitle", "capCamMatches", "capRenderCameras", "capCamEditOpen",
+CAMS_FUNCS = ("capCamFlags", "capCamNote", "capCamTitle", "capRenderCameras", "capCamEditOpen",
               "capCamDelKeys", "capCamDelCount", "capCamDelRender")
 
 
@@ -81,6 +81,7 @@ def cams(tmp_path_factory) -> dict:
         "] };",
         js_const(app, "CAM_PLACE_MAX"),
         js_function(app, "camLabel"),
+        js_function(app, "camMatches"),
         *(js_function(src, name) for name in CAMS_FUNCS),
         "capRenderCameras(); capCamEditOpen(); capCamDelRender();",
         "const parse = (html) => [...html.matchAll(/<option value=\"([^\"]*)\"(?: title=\"([^\"]*)\")?>([^<]*)<\\/option>/g)]",
@@ -245,7 +246,7 @@ SEARCH_CAMS = """[
 
 @pytest.fixture(scope="module")
 def search(tmp_path_factory) -> dict:
-    """`capCamMatches`(찾기 글 → 맞는 카메라)와 그 글로 다시 채운 고르기 칸(`capRenderCameras`)을 그대로 돌린다. 장소는 지어낸 것."""
+    """`camMatches`(찾기 글 → 맞는 카메라)와 그 글로 다시 채운 고르기 칸(`capRenderCameras`)을 그대로 돌린다. 장소는 지어낸 것."""
     node = find_node()
     if node is None:
         pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
@@ -259,9 +260,9 @@ def search(tmp_path_factory) -> dict:
         js_const(app, "CAM_PLACE_MAX"),
         js_function(app, "camLabel"),
         js_function(src, "capCamFlags"),
-        js_function(src, "capCamMatches"),
+        js_function(app, "camMatches"),
         js_function(src, "capRenderCameras"),
-        "const keys = (q) => capCamMatches(C.cameras, q).map((c) => c.key);",
+        "const keys = (q) => camMatches(C.cameras, q).map((c) => c.key);",
         "const render = (q, cur) => { C.camQuery = q; C.cur = { camera: cur }; capRenderCameras(); const s = $('#cap-camera');",
         "  return { values: [...s.innerHTML.matchAll(/<option value=\"([^\"]*)\"( disabled)?/g)].map((m) => m[1] + (m[2] ? '!' : '')),",
         "    html: s.innerHTML, value: s.value }; };",
@@ -305,7 +306,8 @@ def test_camera_search_is_wired():
     assert '$("#cap-cam-search").addEventListener("input", (e) => { C.camQuery = e.target.value; capRenderCameras(); });' in src
     keyed = src[src.index('$("#cap-cam-search").addEventListener("keydown"'):]
     keyed = keyed[:keyed.index("\n});") + 4]
-    assert "capCamMatches(C.cameras, e.target.value)[0]" in keyed and "capCamChoose(hit.key)" in keyed
+    assert "camMatches(C.cameras, e.target.value)[0]" in keyed and "capCamChoose(hit.key)" in keyed
+    assert "if (e.isComposing || e.keyCode === 229) return;" in keyed          # 한글 조합을 끝내는 Enter 는 고르기가 아니다
     assert 'e.key === "Escape" && e.target.value' in keyed and 'C.camQuery = "";' in keyed
     assert "capCamChoose(e.target.value);" in src                   # 고르기 칸도 같은 길
     choose = js_function(src, "capCamChoose")

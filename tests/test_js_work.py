@@ -490,3 +490,63 @@ def test_the_new_camera_option_cannot_be_a_registered_key():
     work = (WEB / "work.js").read_text(encoding="utf-8")
     value = json.loads(js_const(work, "WK_NEW").split("=", 1)[1].split(";")[0].strip())
     assert key_problem(value) is not None
+
+
+# ----------------------------------------------------------------- 이미지 넣기의 카메라 찾기 (2026-12-07 사용자 요청)
+
+@pytest.fixture(scope="module")
+def up_cam_plan(tmp_path_factory) -> dict:
+    """`wkUpCamPlan` — 찾는 글에 맞는 등록 카메라 줄과 고를 값. 장소는 지어낸 것."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        js_const(work, "WK_PICK"), js_const(work, "WK_NEW"),
+        js_function(app, "camMatches"), js_function(work, "wkUpCamPlan"),
+        "const cams = [{ key: 'hw-01', place: '가짜 나들목', kind: 'cctv' }, { key: 'hw-02', place: '가짜 터널', kind: 'cctv' },",
+        "  { key: 'ph-01', place: '가짜 골목', kind: 'phone' }];",
+        "const p = (q, prev, queryOnly, want) => { const r = wkUpCamPlan(cams, q, prev, queryOnly, want);",
+        "  return { target: r.target, keys: r.cams.map((c) => c.key), none: r.none }; };",
+        "console.log(JSON.stringify({",
+        "  typing: p('터널', WK_PICK, true, 'hw-01'),        // 찾는 글만 바뀜 — '고르세요' 그대로(제안 카메라로 안 바뀜)",
+        "  kept: p('골목', 'hw-02', true, WK_PICK),           // 고른 카메라는 안 맞아도 맨 위에",
+        "  auto: p('zzz', '', true, 'hw-01'),                 // '자동' 그대로, 맞는 것 없음",
+        "  fresh: p('골목', null, false, 'hw-01'),            // 새 파일 — 제안(want)이 안 맞아도 줄에 남는다",
+        "  fresh2: p('', null, false, WK_PICK),",
+        "  changed: p('', 'gone', false, 'hw-02'),            // 등록에서 빠진 앞 값 — 제안으로",
+        "  pick: p('', WK_PICK, false, 'hw-02'),              // 등록이 바뀐 때 '고르세요' 는 전처럼 제안으로",
+        "  isNew: p('hw', WK_NEW, true, WK_PICK),",
+        "}));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("up_cam_plan"))
+
+
+def test_upload_camera_search_keeps_what_was_chosen(up_cam_plan):
+    g = up_cam_plan
+    assert g["typing"] == {"target": "?", "keys": ["hw-02"], "none": False}
+    assert g["kept"] == {"target": "hw-02", "keys": ["hw-02", "ph-01"], "none": False}
+    assert g["auto"] == {"target": "", "keys": [], "none": True}
+    # 고를 값이 줄에 없으면 select 가 아무것도 안 고른 채 value "" — '자동' 으로 넣는다. 그래서 늘 줄에 남긴다
+    assert g["fresh"] == {"target": "hw-01", "keys": ["hw-01", "ph-01"], "none": False}
+    assert g["fresh2"] == {"target": "?", "keys": ["hw-01", "hw-02", "ph-01"], "none": False}
+    assert g["changed"]["target"] == "hw-02" and g["pick"]["target"] == "hw-02"
+    assert g["isNew"] == {"target": "+new", "keys": ["hw-01", "hw-02"], "none": False}
+
+
+def test_upload_camera_search_is_wired():
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    assert html.index('id="wk-up-cam-search" type="search"') < html.index('<select id="wk-up-camera"')
+    body = js_function(work, "workRenderUp")
+    assert 'sel.dataset.q !== q' in body and "sel.dataset.q = q;" in body           # 찾는 글이 바뀌면 다시 채운다
+    assert "const plan = wkUpCamPlan(cams, q, prev, queryOnly, want);" in body and "sel.value = plan.target;" in body
+    assert "for (const c of plan.cams)" in body and "sel.lastChild.disabled = true;" in body
+    assert '$("#wk-up-cam-search").addEventListener("input", (e) => { W.camQuery = e.target.value; workRenderUp(); });' in work
+    keyed = work[work.index('$("#wk-up-cam-search").addEventListener("keydown"'):]
+    keyed = keyed[:keyed.index("\n});") + 4]
+    assert "if (e.isComposing || e.keyCode === 229) return;" in keyed                # 한글 조합을 끝내는 Enter
+    assert 'camMatches(S.camReg || [], e.target.value)[0]' in keyed and '$("#wk-up-camera").value = hit.key; workRenderUp();' in keyed
+    assert "workUpload" not in keyed                                                    # Enter 는 고르기만 — 넣지 않는다
+    assert 'e.key === "Escape" && e.target.value' in keyed and 'W.camQuery = "";' in keyed

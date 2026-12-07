@@ -3018,6 +3018,19 @@ function camLabel(cam, tail) {
   return cam.key + (short ? ` · ${short}` : "") + (tail != null && tail !== "" ? ` (${tail})` : "");
 }
 
+/** 카메라 찾기 칸(영상 캡처 `#cap-cam-search`·작업 배치 이미지 넣기 `#wk-up-cam-search`, 2026-12-07 사용자 요청 — 카메라가 250개를
+ *  넘어 고르기 칸만으로는 찾기 힘들었다)의 글에 맞는 카메라 — 띄어 쓴 낱말이 모두 키·장소·종류 어딘가에 든 것. 대소문자·전각은
+ *  가리지 않는다(NFKC). 빈 글이면 전부, 순서는 그대로. */
+function camMatches(cams, q) {
+  const norm = (s) => String(s ?? "").normalize("NFKC").toLowerCase();
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  if (!words.length) return cams;
+  return cams.filter((cam) => {
+    const hay = norm(`${cam.key} ${cam.place ?? ""} ${cam.kind ?? ""}`);
+    return words.every((w) => hay.includes(w));
+  });
+}
+
 /* ── 새로 쓸 카메라 키 ── 영상 캡처의 '＋ 새로'·'고치기…'(키 바꾸기)와 작업 배치의 이미지 넣기(새 카메라)가 함께
  * 쓴다. 서버 provenance.key_problem 과 같은 규칙이다(tests/test_js_work.py 가 견준다 — 고치면 둘 다). 서버가 다시 본다. */
 const CAM_KEY_RE = /^[a-z0-9][a-z0-9-]*$/;

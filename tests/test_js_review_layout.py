@@ -624,7 +624,7 @@ def test_capture_edit_and_delete_are_off_without_cameras(node, tmp_path):
     """등록된 카메라가 없으면 영상 캡처의 '고치기…'·'지우기…' 를 끈다(눌러도 빈 칸만 열렸다). 카메라가 생기면 켜고 원래 설명(title)을
     되돌린다 — capRenderCameras 를 가짜 마디로 그대로."""
     cap = (WEB / "capture.js").read_text(encoding="utf-8")
-    funcs = js_function(cap, "capCamMatches") + "\n" + js_function(cap, "capRenderCameras")
+    funcs = js_function((WEB / "app.js").read_text(encoding="utf-8"), "camMatches") + "\n" + js_function(cap, "capRenderCameras")
     got = run_node(node, CAP_SCRIPT % funcs, tmp_path)
     assert got["none"]["edit"][0] is True and "등록된 카메라가 없습니다" in got["none"]["edit"][1]
     assert got["none"]["del"][0] is True

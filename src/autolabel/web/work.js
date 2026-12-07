@@ -17,6 +17,7 @@ const W = {
   seq: 0,            // 들어올 때·나갈 때·다시 받을 때마다 +1 — 늦게 온 응답을 버린다
   opening: false,    // 배치를 여는 중(목록 받기) — 두 번 누르기는 한 번만
   busy: new Set(),   // 이름·방식·추가 요청이 도는 배치 번호
+  camQuery: "",      // 이미지 넣기의 카메라 찾기 칸 글 (wkUpCamPlan)
   doneOpen: false,   // '끝난 배치' 를 펼쳤나
   limits: null,      // /api/upload 의 한도·형식 {max_files, max_bytes, exts}
   left: [],          // 서버에 남은 넣지 않은 묶음 (창을 새로 고쳐 잃어버린 올리기)
@@ -27,6 +28,7 @@ const WK_EXTS = [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".av
 const WK_CAM_KEY = `wkCam:${BASE}`;       // 지난번에 고른 카메라 — 탭(프로젝트)마다 카메라가 따로라 주소별로
 const WK_PICK = "?";                      // 카메라 칸의 '고르세요' — 이 값이면 넣지 않는다
 const WK_NEW = "+new";                    // 카메라 칸의 '새 카메라 — 키를 적어 등록' — 키 꼴이라 등록된 키와 겹치지 않는다
+const WK_NONE = "+none";                  // 찾는 글에 맞는 카메라가 없다는 줄(고를 수 없음)
 const WK_STATUS = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "데이터셋"],
                    ["skipped", "건너뜀"], ["trashed", "휴지통"]];
 
@@ -387,6 +389,19 @@ function upGuessCamera(files, cams) {
   return first && files.every((f) => f.name.startsWith(`${first}_`)) ? first : null;
 }
 
+/** 이미지 넣기 카메라 칸의 등록 카메라 줄과 고를 값 — 찾기 칸(`#wk-up-cam-search`, 2026-12-07 사용자 요청)의 글 q 에 맞는 카메라만
+ *  (`camMatches`, app.js). 찾는 글만 바뀐 때(queryOnly)는 고른 값을 그대로 둔다('카메라를 고르세요' 도 — 글자를 칠 때마다 제안
+ *  카메라로 바뀌면 안 된다). 그 밖은 전처럼 남아 있는 앞 값(고르세요 말고), 없으면 want. **고를 값은 찾는 글에 안 맞아도 줄에 남긴다** —
+ *  없는 값을 select 에 넣으면 아무 줄도 안 골린 채 value 가 "" 가 되어, '자동' 을 고른 것처럼 넣는다. */
+function wkUpCamPlan(cams, q, prev, queryOnly, want) {
+  const known = (v) => v === WK_PICK || v === "" || v === WK_NEW || cams.some((c) => c.key === v);
+  const target = queryOnly && prev != null && known(prev) ? prev
+    : prev && prev !== WK_PICK && known(prev) ? prev : want;
+  const shown = camMatches(cams, q);
+  const keep = q ? cams.find((c) => c.key === target && !shown.includes(c)) : null;
+  return { target, cams: keep ? [keep, ...shown] : shown, none: !!q && !shown.length };
+}
+
 function workRenderUp(fresh = false) {
   const up = W.up, box = $("#wk-up");
   box.classList.toggle("hidden", !up);
@@ -399,11 +414,16 @@ function workRenderUp(fresh = false) {
   // 등록 목록이 바뀌었으면(카메라 목록을 받기 전에 파일을 골랐다 등) 다시 그린다 — 전에는 기본 칸 셋만 남아 등록된 카메라가 영영 안
   // 보였다. 고른 값은 남아 있으면 그대로
   const camKeys = cams.map((c) => c.key).join("|");
-  if (fresh || !sel.options.length || sel.dataset.cams !== camKeys) {
+  const q = W.camQuery || "";
+  if (fresh || !sel.options.length || sel.dataset.cams !== camKeys || sel.dataset.q !== q) {
+    const queryOnly = !fresh && sel.options.length > 0 && sel.dataset.cams === camKeys;   // 찾는 글만 바뀌었다
     const prev = fresh ? null : sel.value;
     let saved = null;
     try { saved = localStorage.getItem(WK_CAM_KEY); } catch { /* 없으면 고르게 */ }
     const guess = upGuessCamera(up.files, cams);
+    // 이름이 전부 한 카메라의 키로 시작하면 그 카메라, 아니면 지난번에 고른 카메라(등록에 남아 있을 때만). '자동' 은 제안하지 않는다
+    const want = guess || (saved && cams.some((c) => c.key === saved) ? saved : WK_PICK);
+    const plan = wkUpCamPlan(cams, q, prev, queryOnly, want);
     sel.innerHTML = "";
     const add = (value, text, title = "") => {
       const o = document.createElement("option");
@@ -413,14 +433,17 @@ function workRenderUp(fresh = false) {
     add(WK_PICK, "카메라를 고르세요");
     add("", "자동 — 이 묶음용 카메라를 새로 등록 (vid-NN)", "출처를 모를 때 — 이 묶음용 카메라를 cameras.yaml 에 등록해 넣습니다(장소 '모름'). 묶음 전체가 한 카메라가 됩니다");
     add(WK_NEW, "＋ 새 카메라 — 키를 적어 등록", "목록에 없는 카메라 — 키·장소를 적으면 넣을 때 cameras.yaml 에 등록하고 그 카메라로 넣습니다(영상 캡처의 '＋ 새로' 와 같은 등록). 한 장도 못 넣으면 등록하지 않습니다");
-    for (const c of cams) {
+    for (const c of plan.cams) {
       add(c.key, camLabel(c, [c.kind, c.split && `${c.split} 고정`].filter(Boolean).join(" · ")),
           [c.place, c.kind, c.split && `split 고정 ${c.split}`, `이미지 ${c.n}장`].filter(Boolean).join(" · "));
     }
-    // 이름이 전부 한 카메라의 키로 시작하면 그 카메라, 아니면 지난번에 고른 카메라(등록에 남아 있을 때만). '자동' 은 제안하지 않는다
-    const want = guess || (saved && cams.some((c) => c.key === saved) ? saved : WK_PICK);
-    sel.value = prev && prev !== WK_PICK && [...sel.options].some((o) => o.value === prev) ? prev : want;
+    if (plan.none) {
+      add(WK_NONE, `'${q}' 에 맞는 카메라가 없습니다`);     // textContent 라 이스케이프가 필요 없다
+      sel.lastChild.disabled = true;
+    }
+    sel.value = plan.target;
     sel.dataset.cams = camKeys;
+    sel.dataset.q = q;
   }
   const cam = sel.value;
   const note = $("#wk-up-cam-note");
@@ -671,6 +694,22 @@ $("#wk-up-camera").onchange = () => {
   workRenderUp();
   if ($("#wk-up-camera").value === WK_NEW) $("#wk-new-key").focus();
 };
+// 카메라 찾기 — 글자마다 카메라 칸을 다시 채운다(고른 값은 그대로, wkUpCamPlan). Enter 는 맨 위의 맞는 등록 카메라를 고르고
+// (고르기 칸과 같은 길 — 넣기는 하지 않는다), Esc 는 찾기를 지운다. 한글 조합 중의 Enter 는 조합을 끝내는 것이라 건너뛴다
+$("#wk-up-cam-search").addEventListener("input", (e) => { W.camQuery = e.target.value; workRenderUp(); });
+$("#wk-up-cam-search").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const hit = camMatches(S.camReg || [], e.target.value)[0];
+    if (hit) { $("#wk-up-camera").value = hit.key; workRenderUp(); }
+  } else if (e.key === "Escape" && e.target.value) {
+    e.preventDefault();
+    e.target.value = "";
+    W.camQuery = "";
+    workRenderUp();
+  }
+});
 $("#wk-new-key").addEventListener("input", () => workRenderUp());    // 안내·경로 줄을 키에 맞춘다
 $("#wk-up-go").onclick = () => workUpload().catch((err) => toast(err.message, true));
 $("#wk-up-cancel").onclick = workUpCancel;

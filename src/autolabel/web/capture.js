@@ -12,7 +12,7 @@ const C = {
   sessions: [],       // 불러온 영상 [{sid, name, state, n, keep, …}] (/api/capture)
   cameras: [],        // 등록된 카메라 [{key, kind, place, mount, split}] (cameras.yaml)
   cameraError: null,  // 등록 파일을 못 읽은 이유
-  camQuery: "",       // 카메라 찾기 칸의 글 (capCamMatches — 목록을 다시 받아도 남긴다)
+  camQuery: "",       // 카메라 찾기 칸의 글 (camMatches — 목록을 다시 받아도 남긴다)
   unlabeled: "",      // 넣을 폴더 (화면 표시용 상대경로)
   limits: { min_every: 0.2, max_every: 3600, max_frames: 5000 },
   cur: null,          // 지금 영상 (프레임은 C.frames 에 따로)
@@ -667,18 +667,6 @@ function capCamTitle(key) {
   return cam ? String(cam.place || "") : "";
 }
 
-/** 카메라 찾기 칸(`#cap-cam-search`, 2026-12-07 사용자 요청 — 카메라가 250개를 넘어 고르기 칸만으로는 찾기 힘들었다)의 글에 맞는
- *  카메라 — 띄어 쓴 낱말이 모두 키·장소·종류 어딘가에 든 것. 대소문자·전각은 가리지 않는다(NFKC). 빈 글이면 전부, 순서는 그대로. */
-function capCamMatches(cams, q) {
-  const norm = (s) => String(s ?? "").normalize("NFKC").toLowerCase();
-  const words = norm(q).split(/\s+/).filter(Boolean);
-  if (!words.length) return cams;
-  return cams.filter((cam) => {
-    const hay = norm(`${cam.key} ${cam.place ?? ""} ${cam.kind ?? ""}`);
-    return words.every((w) => hay.includes(w));
-  });
-}
-
 function capRenderCameras() {
   const sel = $("#cap-camera");
   const cur = C.cur ? C.cur.camera || "" : "";
@@ -687,7 +675,7 @@ function capRenderCameras() {
   // 찾기 칸에 글이 있으면 맞는 카메라만. 고른 카메라는 맞지 않아도 남긴다 — 빼면 칸이 말없이 '자동' 으로 보이고, 다음 저장이
   // 그 값을 영상에 적을 수 있다
   const q = C.camQuery || "";
-  const shown = capCamMatches(C.cameras, q);
+  const shown = camMatches(C.cameras, q);
   const keepCur = q && cur ? C.cameras.find((c) => c.key === cur && !shown.includes(c)) : null;
   for (const cam of keepCur ? [keepCur, ...shown] : shown) {
     // 이름은 app.js 의 camLabel(`키 · 장소 (꼬리)`) — 꼬리의 고정 분할·시간대는 닫힌 칸에서 잘릴 수 있어 고르면
@@ -1385,9 +1373,10 @@ $("#cap-camera").addEventListener("change", (e) => {
 // 찾기 칸 — 글자마다 고르기 칸을 다시 채운다(고른 카메라는 그대로). Enter 는 맨 위의 맞는 카메라를 고르고, Esc 는 찾기를 지운다
 $("#cap-cam-search").addEventListener("input", (e) => { C.camQuery = e.target.value; capRenderCameras(); });
 $("#cap-cam-search").addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;     // 한글 조합을 끝내는 Enter — 고르기가 아니다
   if (e.key === "Enter") {
     e.preventDefault();
-    const hit = capCamMatches(C.cameras, e.target.value)[0];
+    const hit = camMatches(C.cameras, e.target.value)[0];
     if (hit && C.cur) capCamChoose(hit.key);
   } else if (e.key === "Escape" && e.target.value) {
     e.preventDefault();
