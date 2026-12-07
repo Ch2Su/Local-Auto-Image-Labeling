@@ -35,6 +35,10 @@ html, body {
 
 /* 페이지 전체를 세로 flex로 두어, 작업 로그 패널이 열려도 높이 계산이 저절로 맞게 한다. */
 body { display: flex; flex-direction: column; }
+/* BODY_MIN — 760px 보다 좁은 창은 줄이지 않고 가로로 스크롤한다(.layout 의 좌우 칸이 거기서 최소 180·220px, 가운데 360px).
+   더 줄이면 단추가 칸 밑에 깔리거나 상단 메뉴가 창 밖으로 밀렸다(2026-12-07, 662px 창) */
+html { overflow-x: auto; }
+body { min-width: 760px; }
 
 /* 스크롤바 (Astra 비평): 왼쪽 목록·오른쪽 칸·태그 목록이 흰 막대였다 — 가늘고 어두운 막대로. scrollbar-color 는
    물려받고 scrollbar-width 는 안 물려받아 둘 다 * 에 둔다 */
@@ -99,6 +103,9 @@ kbd {
 .actions .btn { white-space: nowrap; }
 /* 프로젝트 고르기가 보이는 좁은 창에서는 앱 이름을 뺀다 — 1100px 창에서 수치가 '대기' 하나만 남았다. 프로젝트 이름이 그 자리를 맡는다 */
 @media (max-width: 1199px) { .topbar:has(.proj-menu:not(.hidden)) .brand { display: none; } }
+/* 1024px 아래 창(좌우 칸을 줄이는 폭 — .layout)에서는 늘 뺀다 — 760px 창에서 보기 탭(399px)·메뉴(241px)와 함께 44px 넘쳐 '변경 기록' 이
+   창 밖으로 밀렸다(2026-12-07). 수치 칸이 그 자리를 받는다 */
+@media (max-width: 1023px) { .topbar .brand { display: none; } }
 
 /* 보기 전환: 라벨링 ↔ 이미지 보기. 2026-11-30 (Astra 비평 2단계): 테두리 상자 안의 칠한 칸 대신 글자 탭 + 지금
    보기의 밑줄 — 밑줄은 상단바 아래 선에 닿는다(줄의 높이를 다 쓴다). 밑줄 2px 파랑은 고른 줄의 왼쪽 선과 같은 표시다 */
@@ -180,8 +187,14 @@ kbd {
   display: grid;
   /* 왼쪽 폭(목록 폭 손잡이, 2026-11-07): app.js 가 정한 --left-w 를 창 폭에 맞춰 줄인다 — 가운데 420px·오른쪽 270px 은
      남긴다. 창 크기 이벤트를 기다리지 않게 CSS 로 한다 */
-  --left-eff: clamp(250px, var(--left-w, 250px), max(250px, min(900px, calc(100vw - 690px))));
-  grid-template-columns: var(--left-eff) 1fr 270px;
+  /* 1024px 아래 창(2026-12-07 브라우저 검증 — 662px 창에서 250·270px 칸이 520px 를 차지해 캔버스가 142px, 위 줄의 화면 끌기 단추가
+     오른쪽 칸 밑에 깔려 눌리지 않았다. 사용자 결정 '좌우 칸 줄이기 + 최소 폭'): 창 폭 1024 → 760px 사이에서 왼쪽 250 → 180px·
+     오른쪽 270 → 220px 로 곧게 줄여 가운데가 504 → 360px 로 남고, 760px 아래는 body 의 min-width 로 가로 스크롤한다(아래 BODY_MIN).
+     1024px 이상은 전과 같다(250·270px) */
+  --left-min: clamp(180px, calc((100vw - 760px) * 0.2652 + 180px), 250px);
+  --right-w: clamp(220px, calc((100vw - 760px) * 0.1894 + 220px), 270px);
+  --left-eff: clamp(var(--left-min), var(--left-w, 250px), max(var(--left-min), min(900px, calc(100vw - 420px - var(--right-w)))));
+  grid-template-columns: var(--left-eff) minmax(0, 1fr) var(--right-w);
   flex: 1;
   min-height: 0;
   position: relative;
@@ -204,7 +217,7 @@ kbd {
 }
 .list-resizer:hover, body.list-resizing .list-resizer { background: rgba(76, 141, 255, 0.45); }
 /* 이미지 보기에서는 왼쪽에 목록이 없고 필터만 남아, 넓히면 그리드만 좁아진다 — 늘 기본 폭으로 둔다 */
-body.view-gallery .layout { --left-eff: 250px; }
+body.view-gallery .layout { --left-eff: var(--left-min); }
 body.view-gallery .list-resizer, body.view-gallery #list-width-reset { display: none; }
 body.list-resizing, body.list-resizing * { cursor: col-resize !important; user-select: none; }
 .list-width-reset { margin-left: auto; font-weight: 400; white-space: nowrap; }

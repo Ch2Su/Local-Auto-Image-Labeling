@@ -637,3 +637,48 @@ def test_short_empty_texts_in_narrow_fields(html):
     gal = (WEB / "gallery.js").read_text(encoding="utf-8")
     assert """'<option value="">템플릿 없음</option>'""" in gal
     assert 'add("", "등록된 카메라 없음", ' in gal
+
+
+# ----------------------------------------------------------------- 좁은 창 (2026-12-07 브라우저 검증 · 사용자 '좌우 칸 줄이기 + 최소 폭')
+
+BODY_MIN = 760
+
+
+def _lerp_clamp(css: str, var: str) -> tuple[float, float, float, float]:
+    """`--이름: clamp(LOpx, calc((100vw - 760px) * K + LOpx), HIpx);` 에서 (LO, K, HI, 시작 폭) — 식 모양을 바꾸면 여기도."""
+    m = re.search(var + r": clamp\((\d+)px, calc\(\(100vw - (\d+)px\) \* ([\d.]+) \+ (\d+)px\), (\d+)px\);", css)
+    assert m, var
+    lo, start, k, lo2, hi = m.groups()
+    assert lo == lo2
+    return float(lo), float(k), float(hi), float(start)
+
+
+def _at(spec: tuple[float, float, float, float], w: float) -> float:
+    lo, k, hi, start = spec
+    return min(hi, max(lo, (w - start) * k + lo))
+
+
+@pytest.mark.parametrize("window", [480, 662, 760, 820, 900, 1000, 1023, 1024, 1280, 1920])
+def test_narrow_windows_shrink_the_side_panels_and_keep_the_canvas(css, window):
+    """662px 창에서 250·270px 칸이 520px 를 차지해 캔버스가 142px, 위 줄의 화면 끌기 단추가 오른쪽 칸 밑에 깔렸다. 이제 1024 → 760px
+    사이에서 좌우 칸이 250→180·270→220px 로 줄어 가운데가 360px 아래로 가지 않고, 760px 아래는 body 의 최소 폭으로 가로 스크롤한다.
+    1024px 이상은 전과 같다. 브라우저(합성 사본 서버, iframe 662·760·820·900·1024·1280px)에서 단추가 가려지지 않고 위 줄·아래 줄·
+    상단바가 넘치지 않는 것을 봤다."""
+    left, right = _lerp_clamp(css, "--left-min"), _lerp_clamp(css, "--right-w")
+    w = max(window, BODY_MIN)                          # 그보다 좁으면 가로 스크롤 — 배치는 760px 창과 같다
+    middle = w - _at(left, w) - _at(right, w)
+    assert middle >= 360 - 0.5, (window, middle)
+    if window >= 1024:
+        assert (_at(left, w), _at(right, w)) == (250, 270)
+
+
+def test_the_narrow_layout_rules_are_wired(app, css):
+    assert "grid-template-columns: var(--left-eff) minmax(0, 1fr) var(--right-w);" in css    # 1fr 이면 가운데가 칸 밑으로 넘쳤다
+    assert "--left-eff: clamp(var(--left-min), var(--left-w, 250px), max(var(--left-min), min(900px, calc(100vw - 420px - var(--right-w)))));" in css
+    assert f"body {{ min-width: {BODY_MIN}px; }}" in css and "html { overflow-x: auto; }" in css
+    assert "body.view-gallery .layout { --left-eff: var(--left-min); }" in css
+    # 760px 창에서 상단바가 44px 넘쳐 '변경 기록' 이 창 밖으로 — 1024 아래는 앱 이름을 뺀다
+    assert "@media (max-width: 1023px) { .topbar .brand { display: none; } }" in css
+    # 목록 폭 끌기의 끝은 보이는 오른쪽 칸 폭으로 잰다(줄어든 칸을 270 으로 셈하지 않게)
+    assert 'const right = $(".panel-right").getBoundingClientRect().width || 270;' in app
+    assert "window.innerWidth - right - 420" in app and "window.innerWidth - 270 - 420" not in app

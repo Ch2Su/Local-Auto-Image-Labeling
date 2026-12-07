@@ -1727,10 +1727,11 @@ function usedClassNames(boxes) {
   return out;
 }
 
-/** 클래스 목록이 바뀐 충돌의 '9번 cone → foo' 글. */
+/** 클래스 목록이 바뀐 충돌의 '10번 cone → foo' 글. 번호는 클래스 칸(`.idx`)·지우기 확인과 같은 1부터 — 0부터 적으면 칸의 '3'
+ *  ambulance 가 '2번 ambulance' 로 보여 사람이 다른 클래스를 찾는다(2026-12-07 브라우저 검증). was·now 의 키는 0부터 번호 그대로다. */
 function classChangeText(c) {
   const was = c.was || {}, now = c.now || {};
-  return c.indexes.map((i) => `${i}번 ${was[i] ?? "?"} → ${now[i] ?? "없음"}`).join(", ");
+  return c.indexes.map((i) => `${Number(i) + 1}번 ${was[i] ?? "?"} → ${now[i] ?? "없음"}`).join(", ");
 }
 
 /** 저장 칸의 충돌 표시(누르면 resolveConflict). markDirty 도 충돌 중이면 이것으로 둔다. */
@@ -5459,7 +5460,9 @@ $("#list-width-reset").onclick = resetListWidth;
     if (e.button !== 0) return;
     e.preventDefault();   // 글자 선택·포커스 이동 없이
     // 창이 좁아 CSS 가 줄여 보이고 있으면 그 보이는 폭에서 시작한다(정한 폭에서 시작하면 끌어도 한동안 안 움직인다)
-    const max = Math.max(LIST_W_DEF, Math.min(LIST_W_MAX, window.innerWidth - 270 - 420));
+    // 오른쪽 칸 폭은 창이 좁으면 CSS(--right-w)가 줄인다 — 보이는 폭을 잰다
+    const right = $(".panel-right").getBoundingClientRect().width || 270;
+    const max = Math.max(LIST_W_DEF, Math.min(LIST_W_MAX, window.innerWidth - right - 420));
     drag = { x: e.clientX, w: $(".panel-left").getBoundingClientRect().width, max };
     bar.setPointerCapture(e.pointerId);
     document.body.classList.add("list-resizing");

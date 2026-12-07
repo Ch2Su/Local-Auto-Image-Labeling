@@ -79,8 +79,14 @@
   주는 줄을 더할 때는 **접힌 것을 빼고 줄 것**(`.sec.grow:not(.collapsed) .sec-body` — 같은 무게로 뒤에 오면 접기를 이긴다). 칸 머리
   (`.sec-head`)는 한 줄(`nowrap`)이다.
 - **왼쪽 목록 폭** — 경계 손잡이(`#list-resizer`)를 끌면 app.js 가 `.layout` 의 `--left-w` 를 바꾸고(localStorage `listWidth`), CSS 의
-  `--left-eff`(clamp)가 창 폭에 맞춰 줄인다(가운데 420px·오른쪽 270px 은 남김, 250~900px). 창 크기 이벤트에 기대지 말 것(에뮬레이션으로
-  창을 줄이면 resize 이벤트가 없다). 이미지 보기에서는 늘 250px 다. 왼쪽 칸 폭을 다른 곳에 숫자로 박지 말 것.
+  `--left-eff`(clamp)가 창 폭에 맞춰 줄인다(가운데 420px·오른쪽 칸은 남김, `--left-min`~900px). 창 크기 이벤트에 기대지 말 것(에뮬레이션으로
+  창을 줄이면 resize 이벤트가 없다). 이미지 보기에서는 늘 `--left-min` 이다. 좌우 칸 폭을 다른 곳에 숫자로 박지 말 것(목록 끌기의 끝도
+  보이는 `.panel-right` 폭으로 잰다).
+- **좁은 창(1024px 아래 — 사용자 결정 '좌우 칸 줄이기 + 최소 폭')** — 창 1024 → 760px 사이에서 `--left-min` 250→180px·`--right-w`
+  270→220px 로 곧게 줄어 가운데가 360px 아래로 가지 않고, 760px 아래는 `body { min-width: 760px }` + `html { overflow-x: auto }` 로 가로
+  스크롤한다. 1024px 아래는 앱 이름(`.brand`)을 뺀다(760px 창에서 상단바가 넘쳤다). 1024px 이상은 그대로 250·270px.
+  `tests/test_js_review_layout.py` 끝. 좁은 폭을 브라우저로 볼 때는 창 에뮬레이션을 768px 아래로 하지 말 것(모바일 흉내가 되어
+  `innerWidth` 가 내용 폭으로 늘어난다) — 같은 출처 iframe 을 그 폭으로 띄워 재면 된다.
 
 ## 라벨링 화면
 

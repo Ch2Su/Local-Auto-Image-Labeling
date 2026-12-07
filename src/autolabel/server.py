@@ -1301,7 +1301,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             was = {i: names[i] for i in exc.indexes if names and i in names}
             return JSONResponse(status_code=409, content={
                 "detail": "클래스 목록이 그사이 바뀌어 저장하지 않았습니다("
-                          + ", ".join(f"{i}번 {was.get(i, '?')} → {now[i] if i < len(now) else '없음'}" for i in exc.indexes)
+                          # 사람이 읽는 번호는 클래스 칸·화면 classChangeText 와 같은 1부터(classes_changed 의 키는 0부터 그대로)
+                          + ", ".join(f"{i + 1}번 {was.get(i, '?')} → {now[i] if i < len(now) else '없음'}" for i in exc.indexes)
                           + ") — 그린 것은 화면에 남아 있습니다.",
                 "classes_changed": {"indexes": exc.indexes, "was": {str(i): n for i, n in was.items()},
                                     "now": {str(i): now[i] for i in exc.indexes if i < len(now)}},
@@ -1421,7 +1422,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except UnknownClass as exc:             # _same_place 의 확인 뒤 그새 그 클래스를 지웠다
             raise HTTPException(400, "없는 클래스 번호입니다.") from exc
         except ClassesChanged as exc:           # 화면이 고른 뒤 그새 지우고 같은 번호로 새 클래스를 더했다 — 아무것도 안 바꿨다
-            raise HTTPException(409, f"클래스 목록이 그사이 바뀌어({payload.to_cls}번이 '{payload.to_name}' 이 아닙니다) 바꾸지 "
+            raise HTTPException(409, f"클래스 목록이 그사이 바뀌어({payload.to_cls + 1}번이 '{payload.to_name}' 이 아닙니다) 바꾸지 "
                                      "않았습니다 — 창을 닫고 클래스를 다시 고르세요.") from exc
         return {"changed": n, "batch": batch}
 

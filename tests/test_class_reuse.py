@@ -61,7 +61,9 @@ def test_box_save_with_the_name_the_tab_saw_is_refused_after_the_number_is_reuse
     assert r.status_code == 409, r.text
     got = r.json()
     assert got["classes_changed"] == {"indexes": [LAST], "was": {str(LAST): "oops"}, "now": {str(LAST): "vest"}}
-    assert f"{LAST}번 oops → vest" in got["detail"] and got["classes"][LAST] == "vest"
+    # 사람이 읽는 번호는 클래스 칸과 같은 1부터(classes_changed 의 키는 0부터 그대로 — 화면이 그것으로 다시 그린다)
+    assert f"{LAST + 1}번 oops → vest" in got["detail"] and got["classes"][LAST] == "vest"
+    assert f"{LAST}번 oops" not in got["detail"]
     assert "conflict" not in got                          # 편집 버전 충돌과 가른다(화면은 classes_changed 를 먼저 본다)
     assert keys(store.get_boxes(i)) == keys([box(CAR)]) and store.history_count(i) == 0
     assert store.get_image(i)["rev"] == rev
@@ -123,6 +125,7 @@ def test_same_place_apply_refused_when_the_target_number_now_names_another_class
     req = {"box": [0.3, 0.5, 0.25, 0.25], "to_cls": LAST, "expected": 1}
     r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "to_name": "oops"})
     assert r.status_code == 409 and "oops" in r.json()["detail"], r.text
+    assert f"({LAST + 1}번이 'oops'" in r.json()["detail"]          # 클래스 칸과 같은 1부터
     assert [b.cls for b in store.get_boxes(j)] == [CAR] and store.history_count(j) == 0
     r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "to_name": "vest"})
     assert r.status_code == 200 and [b.cls for b in store.get_boxes(j)] == [LAST], r.text

@@ -202,7 +202,9 @@ def test_a_reused_class_number_is_refused_and_the_drawing_kept(reused):
     assert reused["server_boxes"] == 0                                      # 서버는 아무것도 쓰지 않았다
     assert a["cls"] == [0, 2] and a["dirty"] is True and a["state"] == "save-state conflict"
     assert a["conflict"]["id"] == 7 and a["conflict"]["classes"]["indexes"] == [2] and "rev" not in a["conflict"]
-    assert "2번 cone → barrier" in reused["toast"] and "2번 cone → barrier" in a["title"]
+    # 번호는 클래스 칸(`.idx` = i + 1)과 같은 1부터 — 번호 2(0부터)는 칸에 '3' 으로 보인다(2026-12-07 브라우저 검증: 전에는 '2번')
+    assert "3번 cone → barrier" in reused["toast"] and "3번 cone → barrier" in a["title"]
+    assert "2번 cone" not in reused["toast"] + a["title"]
     # 클래스 목록을 다시 받아 그 번호가 이제 무엇인지 다시 그렸다
     assert a["stateCalls"] == 1 and a["classes"] == ["person", "bicycle", "barrier"] and a["drawn"] == ["draw", "list"]
 
@@ -212,7 +214,7 @@ def test_no_resend_until_the_person_chooses(reused):
 
 
 def test_choosing_to_save_sends_the_new_names_with_the_same_version(reused):
-    assert "2번 cone → barrier" in reused["asked"] and "새 이름" in reused["asked"]
+    assert "3번 cone → barrier" in reused["asked"] and "새 이름" in reused["asked"]
     r = reused["resolved"]
     assert r["names"] == {"0": "person", "1": "bicycle", "2": "barrier"} and r["rev"] == 3
     assert r["dirty"] is False and r["conflict"] is None and r["saved"] == 3
