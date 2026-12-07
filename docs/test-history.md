@@ -268,6 +268,16 @@
   는 멈추지 않는다), 기본 파일도 없을 때의 '(없음)', tests/README 의 sm-2·sm-4. 새 테스트(`bacf7e4`)는 그 전 HEAD(`1252d7f`) worktree 에서 17개가 실패하고(aa-2·aa-3
   은 빈틈이라 통과) 지금 트리에서 통과한다. 전체 1,774 passed · 건너뜀 0. 고치지 않은 것(tools/CLAUDE.md): 사본 이름을 초 단위 시각으로만 짓는
   넣기 도구 다섯(import_aihub_pm·mv·o365·virat·prune_seed_json).
+- **붙여 넣은 리뷰 7건(main@92845a5 — P1 3·P2 4, `0de5aec`)** — 새 테스트 22개를 92845a5 worktree 에서 돌려 13개 실패·3개 오류(JS
+  함수가 옛 app.js 에 없음)를 봤다. 통과한 둘은 이름을 안 싣는 옛 클라이언트의 지킴 테스트다. 브라우저는 합성 그림 사본 서버(`LAL_USER_DATA`
+  임시 폴더·`backup.keep: 0`, `server.AutoLabeler` 를 가짜로 — 배치 이름 'fail' 은 0.5초 뒤 실패·그 밖은 8초, Bash 배경으로 띄워 navigate,
+  launch.json 은 안 건드림)에서 봤다: ① API 로 맨 끝 `oops`(3) 를 지우고 `vest` 를 더한 뒤 옛 목록의 탭에서 3번으로 그린 박스가
+  `PUT` 409 → 저장 칸 '충돌 · 저장 안 됨'(제목에 `3번 oops → vest`)·박스는 화면에 남음·목록은 `vest` 로 다시 받음, 서버는 rev·박스 그대로.
+  저장 칸을 누르면 클래스 충돌 문구로 묻고(confirm 은 페이지에서만 대역) 확인하면 `PUT` 200 — 이력 한 줄, 박스는 3(vest)·human.
+  ② 낮은 신뢰도 person 박스를 가릴 영역으로 덮은 영역만 저장 뒤 목록 줄이 0.9(주황)→0(초록)으로 바로 바뀌고 서버 값도 0.0.
+  ③ slow 배치 작업 중 fail 배치를 대기열에 넣자 slow 완료(8.6초) 뒤 fail 이 0.5초 만에 실패했고 9.8초에 빨간 알림·작업 칸이 그 실패를 띄움 —
+  `S.queueSeen` 이 [1]→[] 로 `noteDequeued` 가 그 항목을 다뤘다(지금 작업이라 `watchJob` 길). `/api/state` 의 `dequeued` 에 `queued_id: 1`·`error`.
+  전체 1,807 passed · 건너뜀 0.
 
 ## 세 OS 의 CI (2026-11-28)
 
