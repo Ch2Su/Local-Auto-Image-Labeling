@@ -16,8 +16,8 @@ import pytest
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_function
 
-PARTS = ("saveBoxes", "curRev", "isConflict", "showConflictLabel", "showConflict", "resolveConflict", "flushSave",
-         "saveBeforeLeaving", "markDirty")
+PARTS = ("saveBoxes", "curRev", "isConflict", "isClassChange", "usedClassNames", "classChangeText", "showConflictLabel",
+         "showConflict", "resolveConflict", "flushSave", "saveBeforeLeaving", "markDirty")
 
 
 @pytest.fixture(scope="module")
@@ -46,12 +46,12 @@ def got(tmp_path_factory) -> dict:
         "const confirm = () => answers.shift();",
         "const showSaved = () => { $('#save-state').textContent = '저장됨'; $('#save-state').className = 'save-state saved'; };",
         "const setHistCount = () => {}, setRowBoxes = () => {}, loadHistory = () => {}, maskToBody = (m) => m;",
-        "const loadState = async () => {};",
+        "const loadState = async () => {}, draw = () => {}, renderBoxList = () => {};",
         "const loadImage = async (id) => { if (failLoad) { failLoad = false; throw new Error('네트워크'); }",
         "  loaded.push(id); S.cur = { id, rev: server.rev }; S.boxes = server.boxes.slice();",
         "  S.dirty = false; S.conflict = null; };",
         "const tab = (cx) => ({ cur: { id: 7, rev: 3 }, boxes: [box(0.5), box(cx)], masks: [], masksTouched: false,",
-        "  dirty: true, rev: 1, saving: null, conflict: null, histOpen: false });",
+        "  dirty: true, rev: 1, saving: null, conflict: null, histOpen: false, classes: ['person', 'bicycle', 'car'] });",
         "let S = null;",
         *(js_function(app, name) for name in PARTS),
         "const view = () => ({ cxs: S.boxes.map((b) => b.cx), dirty: S.dirty, conflict: S.conflict, rev: S.cur.rev,",
@@ -123,3 +123,97 @@ def test_a_failed_reload_returns_to_the_conflict(got):
     """'다시 읽기' 가 네트워크 오류로 실패하면 충돌 상태로 돌아가 다시 고를 수 있다(전에는 표시만 남고 누름이 먹지 않았다)."""
     r = got["reload_failed"]
     assert r["conflict"] == {"id": 7, "rev": 4} and r["dirty"] is True and r["cxs"] == [0.5, 0.8]
+
+
+# ------------------------------------------------- 클래스 번호를 다시 쓴 사이의 저장 (2026-12-07 리뷰)
+# 다른 탭이 맨 끝 클래스 'cone'(2번)을 지우고 같은 번호로 'barrier' 를 더했다. 이 탭은 옛 목록으로 cone 박스를 그렸다. 저장에 실은
+# {번호: 이름} 이 지금과 다르니 서버(가짜 — put_boxes 처럼)가 409 classes_changed 로 막는다. 지키는 것: 그린 것·수정 표시가 남고, 클래스
+# 목록을 다시 받아 다시 그리며, 풀 때까지 저절로 보내지 않고, 풀기의 '확인' 은 지금(새) 목록의 이름으로 보낸다(편집 버전은 그대로).
+
+
+@pytest.fixture(scope="module")
+def reused(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const box = (cls) => ({ cls, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "const server = { rev: 3, names: ['person', 'bicycle', 'barrier'], boxes: [], bodies: [] };",
+        "const api = async (path, opts) => {",
+        "  server.bodies.push(JSON.parse(JSON.stringify(opts.body)));",
+        "  const sent = opts.body.class_names || {};",
+        "  const bad = Object.keys(sent).map(Number).filter((i) => server.names[i] !== sent[i]);",
+        "  if (bad.length) { const e = new Error('클래스 목록이 바뀜'); e.status = 409;",
+        "    e.data = { detail: e.message, classes_changed: { indexes: bad, was: Object.fromEntries(bad.map((i) => [i, sent[i]])),",
+        "      now: Object.fromEntries(bad.map((i) => [i, server.names[i]])) }, classes: server.names }; throw e; }",
+        "  if (opts.body.rev !== undefined && opts.body.rev !== server.rev) {",
+        "    const e = new Error('충돌'); e.status = 409; e.data = { detail: '충돌', conflict: true, rev: server.rev }; throw e; }",
+        "  server.boxes = opts.body.boxes; server.rev += 1;",
+        "  return { ok: true, n_boxes: opts.body.boxes.length, n_history: 1, rev: server.rev, uncertainty: 0.25 };",
+        "};",
+        "const els = {};",
+        "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
+        "const toasts = [], asked = [], timers = [], drawn = [];",
+        "const setTimeout = (fn, ms) => { timers.push(ms); return timers.length; }, clearTimeout = () => {};",
+        "let answers = [];",
+        "const toast = (m) => toasts.push(m);",
+        "const confirm = (m) => { asked.push(m); return answers.shift(); };",
+        "const showSaved = () => { $('#save-state').className = 'save-state saved'; };",
+        "const rows = [];",
+        "const setHistCount = () => {}, loadHistory = () => {}, maskToBody = (m) => m;",
+        "const setRowBoxes = (id, n, u) => rows.push([id, n, u]);",
+        "let stateCalls = 0;",
+        "const loadState = async () => { stateCalls += 1; S.classes = server.names.slice(); };",
+        "const draw = () => drawn.push('draw'), renderBoxList = () => drawn.push('list');",
+        "const loadImage = async () => {};",
+        "let S = { cur: { id: 7, rev: 3 }, boxes: [box(0), box(2)], masks: [], masksTouched: false, dirty: true, rev: 1,",
+        "  saving: null, conflict: null, histOpen: false, classes: ['person', 'bicycle', 'cone'] };",
+        *(js_function(app, name) for name in PARTS),
+        "const tick = () => new Promise((r) => setImmediate(r));",
+        "(async () => {",
+        "  const out = {};",
+        "  await saveBoxes(); await tick(); await tick();",
+        "  out.sent_names = server.bodies[0].class_names;",
+        "  out.after = { cls: S.boxes.map((b) => b.cls), dirty: S.dirty, conflict: S.conflict, classes: S.classes,",
+        "    state: $('#save-state').className, title: $('#save-state').title, stateCalls, drawn: drawn.slice() };",
+        "  out.toast = toasts.slice(-1)[0] || '';",
+        "  out.server_boxes = server.boxes.length;",
+        "  const n = server.bodies.length;",
+        "  S.rev += 1; await saveBoxes(); out.resent = server.bodies.length - n;",
+        "  S.boxes.push(box(1)); markDirty(); out.timers = timers.length;",
+        "  answers = [true]; await resolveConflict();",
+        "  out.asked = asked.slice(-1)[0] || '';",
+        "  const last = server.bodies.slice(-1)[0];",
+        "  out.resolved = { names: last.class_names, rev: last.rev, dirty: S.dirty, conflict: S.conflict, saved: server.boxes.length,",
+        "    row: rows.slice(-1)[0] };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("reused"))
+
+
+def test_save_carries_the_names_the_tab_picked_from(reused):
+    assert reused["sent_names"] == {"0": "person", "2": "cone"}            # 박스가 쓰는 번호만
+
+
+def test_a_reused_class_number_is_refused_and_the_drawing_kept(reused):
+    a = reused["after"]
+    assert reused["server_boxes"] == 0                                      # 서버는 아무것도 쓰지 않았다
+    assert a["cls"] == [0, 2] and a["dirty"] is True and a["state"] == "save-state conflict"
+    assert a["conflict"]["id"] == 7 and a["conflict"]["classes"]["indexes"] == [2] and "rev" not in a["conflict"]
+    assert "2번 cone → barrier" in reused["toast"] and "2번 cone → barrier" in a["title"]
+    # 클래스 목록을 다시 받아 그 번호가 이제 무엇인지 다시 그렸다
+    assert a["stateCalls"] == 1 and a["classes"] == ["person", "bicycle", "barrier"] and a["drawn"] == ["draw", "list"]
+
+
+def test_no_resend_until_the_person_chooses(reused):
+    assert reused["resent"] == 0 and reused["timers"] == 0
+
+
+def test_choosing_to_save_sends_the_new_names_with_the_same_version(reused):
+    assert "2번 cone → barrier" in reused["asked"] and "새 이름" in reused["asked"]
+    r = reused["resolved"]
+    assert r["names"] == {"0": "person", "1": "bicycle", "2": "barrier"} and r["rev"] == 3
+    assert r["dirty"] is False and r["conflict"] is None and r["saved"] == 3
+    assert r["row"] == [7, 3, 0.25]                                         # 목록 줄의 우선순위도 서버가 매긴 값으로

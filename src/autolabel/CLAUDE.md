@@ -96,7 +96,9 @@
   기다린다. 다음 항목은 끝나는 작업 스레드가 **상태를 적기 전에, 그 관리자의 잠금 안에서** 꺼낸다(`_drain_locked` — 떼어 놓으면 그 틈에 선
   항목을 아무도 꺼내지 않는다), GPU 를 놓았으면 잠금 밖에서 다른 프로젝트를 깨운다(`_wake_all`). **대기열은 메모리에만 둔다**(서버를 다시
   켜면 사라진다 — 시작 전이라 쓴 것이 없다). 대기열에 다른 종류를 더하면 그 작업 함수가 '시작할 때' 설정·대상을 읽는지 볼 것(선 사이
-  클래스·시작 모델이 바뀔 수 있다). `tests/test_job_queue.py`.
+  클래스·시작 모델이 바뀔 수 있다). 대기열에서 시작한 작업은 `Job.queued_id`(항목 번호)를 들고 `/api/state` 의 `dequeued`
+  (`jobs.from_queue` — `Job.brief`)에 남는다 — 화면 `noteDequeued` 가 제가 본 항목만 한 번씩 알린다(3초 폴링 사이에 끝난 실패도).
+  `tests/test_job_queue.py`.
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
@@ -141,7 +143,8 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
   원본을** 볼 것 — 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다. 여러 프로젝트를 띄우는 서버(`create_multi_app`)는 손상된 프로젝트만
   빼고 `[경고]` 를 찍는다(모두 손상이면 멈춘다).
 - 고치기는 `labeler.py repair`(보기만, `--apply` 면 `backups/<이름>_before_repair_<시각>.db` 사본과 지운 줄의 `.txt` 를 남기고 지운다 —
-  변경 이력을 거치지 않는다).
+  변경 이력을 거치지 않는다). **스키마 번호가 이 프로그램보다 새 DB 는 보기·지우기 모두 거절한다**(`integrity.NewerSchema` — 열 때와
+  지우는 트랜잭션 안에서 두 번 본다, 명령은 2 로 끝남). 더 새 프로그램의 트리거·열을 모르는 채 '손상' 으로 세어 지울 수 있어서다.
 - **지키지 않는 것**: 앱이 켜져 있는 동안 밖에서 트리거까지 지운 뒤의 쓰기, images 를 `INSERT OR REPLACE` 로 바꾼 것(DELETE 트리거가 안
   돈다) — 둘 다 다음에 열 때 잡힌다. NaN 은 SQLite 가 NULL 로 넣어 NOT NULL 에 걸린다. 수의 범위는 `integrity._finite`(BETWEEN)로 본다 —
   **abs() 를 쓰지 말 것**(abs(-9223372036854775808) 은 SQLite 오류라 트리거가 멀쩡한 줄을 막고 열 때 검사가 멈춘다). 검사·repair 는 깨진
@@ -158,7 +161,8 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 다른 곳에 따로 적지 말 것(trainer·export·health 가 함께 쓴다 — `tests/test_health_dataset.py` 가 진짜 학습 세트·내보내기의 라벨 줄 수와 견준다).
 - **검수 우선순위(uncertainty — 목록의 색)는 가려져 학습에서 빠지는 박스를 세지 않는다**(`store.scored_boxes` — `masks.drops`). 다시 매기는
   store 의 길은 `score=` 를 받아 쓰는 트랜잭션 안에서 **쓴 뒤의** 영역으로 센다(`_score_now` — 저장·일괄 클래스·되돌리기·영역 템플릿).
-  자동 라벨링은 `scored_boxes(최종 박스, get_masks)`. 우선순위를 새로 매기는 길도. `tests/test_uncertainty_masks.py`.
+  자동 라벨링은 `scored_boxes(최종 박스, get_masks)`. 우선순위를 새로 매기는 길도. 박스 저장·되돌리기의 답은 다시 매긴 값
+  (`uncertainty`)을 싣고 화면 `setRowBoxes` 가 목록 줄에 넣는다(영역만 바꾼 저장도 색이 바로 바뀐다). `tests/test_uncertainty_masks.py`.
 - 덮는 몫·같은 자리·한도·다각형 넓이는 화면과 **고치면 둘 다**(아래 표, `tests/test_js_parity.py`). 화면은 그릴 때마다 박스마다 부른다 —
   '칸마다 모든 영역 견주기'(영역 수의 세제곱)를 되살리지 말 것.
 - 다각형은 DB `masks.poly` 열(꼭짓점 JSON)이고 x1·y1·x2·y2 는 바깥 사각형이다. **`masks` 를 SQL 로 바로 읽는 새 코드는 poly 도 읽을
@@ -188,6 +192,8 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
     클래스로 옮겨지는 차량 클래스만(`classmap.mapped_names` → `tiling.vehicle_ids`, 타일은 `detect(names=)`). 예측 비교(P)·label_qa 는
     걸지 않는다. 통째 정리에는 `model_version` 표시가 없다 — 11-20 이후 통째로 라벨링한 이미지는 정리된 것이다.
     `tests/test_tiling.py`·`tests/test_predictor.py`.
+  - **프로젝트에 없는 클래스는 조각 추론에서도 `predict(classes=)` 로 NMS·`max_det` 전에 거른다**(`detect(classes=)` — 통째의 `keep_ids`
+    와 같은 값). 뒤에서 거르면 모델만 아는 클래스가 조각의 한도를 먼저 채워 프로젝트 박스가 빠진다(2026-12-07 리뷰).
 
 ## 데이터 점검
 
@@ -246,4 +252,6 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |
+| `jobs.from_queue`·`Job.brief`(`queued_id`·`status`·`error`) | 화면 `noteDequeued`(`test_job_queue`) |
+| 박스 저장의 409 `classes_changed`(`was`·`now`·`classes`) | 화면 `isClassChange`·`classChangeText`·`resolveConflict`(`test_js_conflict`) |
 | `autopick.Params.gap` 기본값(20) | `tools/auto_capture.py` 의 `--gap` 기본값 |

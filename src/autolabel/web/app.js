@@ -61,6 +61,7 @@ const S = {
   jobNow: null,       // 지금 도는 작업(/api/state·작업 칸이 받은 것) — 배치 카드의 '자동 라벨링 중'
   queueSig: "",       // 대기열·도는 작업이 바뀌었나(바뀌면 작업 배치 보기를 다시 그린다)
   queuePoll: null,    // 대기열만 남고 따라가는 작업이 없을 때 상태를 다시 받는 타이머(queuePollNext)
+  queueSeen: new Set(),   // 이 탭이 대기열에서 본 항목 번호 — 시작해 끝난 것을 알릴 때까지 남긴다(noteDequeued)
   ids: null,          // 'id 로 열기' 로 지정한 목록 (필터가 "ids" 일 때 탐색 대상)
   listAt: null,       // 지금 목록을 받았을 때의 상태·필터·정렬·묶음 크기 (listControls — reloadList 가 칸을 되돌릴 때 쓴다)
   filterClasses: new Set(),   // 클래스 필터: 고른 것을 **전부** 가진 이미지만 (교집합)
@@ -1634,7 +1635,7 @@ async function saveBoxes() {
     cls: b.cls, cx: b.cx, cy: b.cy, w: b.w, h: b.h,
     conf: b.conf, origin: b.origin || "human",
   }));
-  const body = { boxes: payload };
+  const body = { boxes: payload, class_names: usedClassNames(payload) };
   // 가릴 영역은 이 이미지에서 손댄 뒤로만 싣는다 — 안 실으면 서버가 그대로 둔다(masks.py). 다각형은 {pts}
   if (S.masksTouched) body.masks = S.masks.map(maskToBody);
   // 이 화면이 마지막으로 본 편집 버전 — 그 사이 다른 탭·작업이 이 이미지를 바꿨으면 서버가 409 로 막는다(GPT-6.2 Astra 리뷰: 전에는 두 탭이 서로 다른 박스를 더하면 둘 다 저장되고 나중 탭의 박스만 남았다)
@@ -1655,7 +1656,8 @@ async function saveBoxes() {
       setHistCount(res.n_history);
       if (S.histOpen) loadHistory();
     }
-    setRowBoxes(id, res.n_boxes);     // 왼쪽 줄의 박스 수도 서버가 센 값으로
+    // 왼쪽 줄의 박스 수와 우선순위 색도 서버가 매긴 값으로 — 가릴 영역만 바꾼 저장도 우선순위가 바뀐다(store.scored_boxes)
+    setRowBoxes(id, res.n_boxes, res.uncertainty);
     // 박스를 고쳤으면 클래스별 집계도 달라진다. 필터 칸의 장수(카메라·도메인·분할·태그·작업 배치)는 박스 저장으로
     // 바뀌지 않으니 다시 받지 않는다 — 전에는 0.6초 자동 저장마다 요청 여섯 개가 나갔다
     loadState({ lists: false }).catch(() => {});
@@ -1665,6 +1667,14 @@ async function saveBoxes() {
       // 넘기기를 막지 않는다. 예전에는 S.dirty 가 남아 새로 고칠 때까지 아무 데도 못 갔다
       S.dirty = false;
       toast("이 이미지는 DB 에서 지워져 수정을 저장하지 못했습니다 — 다른 이미지로 넘어가세요", true);
+    } else if (isClassChange(err) && S.cur && S.cur.id === id) {
+      // 다른 탭이 맨 끝 클래스를 지우고 같은 번호로 새 클래스를 더했다 — 서버는 아무것도 쓰지 않았다. 그린 것은 그대로 두고 저절로
+      // 보내지 않는다. 클래스 목록을 다시 받아 그 번호가 이제 무엇으로 보이는지 그린 뒤 사람이 고른다(resolveConflict)
+      S.conflict = { id, classes: err.data.classes_changed };
+      showConflict();
+      loadState({ lists: false })
+        .then(() => { if (S.cur && S.cur.id === id) { draw(); renderBoxList(); } })
+        .catch(() => {});
     } else if (isConflict(err) && S.cur && S.cur.id === id) {
       // 다른 탭·작업이 먼저 바꿨다 — 서버는 아무것도 쓰지 않았다. 그린 것(S.boxes·S.masks)과 수정 표시는 그대로 두고 묻는다
       S.conflict = { id, rev: err.data.rev };
@@ -1702,20 +1712,47 @@ function isConflict(err) {
   return !!err && err.status === 409 && !!err.data && err.data.conflict === true && Number.isInteger(err.data.rev);
 }
 
+/** 박스 저장의 409 가운데 '클래스 목록이 그사이 바뀌었다'(server put_boxes — 화면이 번호를 고를 때 본 이름과 지금 이름이 다르다). */
+function isClassChange(err) {
+  const c = err && err.status === 409 && err.data ? err.data.classes_changed : null;
+  return !!c && Array.isArray(c.indexes);
+}
+
+/** 저장에 실을 {번호: 이름} — 박스가 쓰는 번호 가운데 이 화면의 목록에 있는 것만. 서버가 쓰는 순간의 이름과 견준다(다른 탭이 맨 끝
+ *  클래스를 지우고 같은 번호로 새 클래스를 더했으면 409 — 전에는 번호만 보아 그린 박스가 말없이 새 클래스로 저장됐다). 목록 밖
+ *  번호는 싣지 않는다(서버가 번호로 400). */
+function usedClassNames(boxes) {
+  const out = {};
+  for (const b of boxes) if (b.cls >= 0 && b.cls < S.classes.length) out[b.cls] = S.classes[b.cls];
+  return out;
+}
+
+/** 클래스 목록이 바뀐 충돌의 '9번 cone → foo' 글. */
+function classChangeText(c) {
+  const was = c.was || {}, now = c.now || {};
+  return c.indexes.map((i) => `${i}번 ${was[i] ?? "?"} → ${now[i] ?? "없음"}`).join(", ");
+}
+
 /** 저장 칸의 충돌 표시(누르면 resolveConflict). markDirty 도 충돌 중이면 이것으로 둔다. */
 function showConflictLabel() {
   const el = $("#save-state");
   el.textContent = "충돌 · 저장 안 됨";
   el.className = "save-state conflict";
-  el.title = "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다. 그린 것은 화면에 남아 있고 저장하지 않았습니다 — 눌러서 고르세요"
-    + "(내 것으로 덮기 / 서버의 것 다시 읽기).";
+  el.title = S.conflict && S.conflict.classes
+    ? `클래스 목록이 그사이 바뀌었습니다(${classChangeText(S.conflict.classes)}). 그린 것은 화면에 남아 있고 저장하지 않았습니다 — `
+      + "박스의 클래스를 확인한 뒤 눌러서 고르세요(지금 화면대로 저장 / 서버의 것 다시 읽기)."
+    : "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다. 그린 것은 화면에 남아 있고 저장하지 않았습니다 — 눌러서 고르세요"
+      + "(내 것으로 덮기 / 서버의 것 다시 읽기).";
 }
 
 /** 충돌 표시 — 저장 칸에 남기고 한 번 알린다. 그린 것은 화면에 그대로다. */
 function showConflict() {
   showConflictLabel();
-  toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다. "
-    + "아래 '충돌' 표시를 눌러 고르세요", true);
+  toast(S.conflict && S.conflict.classes
+    ? `다른 탭에서 클래스 목록이 바뀌어(${classChangeText(S.conflict.classes)}) 저장하지 않았습니다 — 그린 것은 화면에 남아 `
+      + "있고, 클래스 목록은 새로 받았습니다. 박스의 클래스를 확인한 뒤 아래 '충돌' 표시를 눌러 고르세요"
+    : "다른 탭이나 작업이 이 이미지를 먼저 바꿔 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다. "
+      + "아래 '충돌' 표시를 눌러 고르세요", true);
 }
 
 /** 충돌을 사람이 푼다 — 확인: 지금 화면의 것으로 덮는다(409 가 알려 준 버전을 기준으로 다시 보낸다 — 그새 또 바뀌었으면
@@ -1723,10 +1760,17 @@ function showConflict() {
 async function resolveConflict() {
   const c = S.conflict;
   if (!c || !S.cur || S.cur.id !== c.id) return;
-  if (confirm("다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다.\n\n"
-    + "확인 — 지금 화면에 그린 것으로 덮어씁니다(다른 쪽이 바꾼 것은 변경 내역에 남습니다).\n"
-    + "취소 — 덮지 않습니다(다음 질문에서 서버의 것을 다시 읽을지 고릅니다).")) {
-    S.cur.rev = c.rev;
+  // 클래스 목록이 바뀐 충돌이면 그 번호가 이제 무엇인지 말하고 묻는다 — 확인하면 지금 화면(새로 받은 목록의 번호와 이름)대로 보낸다
+  const ask = c.classes
+    ? `다른 탭에서 클래스 목록이 바뀌었습니다(${classChangeText(c.classes)}).\n`
+      + "화면은 새 목록으로 다시 그렸습니다 — 그 번호의 박스는 이제 새 이름으로 보입니다.\n\n"
+      + "확인 — 지금 화면대로 저장합니다(박스의 클래스를 먼저 고쳤으면 고친 대로).\n"
+      + "취소 — 저장하지 않습니다(다음 질문에서 서버의 것을 다시 읽을지 고릅니다)."
+    : "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다.\n\n"
+      + "확인 — 지금 화면에 그린 것으로 덮어씁니다(다른 쪽이 바꾼 것은 변경 내역에 남습니다).\n"
+      + "취소 — 덮지 않습니다(다음 질문에서 서버의 것을 다시 읽을지 고릅니다).";
+  if (confirm(ask)) {
+    if (!c.classes) S.cur.rev = c.rev;      // 클래스 충돌은 이미지가 그대로다 — 이 화면이 본 버전으로 그대로 견준다
     S.conflict = null;
     S.dirty = true;
     await flushSave();
@@ -2456,13 +2500,16 @@ function refreshRows(ids) {
   });
 }
 
-/** 목록 줄의 박스 수를 n 으로 고친다(그 줄만). 예전에는 저장해도 목록을 다시 받기 전까지 열었을 때의 수가 남았다
- * . */
-function setRowBoxes(id, n) {
+/** 목록 줄의 박스 수를 n 으로, 우선순위(목록의 색)를 uncertainty 로 고친다(그 줄만 — 서버가 저장하며 센 값). 예전에는 저장해도
+ *  목록을 다시 받기 전까지 열었을 때의 수가 남았고, 가릴 영역만 바꾼 저장은 서버가 우선순위를 다시 매겨도 색이 그대로였다
+ *  (2026-12-07 리뷰). uncertainty 를 안 주면(옛 서버) 색은 그대로 둔다. */
+function setRowBoxes(id, n, uncertainty) {
   const row = S.images.find((im) => im.id === id);
-  if (!row || n === undefined || row.n_boxes === n) return;
-  row.n_boxes = n;
-  refreshRows([id]);
+  if (!row) return;
+  let changed = false;
+  if (n !== undefined && row.n_boxes !== n) { row.n_boxes = n; changed = true; }
+  if (typeof uncertainty === "number" && row.uncertainty !== uncertainty) { row.uncertainty = uncertainty; changed = true; }
+  if (changed) refreshRows([id]);
 }
 
 /** 승인·건너뛰기(setStatus)·도메인(Q·W·E)·태그(T)·'새로 받기'(refreshList)는 하나씩만 돈다 — 하나가 도는 동안 들어온
@@ -3535,7 +3582,7 @@ async function restoreEntry(h) {
     S.ghost = null;
     showSaved(r.n_boxes);
     setHistCount(r.n_history);
-    setRowBoxes(id, r.n_boxes);
+    setRowBoxes(id, r.n_boxes, r.uncertainty);
     refresh();
     loadHistory();
     loadState().catch(() => {});
@@ -3757,6 +3804,9 @@ async function openSamePlace() {
     imageId: S.cur.id,
     box: [b.cx, b.cy, b.w, b.h],
     to: b.cls,
+    // 받는 클래스의 이름 — 창을 연 때 본 것. 적용할 때 실어 서버가 그 번호의 지금 이름과 견준다(그새 다른 탭이 지우고 같은 번호로
+    // 새 클래스를 더했으면 409 — store.set_class_bulk 의 to_name)
+    toName: b.cls < S.classes.length ? S.classes[b.cls] : null,
     from: from0,
     // 원래 클래스 그대로라면(클래스를 안 바꾸고 G) 다른 클래스로 적힌 것을 끌어오려는 뜻이다
     any: from0 === b.cls,
@@ -3840,7 +3890,7 @@ async function openSamePlace() {
     $("#sp-apply").disabled = true;
     try {
       const r = await api(`/api/images/${st.imageId}/same-place/apply`,
-        { method: "POST", body: { ...body(), expected: st.preview.to_change } });
+        { method: "POST", body: { ...body(), expected: st.preview.to_change, ...(st.toName != null ? { to_name: st.toName } : {}) } });
       if (modalIs(dlg)) closeModal();
       toast(`${r.changed.toLocaleString()}장을 바꿨습니다 — 되돌리려면 '변경 기록' → 일괄 수정 묶음`);
       loadState().catch(() => {});
@@ -4214,6 +4264,7 @@ async function loadState({ lists = true } = {}) {
   if (lists) loadFilterLists();
   noteQueue(st.queue, st.job);
   if (st.job && st.job.status === "running" && !S.jobPoll) watchJob(st.job.id);
+  noteDequeued(st.dequeued, st.job);
   queuePollNext();
 }
 
@@ -4736,6 +4787,7 @@ function noteQueue(queue, job) {
   const now = job && job.status === "running" ? job : null;
   const sig = JSON.stringify([q.map((x) => [x.id, x.position]), now ? [now.id, now.kind, now.work_batch ?? null] : null]);
   const changed = sig !== S.queueSig;
+  for (const x of q) S.queueSeen.add(x.id);     // 서 있는 것을 보았다 — 시작해 끝나면 noteDequeued 가 알린다
   S.queue = q;
   S.jobNow = now;
   S.queueSig = sig;
@@ -4749,6 +4801,25 @@ function queuePollNext() {
   clearTimeout(S.queuePoll);
   S.queuePoll = null;
   if (S.queue.length && !S.jobPoll) S.queuePoll = setTimeout(() => loadState({ lists: false }).catch(() => {}), 3000);
+}
+
+/** 이 탭이 서 있는 것으로 본 항목이 시작해 이미 끝났으면 알린다(`/api/state` 의 dequeued — 대기열에서 시작한 최근 작업, jobs.from_queue).
+ *  상태는 3초마다(또는 앞 작업이 끝날 때) 받으므로, 그 사이 시작해 빨리 실패한 작업은 받을 때 이미 '실패' 라 작업 칸이 따라가지
+ *  않았고 아무것도 뜨지 않았다(2026-12-07 리뷰). 지금 작업(cur)이면 작업 칸으로 따라가 결과를 그리고(watchJob — 끝난 작업이면 한 번
+ *  받아 알리고 목록을 다시 받는다), 그 뒤 다음 항목이 이어 시작해 지금 작업이 아니게 된 것은 알림만 띄운다. 도는 것은 위의 감시가
+ *  따라가니 알린 것으로 친다. 옛 서버는 dequeued 를 주지 않는다 → 아무것도 안 한다. */
+function noteDequeued(list, cur) {
+  if (!Array.isArray(list)) return;
+  for (const j of [...list].sort((a, b) => a.id - b.id)) {
+    if (j.queued_id == null || !S.queueSeen.has(j.queued_id)) continue;
+    S.queueSeen.delete(j.queued_id);
+    if (j.status === "running") continue;
+    if (cur && cur.id === j.id) {
+      if (!S.jobPoll) watchJob(j.id);
+      continue;
+    }
+    toast(j.status === "error" ? `실패: ${jobTitle(j)} — ${j.error}` : `${jobTitle(j)} 완료`, j.status === "error");
+  }
 }
 
 /** 이미지를 바꾸는 작업 — 끝나면 지금 이미지를 서버와 맞춘다(syncCurrentAfterJob). 학습·스캔·내보내기는 보던 이미지를

@@ -122,11 +122,11 @@ def test_track_csv_round_trip(tmp_path):
     assert te.read_tracks(tmp_path / "v.csv") == dets
 
 
-def run_dir(root, tag, video="v.mp4", seconds=0.0):
+def run_dir(root, tag, video="v.mp4", seconds=0.0, frames=0):
     d = root / tag
     d.mkdir(parents=True)
     (d / "groups.json").write_text(json.dumps({"config": {"imgsz": 640, "weights": "w.pt"}}), encoding="utf-8")
-    (d / "summary.jsonl").write_text(json.dumps({"video": video, "group": "g", "stride": 1, "fps_proc": 30.0,
+    (d / "summary.jsonl").write_text(json.dumps({"video": video, "group": "g", "stride": 1, "fps_proc": 30.0, "frames": frames,
                                                  "seconds": seconds, "width": 640, "height": 360}) + "\n", encoding="utf-8")
     te.write_tracks(d / f"{Path(video).stem}.csv", [])
 
@@ -174,3 +174,15 @@ def test_a_box_off_the_frame_gives_a_blank_crop_not_a_crash(tmp_path, monkeypatc
     assert tc.make_sheet([("v.mp4", j)], {"v.mp4": tmp_path / "v.mp4"}, {"v.mp4": 1}, {"v.mp4": {}},
                          tmp_path / "s.jpg") == 1
     assert (tmp_path / "s.jpg").is_file()
+
+
+def test_runs_that_processed_different_lengths_stop(tmp_path, monkeypatch):
+    """한쪽만 --max-frames 로 줄인 실행끼리(2026-12-07 리뷰) — 짧은 쪽이 끝난 뒤의 프레임은 짝이 없어 이은 곳이 0 인데 분은 견줄 쪽
+    길이로 세어 분당 cross 가 줄어 보였다. 이제 처리한 프레임 수가 다르면 멈춘다."""
+    run_dir(tmp_path, "a", seconds=60.0, frames=1800)
+    run_dir(tmp_path, "b", seconds=600.0, frames=18000)
+    (tmp_path / "v.mp4").write_bytes(b"")
+    monkeypatch.setattr(sys, "argv", ["track_compare", str(tmp_path / "v.mp4"), "--base", "a", "--other", "b",
+                                      "--out", str(tmp_path), "--sheet-cross", "0", "--sheet-repair", "0"])
+    with pytest.raises(SystemExit, match="처리한 프레임 수가 다릅니다.*a 1800 · b 18000"):
+        tc.main()

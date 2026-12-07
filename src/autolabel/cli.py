@@ -198,10 +198,14 @@ def cmd_check(args) -> int:
 def cmd_repair(args) -> int:
     """앱 밖에서 쓴 꼴의 줄(integrity.py — 정수가 아닌 클래스 번호·숫자가 아닌 좌표·이미지 행이 없는 박스와 영역·읽을 수 없는 영역)을
     보거나(기본) 지운다(--apply — 먼저 DB 사본). 그런 줄이 있는 DB 는 Store 가 열지 않으니 Store 를 거치지 않는다."""
-    from .integrity import _CHECKS, repair
+    from .integrity import _CHECKS, NewerSchema, repair
 
     cfg = Config.load(args.config)
-    result = repair(cfg.db, apply=args.apply)
+    try:
+        result = repair(cfg.db, apply=args.apply)
+    except NewerSchema as exc:          # 더 새 프로그램이 만든 DB — 이 판의 규칙으로 지우지 않는다
+        print(f"[중단] {exc}")
+        return 2
     counts = result["counts"]
     if not counts:
         print(f"고칠 줄이 없습니다: {cfg.db}")

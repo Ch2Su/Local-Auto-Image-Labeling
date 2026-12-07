@@ -208,12 +208,34 @@ def _logged(value, kind):
     return value
 
 
+class NewerSchema(RuntimeError):
+    """repair — 이 DB 는 더 새 프로그램이 만든 것이다(`PRAGMA user_version` 이 `store.SCHEMA_VERSION` 보다 크다). 아무것도 지우지
+    않았다. 더 새 판에서는 이 판이 손상으로 보는 줄이 정상일 수 있다(예: 새 열·새 꼴의 영역) — `Store` 가 그런 DB 를 열지 않는 것과 같다."""
+
+    def __init__(self, found: int, mine: int, db: Path | str):
+        super().__init__(f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {mine}) — 고치지 않았습니다. "
+                         f"프로그램을 새 것으로 바꾼 뒤 그 판의 repair 를 쓰세요: {db}")
+        self.found = found
+        self.mine = mine
+
+
+def _refuse_newer(con: sqlite3.Connection, db: Path | str) -> None:
+    """DB 의 스키마 번호가 이 프로그램보다 크면 `NewerSchema` — repair 가 보기 전과, 지우는 트랜잭션 안에서 부른다."""
+    from .store import SCHEMA_VERSION
+
+    found = int(con.execute("PRAGMA user_version").fetchone()[0])
+    if found > SCHEMA_VERSION:
+        raise NewerSchema(found, SCHEMA_VERSION, db)
+
+
 def repair(db: Path | str, apply: bool = False) -> dict:
     """손상된 줄을 지운다 — apply=False 면 보기만. 지우기 전에 `backups/<이름>_before_repair_<시각>.db` 로 DB 를 뜨고, 지운 줄의 값을
     그 옆의 `.txt` 에 남긴다(되살리기는 사본에서). 돌려주는 것: {"counts": {키: 수}, "backup": 사본 경로 | None, "log": 기록 경로 | None}.
 
     줄을 SQL 로 바로 지운다 — 앱의 변경 이력(`store._replace_boxes`)을 거치지 않는다. 이 줄들은 앱 밖에서 쓴 것이라 이력에도
-    화면에도 나온 적이 없고, 이력 JSON 으로 옮길 수도 없다(읽을 수 없는 영역). 검수 서버를 끈 뒤에 돌릴 것."""
+    화면에도 나온 적이 없고, 이력 JSON 으로 옮길 수도 없다(읽을 수 없는 영역). 검수 서버를 끈 뒤에 돌릴 것.
+    **더 새 프로그램이 만든 DB(스키마 번호가 더 큰 것)는 보지도 지우지도 않는다**(`NewerSchema` — 그 판에서는 정상인 줄을 이 판의
+    규칙으로 지울 수 있다. 전에는 `Store` 는 열지 않는 그 DB 에서 줄을 지웠다, 2026-12-07 리뷰)."""
     from datetime import datetime
 
     from .store import copy_db
@@ -223,6 +245,7 @@ def repair(db: Path | str, apply: bool = False) -> dict:
         raise FileNotFoundError(f"DB 가 없습니다: {db}")
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)   # 보기만 할 때는 쓰지 않는 연결로
     try:
+        _refuse_newer(con, db)
         found = check(con)
         result = {"counts": found.counts(), "backup": None, "log": None}
         if not found or not apply:
@@ -237,6 +260,7 @@ def repair(db: Path | str, apply: bool = False) -> dict:
         copy_db(db, backup)
         con = sqlite3.connect(db, timeout=30.0)
         con.execute("BEGIN IMMEDIATE")
+        _refuse_newer(con, db)                  # 사본을 뜨는 사이 새 프로그램이 올렸을 수 있다 — 지우는 트랜잭션 안에서 다시
         found = check(con)                      # 사본을 뜨는 사이에 바뀌었을 수 있다 — 같은 트랜잭션에서 다시 센다
         log = backup.with_suffix(".txt")
         lines = [f"labeler.py repair — {db} 에서 지운 줄(지우기 전 사본: {backup})"]

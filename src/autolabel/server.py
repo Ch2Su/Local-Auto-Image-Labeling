@@ -62,8 +62,8 @@ from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
-                    ClassChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, Store, TagFilter, TemplateExists,
-                    UnknownClass)
+                    ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, Store, TagFilter,
+                    TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -123,6 +123,9 @@ class BoxesIn(BaseModel):
     # 이 화면이 마지막으로 본 편집 버전(GET 의 rev·앞 저장의 응답 rev). 지금 버전과 다르면 409 — 그 사이 다른 탭·작업이 바꿨다
     # (store.set_boxes_rev). 없으면(옛 화면·도구) 견주지 않고 덮는다
     rev: int | None = None
+    # 이 화면이 박스의 클래스 번호를 고를 때 든 {번호: 이름}(박스가 쓰는 번호만). 쓰는 트랜잭션에서 지금 이름과 다르면 409 —
+    # 다른 탭이 맨 끝 클래스를 지우고 같은 번호로 새 클래스를 더했다(2026-12-07 리뷰). 없으면(옛 화면·도구) 번호만 본다
+    class_names: dict[int, str] | None = None
 
 
 class StatusIn(BaseModel):
@@ -287,6 +290,7 @@ class SamePlaceIn(BaseModel):
     from_cls: list[int] | None = None       # None 이면 모든 클래스
     iou: float = Field(0.85, ge=0.3, le=1.0)
     expected: int | None = None             # 적용 때: 미리 보기에서 본 '바꿀 이미지 수'
+    to_name: str | None = None              # 적용 때: 화면이 받는 클래스를 고를 때 본 이름 — 다르면 409 (BoxesIn.class_names)
 
 
 class BatchIn(BaseModel):
@@ -671,13 +675,21 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     class_lock = threading.Lock()
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
-                   masks: list | None = None, expect_rev: int | None = None):
+                   masks: list | None = None, expect_rev: int | None = None,
+                   class_names: dict[int, str] | None = None):
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
         expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
-        아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다)."""
+        아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다). class_names(화면이 번호를 고를
+        때 든 {번호: 이름})를 주면 이름이 다를 때 store.ClassesChanged(아무것도 안 씀 — 그새 지우고 같은 번호로 새 클래스를 더했다)."""
         # 우선순위는 store 가 쓴 뒤의 가릴 영역으로 매긴다(가려져 학습에서 빠지는 박스는 세지 않는다 — store.scored_boxes)
         return store.set_boxes_rev(image_id, boxes, score=score_of, source=source, batch=batch,
-                                   masks=masks, expect_rev=expect_rev, check_classes=True)
+                                   masks=masks, expect_rev=expect_rev,
+                                   check_classes=True if class_names is None else class_names)
+
+    def saved_score(image_id: int):
+        """저장한 뒤 이 이미지의 검수 우선순위 — 화면이 목록 줄의 색을 맞춘다(가릴 영역만 바꾼 저장도 값이 바뀐다)."""
+        row = store.get_image(image_id)
+        return row["uncertainty"] if row else None
 
     def check_mask_count(masks_in: list[MaskIn]) -> None:
         """한 장 한도(MAX_MASKS)와 다각형 꼭짓점 한도(MAX_POINTS) — 넘으면 400 (화면 app.js 도 같은 한도로 막는다)."""
@@ -728,6 +740,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "confident_at": float(cfg.get("predict.confident_at", 0.90)),
             "job": job.to_dict() if job else None,
             "queue": jobs.queue(),          # 대기열(배치 자동 라벨링 — jobs.py 머리말)
+            "dequeued": jobs.from_queue(),  # 대기열에서 시작한 최근 작업 — 화면이 보지 못한 사이 끝난 것을 알린다(app.js noteDequeued)
             "paths": ui_paths,
         }
 
@@ -1269,12 +1282,30 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             if box.is_valid():
                 boxes.append(box)
         masks = clean_mask_input(row, payload.masks)
+        # 화면이 고를 때 본 이름 — 박스가 쓰는 번호만 견준다(쓰지 않는 번호의 이름이 바뀐 것은 이 저장과 상관없다)
+        names = None
+        if payload.class_names is not None:
+            used = {b.cls for b in boxes}
+            names = {k: v for k, v in payload.class_names.items() if k in used}
         try:
-            n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev)
+            n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev,
+                                                class_names=names)
         except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다 — 아무것도 쓰지 않았다
             raise HTTPException(400, f"없는 클래스 인덱스입니다: {', '.join(map(str, exc.missing))}") from exc
+        except ClassesChanged as exc:
+            # 화면이 번호를 고를 때 본 이름과 지금 이름이 다르다 — 다른 탭이 맨 끝 클래스를 지우고 같은 번호로 새 클래스를 더했다.
+            # 아무것도 쓰지 않았다. 화면은 그린 것을 둔 채 클래스 목록을 다시 받고 사람에게 묻는다(app.js saveBoxes·resolveConflict)
+            now = store.get_classes()
+            was = {i: names[i] for i in exc.indexes if names and i in names}
+            return JSONResponse(status_code=409, content={
+                "detail": "클래스 목록이 그사이 바뀌어 저장하지 않았습니다("
+                          + ", ".join(f"{i}번 {was.get(i, '?')} → {now[i] if i < len(now) else '없음'}" for i in exc.indexes)
+                          + ") — 그린 것은 화면에 남아 있습니다.",
+                "classes_changed": {"indexes": exc.indexes, "was": {str(i): n for i, n in was.items()},
+                                    "now": {str(i): now[i] for i in exc.indexes if i < len(now)}},
+                "classes": now})
         except EditConflict as exc:
             # 그 사이 다른 탭·작업이 이 이미지를 바꿨다 — 아무것도 쓰지 않았다. 화면은 그린 것을 그대로 두고 사람에게 묻는다
             # (app.js saveBoxes·resolveConflict, 2026-11-29 GPT-6.2 Astra 리뷰)
@@ -1282,7 +1313,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다.",
                 "conflict": True, "rev": exc.rev})
         return {"ok": True, "n_boxes": n_after, "n_before": n_before,
-                "n_history": store.history_count(image_id), "rev": rev}
+                "n_history": store.history_count(image_id), "rev": rev, "uncertainty": saved_score(image_id)}
 
     # ------------------------------------------------------------- 변경 이력
 
@@ -1321,7 +1352,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             return JSONResponse(status_code=409, content={
                 "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 되돌리지 않았습니다 — 다시 읽어 확인할 것.",
                 "conflict": True, "rev": exc.rev})
-        return {"ok": True, "n_boxes": n_after, "n_before": n_before, "rev": rev,
+        return {"ok": True, "n_boxes": n_after, "n_before": n_before, "rev": rev, "uncertainty": saved_score(image_id),
                 "n_history": store.history_count(image_id),
                 "boxes": [b.to_dict() for b in store.get_boxes(image_id)],
                 "masks": [to_wire(m) for m in store.get_masks(image_id)]}
@@ -1383,11 +1414,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         # 찾을 때 본 박스 값 — 적용하는 트랜잭션 안에서 그대로인지 다시 본다(박스 행 id 는 다시 쓰일 수 있다)
         expect = {m["id"]: (int(m["cls"]), m["cx"], m["cy"], m["w"], m["h"]) for m in change}
         try:
-            n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect)
+            n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect,
+                                     to_name=payload.to_name)
         except BulkChanged as exc:
             raise HTTPException(409, f"미리 본 뒤로 대상 박스가 바뀌었습니다 — 다시 확인하고 적용하세요. ({exc})") from exc
         except UnknownClass as exc:             # _same_place 의 확인 뒤 그새 그 클래스를 지웠다
             raise HTTPException(400, "없는 클래스 번호입니다.") from exc
+        except ClassesChanged as exc:           # 화면이 고른 뒤 그새 지우고 같은 번호로 새 클래스를 더했다 — 아무것도 안 바꿨다
+            raise HTTPException(409, f"클래스 목록이 그사이 바뀌어({payload.to_cls}번이 '{payload.to_name}' 이 아닙니다) 바꾸지 "
+                                     "않았습니다 — 창을 닫고 클래스를 다시 고르세요.") from exc
         return {"changed": n, "batch": batch}
 
     @app.post("/api/history/batch/revert")

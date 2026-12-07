@@ -102,7 +102,12 @@ CLAUDE.md 의 절이다.
   자동 라벨링(`store.apply_prediction`)은 그 장을 '바뀐 장' 으로 넘긴다. 서버 안의 지우기·목록 바꾸기는 `jobs.idle()` 안이다(`jobs`·
   `class_lock` 은 이 프로세스 안의 잠금). **도구의 `set_boxes`·`ingest_batch` 는 보지 않는다** — 시드 COCO 넣기만
   `ingest_batch(check_classes={번호: 이름})` 로 번호와 이름까지 본다(`UnknownClass`·`ClassesChanged`). **서버에 클래스 번호를 쓰는 새 길도
-  트랜잭션 안에서 볼 것.** 다른 탭이 지우고 같은 번호로 새 클래스를 더했으면 옛 목록을 든 탭의 저장은 막지 못한다(저장에 이름을 싣지 않는다).
+  트랜잭션 안에서 볼 것.** **번호가 다시 쓰여도(맨 끝을 지우고 같은 번호로 새 클래스를 더함) 옛 이름으로 쓰지 않는다**(2026-12-07 리뷰):
+  화면의 박스 저장은 쓰는 클래스의 `{번호: 이름}`(`class_names` — 화면 `usedClassNames`)을, 같은 자리 일괄 수정은 받는 이름(`to_name`)을
+  싣고 서버가 같은 트랜잭션에서 견준다(`store._check_classes` → `ClassesChanged`, 409 `classes_changed` — `conflict` 키 없이. 화면은 그린
+  것을 남긴 채 자동 저장을 멈추고 목록을 다시 받아 새 이름으로 저장할지 묻는다). 자동 라벨링은 시작할 때 읽은 이름을
+  `apply_prediction(class_names=)` 로 넘겨 그 장을 '바뀐 장' 으로 넘긴다. **이름을 안 싣는 옛 클라이언트·도구는 번호만 본다**(지우기만 막음).
+  `tests/test_class_reuse.py`.
 - `classes.txt` 를 못 써도 클래스 바꾸기는 성공이다(DB 가 기준) — 서버의 더하기·지우기·목록 바꾸기와 `projects.change_model` 은
   `config.write_classes_txt` 로 쓰고 못 쓰면(`data.classes_txt` 가 경로가 아니어도) 응답의 `warning`. `create_project`·
   `ingest.discover_classes`·`tools/merge_class.py` 는 직접 쓰고 못 쓰면 멈춘다. 내보내기의 `classes.txt` 는 다른 파일이다.

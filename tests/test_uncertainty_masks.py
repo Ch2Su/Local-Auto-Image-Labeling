@@ -64,6 +64,22 @@ def test_masking_a_vague_box_takes_it_out_of_the_list_colour(client, store, add_
     assert unc(store, i) == both
 
 
+def test_the_save_reply_carries_the_new_score_for_the_list_row(client, store, add_image):
+    """저장 응답에 다시 매긴 우선순위를 싣는다 — 화면(app.js saveBoxes → setRowBoxes)이 목록 줄의 색을 그 값으로 바꾼다. 전에는 박스 수만
+    실어 가릴 영역만 바꾼 저장은 DB 값이 바뀌어도 목록을 다시 받기 전까지 색이 그대로였다(2026-12-07 리뷰). 되돌리기 응답도 같다."""
+    i = add_image("u6.jpg", status="pending")
+    r = client.put(f"/api/images/{i}/boxes", json={"boxes": [SURE, VAGUE]})
+    both = score([as_box(SURE), as_box(VAGUE)])
+    assert r.status_code == 200 and r.json()["uncertainty"] == both == unc(store, i)
+    r = client.put(f"/api/images/{i}/boxes", json={"boxes": [SURE, VAGUE], "masks": [OVER_VAGUE]})
+    assert r.json()["uncertainty"] == score([as_box(SURE)]) == unc(store, i) != both
+    entry = store.box_history(i)[0]                       # 맨 위 = 마지막 저장(영역을 더한 것) — 그 전으로
+    r = client.post(f"/api/images/{i}/history/{entry['id']}/restore",
+                    json={"which": "before", "rev": store.get_image(i)["rev"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["uncertainty"] == unc(store, i) == both
+
+
 def test_a_mask_that_covers_less_than_half_does_not_change_it(client, store, add_image):
     i = add_image("u2.jpg", status="pending")
     assert client.put(f"/api/images/{i}/boxes", json={"boxes": [SURE, VAGUE], "masks": [EDGE_VAGUE]}).status_code == 200

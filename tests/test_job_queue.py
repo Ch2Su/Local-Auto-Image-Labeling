@@ -267,7 +267,7 @@ def screen(tmp_path_factory) -> dict:
         *(js_function(work, n) for n in ("workQueueInfo", "workFirstStatus", "workOpenLabel", "workCard")),
         "let VIEW = 'label', renders = 0;",
         "const workRender = () => { renders++; };",
-        "const S = { queue: [], jobNow: null, queueSig: '' };",
+        "const S = { queue: [], jobNow: null, queueSig: '', queueSeen: new Set() };",
         "const W = { busy: new Set() };",
         "const camLabel = (c) => c.key, wkWhen = () => '';",
         "const fake = () => ({ textContent: '', title: '' });",
@@ -354,3 +354,104 @@ def test_a_reply_for_an_item_that_started_meanwhile_is_the_started_job(client, s
     finally:
         GatedLabeler.gate.set()
     assert wait_job(client, got)["status"] == "done" and GatedLabeler.ran == [a, b]
+
+
+# ================================================================= 서 있던 것이 상태를 받기 전에 끝났다 (2026-12-07 리뷰)
+# 화면은 `/api/state` 의 '지금 작업' 하나만 받는다 — 서 있던 것이 시작해 3초 폴링(또는 앞 작업의 끝 처리) 전에 실패하면 받을 때 이미
+# '실패' 라 작업 칸이 따라가지 않았고, 그 뒤 다음 항목이 이어 시작했으면 지금 작업도 아니라 아무것도 뜨지 않았다. 이제 대기열에서
+# 시작한 작업은 그 대기 항목 번호(queued_id)를 들고, `/api/state` 의 dequeued 가 최근 것을 준다 — 화면은 본 항목 번호로 찾아 알린다.
+
+
+def test_a_job_started_from_the_queue_carries_its_item_number_and_is_listed():
+    man = JobManager()
+    order: list[str] = []
+    gate = threading.Event()
+    _, first = man.submit("predict", gated(order, "a", gate), key="predict:1", work_batch=1)
+    _, qb = man.submit("predict", gated(order, "b", fail=True), key="predict:2", work_batch=2)
+    _, qc = man.submit("predict", gated(order, "c"), key="predict:3", work_batch=3)
+    gate.set()
+    settle(man)
+    assert order == ["a", "b", "c"] and first.queued_id is None and first.to_dict()["queued_id"] is None
+    got = man.from_queue()
+    assert [(j["queued_id"], j["work_batch"], j["status"]) for j in got] == [(qc.id, 3, "done"), (qb.id, 2, "error")]
+    assert "b 실패" in got[1]["error"] and "log" not in got[1]
+    assert man.current().to_dict()["queued_id"] == qc.id
+    assert len(man.from_queue(limit=1)) == 1
+
+
+def test_state_lists_the_jobs_started_from_the_queue(client, store, add_image, monkeypatch):
+    monkeypatch.setattr("autolabel.server.AutoLabeler", GatedLabeler)
+    GatedLabeler.ran = []
+    GatedLabeler.gate = threading.Event()
+    a, b = store.create_work_batch("scan"), store.create_work_batch("scan")
+    try:
+        first = client.post("/api/jobs/predict", json={"work_batch": a}).json()
+        qb = client.post("/api/jobs/predict", json={"work_batch": b}).json()["queued"]["id"]
+        assert client.get("/api/state").json()["dequeued"] == []
+    finally:
+        GatedLabeler.gate.set()
+    wait_job(client, first)
+    for _ in range(1000):
+        st = client.get("/api/state").json()
+        if not st["queue"] and st["job"]["status"] != "running":
+            break
+        threading.Event().wait(0.01)
+    assert [(j["queued_id"], j["work_batch"], j["status"]) for j in st["dequeued"]] == [(qb, b, "done")]
+    assert st["job"]["queued_id"] == qb
+
+
+@pytest.fixture(scope="module")
+def dequeued(tmp_path_factory) -> dict:
+    """app.js 의 noteDequeued — 본 항목(queueSeen)이 시작해 끝났으면 알리거나(지금 작업이 아니면) 작업 칸으로 따라간다(지금 작업)."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        js_const_lines(app, "JOB_NAME"),
+        *(js_function(app, n) for n in ("noteDequeued", "noteQueue", "jobTitle")),
+        "let VIEW = 'label';",
+        "const workRender = () => {};",
+        "const S = { queue: [], jobNow: null, queueSig: '', queueSeen: new Set(), jobPoll: null };",
+        "const toasts = [], watched = [];",
+        "const toast = (m, bad) => toasts.push([m, !!bad]);",
+        "const watchJob = (id) => watched.push(id);",
+        "const j = (id, qid, status, wb, error = null) => ({ id, kind: 'predict', scope: `작업 ${wb}의 미라벨`, status, error,",
+        "  work_batch: wb, queued_id: qid });",
+        "const out = {};",
+        # 이 탭이 본 대기열: 항목 4(배치 8)·5(배치 9). 다음 받기 때는 둘 다 빠졌고 — 4 는 빨리 실패, 5 가 이어 시작해 지금 작업
+        "noteQueue([{ id: 4, work_batch: 8, position: 1 }, { id: 5, work_batch: 9, position: 2 }], null);",
+        "noteQueue([], null);",
+        "noteDequeued([j(12, 5, 'error', 9, 'GPU 없음'), j(11, 4, 'error', 8, '모델 없음'), j(10, 1, 'done', 7)], j(12, 5, 'error', 9));",
+        "out.first = { toasts: toasts.splice(0), watched: watched.splice(0), seen: [...S.queueSeen] };",
+        # 같은 목록을 또 받아도 다시 알리지 않는다
+        "noteDequeued([j(12, 5, 'error', 9, 'GPU 없음'), j(11, 4, 'error', 8, '모델 없음')], j(12, 5, 'error', 9));",
+        "out.again = { toasts: toasts.splice(0), watched: watched.splice(0) };",
+        # 도는 것은 알리지 않는다(위의 감시가 따라간다) — 본 것으로 치고 끝나도 두 번 알리지 않는다
+        "noteQueue([{ id: 6, work_batch: 3, position: 1 }], null); noteQueue([], null);",
+        "noteDequeued([j(13, 6, 'running', 3)], j(13, 6, 'running', 3));",
+        "noteDequeued([j(13, 6, 'error', 3, 'x')], j(13, 6, 'error', 3));",
+        "out.running = { toasts: toasts.splice(0), watched: watched.splice(0) };",
+        # 이미 이 작업을 감시하는 중이면(S.jobPoll) 따라가지 않는다 · 성공한 것은 '완료' · 옛 서버(dequeued 없음)는 아무것도
+        "noteQueue([{ id: 7, work_batch: 2, position: 1 }, { id: 8, work_batch: 5, position: 2 }], null); noteQueue([], null);",
+        "S.jobPoll = 1; noteDequeued([j(15, 8, 'done', 5), j(14, 7, 'done', 2)], j(15, 8, 'done', 5)); noteDequeued(undefined, null);",
+        "out.done = { toasts: toasts.splice(0), watched: watched.splice(0) };",
+        "process.stdout.write(JSON.stringify(out));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("dequeued_js"))
+
+
+def test_a_quick_failure_of_a_seen_item_is_shown(dequeued):
+    first = dequeued["first"]
+    assert first["watched"] == [12]                       # 지금 작업 — 작업 칸으로 따라가 결과를 그린다
+    assert first["toasts"] == [["실패: 자동 라벨링 — 작업 8의 미라벨 — 모델 없음", True]]   # 그 앞에 끝난 것은 알림으로
+    assert first["seen"] == []                            # 본 적 없는 항목 1(작업 10)은 건드리지 않았다
+
+
+def test_each_item_is_announced_once(dequeued):
+    assert dequeued["again"] == {"toasts": [], "watched": []}
+    assert dequeued["running"] == {"toasts": [], "watched": []}
+
+
+def test_success_is_announced_and_a_watched_job_is_not_followed_twice(dequeued):
+    assert dequeued["done"] == {"toasts": [["자동 라벨링 — 작업 2의 미라벨 완료", False]], "watched": []}

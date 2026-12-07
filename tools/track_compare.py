@@ -258,6 +258,11 @@ def main() -> None:
                     raise SystemExit(f"[중단] {args.base} 에 {vname} 이 없습니다")
                 if br["stride"] != r["stride"]:
                     raise SystemExit(f"[중단] {vname}: 처리 간격이 다릅니다({br['stride']} · {r['stride']}) — 같은 fps 끼리만 견준다")
+                if br["frames"] != r["frames"]:
+                    # 한쪽만 --max-frames 로 줄였다 — 짧은 쪽이 끝난 뒤의 프레임은 짝이 없어 이은 곳이 0 인데 분(minutes)은 견줄 쪽
+                    # 길이로 세어, 분당 cross 가 줄어 보였다(2026-12-07 리뷰). 같은 구간을 처리한 실행끼리만 견준다
+                    raise SystemExit(f"[중단] {vname}: 처리한 프레임 수가 다릅니다({args.base} {br['frames']} · {tag} {r['frames']})"
+                                     " — --max-frames 가 같은 실행끼리만 견준다")
                 stem = Path(vname).stem
                 base = read_tracks(root / args.base / f"{stem}.csv")
                 other = read_tracks(root / tag / f"{stem}.csv")

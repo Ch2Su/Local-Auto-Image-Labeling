@@ -531,7 +531,7 @@ async function npCase(how, ans) {
 async function spCase(how, ans) {
   reset();
   const before = UNHANDLED.length;
-  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
+  S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
   await openSamePlace();
   await tick();
   const g1 = MODAL.seq;
@@ -546,7 +546,7 @@ async function spCase(how, ans) {
   } else if (how === "reopen") {
     // 닫고 다른 박스로 같은 자리 창을 다시 연다 — 그 창의 미리 보기는 바로 온다(적용의 답만 기다린다)
     closeModal();
-    S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.7, cy: 0.7, w: 0.1, h: 0.1, cls: 2, cls0: 0 }] };
+    S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.7, cy: 0.7, w: 0.1, h: 0.1, cls: 2, cls0: 0 }] };
     await openSamePlace();
     await tick();
   }
@@ -563,12 +563,12 @@ async function spCovered(how) {
   // G 를 누르고 저장을 기다리는 사이 — 그대로(same)·변경 기록을 열었다(other)·다른 이미지로 갔다(moved). 저장이 끝나도 그새 연 창을
   // 같은 자리 창으로 덮지 않고, 다른 이미지면 열지 않는다(modal-app-4)
   reset();
-  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
+  S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
   HOLD_SAVE = true;
   const run = openSamePlace();                         // PENDING[0] = 저장
   await tick();
   if (how === "other") { await openAudit("shrunk"); await tick(); }
-  else if (how === "moved") S = { cur: { id: 8 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 2, cls0: 0 }] };
+  else if (how === "moved") S = { cur: { id: 8 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 2, cls0: 0 }] };
   const g1 = MODAL.seq;
   answer(true, 0);
   await run;
@@ -582,7 +582,7 @@ async function spTwice() {
   // G 를 누르고 저장을 기다리는 사이 G(또는 같은 자리 단추)를 한 번 더 — 둘째는 버리고 첫째가 연다. 둘째가 첫째의 창을 '다른 창' 이라고
   // 알리지 않는다. 저장이 실패한 뒤에도 G 는 다시 먹는다(기다리는 표시가 남지 않는다 — 3988424 독립 검증 ma-3)
   reset();
-  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
+  S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
   HOLD_SAVE = true;
   const g0 = MODAL.seq;
   const first = openSamePlace();
@@ -617,11 +617,11 @@ async function spStale(lateA = SP_A) {     // lateA — 앞 창의 늦은 답(�
   // 박스 A(car→truck)로 연 창을 미리 보기를 받기 전에 닫고 박스 B(car→bus)로 다시 연다 — B 의 미리 보기가 먼저, A 의 것이 늦게 온다
   reset();
   HOLD_PREVIEW = true;
-  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
+  S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, cls: 1, cls0: 0 }] };
   await openSamePlace();
   const gA = MODAL.seq;
   closeModal();
-  S = { cur: { id: 7 }, sel: 0, boxes: [{ cx: 0.7, cy: 0.7, w: 0.1, h: 0.1, cls: 2, cls0: 0 }] };
+  S = { cur: { id: 7 }, sel: 0, classes: ["person", "bicycle", "car"], boxes: [{ cx: 0.7, cy: 0.7, w: 0.1, h: 0.1, cls: 2, cls0: 0 }] };
   await openSamePlace();
   const gB = MODAL.seq;
   answer(SP_B, 1);            // PENDING[0] = A 의 미리 보기, [1] = B 의 미리 보기
@@ -1672,7 +1672,9 @@ def test_same_place_preview_of_a_closed_dialog_is_not_drawn(got):
         assert "g2" in s["shown"] and "g1" not in s["shown"] and "앞 창의 오류" not in s["shown"], name
         assert "val·test 이미지 2장" in s["shown"], name
         assert s["ready"] is True, name
-        assert s["applyBody"] == {"box": [0.7, 0.7, 0.1, 0.1], "to_cls": 2, "iou": 0.85, "from_cls": [0], "expected": 3}, name
+        # to_name — 창을 연 때 본 받는 클래스 이름(서버가 그 번호의 지금 이름과 견준다 — tests/test_class_reuse.py)
+        assert s["applyBody"] == {"box": [0.7, 0.7, 0.1, 0.1], "to_cls": 2, "iou": 0.85, "from_cls": [0], "expected": 3,
+                                  "to_name": "car"}, name
 
 
 def test_bulk_revert_reopens_only_its_own_audit_dialog(got):

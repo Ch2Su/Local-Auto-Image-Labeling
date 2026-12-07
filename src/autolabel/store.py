@@ -706,6 +706,22 @@ def _class_mismatch(con: sqlite3.Connection, used, expect: Mapping[int, str]) ->
     return missing, renamed
 
 
+def _check_classes(con: sqlite3.Connection, used, check: bool | Mapping[int, str]) -> None:
+    """박스를 쓰기 전의 클래스 확인 — 쓰기 트랜잭션 안에서 부른다. check 가 참이면 번호가 지금 목록에 있는지만(없으면
+    `UnknownClass`), {번호: 이름} 이면 이름까지(`_class_mismatch` — 다르면 `ClassesChanged`). 번호만 보면 다른 탭·프로세스가 맨 끝
+    클래스를 지우고 새 클래스를 더한 사이에, 옛 목록을 든 화면·자동 라벨링이 고른 번호가 그 새 클래스로 들어갔다(2026-12-07 리뷰)."""
+    if isinstance(check, Mapping):
+        missing, renamed = _class_mismatch(con, used, check)
+        if missing:
+            raise UnknownClass(missing)
+        if renamed:
+            raise ClassesChanged(renamed)
+    elif check:
+        missing = _unknown_classes(con, used)
+        if missing:
+            raise UnknownClass(missing)
+
+
 def _numbering_problem(rows) -> str | None:
     """classes 표의 (idx, name) 줄(번호 순)이 0 부터 빈 자리 없이 이어지지 않으면 그것을 알리는 글, 이어지면 None. 빈 자리는 앱 밖(sqlite3 등)에서 classes 줄을 지웠거나 예전 판(B1 검증 전)의 다른 프로세스 더하기·지우기가 겹친 흔적이다.
     무엇이 빈 이름이었는지는 DB 가 모른다 — 고치는 것은 사람이다(하루 사본으로 되돌리기·빈 번호에 이름 넣기). 지우기·뒤에 붙이기는
@@ -2185,13 +2201,14 @@ class Store:
         batch: str | None = None,
         masks: list | None = None,
         expect_rev: int | None = None,
-        check_classes: bool = False,
+        check_classes: bool | Mapping[int, str] = False,
         score: Callable[[list[Box]], float] | None = None,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
         돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다. check_classes 면 같은 트랜잭션 안에서 박스의 클래스 번호가 지금
-        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기. score 를 주면 uncertainty 대신
+        목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기. {번호: 이름}(화면이 번호를 고를 때
+        든 목록)이면 이름까지 보고 다르면 `ClassesChanged`(아무것도 안 씀 — `_check_classes`). score 를 주면 uncertainty 대신
         같은 트랜잭션에서 쓴 뒤의 가릴 영역으로 다시 매긴다(`_score_now` — 가려져 학습에서 빠지는 박스는 세지 않는다)."""
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
@@ -2203,10 +2220,7 @@ class Store:
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
-            if check_classes:
-                missing = _unknown_classes(con, (b.cls for b in new))
-                if missing:
-                    raise UnknownClass(missing)
+            _check_classes(con, (b.cls for b in new), check_classes)
             n_old = self._replace_boxes(con, image_id, new, source=source, batch=batch,
                                         masks=None if masks is None else clean_masks(masks))
             if score is not None:
@@ -2263,11 +2277,14 @@ class Store:
         expect: tuple[str, str],
         uncertainty: float,
         model_version: str,
+        class_names: Mapping[int, str] | None = None,
     ) -> bool:
         """자동 라벨링 결과로 박스를 바꾸고 검수 대기(pending)로 둔다 — **작업을 시작할 때 본 뒤로 아무도 손대지
         않았을 때만**. expect 는 대상을 고를 때의 (status, rev — 편집 버전, `predict_snapshot`). 지금 값이
         다르면 아무것도 쓰지 않고 False 를 돌려준다. 박스의 클래스 번호가 지금 목록에 없어도 같다(시작할 때 읽은 클래스 목록이
         그새 줄었다 — 서버 안에서는 지우기·목록 바꾸기가 `jobs.idle` 로 막히지만 다른 프로세스의 지우기와는 겹친다, 2026-12-04 다시 리뷰).
+        class_names(시작할 때 읽어 모델 번호를 이은 {번호: 이름})를 주면 이름까지 보고 다르면 False — 다른 프로세스가 맨 끝 클래스를
+        지우고 같은 번호로 새 클래스를 더했으면 번호만 보는 확인을 지나 예측이 그 새 클래스로 들어갔다(2026-12-07 리뷰).
 
         자동 라벨링은 수천 장에 몇십 분씩 돈다. 예전에는 시작 때 고른 이미지를 상태를 다시 보지 않고 덮어써서, 그
         사이 사람이 승인·휴지통·직접 수정한 이미지가 예측 박스와 '검수 대기' 로 되돌아갔다. 확인과 쓰기를 한 잠금·한
@@ -2280,7 +2297,9 @@ class Store:
             row = con.execute("SELECT status, rev FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or (row["status"], int(row["rev"])) != (expect[0], int(expect[1])):
                 return False
-            if _unknown_classes(con, (b.cls for b in new)):      # 그 목록으로 낸 박스를 쓰면 목록 밖 번호가 남는다
+            try:                                                 # 그 목록으로 낸 박스를 쓰면 목록 밖 번호·다른 이름이 남는다
+                _check_classes(con, (b.cls for b in new), True if class_names is None else class_names)
+            except (UnknownClass, ClassesChanged):
                 return False
             self._replace_boxes(con, image_id, new, source="predict", batch=None)
             con.execute(
@@ -2416,7 +2435,7 @@ class Store:
 
     def set_class_bulk(self, box_ids: dict[int, list[int]], to_cls: int, *, batch: str,
                        score: Callable[[list[Box]], float] | None = None,
-                       expect: dict[int, tuple] | None = None) -> int:
+                       expect: dict[int, tuple] | None = None, to_name: str | None = None) -> int:
         """{이미지 id: [박스 행 id, ...]} 의 박스 클래스를 한 트랜잭션으로 바꾼다.
 
         사람이 정한 것이므로 origin='human', conf=NULL 로 둔다(검수 UI 에서 클래스를 바꿀 때와
@@ -2431,15 +2450,14 @@ class Store:
         그대로인지 보고, 하나라도 다르면 아무것도 바꾸지 않고 `BulkChanged` (boxes.id 는
         AUTOINCREMENT 가 아니라, 찾은 뒤 다른 탭이 그 박스를 지우고 새 박스를 그리면 같은 id 가 다른 물체에 붙어 그 클래스를 바꿨다).
         to_cls 가 같은 트랜잭션 안에서 클래스 목록에 없으면 아무것도 바꾸지 않고 `UnknownClass`(서버가 번호를
-        확인한 뒤 그새 그 클래스를 지웠다).
+        확인한 뒤 그새 그 클래스를 지웠다). to_name(화면이 받는 클래스를 고를 때 본 이름)을 주면 그 번호의 이름도 보고 다르면
+        `ClassesChanged`(그새 지우고 같은 번호로 새 클래스를 더했다 — `_check_classes`).
         """
         now = _now()
         changed = 0
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")              # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
-            missing = _unknown_classes(con, [to_cls])
-            if missing:
-                raise UnknownClass(missing)
+            _check_classes(con, [to_cls], True if to_name is None else {int(to_cls): to_name})
             for image_id, ids in box_ids.items():
                 target = set(ids)
                 old = con.execute(

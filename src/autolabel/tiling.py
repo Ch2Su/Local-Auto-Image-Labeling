@@ -102,15 +102,17 @@ def tile_grid(w: int, h: int, k: int, overlap: float) -> list[tuple[int, int, in
 
 
 def run_component(model, img: np.ndarray, comp: str, *, overlap: float, edge_px: int, imgsz: int, device,
-                  conf: float = RAW_CONF, iou: float = RAW_IOU, max_det: int = RAW_MAXDET) -> tuple[np.ndarray, float]:
+                  conf: float = RAW_CONF, iou: float = RAW_IOU, max_det: int = RAW_MAXDET,
+                  classes: list[int] | None = None) -> tuple[np.ndarray, float]:
     """한 성분('full' 또는 'gK')의 검출을 이미지 좌표로. 열 7개: x1 y1 x2 y2 conf cls touch(타일 안쪽 경계에 닿아 잘림).
-    두 번째 값은 추론에 든 초(디코딩·합치기 제외)."""
+    두 번째 값은 추론에 든 초(디코딩·합치기 제외). classes(모델 클래스 번호)를 주면 그 클래스만 NMS·max_det 전에 남긴다
+    (`model.predict(classes=)` — 통째 자동 라벨링의 keep_ids 와 같다). 없으면(측정 도구) 전과 같다."""
     h, w = img.shape[:2]
     boxes = [(0, 0, w, h)] if comp == "full" else tile_grid(w, h, int(comp[1:]), overlap)
     crops = [np.ascontiguousarray(img[y0:y1, x0:x1]) for x0, y0, x1, y1 in boxes]
     t0 = time.perf_counter()
     res = model.predict(source=crops, imgsz=imgsz, conf=conf, iou=iou, max_det=max_det,
-                        device=device, verbose=False, batch=len(crops))
+                        device=device, verbose=False, batch=len(crops), classes=classes)
     dt = time.perf_counter() - t0
     rows = []
     e = edge_px
@@ -319,7 +321,7 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
            grid: int, overlap: float, edge_px: int, min_side: int, cross_iou: float,
            class_iou: float = 0.0, names=None, tile_imgsz: int | None = None,
            small_px: float = 0.0, verify_px: float = 0.0, verify_conf: float = 0.25,
-           stats: dict | None = None) -> tuple[np.ndarray, bool]:
+           stats: dict | None = None, classes: list[int] | None = None) -> tuple[np.ndarray, bool]:
     """운영용 타일 추론 한 장 — (검출, 타일을 썼나). 검출의 열: x1 y1 x2 y2 conf cls touch comp (이미지 픽셀 좌표).
 
     측정 변형 'gK+full:big' + cross_iou 와 같은 순서·기준이다(test_tiles.compose → merge_cross): 타일 성분을 앞에,
@@ -330,13 +332,17 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
     `verify_px` 가 0 보다 크면 그렇게 남은 조각 박스 가운데 conf 이상인 것을 확대해 다시 보고(`zoom_conf`) 같은 자리 신뢰도가
     `verify_conf` 미만인 것을 버린다 — 통째 박스는 건드리지 않는다. `stats` 사전을 주면 'checked'(다시 본 조각 박스)·'rejected'
     (그중 버린 것)를 더해 준다.
+    `classes`(프로젝트로 옮겨지는 모델 클래스 번호 — 자동 라벨링의 keep_ids)를 주면 성분마다 그 클래스만 원검출 한도(RAW_MAXDET)·
+    NMS 전에 남긴다 — 버릴 클래스가 많은 모델(COCO·O365)에서 그 검출이 한도를 먼저 채워 정작 고른 클래스가 잘렸다(통째 자동
+    라벨링이 이미 그렇게 거른다, 2026-12-07 리뷰). 없으면 전과 같다(측정 도구 — tools/test_tiles.py).
     """
     h, w = img.shape[:2]
     comps = [f"g{grid}", "full"] if max(w, h) > min_side else ["full"]
     parts = []
     for c in comps:
         size = imgsz if c == "full" else (tile_imgsz or imgsz)
-        d, _ = run_component(model, img, c, overlap=overlap, edge_px=edge_px, imgsz=size, device=device)
+        d, _ = run_component(model, img, c, overlap=overlap, edge_px=edge_px, imgsz=size, device=device,
+                             classes=classes)
         if c != "full":
             d = d[d[:, 6] == 0]             # 타일 안쪽 경계에 닿아 잘린 박스는 버린다(아래에서 한 번 더 걸러도 같다)
             if small_px > 0 and len(d):

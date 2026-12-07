@@ -157,7 +157,9 @@ def test_save_boxes(client, store, add_image):
     i = add_image("a.jpg", status="pending", boxes=[box()])
     r = client.put(f"/api/images/{i}/boxes", json={"boxes": [ONE, {**ONE, "cx": 0.99, "conf": 0.5, "origin": "auto"}]})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "n_boxes": 2, "n_before": 1, "n_history": 1, "rev": store.get_image(i)["rev"]}
+    row = store.get_image(i)
+    assert r.json() == {"ok": True, "n_boxes": 2, "n_before": 1, "n_history": 1, "rev": row["rev"],
+                        "uncertainty": row["uncertainty"]}         # 목록 줄의 색 — tests/test_uncertainty_masks.py
     saved = store.get_boxes(i)
     assert keys(saved[:1]) == keys([box(cx=0.25, conf=None, origin="human")])
     assert saved[1].cx + saved[1].w / 2 == pytest.approx(1.0)           # 화면 밖으로 나간 몫은 잘라 넣는다

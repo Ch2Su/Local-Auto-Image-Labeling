@@ -361,3 +361,37 @@ def test_vehicle_names_ignore_case_and_tile_settings_are_checked():
         cfg = SimpleNamespace(get=lambda key, default=None, bad=bad: bad if key == "predict.tiles" else default)
         with pytest.raises(ValueError):
             tiling.settings(cfg)
+
+
+class ManyClassModel:
+    """클래스가 많은 모델(COCO·O365)의 대역 — 받은 `classes` 로 먼저 거른 뒤 신뢰도 순 `max_det` 개만 돌려준다(Ultralytics 의
+    NMS 와 같은 순서). 버릴 클래스(50번) 박스 300개(0.9)와 프로젝트 클래스(car) 박스 하나(0.8)를 낸다."""
+
+    def __init__(self):
+        self.asked = []
+
+    def predict(self, source=None, **kw):
+        import torch
+        from types import SimpleNamespace
+
+        self.asked.append(kw.get("classes"))
+        rows = [[10 + i, 10, 20 + i, 30, 0.9, 50] for i in range(300)] + [[400, 300, 600, 420, 0.8, CAR]]
+        if kw.get("classes") is not None:
+            rows = [r for r in rows if r[5] in kw["classes"]]
+        rows = sorted(rows, key=lambda r: -r[4])[:kw["max_det"]]
+        return [SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor(rows, dtype=torch.float32).reshape(-1, 6)))
+                for _ in source]
+
+
+def test_out_of_project_classes_do_not_fill_the_tile_detection_limit():
+    """타일 추론도 프로젝트로 옮겨지지 않는 클래스를 원검출 한도(RAW_MAXDET) 전에 거른다(2026-12-07 리뷰) — 전에는 성분마다 버릴
+    클래스 300개가 한도를 먼저 채워 car 가 잘렸다(통째 자동 라벨링은 이미 `classes=keep_ids` 로 거른다). classes 를 안 주는 측정
+    도구(tools/test_tiles.py)는 전과 같다."""
+    img = np.zeros((480, 640, 3), np.uint8)              # 긴 변 800 이하 — 통째 성분만
+    kw = dict(imgsz=640, device="cpu", conf=0.25, iou=0.6, max_det=300, grid=2, overlap=0.2, edge_px=4, min_side=800,
+              cross_iou=0.3)
+    model = ManyClassModel()
+    d, _ = tiling.detect(model, img, **kw)
+    assert CAR not in d[:, 5].astype(int).tolist() and model.asked == [None]
+    d, _ = tiling.detect(model, img, classes=[CAR], **kw)
+    assert d[:, 5].astype(int).tolist() == [CAR] and model.asked[-1] == [CAR]

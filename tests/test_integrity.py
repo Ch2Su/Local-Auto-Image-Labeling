@@ -322,6 +322,47 @@ def test_the_repair_command(store, one, cfg, monkeypatch, capsys):
     Store(cfg.db)
 
 
+def test_repair_leaves_a_db_from_a_newer_program_alone(store, one, cfg, monkeypatch, capsys):
+    """스키마 번호가 이 프로그램보다 큰 DB(2026-12-07 리뷰) — Store 는 열지 않는데 repair --apply 는 이 판의 규칙으로 줄을 지웠다(더 새
+    판에서는 정상일 수 있는 줄). 이제 보기도 지우기도 하지 않고, 사본도 뜨지 않는다. 명령은 traceback 없이 [중단]."""
+    from autolabel.integrity import NewerSchema
+    from autolabel.store import SCHEMA_VERSION
+
+    damage(store.db_path, one)
+    with raw(store.db_path) as con:
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    for apply in (False, True):
+        with pytest.raises(NewerSchema) as err:
+            repair(store.db_path, apply=apply)
+        assert err.value.found == SCHEMA_VERSION + 1 and "더 새 프로그램" in str(err.value)
+    assert found(store.db_path) == ALL                     # 줄은 그대로
+    assert not (store.db_path.parent / "backups").exists() or not any(
+        p.name.startswith("labeling_before_repair_") for p in (store.db_path.parent / "backups").iterdir())
+    monkeypatch.setattr(cli.Config, "load", classmethod(lambda _c, _p=None: cfg))
+    assert cli.cmd_repair(argparse.Namespace(config=None, apply=True)) == 2
+    assert "[중단]" in capsys.readouterr().out and found(store.db_path) == ALL
+
+
+def test_repair_checks_the_schema_again_inside_the_deleting_transaction(store, one, monkeypatch):
+    """사본을 뜨는 사이 새 프로그램이 DB 를 올렸다 — 지우는 트랜잭션 안에서 다시 보고 아무것도 지우지 않는다."""
+    from autolabel import store as store_mod
+    from autolabel.integrity import NewerSchema
+    from autolabel.store import SCHEMA_VERSION
+
+    damage(store.db_path, one)
+    real = store_mod.copy_db
+
+    def copy_then_upgrade(src, dst):
+        real(src, dst)
+        with raw(src) as con:
+            con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+
+    monkeypatch.setattr(store_mod, "copy_db", copy_then_upgrade)
+    with pytest.raises(NewerSchema):
+        repair(store.db_path, apply=True)
+    assert found(store.db_path) == ALL
+
+
 def test_an_old_db_without_the_polygon_column_is_checked_by_its_coordinates(tmp_path):
     """poly 열이 생기기 전의 DB — 열 때 열을 더하기 전에 보니 좌표만 본다."""
     db = tmp_path / "old.db"

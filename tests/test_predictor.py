@@ -161,6 +161,27 @@ def test_tiled_autolabel_follows_the_same_rule_for_a_vehicle_class_the_project_l
     assert report.dropped_unknown_class == 1 and not report.errors
 
 
+def test_tiled_autolabel_filters_classes_the_project_lacks_before_the_limit(cfg, store, add_image, monkeypatch):
+    """타일 모드도 통째처럼 프로젝트로 옮겨지지 않는 모델 클래스를 성분 추론에서 거른다(`classes=keep_ids`, 2026-12-07 리뷰 — 전에는
+    통째만 걸러 버릴 클래스가 성분의 원검출 한도를 먼저 채웠다). 모델 클래스를 다 쓰면 거르지 않는다(None)."""
+    import numpy as np
+    from PIL import Image
+
+    from autolabel import tiling
+
+    asked = []
+    monkeypatch.setattr(tiling, "run_component",
+                        lambda model, img, comp, **kw: asked.append(kw.get("classes")) or (np.zeros((0, 7), np.float32), 0.0))
+    for name, classes in (("k1.jpg", CLASSES), ("k2.jpg", [c for c in CLASSES if c != "responder"])):
+        store.set_classes(classes, drop_extra=True)
+        image_id = add_image(name, status="unlabeled", size=(640, 480))
+        path = Path(store.get_image(image_id)["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (640, 480), (90, 90, 90)).save(path)
+        labeler_for(cfg, store).run([image_id], tiles=True)
+    assert asked == [None, [i for i in range(len(CLASSES)) if i != RESP]]
+
+
 def test_bad_class_iou_stops_before_the_model_runs(cfg, store, add_image):
     cfg.raw["predict"] = {"class_iou": 2}
     image_id = add_image("c.jpg", status="unlabeled")

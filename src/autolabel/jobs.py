@@ -155,6 +155,9 @@ class Job:
     # 대기열에서 같은 일을 가르는 이름(submit 의 key — 배치 자동 라벨링은 'predict:<배치>')과 그 배치. 대기열 밖 작업은 비어 있다
     key: str = ""
     work_batch: int | None = None
+    # 대기열에서 꺼내 시작한 작업이면 그 대기 항목의 번호(QueuedJob.id) — 화면이 '서 있던 것이 시작해 이미 끝났다' 를 알아본다
+    # (`JobManager.from_queue` — 상태를 3초마다 받는 사이 시작해 실패한 작업도 알린다, 2026-12-07 리뷰)
+    queued_id: int | None = None
 
     def say(self, line: str) -> None:
         """작업 밖에서 로그에 알림 한 줄을 넣는다 — 진행 표시줄(같은 줄을 덮어쓰며 갱신되는 줄)이 이 줄을 덮어쓰지 않는다.
@@ -179,7 +182,13 @@ class Job:
             "cancel_requested": self.cancel_requested,
             "eta": self.eta,
             "work_batch": self.work_batch,
+            "queued_id": self.queued_id,
         }
+
+    def brief(self) -> dict:
+        """로그를 뺀 요약 — `/api/state` 의 dequeued(대기열에서 시작한 최근 작업)."""
+        return {"id": self.id, "kind": self.kind, "scope": self.scope, "status": self.status, "error": self.error,
+                "work_batch": self.work_batch, "queued_id": self.queued_id, "finished_at": self.finished_at}
 
 
 @dataclass
@@ -313,6 +322,20 @@ class JobManager:
         with self._lock:
             return [q.to_dict(i) for i, q in enumerate(self._queue, 1)]
 
+    def from_queue(self, limit: int = 10) -> list[dict]:
+        """대기열에서 꺼내 시작한 최근 작업(새것부터 limit 개)의 요약(`Job.brief`). 화면은 '지금 작업' 하나만 받으므로, 서 있던 것이
+        시작해 상태를 다시 받기 전에 끝났거나(빨리 실패) 그 뒤 다음 항목이 이어 시작했으면 그 결과를 몰랐다 — 화면이 본 대기 항목
+        번호(queued_id)로 이것을 찾아 알린다(app.js noteDequeued)."""
+        with self._lock:
+            out = []
+            for jid in sorted(self._jobs, reverse=True):
+                job = self._jobs[jid]
+                if job.queued_id is not None:
+                    out.append(job.brief())
+                    if len(out) >= limit:
+                        break
+            return out
+
     def unqueue(self, qid: int) -> QueuedJob | None:
         """대기 항목을 뺀다(시작하기 전에만). 없으면(이미 시작했거나 없는 번호) None."""
         with self._lock:
@@ -340,6 +363,7 @@ class JobManager:
                     return                      # 다른 프로젝트가 GPU 를 쓴다 — 그 작업이 끝날 때 다시 깨운다
             self._queue.pop(0)
             job = self._new_job(item.kind, item.scope, item.key, item.work_batch)
+            job.queued_id = item.id
             job.log.append(f"[대기열] {item.queued_at} 에 건 작업 — 앞 작업이 끝나 시작합니다")
             try:
                 self._launch(job, item.fn)

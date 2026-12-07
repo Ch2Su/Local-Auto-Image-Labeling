@@ -39,7 +39,7 @@ def got(tmp_path_factory) -> dict:
         "  if (url === '/api/state') return Promise.resolve({ classes: [], counts: {}, class_boxes: [] });",
         "  return new Promise((ok, fail) => pending.push({ url, ok, fail })); };",
         "const renderClassList = () => {}, renderClassFilter = () => {}, watchJob = () => {};",
-        "const noteQueue = () => {}, queuePollNext = () => {};     // 작업 대기열 (test_job_queue)",
+        "const noteQueue = () => {}, queuePollNext = () => {}, noteDequeued = () => {};     // 작업 대기열 (test_job_queue)",
         "const fillCountFilter = (sel, keep, all, items) => { filled.push(items[0].n); return keep; };",
         "const other = (name) => async () => { calls.push(name); };",
         "const loadCameras = other('cameras'), loadDomains = other('domains'), loadTags = other('tags'), loadWorks = other('works');",

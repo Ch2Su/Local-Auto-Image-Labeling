@@ -237,6 +237,9 @@ class AutoLabeler:
         cmap = build_class_map(model.names, our_classes, aliases)
         if not cmap:
             raise RuntimeError(no_overlap_message(model.names, our_classes))
+        # 이은 번호의 이름 — 쓸 때 apply_prediction 이 같은 트랜잭션에서 견준다(다른 프로세스가 맨 끝 클래스를 지우고 같은 번호로
+        # 새 클래스를 더했으면 번호만으로는 그 새 클래스로 들어갔다)
+        class_names = dict(enumerate(our_classes))
         n_model = len(classmap.names_dict(model.names))
         keep_ids = sorted(cmap) if len(cmap) < n_model else None        # 모델 클래스를 다 쓰면 거르지 않는다(None)
         merged = {p for p, n in Counter(cmap.values()).items() if n > 1}  # 모델 클래스 여럿이 합쳐진 프로젝트 클래스
@@ -285,7 +288,7 @@ class AutoLabeler:
         def changed(path: Path) -> None:
             report.skipped_changed += 1
             print(f"\n[건너뜀] {path.name}: 자동 라벨링을 시작한 뒤 바뀌어서(승인·휴지통·수정 — 또는 다른 프로그램이 클래스를 "
-                  "지웠다, store.apply_prediction) 그대로 둡니다.",
+                  "지웠거나 그 번호에 다른 클래스를 더했다, store.apply_prediction) 그대로 둡니다.",
                   flush=True)
 
         for n, image_id in enumerate(targets, 1):
@@ -312,7 +315,7 @@ class AutoLabeler:
                         continue
                     det, used = tiling.detect(model, img, imgsz=imgsz, device=self.cfg.device, conf=conf, iou=iou,
                                               max_det=max_det, names=mapped_names, tile_imgsz=tile_sz, stats=tile_stats,
-                                              **tile_cfg)
+                                              classes=keep_ids, **tile_cfg)
                     ih, iw = img.shape[:2]
                     found = [((x1 + x2) / 2 / iw, (y1 + y2) / 2 / ih, (x2 - x1) / iw, (y2 - y1) / ih, c, cf)
                              for x1, y1, x2, y2, cf, c, *_ in det.tolist()]
@@ -365,7 +368,7 @@ class AutoLabeler:
             )
             if not self.store.apply_prediction(
                 image_id, final, expect=expect, uncertainty=score,
-                model_version=version,
+                model_version=version, class_names=class_names,
             ):
                 changed(path)            # 추론하는 사이에 사람이 바꿨다
                 continue
