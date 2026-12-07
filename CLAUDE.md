@@ -195,8 +195,8 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   등록한다 — 등록 안 된 폴더가 있으면 scan 이 아무것도 넣지 않고 멈추고, `split:` 고정이 다른 카메라가 dHash 로 이어지면
   분할이 멈춘다. 시드 폴더(`seed_coco`) 아래의 COCO json 은 전부 검수 없이 승인으로 들어가니 검토 전 데이터를 두지 말 것.
 - **받는 이미지 형식은 `yolo_io.IMG_EXTS` 하나**(없는 확장자는 scan 이 조용히 건너뛴다).
-- **가중치:** `models/best.pt`(운영)는 `best_y26m_10cls_1207.pt`(12-07 승인 498장으로 다시 학습한 10클래스, 사용자 결정 '새 모델 그대로' —
-  같은 val 에서 직전 `best_y26m_10cls_split1.pt` 보다 낮은 것을 본 뒤. 수치·이전 가중치는 data.md). **학습 입력은 1280·batch 5**
+- **가중치:** `models/best.pt`(운영)는 `best_y26m_10cls_1207b.pt`(12-07 오후 승인 508장으로 다시 학습한 10클래스, 사용자 결정 '그대로' —
+  새 val 77장에서 12-07 0.578 · 12-07b 0.597 · split1 0.621 을 본 뒤. 수치·이전 가중치는 data.md). **학습 입력은 1280·batch 5**
   (16GB 에서 m 1280 최대 — 노트북 8GB 는 640·10). **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다** — 운영할 가중치는 늘
   `best_<이름>.pt` 로 따로 둔다.
 - **다른 디스크 백업은 C: 의 세 날짜 폴더**(docs/backup.md) — **11-10 뒤에 새로 모은 데이터는 아직 C: 에 없다.**
