@@ -499,7 +499,9 @@
       <div class="panel-head cap-head-row"><span>넣기</span></div>
       <div class="cap-box">
         <div class="cap-field cap-cam-field"><span>카메라</span>
-          <span class="cap-cam-col"><select id="cap-camera"></select>
+          <span class="cap-cam-col"><input id="cap-cam-search" type="search" placeholder="카메라 찾기 — 키·장소" autocomplete="off"
+              title="띄어 쓴 낱말이 모두 키·장소·종류에 든 카메라만 아래 칸에 남깁니다(대소문자 무시). Enter 는 맨 위의 맞는 카메라를 고르고, Esc 는 찾기를 지웁니다">
+            <select id="cap-camera"></select>
             <span class="cap-cam-acts">
               <button id="cap-cam-new" class="btn btn-sm" title="새 카메라를 data/visible/cameras.yaml 에 등록합니다(이 PC 에만 있는 파일 — git 에 넣지 않습니다)">＋ 새로</button>
               <button id="cap-cam-edit" class="btn btn-sm" title="등록된 카메라의 키·장소·종류·설치·분할·화면·해상도·권리·시간대를 고칩니다 — cameras.yaml 의 그 카메라 줄만 바뀝니다. 이미지가 있는 카메라의 키를 바꾸면 폴더·파일 이름·DB 도 함께 바꿉니다">고치기…</button>

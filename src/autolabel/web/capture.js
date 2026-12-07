@@ -12,6 +12,7 @@ const C = {
   sessions: [],       // 불러온 영상 [{sid, name, state, n, keep, …}] (/api/capture)
   cameras: [],        // 등록된 카메라 [{key, kind, place, mount, split}] (cameras.yaml)
   cameraError: null,  // 등록 파일을 못 읽은 이유
+  camQuery: "",       // 카메라 찾기 칸의 글 (capCamMatches — 목록을 다시 받아도 남긴다)
   unlabeled: "",      // 넣을 폴더 (화면 표시용 상대경로)
   limits: { min_every: 0.2, max_every: 3600, max_frames: 5000 },
   cur: null,          // 지금 영상 (프레임은 C.frames 에 따로)
@@ -666,12 +667,29 @@ function capCamTitle(key) {
   return cam ? String(cam.place || "") : "";
 }
 
+/** 카메라 찾기 칸(`#cap-cam-search`, 2026-12-07 사용자 요청 — 카메라가 250개를 넘어 고르기 칸만으로는 찾기 힘들었다)의 글에 맞는
+ *  카메라 — 띄어 쓴 낱말이 모두 키·장소·종류 어딘가에 든 것. 대소문자·전각은 가리지 않는다(NFKC). 빈 글이면 전부, 순서는 그대로. */
+function capCamMatches(cams, q) {
+  const norm = (s) => String(s ?? "").normalize("NFKC").toLowerCase();
+  const words = norm(q).split(/\s+/).filter(Boolean);
+  if (!words.length) return cams;
+  return cams.filter((cam) => {
+    const hay = norm(`${cam.key} ${cam.place ?? ""} ${cam.kind ?? ""}`);
+    return words.every((w) => hay.includes(w));
+  });
+}
+
 function capRenderCameras() {
   const sel = $("#cap-camera");
   const cur = C.cur ? C.cur.camera || "" : "";
   // 비워 두면 이 영상용 카메라를 자동으로 등록해 넣는다(11-11 사용자 요청 — capture._auto_camera)
   const opts = ['<option value="">자동 — 이 영상용 카메라</option>'];
-  for (const cam of C.cameras) {
+  // 찾기 칸에 글이 있으면 맞는 카메라만. 고른 카메라는 맞지 않아도 남긴다 — 빼면 칸이 말없이 '자동' 으로 보이고, 다음 저장이
+  // 그 값을 영상에 적을 수 있다
+  const q = C.camQuery || "";
+  const shown = capCamMatches(C.cameras, q);
+  const keepCur = q && cur ? C.cameras.find((c) => c.key === cur && !shown.includes(c)) : null;
+  for (const cam of keepCur ? [keepCur, ...shown] : shown) {
     // 이름은 app.js 의 camLabel(`키 · 장소 (꼬리)`) — 꼬리의 고정 분할·시간대는 닫힌 칸에서 잘릴 수 있어 고르면
     // 시작 시각 안내에도 적는다(capCamNote)
     const tail = [cam.kind, ...capCamFlags(cam)].filter(Boolean).join(" · ");
@@ -679,6 +697,7 @@ function capRenderCameras() {
   }
   // 등록 파일에서 빠진 카메라를 골라 둔 영상 — 목록에 남겨 두고(넣을 때 서버가 막는다) 표시만 한다
   if (cur && !C.cameras.some((c) => c.key === cur)) opts.push(`<option value="${esc(cur)}">${esc(cur)} (등록 안 됨)</option>`);
+  if (q && !shown.length) opts.push(`<option value="" disabled>'${esc(q)}' 에 맞는 카메라가 없습니다</option>`);
   sel.innerHTML = opts.join("");
   sel.value = cur;
   // 고칠·지울 카메라가 없으면 그 단추를 끈다 (눌러도 빈 칸만 열렸다). 새로 등록은 그대로
@@ -696,6 +715,7 @@ function capRenderCommit() {
   const sel = $("#cap-camera"), startEl = $("#cap-start");
   if (c && sel.value !== (c.camera || "")) capRenderCameras();
   sel.disabled = !c;
+  $("#cap-cam-search").disabled = !c;
   startEl.disabled = !c;
   const hint = $("#cap-start-hint"), dest = $("#cap-dest");
   const cam = sel.value;
@@ -1351,12 +1371,30 @@ for (const id of ["#cap-every", "#cap-from", "#cap-to"]) {
 $("#cap-run").onclick = (e) => { e.currentTarget.blur(); capRun(); };
 $("#cap-stop").onclick = (e) => { e.currentTarget.blur(); capStop(); };
 
+/** 지금 영상의 카메라를 정한다 — 고르기 칸과 찾기 칸의 Enter 가 함께 쓴다. key "" 는 자동. */
+function capCamChoose(key) {
+  if (!C.cur) return;
+  C.cur.camera = key || null;
+  capRenderCommit();
+  api(`/api/capture/${C.cur.sid}/state`, { method: "PUT", body: { camera: key } }).catch(() => {});
+}
 $("#cap-camera").addEventListener("change", (e) => {
   e.target.blur();
-  if (!C.cur) return;
-  C.cur.camera = e.target.value || null;
-  capRenderCommit();
-  api(`/api/capture/${C.cur.sid}/state`, { method: "PUT", body: { camera: e.target.value } }).catch(() => {});
+  capCamChoose(e.target.value);
+});
+// 찾기 칸 — 글자마다 고르기 칸을 다시 채운다(고른 카메라는 그대로). Enter 는 맨 위의 맞는 카메라를 고르고, Esc 는 찾기를 지운다
+$("#cap-cam-search").addEventListener("input", (e) => { C.camQuery = e.target.value; capRenderCameras(); });
+$("#cap-cam-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const hit = capCamMatches(C.cameras, e.target.value)[0];
+    if (hit && C.cur) capCamChoose(hit.key);
+  } else if (e.key === "Escape" && e.target.value) {
+    e.preventDefault();
+    e.target.value = "";
+    C.camQuery = "";
+    capRenderCameras();
+  }
 });
 $("#cap-cam-new").onclick = (e) => {
   e.currentTarget.blur();

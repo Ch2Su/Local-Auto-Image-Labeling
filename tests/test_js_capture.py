@@ -50,7 +50,7 @@ def got(tmp_path_factory) -> dict:
     return run_node(node, script, tmp_path_factory.mktemp("capture"))
 
 
-CAMS_FUNCS = ("capCamFlags", "capCamNote", "capCamTitle", "capRenderCameras", "capCamEditOpen",
+CAMS_FUNCS = ("capCamFlags", "capCamNote", "capCamTitle", "capCamMatches", "capRenderCameras", "capCamEditOpen",
               "capCamDelKeys", "capCamDelCount", "capCamDelRender")
 
 
@@ -230,3 +230,84 @@ def test_a_stopped_scan_does_not_claim_the_left_frames_were_registered(results):
     stuck = results["stuck"]
     assert "함께 등록했습니다" not in stuck["html"] and "스캔이 멈췄습니다" in stuck["html"]
     assert stuck["err"] is True and stuck["toast"] == ["넣은 것이 없습니다", True]
+
+
+# ----------------------------------------------------------------- 카메라 찾기 (2026-12-07 사용자 요청 — 카메라가 250개를 넘었다)
+
+SEARCH_CAMS = """[
+  { key: 'hw-01', kind: 'cctv', place: '가짜 나들목 북쪽' },
+  { key: 'hw-02', kind: 'cctv', place: '가짜 터널 입구', split: 'test' },
+  { key: 'bkw-k-0', kind: 'cctv', place: '가짜 육교' },
+  { key: 'x-2', kind: 'phone', place: '' },
+  { key: 'x-3', kind: 'phone', place: null },
+]"""
+
+
+@pytest.fixture(scope="module")
+def search(tmp_path_factory) -> dict:
+    """`capCamMatches`(찾기 글 → 맞는 카메라)와 그 글로 다시 채운 고르기 칸(`capRenderCameras`)을 그대로 돌린다. 장소는 지어낸 것."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        js_const_lines(app, "esc"),
+        "const els = {};",
+        "const $ = (q) => els[q] || (els[q] = { innerHTML: '', value: '', title: '', disabled: false, dataset: {} });",
+        f"const C = {{ cur: {{ camera: 'hw-02' }}, cameras: {SEARCH_CAMS}, camQuery: '' }};",
+        js_const(app, "CAM_PLACE_MAX"),
+        js_function(app, "camLabel"),
+        js_function(src, "capCamFlags"),
+        js_function(src, "capCamMatches"),
+        js_function(src, "capRenderCameras"),
+        "const keys = (q) => capCamMatches(C.cameras, q).map((c) => c.key);",
+        "const render = (q, cur) => { C.camQuery = q; C.cur = { camera: cur }; capRenderCameras(); const s = $('#cap-camera');",
+        "  return { values: [...s.innerHTML.matchAll(/<option value=\"([^\"]*)\"( disabled)?/g)].map((m) => m[1] + (m[2] ? '!' : '')),",
+        "    html: s.innerHTML, value: s.value }; };",
+        "console.log(JSON.stringify({",
+        "  all: keys(''), blank: keys('   '), hw: keys('HW'), tunnel: keys('터널'), both: keys('가짜  북쪽'), none: keys('가짜 남쪽'),",
+        "  wide: keys('ＨＷ－０１'), kind: keys('phone'), nullPlace: keys('null'),",
+        "  kept: render('북쪽', 'hw-02'), plain: render('', 'hw-02'), empty: render('zzz', 'hw-02'), emptyAuto: render('<i>', ''),",
+        "  inQuery: render('hw', 'hw-02'),",
+        "}));",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("capture_search"))
+
+
+def test_camera_search_matches_every_word_in_key_place_or_kind(search):
+    assert search["all"] == search["blank"] == ["hw-01", "hw-02", "bkw-k-0", "x-2", "x-3"]     # 빈 글이면 전부, 순서 그대로
+    assert search["hw"] == ["hw-01", "hw-02"]                       # 대소문자 무시
+    assert search["tunnel"] == ["hw-02"]                            # 장소
+    assert search["both"] == ["hw-01"] and search["none"] == []     # 띄어 쓴 낱말은 모두 들어야(사이 공백 여러 개도)
+    assert search["wide"] == ["hw-01"]                              # 전각(NFKC)
+    assert search["kind"] == ["x-2", "x-3"]                         # 종류
+    assert search["nullPlace"] == []                                # 장소가 없으면 'null' 글자로 맞지 않는다
+
+
+def test_the_picker_keeps_the_chosen_camera_while_filtering(search):
+    # 고른 카메라는 찾는 글에 안 맞아도 맨 위(자동 다음)에 남는다 — 빼면 칸이 말없이 '자동' 으로 보였다
+    assert search["kept"]["values"] == ["", "hw-02", "hw-01"] and search["kept"]["value"] == "hw-02"
+    assert search["plain"]["values"] == ["", "hw-01", "hw-02", "bkw-k-0", "x-2", "x-3"]
+    assert search["inQuery"]["values"] == ["", "hw-01", "hw-02"]    # 맞으면 제자리(두 번 넣지 않는다)
+    # 맞는 것이 없으면 그렇다고 적는 줄(고를 수 없음) — 찾는 글은 이스케이프
+    assert search["empty"]["values"] == ["", "hw-02", "!"] and search["empty"]["value"] == "hw-02"
+    assert search["emptyAuto"]["values"] == ["", "!"] and search["emptyAuto"]["value"] == ""
+    assert "&lt;i&gt;" in search["emptyAuto"]["html"] and "<i>" not in search["emptyAuto"]["html"]
+
+
+def test_camera_search_is_wired():
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    col = html[html.index('<span class="cap-cam-col">'):html.index('<span class="cap-cam-acts">')]
+    assert col.index('id="cap-cam-search" type="search"') < col.index('<select id="cap-camera">')
+    # 글자마다 다시 채우고, Enter 는 맨 위의 맞는 카메라를 고르기 칸과 같은 길(capCamChoose — 영상에 저장)로, Esc 는 지운다
+    assert '$("#cap-cam-search").addEventListener("input", (e) => { C.camQuery = e.target.value; capRenderCameras(); });' in src
+    keyed = src[src.index('$("#cap-cam-search").addEventListener("keydown"'):]
+    keyed = keyed[:keyed.index("\n});") + 4]
+    assert "capCamMatches(C.cameras, e.target.value)[0]" in keyed and "capCamChoose(hit.key)" in keyed
+    assert 'e.key === "Escape" && e.target.value' in keyed and 'C.camQuery = "";' in keyed
+    assert "capCamChoose(e.target.value);" in src                   # 고르기 칸도 같은 길
+    choose = js_function(src, "capCamChoose")
+    assert "if (!C.cur) return;" in choose and "body: { camera: key }" in choose
+    assert '$("#cap-cam-search").disabled = !c;' in js_function(src, "capRenderCommit")    # 영상이 없으면 고르기 칸과 함께 꺼진다
