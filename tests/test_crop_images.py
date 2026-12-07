@@ -140,3 +140,17 @@ def test_an_existing_keep_folder_stops_before_the_backup(cfg, store, run, monkey
         run("--ids", str(i), "--box", "0,0,50,60", "--apply")
     assert not list(cfg.db.parent.glob("labeling.db.bak_crop_*"))
     assert Path(store.get_image(i)["path"]).name == "a.jpg"
+
+
+def test_the_priority_after_cropping_skips_a_box_the_masks_drop(cfg, store, run):
+    """자른 뒤 다시 매기는 우선순위도 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙,
+    a0bd31f). 전에는 덮인 애매한 박스(conf 0.5)까지 세어 목록 색이 주황으로 남았다(2026-12-07 Gemini 묶음 13)."""
+    from autolabel.scoring import image_uncertainty
+
+    sure, vague = box(2, 0.1, 0.5, 0.1, 0.2, conf=0.95), box(2, 0.35, 0.5, 0.1, 0.2, conf=0.5)
+    i = put(store, cfg.unlabeled / "cam-1" / "m.jpg", (100, 60), [sure, vague])
+    store.set_masks(i, [(0.28, 0.3, 0.42, 0.7)])                              # vague(x 0.30–0.40) 를 통째로 덮는다
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 0 and "잘라 바꿈 1장" in out, out
+    assert len(store.get_boxes(i)) == 2 and len(store.get_masks(i)) == 1
+    assert store.get_image(i)["uncertainty"] == image_uncertainty([0.95]) != image_uncertainty([0.95, 0.5])

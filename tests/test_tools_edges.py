@@ -479,6 +479,30 @@ def test_merge_class_does_not_count_a_negative_class_number_as_the_last_class(tm
     assert merge_class.approved_counts(s, ["car", "truck", "van"]) == {"van": 1, "cls_-1": 1}
 
 
+
+def test_import_proposals_scores_without_boxes_the_masks_drop(cfg, store, add_image):
+    """OWLv2 후보를 넣은 뒤 매기는 우선순위도 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — a0bd31f 와 같은 규칙).
+    전에는 덮인 자리에 넣은 낮은 점수의 cone 후보까지 세었다(2026-12-07 Gemini 묶음 13)."""
+    import json
+    from types import SimpleNamespace
+
+    import import_proposals as ip
+    from autolabel.scoring import image_uncertainty
+    from helpers import CLASSES
+
+    store.set_classes(CLASSES, drop_extra=True)
+    cfg.raw["classes"] = list(CLASSES)
+    i = add_image("p.jpg", status="pending", size=(100, 100), boxes=[box(2, 0.2, 0.5, 0.2, 0.2, conf=0.95)])
+    store.set_masks(i, [(0.6, 0.6, 0.95, 0.95)])
+    props = cfg.db.parent / "owl.jsonl"
+    props.write_text(json.dumps({"id": i, "w": 100, "h": 100,
+                                 "boxes": [{"label": "traffic cone", "score": 0.45, "xyxy": [70, 70, 85, 90]}]}) + "\n",
+                     encoding="utf-8")
+    run = SimpleNamespace(proposals=props, min_responder=0.3, min_cone=0.4, show=0, apply=True, adopt_boxes=None)
+    assert ip.cmd_apply(cfg, store, run) == 0
+    assert sorted(b.cls for b in store.get_boxes(i)) == [2, 9]                 # cone 은 넣었다 — 박스는 그대로 저장
+    assert store.get_image(i)["uncertainty"] == image_uncertainty([0.95]) != image_uncertainty([0.95, 0.45])
+
 TOOL_RUNS = {
     "crop_images": lambda c, i, o: ["crop_images.py", "--config", c, "--camera", "x", "--ids", str(i), "--box", "0,0,10,10", "--apply"],
     "mask_images": lambda c, i, o: ["mask_images.py", "--config", c, "--ids", str(i), "--rect", "0,0,10,10", "--apply"],
@@ -542,6 +566,84 @@ def test_tools_refuse_a_damaged_db_before_writing_anything(tmp_path, monkeypatch
     assert "클래스 번호가 정수가 아니거나 좌표가 유한한 숫자가 아닌 박스 1개" in said and "labeler.py" in said and "repair" in said, said
     assert f": {db}\n" in said, said           # 고칠 DB 를 가리킨다 — 보기만의 임시 사본이 아니라
     assert state() == before
+
+
+@pytest.mark.parametrize("tool", sorted(TOOL_RUNS))
+def test_tools_refuse_a_db_made_by_a_newer_program(tmp_path, monkeypatch, tool):
+    """스키마 번호가 이 프로그램보다 큰 DB — `Store` 는 열지 않는데 `integrity.open_readonly` 는 열어서, 읽기 전용 도구가 새 판의 DB 를
+    지금 꼴로 읽었다(2026-12-07 Gemini 묶음 13). 이제 둘 다 `integrity.NewerSchema`(`RefusedDB`)이고 도구는 traceback 없이 멈춘다."""
+    import importlib
+
+    import yaml
+    from PIL import Image
+
+    from autolabel.store import SCHEMA_VERSION
+    from helpers import CLASSES
+
+    db = tmp_path / "data" / "labeling.db"
+    s = Store(db)
+    s.set_classes(CLASSES)
+    img = tmp_path / "img" / "a.jpg"
+    img.parent.mkdir()
+    Image.new("RGB", (100, 60), (40, 120, 200)).save(img, quality=95)
+    s.ingest_batch([{"path": str(img), "source": "legacy", "width": 100, "height": 60, "status": "approved",
+                     "boxes": [box(0)], "camera": None}])
+    with s.connect() as con:
+        i = int(con.execute("SELECT id FROM images").fetchone()[0])
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"data": {"db": str(db)}, "classes": CLASSES[:-1] if "merge" in tool else CLASSES}),
+                   encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "owl.jsonl").write_text("", encoding="utf-8")
+
+    def state():
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            dump = list(con.iterdump())
+        finally:
+            con.close()
+        return dump, sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
+                            if not p.name.startswith("labeling.db"))
+
+    before = state()
+    module = importlib.import_module(tool.split()[0])
+    monkeypatch.setattr(sys, "argv", TOOL_RUNS[tool](str(cfg), i, out))
+    with pytest.raises(SystemExit) as caught:
+        module.main()
+    said = str(caught.value.code)
+    assert "더 새 프로그램이 만든 것입니다" in said and f"스키마 {SCHEMA_VERSION + 1}" in said and str(db) in said, said
+    assert state() == before
+
+
+def test_open_readonly_refuses_a_newer_schema_before_counting_damage(tmp_path):
+    """새 판에서는 이 판이 손상으로 보는 줄이 정상일 수 있다 — 손상을 세기 전에 스키마 번호로 멈춘다. repair 의 글은 그대로다."""
+    from autolabel import integrity
+    from autolabel.store import SCHEMA_VERSION
+    from helpers import as_old_db
+
+    db = tmp_path / "labeling.db"
+    s = Store(db)
+    s.set_classes(["car"])
+    s.ingest_batch([{"path": str(tmp_path / "a.jpg"), "source": "legacy", "width": 64, "height": 48, "status": "approved",
+                     "boxes": [box(0)], "camera": None}])
+    with s.connect() as con:
+        i = int(con.execute("SELECT id FROM images").fetchone()[0])
+        as_old_db(con)
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, 2.5, 0.5, 0.5, 0.2, 0.2, 'human')", (i,))
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 3}")
+    with pytest.raises(integrity.NewerSchema) as caught:
+        integrity.open_readonly(db)
+    assert isinstance(caught.value, integrity.RefusedDB) and "열지 않았습니다" in str(caught.value)
+    with pytest.raises(integrity.NewerSchema, match="열지 않았습니다"):
+        Store(db)
+    with pytest.raises(integrity.NewerSchema, match="고치지 않았습니다"):
+        integrity.repair(db)
+    with s.connect() as con:                    # 같은 번호로 내리면 손상으로 멈춘다(전과 같다)
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    with pytest.raises(integrity.DamagedDB):
+        integrity.open_readonly(db)
 
 
 def test_import_aihub_and_domain_review_refuse_a_damaged_db(tmp_path):

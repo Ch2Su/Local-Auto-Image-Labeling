@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, resolve
 from autolabel.masks import DROP, covered, from_row
-from autolabel.integrity import DamagedDB, open_readonly
+from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.yolo_io import display_size
 
 # USD / 1M 토큰 (입력, 출력). 2026-09-18 platform.claude.com/docs/en/about-claude/pricing
@@ -454,7 +454,7 @@ def main():
     cfg = Config.load(args.config)
     try:
         open_readonly(cfg.db).close()    # 결과 폴더를 만들기 전에 — 손상된 DB 면 아무것도 남기지 않고 멈춘다(integrity.py)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     if args.qa_dir:
         qa_dir = resolve(args.qa_dir)

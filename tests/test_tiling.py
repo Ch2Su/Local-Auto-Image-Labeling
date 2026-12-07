@@ -230,7 +230,7 @@ def verify_detect(monkeypatch, *, again, conf=0.25, **kw):
     monkeypatch.setattr(tiling, "run_component", lambda model, img, comp, **k: ((whole if comp == "full" else tile).copy(), 0.0))
     asked = []
 
-    def zoom(model, img, boxes, *, zoom, device):
+    def zoom(model, img, boxes, *, zoom, device, classes=None):
         xs = [int(round(float(b[0]))) for b in boxes]
         asked.append((zoom, xs))
         return [again.get(x, 0.9) for x in xs]

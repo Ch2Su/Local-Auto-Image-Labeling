@@ -67,7 +67,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, pretrained_path, resolve
 from autolabel.grouping import base_name, group_images
-from autolabel.integrity import DamagedDB, open_readonly
+from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.yolo_io import plain_image_open
 
 
@@ -137,7 +137,7 @@ SHEET_COLS = 6
 def load(cfg: Config) -> tuple[list[dict], dict[int, str], list[str]]:
     try:
         con = open_readonly(cfg.db)    # 읽기 전용 — 앱 밖에서 쓴 꼴의 줄이 든 DB 는 열지 않는다(integrity.py)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     con.row_factory = sqlite3.Row
     rows = [dict(r) for r in con.execute(

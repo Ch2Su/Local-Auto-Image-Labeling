@@ -138,7 +138,8 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
   BLOB·빈 글자 poly 는 from_row 가 읽더라도 손상으로 센다). 두 가지에 걸린 줄은 앞의 키에만 센다. 클래스 번호의 빈 자리(D2)·목록 밖
   번호(D4)는 여기서 보지 않는다(docs/rules/classes.md).
 - 손상이 있으면 `Store` 는 아무것도 쓰기 전에 `integrity.DamagedDB`(무엇이 몇 개·이미지 id·고치는 명령). **sqlite3 로 DB 를 직접 읽는
-  도구는 `integrity.open_readonly` 로 열 것**(같은 검사 — 읽기 전용 사본은 스키마를 올릴 수 없다). 도구는 `DamagedDB` 를 잡아 글만 찍고
+  도구는 `integrity.open_readonly` 로 열 것**(같은 검사 — 읽기 전용 사본은 스키마를 올릴 수 없다). 더 새 프로그램이 만든 DB(스키마 번호가 더 큼)는 `Store`·`open_readonly` 둘 다 `integrity.NewerSchema` 로 거절한다
+  (손상 검사보다 먼저 — 2026-12-07 묶음 13). 도구는 둘의 부모 `integrity.RefusedDB` 를 잡아 글만 찍고
   멈춘다(traceback 없이 — `tests/test_tools_edges.py` 의 `TOOL_RUNS`, 새 도구는 거기에 더할 것). 사본에서 셈하는 도구는 **사본을 뜨기 전에
   원본을** 볼 것 — 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다. 여러 프로젝트를 띄우는 서버(`create_multi_app`)는 손상된 프로젝트만
   빼고 `[경고]` 를 찍는다(모두 손상이면 멈춘다).

@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
-from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.integrity import open_readonly as open_checked  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
 from autolabel.store import Store  # noqa: E402
@@ -358,7 +358,7 @@ def main() -> int:
 
     try:
         con = open_readonly(args.source_db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         print(f"[중단] {exc}")
         return 1
     try:

@@ -127,7 +127,7 @@ def keep_iou_setting(cfg: Config) -> float:
     """`predict.keep_iou` — 사람 박스와 이만큼(IoU) 겹친 예측은 더하지 않는다. 0 초과 1 이하가 아니면 모델을 올리기 전에 멈춘다."""
     raw = cfg.get("predict.keep_iou", KEEP_IOU)
     try:
-        v = float(raw)
+        v = float("nan") if isinstance(raw, bool) else float(raw)   # YAML true 가 1.0 으로 통과하지 않게(묶음 13)
     except (TypeError, ValueError):
         v = float("nan")
     if not 0.0 < v <= 1.0:

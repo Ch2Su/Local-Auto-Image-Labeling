@@ -997,9 +997,8 @@ class Store:
         self.migrated_from: Path | None = None
         found = schema_version(self.db_path)
         if found > SCHEMA_VERSION:          # 아무것도 쓰기 전에 — 더 새 프로그램이 만든 DB 다
-            raise RuntimeError(
-                f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {SCHEMA_VERSION}) — 열지 않았습니다. "
-                f"프로그램을 새 것으로 바꾸세요: {self.db_path}")
+            # integrity.NewerSchema 는 RuntimeError 다 — 도구는 integrity.RefusedDB 로 잡아 traceback 없이 멈춘다
+            raise integrity.NewerSchema(found, SCHEMA_VERSION, self.db_path, "open")
         # 앱 밖에서 쓴 꼴의 줄(D1·D3·D5 — integrity.py)이 있으면 아무것도 쓰기 전에 열지 않는다(사용자 결정 — 고치기는 labeler.py repair)
         refuse_damaged_db(self.db_path)
         # 상대경로 열(images.rel, 스키마 2 — 2026-11-28)도 같은 규칙: 이미지가 든 DB 에 더하기 전에 사본. 둘 다 없는 옛 DB 는 한 번만 뜬다.

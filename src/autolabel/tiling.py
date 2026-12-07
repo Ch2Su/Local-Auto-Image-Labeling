@@ -223,6 +223,8 @@ def plain_class_iou(cfg) -> float:
     """config.yaml 의 predict.class_iou(없으면 PLAIN_CLASS_IOU) — 통째 자동 라벨링의 차량 겹침 정리. 0 이면 끔.
     타일 모드는 이것이 아니라 predict.tiles.class_iou(settings)를 쓴다."""
     raw = cfg.get("predict.class_iou")
+    if isinstance(raw, bool):           # YAML true/false 가 1.0/0.0 으로 통과하지 않게(2026-12-07 Gemini 묶음 13)
+        raise ValueError(f"predict.class_iou 는 0(끔)~1 의 수여야 합니다: {raw!r}")
     value = PLAIN_CLASS_IOU if raw is None else float(raw)
     if not 0 <= value <= 1:
         raise ValueError(f"predict.class_iou 는 0(끔)~1 이어야 합니다: {value}")
@@ -234,6 +236,9 @@ def settings(cfg) -> dict:
     raw = cfg.get("predict.tiles") or {}
     out = dict(DEFAULTS)
     out.update({k: raw[k] for k in DEFAULTS if raw.get(k) is not None})
+    for k in ("grid", "edge_px", "min_side", "overlap", "cross_iou", "class_iou"):
+        if isinstance(out[k], bool):    # YAML true/false 가 1/0 으로 통과하지 않게(small_px·verify_px 와 같게 — 묶음 13)
+            raise ValueError(f"predict.tiles.{k} 는 수여야 합니다: {out[k]!r}")
     out["grid"], out["edge_px"], out["min_side"] = int(out["grid"]), int(out["edge_px"]), int(out["min_side"])
     out["overlap"], out["cross_iou"] = float(out["overlap"]), float(out["cross_iou"])
     out["class_iou"] = float(out["class_iou"])
@@ -285,9 +290,11 @@ def zoom_crop(w: int, h: int, box, zoom: float) -> tuple[int, int, int]:
     return x0, y0, side
 
 
-def zoom_conf(model, img: np.ndarray, boxes, *, zoom: float, device) -> list[float]:
+def zoom_conf(model, img: np.ndarray, boxes, *, zoom: float, device, classes: list[int] | None = None) -> list[float]:
     """박스마다 — 둘레를 원본에서 잘라(zoom_crop) 다시 추론했을 때 같은 자리(IoU ≥ VERIFY_IOU, 클래스 무관)의 최고 신뢰도.
-    그 자리에 아무것도 안 나오면 0.0. `boxes` 의 앞 네 열이 x1 y1 x2 y2(이미지 픽셀)다. 모듈 머리말의 '확대해 다시 본다'."""
+    그 자리에 아무것도 안 나오면 0.0. `boxes` 의 앞 네 열이 x1 y1 x2 y2(이미지 픽셀)다. 모듈 머리말의 '확대해 다시 본다'.
+    `classes` 를 주면 그 클래스만 본다(`detect(classes=)` 와 같은 값 — 프로젝트 밖 클래스가 같은 자리에 나와 조각 박스를 살리거나
+    원검출 한도를 먼저 채우지 않게, 2026-12-07 Gemini 묶음 13)."""
     h, w = img.shape[:2]
     boxes = np.asarray(boxes, np.float32)
     if boxes.size == 0:
@@ -302,7 +309,7 @@ def zoom_conf(model, img: np.ndarray, boxes, *, zoom: float, device) -> list[flo
     for i in range(0, len(crops), VERIFY_BATCH):
         batch = crops[i:i + VERIFY_BATCH]
         res = model.predict(source=batch, imgsz=VERIFY_IMGSZ, conf=RAW_CONF, iou=RAW_IOU, max_det=RAW_MAXDET,
-                            device=device, verbose=False, batch=len(batch))
+                            device=device, verbose=False, batch=len(batch), classes=classes)
         for r, (bx1, by1, bx2, by2) in zip(res, local[i:i + VERIFY_BATCH]):
             d = r.boxes.data.cpu().numpy()
             if not len(d):
@@ -350,7 +357,7 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
                 d = d[longs < small_px]     # 큰 물체는 통째에 맡긴다
             live = d[:, 4] >= conf          # 운영 기준 미만은 어차피 merge_cross 가 버린다 — 다시 보지 않는다
             if verify_px > 0 and live.any():
-                again = np.asarray(zoom_conf(model, img, d[live, :4], zoom=verify_px, device=device))
+                again = np.asarray(zoom_conf(model, img, d[live, :4], zoom=verify_px, device=device, classes=classes))
                 ok = np.ones(len(d), bool)
                 ok[np.flatnonzero(live)] = again >= verify_conf
                 if stats is not None:

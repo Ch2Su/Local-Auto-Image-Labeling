@@ -33,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config  # noqa: E402
-from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
+from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
 from autolabel.store import STATUSES, WORK_KINDS, Store, clean_work_name  # noqa: E402
 from autolabel.workbatch import KIND_NAMES  # noqa: E402
 
@@ -67,7 +67,7 @@ def read_only(db: Path) -> sqlite3.Connection:
         sys.exit(f"DB 가 없습니다: {db}")
     try:
         con = open_readonly(db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         sys.exit(f"[중단] {exc}")
     con.row_factory = sqlite3.Row
     return con
@@ -187,7 +187,7 @@ def main() -> int:
 
     try:
         store = Store(cfg.db)        # 열·표가 없으면 여기서 더한다(직전에 사본 — store.migrated_from)
-    except DamagedDB as exc:         # 보기와 --apply 사이에 앱 밖에서 쓴 줄
+    except RefusedDB as exc:         # 보기와 --apply 사이에 앱 밖에서 쓴 줄
         sys.exit(f"[중단] {exc}")
     for line in store.open_notes():      # 열을 더함(직전 사본)·옮긴 DB 의 이미지 경로 다시 찾기
         print(line)

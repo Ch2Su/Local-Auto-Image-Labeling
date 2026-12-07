@@ -43,7 +43,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autolabel.config import Config  # noqa: E402
-from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.masks import DROP, MAX_MASKS, bbox, clean, covered, paint_array  # noqa: E402
 from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
 
@@ -152,7 +152,7 @@ def main() -> int:
     cfg = Config.load(a.config)
     try:
         store = Store(cfg.db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(str(exc))
     ids = sorted(wanted)
     with store.connect() as con:

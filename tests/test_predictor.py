@@ -258,7 +258,7 @@ def small_tile_run(cfg, store, add_image, monkeypatch, name: str, tiles: dict, a
     monkeypatch.setattr(tiling, "run_component",
                         lambda model, img, comp, **kw: ((whole if comp == "full" else tile).copy(), 0.0))
 
-    def zoom(model, img, boxes, *, zoom, device):
+    def zoom(model, img, boxes, *, zoom, device, classes=None):
         if asked is not None:
             asked.append((zoom, np.asarray(boxes)[:, :4].round().astype(int).tolist()))
         return [again] * len(boxes)

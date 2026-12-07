@@ -120,7 +120,7 @@ from autolabel import tiling  # noqa: E402
 from autolabel.config import Config, resolve  # noqa: E402
 from autolabel.dupcheck import DupIndex  # noqa: E402
 from autolabel.grouping import base_name  # noqa: E402
-from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
+from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
 from autolabel.predictor import build_class_map  # noqa: E402
 from autolabel.provenance import add_camera, load_cameras, remove_cameras, set_splits  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
@@ -1272,7 +1272,7 @@ def open_store(cfg: Config, *, write: bool) -> Store:
     try:                               # 앱 밖에서 쓴 꼴의 줄이 든 DB 는 보기도 넣기도 하지 않는다(integrity.py)
         open_readonly(cfg.db).close()
         return Store(cfg.db) if write else ReadOnlyStore(cfg.db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
 
 

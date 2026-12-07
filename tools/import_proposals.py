@@ -53,10 +53,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.classmap import norm  # noqa: E402
 from autolabel.config import Config  # noqa: E402
-from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import ClassAdopts, ClassNameClash, Store, copy_db, free_backup_path  # noqa: E402
+from autolabel.store import ClassAdopts, ClassNameClash, Store, copy_db, free_backup_path, scored_boxes  # noqa: E402
 from autolabel.yolo_io import Box  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
@@ -305,7 +305,9 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
             if [box_key(b) for b in store.get_boxes(img["id"])] != [box_key(b) for b in before]:
                 moved += 1   # 고른 뒤 사람이 고쳤다 — 덮지 않는다
                 continue
-            score = image_uncertainty([b.conf for b in after], low=low, high=high, empty=empty)
+            # 우선순위는 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙)
+            score = image_uncertainty([b.conf for b in scored_boxes(after, store.get_masks(img["id"]))],
+                                      low=low, high=high, empty=empty)
             store.set_boxes(img["id"], after, uncertainty=score, source="bulk", batch=batch)
             if img["status"] == "approved":
                 store.set_status(img["id"], "pending")
@@ -369,7 +371,7 @@ def main() -> int:
     cfg = Config.load(a.config)
     try:
         store = Store(cfg.db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(str(exc))
     return {"list": cmd_list, "apply": cmd_apply, "restore": cmd_restore}[a.cmd](cfg, store, a)
 

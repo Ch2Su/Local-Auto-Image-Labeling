@@ -4815,8 +4815,10 @@ function noteDequeued(list, cur) {
     S.queueSeen.delete(j.queued_id);
     if (j.status === "running") continue;
     if (cur && cur.id === j.id) {
-      if (!S.jobPoll) watchJob(j.id);
-      continue;
+      if (!S.jobPoll) { watchJob(j.id); continue; }
+      if (S.jobWatchId === j.id) continue;    // 이 작업을 보는 감시가 끝 알림을 낸다
+      // 감시가 아직 앞 작업에 붙어 있다(그 마지막 tick 전에 이 작업이 시작·끝났다) — 그 감시는 앞 작업만 알리니 여기서 알린다
+      // (2026-12-07 Gemini 묶음 13: 지우기만 하고 둘 다 건너뛰어 알림이 사라졌다). 목록은 앞 감시의 끝 처리가 다시 받는다.
     }
     toast(j.status === "error" ? `실패: ${jobTitle(j)} — ${j.error}` : `${jobTitle(j)} 완료`, j.status === "error");
   }
@@ -5040,6 +5042,7 @@ function stopJobPoll() {
 function watchJob(id) {
   stopJobPoll();
   const token = ++S.jobWatch;       // 이 감시의 번호 — 늦게 돌아온 앞 감시의 tick 이 새 감시를 끊거나 칸을 덮지 않게
+  S.jobWatchId = id;                // 무엇을 보는 감시인가 — noteDequeued 가 이 감시에 알림을 맡겨도 되는지 본다
   $("#job").classList.remove("hidden");
   let ended = false;
   const tick = async () => {

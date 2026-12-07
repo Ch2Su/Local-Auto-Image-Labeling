@@ -8,9 +8,14 @@
 
 from __future__ import annotations
 
+import math
+
 
 def box_ambiguity(conf: float, low: float, high: float) -> float:
-    """박스 하나의 애매함을 0(확실)~1(매우 애매)로 환산."""
+    """박스 하나의 애매함을 0(확실)~1(매우 애매)로 환산. 유한하지 않은 신뢰도(NaN·inf)는 가장 애매한 것(1)으로 본다 — 비교가 모두
+    거짓이 되어 점수가 NaN 으로 번지지 않게(2026-12-07 Gemini 묶음 13; DB 는 무결성 트리거가 막지만 예측이 낼 수 있다)."""
+    if not math.isfinite(conf):
+        return 1.0
     if high <= low:
         return 0.0 if conf >= high else 1.0
     if conf >= high:

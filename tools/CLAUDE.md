@@ -14,7 +14,7 @@
 - Claude 가 열지 않는 그림(AI Hub — 루트 '먼저 물을 것', ITS·ROAD PLUS 프레임 — 아래 `track_eval` 줄)의 크롭·대조 시트를 만드는 도구는
   수치로 확인하게 짜고, 시트는 경로만 알려 사용자가 본다.
 
-**DB 무결성** — 아래 표의 `test_baseline`·`label_qa`·`label_qa_claude`·`merge_class`·`import_aihub_pm`·`import_aihub_mv`·`import_proposals`·`crop_images`·`mask_images`·`domain_review`·`build_vehicle_crops`·`work_batch`(와 `build_subset_dataset` — 그 줄)는 앱 밖에서 쓴 꼴의 줄(integrity.py)이 있는 DB 를 열지 않고 `[중단]` 하고 멈춘다(traceback 없이 — 고치기 `labeler.py repair`). DB 를 여는 도구를 새로 만들면 같은 길로(`integrity.open_readonly`, `tests/test_tools_edges.py` 의 `TOOL_RUNS`).
+**DB 무결성** — 아래 표의 `test_baseline`·`label_qa`·`label_qa_claude`·`merge_class`·`import_aihub_pm`·`import_aihub_mv`·`import_proposals`·`crop_images`·`mask_images`·`domain_review`·`build_vehicle_crops`·`work_batch`(와 `build_subset_dataset` — 그 줄)는 앱 밖에서 쓴 꼴의 줄(integrity.py)이 있는 DB 와 더 새 프로그램이 만든 DB(스키마 번호가 더 큼)를 열지 않고 `[중단]` 하고 멈춘다(traceback 없이 — `integrity.RefusedDB` 를 잡는다, 손상의 고치기는 `labeler.py repair`). DB 를 여는 도구를 새로 만들면 같은 길로(`integrity.open_readonly`, `tests/test_tools_edges.py` 의 `TOOL_RUNS`).
 
 | | |
 |---|---|

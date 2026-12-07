@@ -56,7 +56,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve
-from autolabel.integrity import DamagedDB, open_readonly
+from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.masks import IGNORE_DIR, from_row, split_boxes, write_ignore
 from autolabel.provenance import load_cameras
 from autolabel.yolo_io import Box, write_yolo_txt
@@ -192,7 +192,7 @@ def build_split(cfg: Config, split: str, out: Path,
     """
     try:
         con = open_readonly(cfg.db)  # 앱 밖에서 쓴 꼴의 줄이 있으면 폴더를 비우거나 쓰기 전에 멈춘다(integrity.py)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     con.row_factory = sqlite3.Row
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}

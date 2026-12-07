@@ -50,11 +50,11 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from autolabel.config import Config  # noqa: E402
-from autolabel.integrity import DamagedDB  # noqa: E402
+from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.masks import clean as clean_masks  # noqa: E402
 from autolabel.masks import clip_poly, is_poly  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
+from autolabel.store import Store, copy_db, free_backup_path, scored_boxes  # noqa: E402
 from autolabel.yolo_io import Box, display_size, write_yolo_txt  # noqa: E402
 
 KEEP = 0.3                                   # 영역에 원래 넓이의 이만큼도 안 남는 박스는 버린다
@@ -175,7 +175,7 @@ def main() -> int:
     cfg = Config.load(a.config)
     try:
         store = Store(cfg.db)
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(str(exc))
     ids, rect = parse_ids(a.ids), parse_rect(a.box)
     names = store.get_classes()
@@ -263,7 +263,8 @@ def main() -> int:
             stuck.append(f"{r['id']}(새 이름이 이미 있음)")
             continue
         new.write_bytes(buf.tobytes())
-        score = image_uncertainty([b.conf for b in after], low=low, high=high, empty=empty)
+        # 우선순위는 자른 뒤의 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙)
+        score = image_uncertainty([b.conf for b in scored_boxes(after, new_masks)], low=low, high=high, empty=empty)
         if not store.replace_file(r["id"], str(new.resolve()), part.shape[1], part.shape[0], after,
                                   expect=(r["status"], r["rev"]), uncertainty=score,
                                   model_version=r["model_version"] or "", keep_status=True, source="crop",

@@ -434,8 +434,14 @@ def dequeued(tmp_path_factory) -> dict:
         "out.running = { toasts: toasts.splice(0), watched: watched.splice(0) };",
         # 이미 이 작업을 감시하는 중이면(S.jobPoll) 따라가지 않는다 · 성공한 것은 '완료' · 옛 서버(dequeued 없음)는 아무것도
         "noteQueue([{ id: 7, work_batch: 2, position: 1 }, { id: 8, work_batch: 5, position: 2 }], null); noteQueue([], null);",
-        "S.jobPoll = 1; noteDequeued([j(15, 8, 'done', 5), j(14, 7, 'done', 2)], j(15, 8, 'done', 5)); noteDequeued(undefined, null);",
+        "S.jobPoll = 1; S.jobWatchId = 15;",
+        "noteDequeued([j(15, 8, 'done', 5), j(14, 7, 'done', 2)], j(15, 8, 'done', 5)); noteDequeued(undefined, null);",
         "out.done = { toasts: toasts.splice(0), watched: watched.splice(0) };",
+        # 감시가 아직 앞 작업(14)에 붙어 있는데 대기열에서 시작한 지금 작업(16)이 그 사이 끝났다 — 앞 감시는 14 만 알리니 여기서
+        # 알린다(2026-12-07 Gemini 묶음 13: 전에는 본 것으로 지우기만 하고 알림도 따라가기도 건너뛰었다)
+        "noteQueue([{ id: 9, work_batch: 4, position: 1 }], null); noteQueue([], null);",
+        "S.jobPoll = 1; S.jobWatchId = 14; noteDequeued([j(16, 9, 'error', 4, '메모리')], j(16, 9, 'error', 4));",
+        "out.stale = { toasts: toasts.splice(0), watched: watched.splice(0), seen: [...S.queueSeen] };",
         "process.stdout.write(JSON.stringify(out));",
     ])
     return run_node(node, script, tmp_path_factory.mktemp("dequeued_js"))
@@ -455,3 +461,8 @@ def test_each_item_is_announced_once(dequeued):
 
 def test_success_is_announced_and_a_watched_job_is_not_followed_twice(dequeued):
     assert dequeued["done"] == {"toasts": [["자동 라벨링 — 작업 2의 미라벨 완료", False]], "watched": []}
+
+
+def test_a_finished_current_job_is_announced_when_the_watcher_is_still_on_the_previous_job(dequeued):
+    """그 감시는 앞 작업만 알린다 — 지우기만 하고 넘어가면 이 작업의 실패가 화면 어디에도 안 남았다(묶음 13)."""
+    assert dequeued["stale"] == {"toasts": [["실패: 자동 라벨링 — 작업 4의 미라벨 — 메모리", True]], "watched": [], "seen": []}

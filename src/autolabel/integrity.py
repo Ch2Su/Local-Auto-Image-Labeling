@@ -165,7 +165,12 @@ def describe(found: Found, db: Path | str) -> str:
     return "\n".join(lines)
 
 
-class DamagedDB(RuntimeError):
+class RefusedDB(RuntimeError):
+    """이 프로그램이 열지 않는 DB — 손상(`DamagedDB`)이거나 더 새 프로그램이 만든 것(`NewerSchema`). 도구는 이것을 잡아 글만 찍고
+    멈춘다(traceback 없이 — `tests/test_tools_edges.py`)."""
+
+
+class DamagedDB(RefusedDB):
     """열려는 DB 에 D1·D3·D5 손상이 있다 — 아무것도 쓰지 않았다(`describe`)."""
 
     def __init__(self, found: Found, db: Path | str):
@@ -182,12 +187,15 @@ def refuse_damaged(con: sqlite3.Connection, db: Path | str) -> None:
 
 
 def open_readonly(db: Path | str) -> sqlite3.Connection:
-    """DB 를 읽기 전용(`mode=ro`)으로 열고 손상을 본 연결 — 도구가 sqlite3 로 직접 읽을 때. 손상이 있으면 닫고 `DamagedDB`."""
+    """DB 를 읽기 전용(`mode=ro`)으로 열고 손상을 본 연결 — 도구가 sqlite3 로 직접 읽을 때. 손상이 있으면 닫고 `DamagedDB`,
+    더 새 프로그램이 만든 DB(스키마 번호가 `store.SCHEMA_VERSION` 보다 크다)면 닫고 `NewerSchema` — `Store` 가 열지 않는 DB 를 도구가
+    지금 꼴로 잘못 읽지 않게(2026-12-07 Gemini 묶음 13). 손상 검사보다 먼저 본다(새 판의 정상 줄을 손상으로 세지 않게)."""
     db = Path(db)
     if not db.is_file():
         raise FileNotFoundError(f"DB 가 없습니다: {db}")
     con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
     try:
+        _refuse_newer(con, db, action="open")
         refuse_damaged(con, db)
     except BaseException:
         con.close()
@@ -208,24 +216,28 @@ def _logged(value, kind):
     return value
 
 
-class NewerSchema(RuntimeError):
-    """repair — 이 DB 는 더 새 프로그램이 만든 것이다(`PRAGMA user_version` 이 `store.SCHEMA_VERSION` 보다 크다). 아무것도 지우지
-    않았다. 더 새 판에서는 이 판이 손상으로 보는 줄이 정상일 수 있다(예: 새 열·새 꼴의 영역) — `Store` 가 그런 DB 를 열지 않는 것과 같다."""
+class NewerSchema(RefusedDB):
+    """이 DB 는 더 새 프로그램이 만든 것이다(`PRAGMA user_version` 이 `store.SCHEMA_VERSION` 보다 크다) — 열지도(`Store`·`open_readonly`,
+    action="open") 지우지도(repair, action="repair") 않았다. 더 새 판에서는 이 판이 손상으로 보는 줄이 정상일 수 있다(예: 새 열·새 꼴의
+    영역)."""
 
-    def __init__(self, found: int, mine: int, db: Path | str):
-        super().__init__(f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {mine}) — 고치지 않았습니다. "
-                         f"프로그램을 새 것으로 바꾼 뒤 그 판의 repair 를 쓰세요: {db}")
+    def __init__(self, found: int, mine: int, db: Path | str, action: str = "repair"):
+        if action == "repair":
+            tail = f"고치지 않았습니다. 프로그램을 새 것으로 바꾼 뒤 그 판의 repair 를 쓰세요: {db}"
+        else:
+            tail = f"열지 않았습니다. 프로그램을 새 것으로 바꾸세요: {db}"
+        super().__init__(f"이 DB 는 더 새 프로그램이 만든 것입니다(스키마 {found}, 이 프로그램은 {mine}) — {tail}")
         self.found = found
         self.mine = mine
 
 
-def _refuse_newer(con: sqlite3.Connection, db: Path | str) -> None:
-    """DB 의 스키마 번호가 이 프로그램보다 크면 `NewerSchema` — repair 가 보기 전과, 지우는 트랜잭션 안에서 부른다."""
+def _refuse_newer(con: sqlite3.Connection, db: Path | str, action: str = "repair") -> None:
+    """DB 의 스키마 번호가 이 프로그램보다 크면 `NewerSchema` — repair 가 보기 전과 지우는 트랜잭션 안에서, `open_readonly` 가 열 때."""
     from .store import SCHEMA_VERSION
 
     found = int(con.execute("PRAGMA user_version").fetchone()[0])
     if found > SCHEMA_VERSION:
-        raise NewerSchema(found, SCHEMA_VERSION, db)
+        raise NewerSchema(found, SCHEMA_VERSION, db, action)
 
 
 def repair(db: Path | str, apply: bool = False) -> dict:

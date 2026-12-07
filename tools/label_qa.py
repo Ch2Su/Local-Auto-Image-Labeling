@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config, resolve
 from autolabel.masks import drops, from_row
 from autolabel.predictor import build_class_map
-from autolabel.integrity import DamagedDB, open_readonly
+from autolabel.integrity import RefusedDB, open_readonly
 
 _Box = namedtuple("_Box", "cx cy w h")      # masks.drops 가 읽는 꼴(정규화)
 
@@ -349,7 +349,7 @@ def main():
     out = resolve(args.out) if args.out else resolve(f"runs/label_qa/{date.today():%Y%m%d}_{tag}")
     try:
         classes, images, gt, masks = load_db(cfg.db)     # 결과 폴더를 만들기 전에 — 손상된 DB 면 아무것도 남기지 않고 멈춘다
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     out.mkdir(parents=True, exist_ok=True)
     images_by_id = {im["id"]: im for im in images}

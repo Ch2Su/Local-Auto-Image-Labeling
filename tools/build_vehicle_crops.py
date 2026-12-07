@@ -57,7 +57,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from autolabel.config import Config  # noqa: E402
 from autolabel.health import unit_ids  # noqa: E402
-from autolabel.integrity import DamagedDB, open_readonly  # noqa: E402
+from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
 from autolabel.masks import drops  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import dataset_stem  # noqa: E402
@@ -473,7 +473,7 @@ def main() -> int:
 
     try:                               # 사본을 뜨기 전에 원본을 본다 — 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다
         open_readonly(source_db).close()
-    except DamagedDB as exc:
+    except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     with tempfile.TemporaryDirectory(prefix="vcrops_") as tmp:
         db = Path(tmp) / "labeling.db"
