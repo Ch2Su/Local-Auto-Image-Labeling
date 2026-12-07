@@ -1,0 +1,154 @@
+"""화면의 '미라벨로' (2026-12-07 사용자 요청 — 검수 대기 이미지의 라벨을 지우고 미라벨로). 서버·store 쪽은 `tests/test_unlabel.py`.
+
+app.js 의 `unlabelCurrent`·`renderStatusButtons` 와 gallery.js 의 `gPendingIds`·`renderGalleryUnlabel`·`bulkUnlabel` 을 글자로 떼어
+가짜 api·confirm 으로 돌린다. 지키는 것:
+- 라벨링 화면의 `#btn-unlabel` 은 검수 대기에서만 보인다. 묻고(취소하면 아무것도 안 보냄), 저장이 먼저고(못 하면 안 보냄), 이 화면이
+  본 rev 를 싣는다. 409 면 다시 읽고 상태를 바꾸지 않는다. 보낸 뒤에는 S.cur 를 바로 unlabeled 로(넘어가는 사이 Space 가 승인하지
+  않게), 다음 장으로 넘어간다. 그 장에 머물면 다시 읽는다(새 rev). 그리는 중·다른 일이 도는 중(navBusy)에는 묻지도 않는다.
+- 이미지 보기의 단추는 고른 것 가운데 검수 대기만 보내고(rev 없음), 대상이 없으면 꺼진다. 답의 done 만 줄을 고친다.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from helpers import WEB, run_node
+from test_js_parity import find_node, js_function
+
+CASES = {
+    "ok": {"confirm": True},
+    "cancel": {"confirm": False},
+    "save_fails": {"confirm": True, "save": False},
+    "conflict": {"confirm": True, "conflict": True},
+    "not_pending_any_more": {"confirm": True, "skipped": "approved"},
+    "stays": {"confirm": True, "stay": True},
+    "busy": {"confirm": True, "busy": True},
+    "drawing": {"confirm": True, "drawing": True},
+}
+
+
+@pytest.fixture(scope="module")
+def got(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    gal = (WEB / "gallery.js").read_text(encoding="utf-8")
+    from test_js_parity import js_const_lines
+    script = "\n".join([
+        f"const CASES = {json.dumps(CASES)};",
+        "let S, G, sc, calls, toasts;",
+        "const mk = () => { const c = new Set(); return { innerHTML: '', title: '', textContent: '', disabled: false, cls: c,",
+        "  classList: { toggle(n, on) { if (on) c.add(n); else c.delete(n); } } }; };",
+        "let els = {}; const $ = (q) => (els[q] = els[q] || mk());",
+        "const navBusy = () => !!sc.busy, panDrawing = () => !!sc.drawing;",
+        "const saveBeforeLeaving = async () => { calls.push(['save']); return sc.save !== false; };",
+        "const toast = (m) => toasts.push(String(m));",
+        "const confirm = (m) => { calls.push(['confirm']); return sc.confirm; };",
+        "const isConflict = (e) => !!(e && e.conflict);",
+        "const api = async (path, opts) => {",
+        "  calls.push(['api', path, JSON.parse(JSON.stringify(opts.body)), S.cur && S.cur.status]);",
+        "  if (sc.conflict) { const e = new Error('409'); e.conflict = true; throw e; }",
+        "  const ids = opts.body.ids;",
+        "  if (sc.skipped) return { done: [], skipped: { [ids[0]]: sc.skipped }, boxes: 0 };",
+        "  return { done: ids, skipped: {}, boxes: 2 };",
+        "};",
+        "const loadImage = async (id) => { calls.push(['loadImage', id]); };",
+        "const loadState = async () => { calls.push(['loadState', S.cur && S.cur.status]); };",
+        "const loadImageList = async () => {}, openChunkWith = async () => {}, keepCurrentRow = async (fn) => fn();",
+        "const nextAfter = () => 6;",
+        "const advanceFrom = async (id) => { calls.push(['advance', id]); if (!sc.stay) S.cur = { id: 6, status: 'pending', rev: 1 }; };",
+        "const refresh = () => {}, curRev = () => S.cur.rev;",
+        "const reloadCurrentBoxes = async () => calls.push(['reloadCurrent']);",
+        "let applied = [];",
+        "const applyToRows = (ids, fn) => { for (const im of G.items) if (ids.includes(im.id)) fn(im); applied = ids; };",
+        "const selIds = () => [...G.sel];",
+        js_const_lines(app, "BACK_TO_PENDING"),
+        *(js_function(app, n) for n in ("approveTarget", "approveText", "renderStatusButtons", "unlabelCurrent")),
+        *(js_function(gal, n) for n in ("gPendingIds", "renderGalleryUnlabel", "bulkUnlabel")),
+        "(async () => {",
+        "  const out = { label: {}, buttons: {} };",
+        "  for (const st of ['pending', 'approved', 'reviewed', 'skipped', 'trashed', 'unlabeled']) {",
+        "    els = {}; S = { cur: { id: 5, status: st } }; renderStatusButtons();",
+        "    out.buttons[st] = !$('#btn-unlabel').cls.has('hidden');",
+        "  }",
+        "  for (const [name, c] of Object.entries(CASES)) {",
+        "    sc = c; calls = []; toasts = []; els = {};",
+        "    S = { cur: { id: 5, status: 'pending', rev: 7 }, boxes: [{}, {}], undo: [1], sel: 0, images: [{ id: 5 }, { id: 6 }], statusBusy: false };",
+        "    await unlabelCurrent();",
+        "    out.label[name] = { calls, toasts, cur: S.cur, busy: S.statusBusy, boxes: S.boxes.length };",
+        "  }",
+        "  // 이미지 보기 — 고른 셋 가운데 검수 대기 둘",
+        "  sc = { confirm: true }; calls = []; toasts = []; els = {};",
+        "  S = { cur: { id: 2, status: 'pending' } };",
+        "  G = { busy: false, sel: new Set([1, 2, 3]), items: [",
+        "    { id: 1, status: 'pending', n_boxes: 3 }, { id: 2, status: 'pending', n_boxes: 1 }, { id: 3, status: 'approved', n_boxes: 4 }],",
+        "    pos: new Map([[1, 0], [2, 1], [3, 2]]) };",
+        "  renderGalleryUnlabel();",
+        "  out.gal_label = { n: $('#gs-unlabel-n').textContent, off: $('#gs-unlabel').disabled };",
+        "  await bulkUnlabel();",
+        "  out.gal = { calls, toasts, items: G.items, applied, busy: G.busy, cur: S.cur };",
+        "  G.sel = new Set([3]); renderGalleryUnlabel();",
+        "  out.gal_none = { off: $('#gs-unlabel').disabled, n: $('#gs-unlabel-n').textContent };",
+        "  calls = []; await bulkUnlabel(); out.gal_none.calls = calls;",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("unlabel"))
+
+
+def kinds(case) -> list[str]:
+    return [c[0] for c in case["calls"]]
+
+
+def test_button_shows_only_for_pending(got):
+    assert got["buttons"] == {"pending": True, "approved": False, "reviewed": False, "skipped": False,
+                              "trashed": False, "unlabeled": False}
+
+
+def test_unlabel_asks_saves_sends_rev_and_moves_on(got):
+    case = got["label"]["ok"]
+    assert kinds(case)[:3] == ["confirm", "save", "api"]
+    api = case["calls"][2]
+    assert api[1] == "/api/bulk/unlabel" and api[2] == {"ids": [5], "rev": 7}
+    load_state = next(c for c in case["calls"] if c[0] == "loadState")
+    assert load_state[1] == "unlabeled"                 # 넘어가는 사이에도 지금 장은 이미 미라벨 — Space 가 승인하지 않게
+    assert ["advance", 5] in case["calls"] and case["cur"]["id"] == 6
+    assert "loadImage" not in kinds(case) and case["busy"] is False
+
+
+def test_cancel_save_failure_busy_and_drawing_send_nothing(got):
+    for name in ("cancel", "save_fails", "busy", "drawing"):
+        case = got["label"][name]
+        assert "api" not in kinds(case), name
+        assert case["cur"] == {"id": 5, "status": "pending", "rev": 7} and case["busy"] is False, name
+    assert kinds(got["label"]["busy"]) == [] and kinds(got["label"]["drawing"]) == []      # 묻지도 않는다
+
+
+def test_conflict_and_not_pending_reload_without_changing_status(got):
+    for name in ("conflict", "not_pending_any_more"):
+        case = got["label"][name]
+        assert kinds(case)[-1] == "loadImage" and case["cur"]["status"] == "pending", name
+        assert "advance" not in kinds(case) and case["boxes"] == 2, name
+        assert any("미라벨로 보내지 않았습니다" in t for t in case["toasts"]), name
+
+
+def test_staying_on_the_image_reloads_it(got):
+    case = got["label"]["stays"]
+    assert kinds(case)[-1] == "loadImage" and case["calls"][-1] == ["loadImage", 5]
+    assert case["cur"]["status"] == "unlabeled" and case["boxes"] == 0
+
+
+def test_gallery_sends_only_pending_and_updates_those_rows(got):
+    assert got["gal_label"] == {"n": "검수 대기 2장", "off": False}
+    gal = got["gal"]
+    api = next(c for c in gal["calls"] if c[0] == "api")
+    assert api[1] == "/api/bulk/unlabel" and api[2] == {"ids": [1, 2]}            # rev 는 싣지 않는다
+    assert kinds(gal)[:3] == ["confirm", "save", "api"]                            # 장수와 상관없이 묻고, 저장이 먼저
+    st = {im["id"]: (im["status"], im["n_boxes"]) for im in gal["items"]}
+    assert st == {1: ("unlabeled", 0), 2: ("unlabeled", 0), 3: ("approved", 4)}
+    assert "reloadCurrent" in kinds(gal) and gal["busy"] is False                  # 라벨링 쪽 지금 이미지가 대상이었다
+    assert got["gal_none"]["off"] is True and got["gal_none"]["n"] == "검수 대기 0장"
+    assert "api" not in kinds(got["gal_none"])

@@ -1463,6 +1463,38 @@ class Store:
             row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
         return int(row["rev"])
 
+    def unlabel_pending(self, ids: list[int], *, batch: str,
+                        expect_revs: dict[int, int] | None = None) -> dict:
+        """검수 대기 이미지의 박스를 모두 지우고 미라벨로 돌린다(2026-12-07 사용자 요청 — 라벨링 한 장·이미지 보기 여러 장).
+        가릴 영역·태그·분할·카메라·도메인·model_version 은 그대로다(사용자 결정 '가릴 영역은 남김' — 영역은 라벨이 아니라 덮을 자리라
+        다시 자동 라벨링한 뒤에도 쓴다). uncertainty 는 새로 들어온 미라벨과 같은 0.
+
+        **검수 대기(pending)만** 바꾸고 다른 상태는 건드리지 않고 skipped 에 적는다 — 승인·검수 끝 박스를 이 길로 지우지 않게.
+        한 트랜잭션(BEGIN IMMEDIATE)에서 상태를 다시 보고 쓴다. 지운 박스는 이력(source='bulk', 같은 batch)에 남아 '변경 기록' 의
+        일괄 수정 묶음으로 되돌린다 — `revert_batch` 가 박스와 함께 상태도 검수 대기로 돌린다(박스가 없던 장은 이력이 없어 되돌릴 것이
+        없다 — 미라벨 그대로). expect_revs({id: 화면이 본 rev})를 주면 하나라도 다를 때 아무것도 안 쓰고 `EditConflict`(라벨링 한 장).
+        돌려주는 값: {"done": [바꾼 id], "skipped": {id: 지금 상태 또는 'gone'}, "boxes": 지운 박스 수}."""
+        done: list[int] = []
+        skipped: dict[int, str] = {}
+        removed = 0
+        with _write_lock, self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            for image_id in dict.fromkeys(int(i) for i in ids):      # 순서 그대로, 겹친 id 는 한 번
+                row = con.execute("SELECT status, rev FROM images WHERE id=?", (image_id,)).fetchone()
+                if row is None:
+                    skipped[image_id] = "gone"
+                    continue
+                if expect_revs is not None and image_id in expect_revs and int(row["rev"]) != int(expect_revs[image_id]):
+                    raise EditConflict(image_id, int(row["rev"]))
+                if row["status"] != "pending":
+                    skipped[image_id] = row["status"]
+                    continue
+                removed += self._replace_boxes(con, image_id, [], source="bulk", batch=batch)
+                con.execute("UPDATE images SET status='unlabeled', uncertainty=0.0, updated_at=? WHERE id=?",
+                            (_now(), image_id))
+                done.append(image_id)
+        return {"done": done, "skipped": skipped, "boxes": removed}
+
     def counts(self) -> dict[str, int]:
         with self.connect() as con:
             rows = con.execute(
@@ -2367,7 +2399,10 @@ class Store:
             (image_id,),
         ).fetchall()
         same = [_box_key(r) for r in old] == [_box_key(b) for b in new]
-        boxes_changed = bool(old) and not same
+        # 빈 이미지의 첫 박스(자동 라벨링·처음 그리기)는 남기지 않는다. 되돌리기(revert — 일괄 수정 묶음, restore — 변경 내역 한 줄)는
+        # 비어 있던 장에 박스를 되살려도 남긴다 — 안 남기면 '미라벨로' 묶음을 되돌려도 '취소:' 줄이 없어 변경 기록이 그 묶음을 되돌린
+        # 것으로 그리지 않았고(되돌리기 단추가 그대로) 그 장의 변경 내역에도 없었다(2026-12-07)
+        boxes_changed = not same and (bool(old) or source in ("revert", "restore"))
         old_m = None                          # 영역이 바뀔 때만 (바뀌기 전 영역 목록)
         if masks is not None:
             cur = _read_masks(con, image_id)
@@ -2532,15 +2567,20 @@ class Store:
                         skipped += 1
                         continue
                     masks_before = _masks_from_json(_hist_text(bodies, r["masks_before"]))
-                todo.append((r["image_id"], before, masks_before))
+                # 박스를 다 지운 줄(앱에서는 '미라벨로' — unlabel_pending)을 되돌려 박스를 되살리면서 그 장이 아직 미라벨이면 검수
+                # 대기로 돌린다 — 박스가 든 미라벨은 사람이 보지 않은 것처럼 남고 다음 자동 라벨링이 덮는다. 다른 상태는 그대로 둔다
+                back_to_pending = not after and bool(before) and r["masks_after"] is None
+                todo.append((r["image_id"], before, masks_before, back_to_pending))
             known = {c["idx"] for c in con.execute("SELECT idx FROM classes")}
-            gone = sorted({b.cls for _, before, _m in todo for b in before} - known)
+            gone = sorted({b.cls for _, before, _m, _p in todo for b in before} - known)
             if gone:
                 raise ValueError(f"되돌리면 클래스 목록에 없는 {', '.join(map(str, gone))}번 박스가 생깁니다"
                                  " — '클래스 추가' 로 그 클래스를 먼저 되살리세요.")
-            for image_id, before, masks_before in todo:
+            for image_id, before, masks_before, back_to_pending in todo:
                 self._replace_boxes(con, image_id, before, source="revert", batch=f"취소: {batch}",
                                     masks=masks_before)
+                if back_to_pending:
+                    con.execute("UPDATE images SET status='pending' WHERE id=? AND status='unlabeled'", (image_id,))
                 if score is not None:
                     con.execute("UPDATE images SET updated_at=?, uncertainty=? WHERE id=?",
                                 (_now(), _score_now(con, image_id, before, score), image_id))

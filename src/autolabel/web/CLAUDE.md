@@ -133,6 +133,11 @@
   놓쳐도 끌기는 끝난다** — 글자 선택을 끌어 옮기기는 `stopNativeDrag`(document 캡처 dragstart)가 막고, 놓친 mouseup 은 `onMouseMove` 가
   `e.buttons === 0` 이면 `onMouseUp` 으로 끝낸다. 마우스 처리기는 `tests/test_js_drag.py` 가 글자로 떼어 돌리니 이름·모양을 바꾸면 그
   `PARTS`·`OLD` 도 맞출 것. **끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것**(origin human·자동 저장이 거기 있다).
+- **`미라벨로`(`#btn-unlabel` → `unlabelCurrent`)는 검수 대기에서만 보이고 한 번 묻는다.** 승인과 같이 `S.statusBusy`(`navBusy`)를 쥐고,
+  저장이 먼저, 이 화면의 rev 를 싣고(409 면 다시 읽기), 보낸 뒤 `S.cur.status` 를 바로 unlabeled 로 둔다. 답에 rev 가 없어 그 장에 머물면
+  다시 읽는다. 이미지 보기의 `bulkUnlabel` 은 고른 것 가운데 검수 대기만 보낸다. `tests/test_js_unlabel.py`. 이 단추가 보이면 1024px 창
+  (가운데 501px)에서 윗줄(`foot-meta`)이 20px 모자라 둘째 줄로 간다(1100px 이상은 그대로 — 2026-12-07 잼). 일괄 수정을 되돌린 뒤 이미지
+  보기면 칸을 새로 받는다(`renderBatches` → `galleryLoad`).
 
 ## 편집 버전·저장 충돌
 

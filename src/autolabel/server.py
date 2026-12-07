@@ -163,6 +163,12 @@ class BulkDomainIn(BaseModel):
     domain: str | None
 
 
+class UnlabelIn(BaseModel):     # 검수 대기 → 박스 지우고 미라벨 (라벨링 한 장·이미지 보기 여러 장 — store.unlabel_pending)
+    ids: list[int] = Field(max_length=BULK_IDS_MAX)
+    # 라벨링 한 장일 때 화면이 본 편집 버전(ids 가 하나일 때만) — 다르면 409, 보지 않은 박스를 지우지 않게
+    rev: int | None = None
+
+
 class MaskTemplateIn(BaseModel):    # 가릴 영역 템플릿 — 지금 이미지의 영역을 이름으로 남긴다
     name: str
     masks: list[MaskIn]
@@ -1065,6 +1071,31 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"ok": True, "changed": n}
+
+    @app.post("/api/bulk/unlabel")
+    def bulk_unlabel(payload: UnlabelIn) -> dict:
+        """검수 대기 이미지의 박스를 지우고 미라벨로 (2026-12-07 사용자 요청). 검수 대기가 아닌 장은 건너뛰고 skipped 에 지금 상태를
+        적는다. 일괄 수정 묶음(batch)이라 상단 변경 기록에서 되돌린다 — 박스와 함께 검수 대기로 돌아간다(store.revert_batch).
+        가릴 영역·태그는 그대로. next_id 는 라벨링 한 장일 때 넘어갈 다음 검수 대기(상태 바꾸기와 같다)."""
+        ids = list(dict.fromkeys(payload.ids))
+        if not ids:
+            raise HTTPException(400, "이미지를 고르세요.")
+        if payload.rev is not None and len(ids) != 1:
+            raise HTTPException(400, "rev 는 한 장일 때만 보냅니다.")
+        batch = (f"{datetime.now():%m-%d %H:%M:%S} 미라벨로 {len(ids)}장"
+                 + (f" (id {ids[0]})" if len(ids) == 1 else "") + " — 라벨 지움")
+        try:
+            got = store.unlabel_pending(ids, batch=batch,
+                                        expect_revs=None if payload.rev is None else {ids[0]: payload.rev})
+        except EditConflict as exc:
+            return JSONResponse(status_code=409, content={
+                "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 미라벨로 보내지 않았습니다 — 다시 읽어 확인할 것.",
+                "conflict": True, "rev": exc.rev})
+        if len(ids) == 1 and got["skipped"].get(ids[0]) == "gone":
+            raise HTTPException(404, "이미지를 찾을 수 없습니다.")
+        return {"ok": True, **got, "skipped": {str(k): v for k, v in got["skipped"].items()},
+                "batch": batch if got["done"] else None,
+                "next_id": store.next_image_id(ids[0], status="pending") if len(ids) == 1 else None}
 
     # ── 가릴 영역 템플릿 (사용자 요청): 고정 카메라 화면처럼 같은 자리를 여러 장에 덮을 때 이름(카메라A_1 …)을
     # 붙여 둔 영역 묶음. 적용하면 이미지의 영역으로 복사된다(store 의 mask_templates 주석). 한 장 적용은 검수 화면이 영역을

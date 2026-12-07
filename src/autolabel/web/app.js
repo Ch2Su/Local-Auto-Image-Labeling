@@ -3783,6 +3783,8 @@ function renderBatches(batches) {
       // 지금 열린 창이 일괄 수정 묶음 보기면 목록을 새로 — 그새 닫았거나 다른 창(다른 보기의 변경 기록도)을 열었으면 알림만. 기다린
       // 뒤에 본다(지금 이미지를 다시 읽는 사이에 닫았을 수 있다 — modal-app-2)
       if (modalIs(AUDIT.dlg) && AUDIT.mode === "bulk") openAudit("bulk");
+      // 이미지 보기면 칸도 새로 받는다 — 되돌린 장의 박스 수·상태가 바뀌었다('미라벨로' 를 되돌린 뒤 0 이 남았다, 2026-12-07)
+      if (VIEW === "gallery") galleryLoad();
     };
   });
 }
@@ -4413,6 +4415,7 @@ function renderStatusButtons() {
   const inTrash = status === "trashed";
   $("#btn-trash").classList.toggle("hidden", inTrash);
   $("#btn-to-pending").classList.toggle("hidden", !(status in BACK_TO_PENDING));
+  $("#btn-unlabel").classList.toggle("hidden", status !== "pending");      // 검수 대기만 (unlabelCurrent)
   $("#btn-purge").classList.toggle("hidden", !inTrash);
   const approve = $("#btn-approve");
   approve.classList.toggle("hidden", inTrash);
@@ -4728,6 +4731,78 @@ async function backToPending() {
   if (!confirm(`${what}\n박스는 그대로이고, 되돌린 뒤 다음 이미지로 넘어갑니다.\n\n되돌릴까요?`)) return;
   if (!S.cur || S.cur.id !== id) return;
   await setStatus("pending");
+}
+
+/** 검수 대기 이미지의 박스를 모두 지우고 미라벨로 보낸 뒤 다음으로 (2026-12-07 사용자 요청) — 한 번 묻는다. 가릴 영역·태그는
+ *  그대로(사용자 결정). 서버(POST /api/bulk/unlabel)는 일괄 수정 묶음으로 남겨 상단 '변경 기록' 에서 되돌리면 박스와 함께 검수
+ *  대기로 돌아온다. 이 화면이 본 편집 버전을 실어 그새 다른 탭·작업이 바꾼 박스를 보지 않은 채 지우지 않는다(409 면 다시 읽기).
+ *  저장이 먼저다 — 저장을 못 하면 rev 가 맞지 않는다. 승인·건너뛰기와 겹치지 않게 S.statusBusy 를 함께 쓴다(navBusy). */
+async function unlabelCurrent() {
+  if (!S.cur || navBusy()) return;
+  if (S.cur.status !== "pending") return;          // 단추도 숨어 있다
+  if (panDrawing()) {
+    toast("그리는 중입니다 — 끝내거나 버린 뒤 누르세요", true);
+    return;
+  }
+  const id = S.cur.id;
+  const n = S.boxes.length;
+  if (!confirm(`이 이미지의 박스 ${n}개를 모두 지우고 미라벨로 보낼까요?\n\n`
+      + "가릴 영역·태그는 그대로입니다. 보낸 뒤 다음 이미지로 넘어갑니다.\n"
+      + "상단 '변경 기록' 의 일괄 수정에서 되돌리면 박스와 함께 검수 대기로 돌아옵니다.")) return;
+  if (!S.cur || S.cur.id !== id || navBusy()) return;
+  S.statusBusy = true;
+  try {
+    if (!(await saveBeforeLeaving())) return;
+    if (!S.cur || S.cur.id !== id) {
+      toast("저장하는 사이 다른 이미지로 넘어가 미라벨로 보내지 않았습니다", true);
+      return;
+    }
+    const before = S.images.map((im) => im.id);
+    let res;
+    try {
+      res = await api("/api/bulk/unlabel", { method: "POST", body: { ids: [id], rev: curRev() } });
+    } catch (err) {
+      if (isConflict(err)) {
+        toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 미라벨로 보내지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
+        if (S.cur && S.cur.id === id) await loadImage(id);
+        return;
+      }
+      toast(`미라벨로 보내지 못했습니다: ${err.message}`, true);
+      return;
+    }
+    if (!res.done || !res.done.includes(id)) {
+      // 그새 검수 대기가 아니게 됐다 — 다시 읽어 지금 상태를 보인다
+      toast(`검수 대기가 아니어서(지금 ${res.skipped && res.skipped[id] || "?"}) 미라벨로 보내지 않았습니다 — 다시 읽었습니다`, true);
+      if (S.cur && S.cur.id === id) await loadImage(id);
+      return;
+    }
+    if (S.cur && S.cur.id === id) {
+      S.cur.status = "unlabeled";        // 바로 — 넘어가는 사이 Space 가 미라벨 장을 승인하지 않게(setStatusNow 와 같다)
+      S.boxes = [];
+      S.undo = [];
+      S.sel = -1;
+      refresh();
+    }
+    toast(`박스 ${res.boxes}개를 지우고 미라벨로 보냈습니다 — 되돌리기는 상단 '변경 기록'`);
+    try {
+      await loadState();
+      const after = before.slice(before.indexOf(id) + 1);
+      await keepCurrentRow(async () => {
+        await loadImageList();
+        await openChunkWith(after);
+      }, () => nextAfter(id, before));
+      await advanceFrom(id, before);
+    } catch (err) {
+      toast(`미라벨로는 보냈지만 다음 이미지로 넘어가지 못했습니다: ${err.message}`, true);
+    }
+    // 그 장에 머물면(묶음의 마지막·다음 장을 못 받음) 다시 읽는다 — 답에는 새 편집 버전이 없어 그대로 두면 다음 저장이 409 다
+    if (S.cur && S.cur.id === id) {
+      try { await loadImage(id); } catch (err) { /* 단추만 맞춘다 */ }
+      if (S.cur && S.cur.id === id) renderStatusButtons();
+    }
+  } finally {
+    S.statusBusy = false;
+  }
 }
 
 /** 지금 이미지가 아직 뜨는 중인가 — 정보를 받는 중이거나(loadImage), 받았는데 사진이 뜨지도 받지 못하지도 않았다. */
@@ -5232,6 +5307,7 @@ $("#save-state").onclick = () => {                  // 충돌 표시를 눌러 �
 };
 $("#btn-trash").onclick = () => setStatus("trashed");
 $("#btn-to-pending").onclick = () => backToPending();
+$("#btn-unlabel").onclick = (e) => { e.currentTarget.blur(); unlabelCurrent(); };
 $("#btn-purge").onclick = () => {
   const n = (S.counts && S.counts.trashed) || 0;
   if (!n) { toast("휴지통이 비어 있습니다."); return; }

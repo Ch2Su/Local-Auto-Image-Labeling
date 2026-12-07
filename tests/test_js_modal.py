@@ -78,6 +78,8 @@ PROJECT_PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "
 HARNESS = r"""
 let calls = [];
 const log = (...a) => calls.push(a);
+let VIEW = "label";                                      // 되돌린 뒤 이미지 보기면 칸을 새로 받는다(renderBatches) — 여기는 라벨링
+const galleryLoad = () => log("galleryLoad");
 // 기다리지 않은 비동기 함수의 예외(옛 창의 미리 보기가 다른 창에 없는 칸을 만지다 등) — node 를 멈추지 않고 모은다(테스트가 비었는지
 // 본다. 멈추면 모든 테스트가 픽스처 오류라 무엇이 틀렸는지 안 보인다)
 const UNHANDLED = [];

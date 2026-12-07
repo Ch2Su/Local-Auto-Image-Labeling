@@ -242,6 +242,7 @@
           <kbd>↓</kbd>=다음 · <kbd>1</kbd>–<kbd>9</kbd>=클래스 · <kbd>Del</kbd>=삭제 · <kbd>Ctrl+Z</kbd>=되돌리기
         </span>
         <button id="btn-keys"    class="btn btn-sm" title="단축키 전체 (?)">단축키 <kbd>?</kbd></button>
+        <button id="btn-unlabel" class="btn btn-sm hidden" title="검수 대기 이미지의 박스를 모두 지우고 미라벨로 보낸 뒤 다음 이미지로 넘어갑니다. 가릴 영역·태그는 그대로입니다. 상단 '변경 기록' 의 일괄 수정에서 되돌리면 박스와 함께 검수 대기로 돌아옵니다. 누르면 한 번 묻습니다.">미라벨로</button>
         <button id="btn-trash"   class="btn btn-sm btn-danger" title="휴지통으로 보냅니다. 되돌릴 수 있습니다.">휴지통</button>
         <button id="btn-purge"   class="btn btn-sm btn-danger hidden" title="휴지통을 비웁니다. 원본 파일까지 영구 삭제됩니다.">휴지통 비우기</button>
       </div>
@@ -369,6 +370,12 @@
     <div class="gs-mtpl">
       <select id="gs-cam-sel" title="고른 이미지를 옮길 카메라 — 등록된 카메라 전부(이미지가 아직 없는 것도). 새 카메라는 영상 캡처 탭의 '＋ 새로' 로 등록합니다"></select>
       <button id="gs-cam-move" class="btn btn-sm" title="고른 이미지만 이 카메라로 옮깁니다 — 파일을 그 카메라 폴더로 옮기고 이름 앞머리를 바꿉니다. 박스·가릴 영역·태그·상태는 그대로입니다. 분할이 이미 정해진 이미지는 같은 분할의 카메라로만 옮길 수 있습니다">옮기기</button>
+    </div>
+    <!-- 미라벨로 (POST /api/bulk/unlabel): 고른 것 가운데 검수 대기만 박스를 지우고 미라벨로. 가릴 영역·태그는 그대로,
+         일괄 수정 묶음이라 상단 '변경 기록' 에서 되돌리면 박스와 함께 검수 대기로 돌아온다 -->
+    <div class="panel-head"><span>라벨 지우기</span><span id="gs-unlabel-n" class="dim"></span></div>
+    <div class="gs-mtpl">
+      <button id="gs-unlabel" class="btn btn-sm" title="고른 이미지 가운데 검수 대기인 것만 박스를 모두 지우고 미라벨로 보냅니다. 가릴 영역·태그는 그대로입니다. 상단 '변경 기록' 의 일괄 수정에서 되돌리면 박스와 함께 검수 대기로 돌아옵니다. 누르면 한 번 묻습니다">검수 대기 → 미라벨로</button>
     </div>
     <!-- 가릴 영역 템플릿: 고른 이미지 모두에 더하거나 뺀다. 일괄 수정 묶음이라 상단 '변경 기록' 에서 되돌린다 -->
     <div class="panel-head"><span>가릴 영역 템플릿</span><span id="gs-mtpl-n" class="dim"></span></div>

@@ -59,6 +59,12 @@
   앞 사본을 덮지 않는다 — 지금은 crop·mask·merge·import_proposals). 시험 서버는 `backup.keep: 0`. **서버를 켤 때 DB 에 쓰는 일(클래스
   맞추기 등)은 그날 사본을 뜬 뒤에** 둘 것.
 - 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다.
+- **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel` — 라벨링 한 장·이미지 보기 여러 장)는 **검수 대기만** 박스를 모두 지우고
+  미라벨로 돌린다(다른 상태는 skipped). 가릴 영역·태그는 그대로(사용자 결정). 이력은 source='bulk' 한 묶음이고, `revert_batch` 는 박스를
+  다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로 돌린다(박스가 든 미라벨은 다음 자동 라벨링이 덮는다). 한 장은 rev 를 싣는다.
+  `_replace_boxes` 는 빈 이미지의 첫 박스를 이력에 남기지 않지만 **되돌리기(revert·restore)는 비어 있던 장에도 남긴다**(안 남기면 변경 기록이
+  그 묶음을 되돌린 것으로 그리지 않는다).
+  `tests/test_unlabel.py`.
 - **태그**(`tags`·`image_tags`)는 라벨이 아니라 `updated_at`·변경 이력에 남기지 않고, 학습·분할·`test_baseline` 은 보지 않는다. 분할 등에
   쓰게 되면 **id 로 가리킬 것**(이름은 바뀐다).
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**(파일 없음·열리지 않음·크기 불일치·경로

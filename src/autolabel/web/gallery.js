@@ -551,6 +551,66 @@ async function bulkCamera() {
   }
 }
 
+/* 검수 대기 → 미라벨로 (2026-12-07 사용자 요청 — 서버 POST /api/bulk/unlabel·store.unlabel_pending) — 고른 것 가운데 검수
+ * 대기만 박스를 모두 지우고 미라벨로 보낸다. 가릴 영역·태그는 그대로(사용자 결정). 일괄 수정 묶음이라 상단 '변경 기록' 에서
+ * 묶음째 되돌리면 박스와 함께 검수 대기로 돌아온다. 라벨을 지우는 일이라 장수와 상관없이 한 번 묻는다. */
+
+/** 고른 이미지 가운데 검수 대기인 장의 id (화면이 든 상태로 — 서버가 다시 보고 아닌 것은 건너뛴다). */
+function gPendingIds() {
+  return selIds().filter((id) => {
+    const it = G.items[G.pos.get(id)];
+    return it && it.status === "pending";
+  });
+}
+
+function renderGalleryUnlabel() {
+  const n = G.sel.size ? gPendingIds().length : 0;
+  $("#gs-unlabel-n").textContent = G.sel.size ? `검수 대기 ${n.toLocaleString()}장` : "";
+  $("#gs-unlabel").disabled = !n;
+}
+
+async function bulkUnlabel() {
+  if (G.busy) return;
+  const ids = gPendingIds();
+  if (!ids.length) { toast("고른 이미지 가운데 검수 대기인 것이 없습니다", true); return; }
+  const boxes = ids.reduce((s, id) => s + (G.items[G.pos.get(id)].n_boxes || 0), 0);
+  const other = G.sel.size - ids.length;
+  if (!confirm(`고른 이미지 가운데 검수 대기 ${ids.length.toLocaleString()}장의 박스 ${boxes.toLocaleString()}개를 모두 지우고 `
+    + "미라벨로 보냅니다.\n"
+    + (other ? `검수 대기가 아닌 ${other.toLocaleString()}장은 그대로 둡니다.\n` : "")
+    + "가릴 영역·태그는 그대로입니다. 상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째 되돌리면 박스와 함께 검수 대기로 "
+    + "돌아옵니다. 계속할까요?")) return;
+  // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 지운 박스를 되살리지 않게
+  if (!(await saveBeforeLeaving())) return;
+  G.busy = true;
+  try {
+    let r;
+    try {
+      r = await api("/api/bulk/unlabel", { method: "POST", body: { ids } });
+    } catch (err) {
+      toast(`미라벨로 보내지 못했습니다: ${err.message}`, true);
+      return;
+    }
+    applyToRows(r.done, (im) => { im.status = "unlabeled"; im.n_boxes = 0; im.uncertainty = 0; });
+    const skipped = Object.keys(r.skipped || {}).length;
+    toast(`${r.done.length.toLocaleString()}장을 미라벨로 보냈습니다 (박스 ${r.boxes.toLocaleString()}개 지움)`
+      + (skipped ? ` · 그새 검수 대기가 아니게 된 ${skipped.toLocaleString()}장은 건너뜀` : "")
+      + " — 되돌리기는 상단 '변경 기록'", !r.done.length);
+    loadState();                  // 상태별 장수
+    // 라벨링 쪽 지금 이미지가 대상이었으면 서버 박스(빈 것)·편집 버전으로 다시 읽고 단추를 맞춘다
+    if (S.cur && r.done.includes(S.cur.id)) {
+      try {
+        await reloadCurrentBoxes();
+      } catch (err) {
+        toast(`미라벨로는 보냈지만 라벨링 화면의 지금 이미지를 다시 읽지 못했습니다 — 그 이미지를 다시 여세요 (${err.message})`, true);
+      }
+      renderStatusButtons();
+    }
+  } finally {
+    G.busy = false;
+  }
+}
+
 /* ───────────────────────── 오른쪽 ───────────────────────── */
 
 function renderGallerySide() {
@@ -558,6 +618,7 @@ function renderGallerySide() {
   $("#gs-n").textContent = n ? `${n.toLocaleString()}장` : "없음";
   renderGalleryMtpl();
   renderGalleryCam();
+  renderGalleryUnlabel();
 
   // 미리 보기: 지금 칸(없으면 고른 것 가운데 첫 장)
   const pv = $("#gs-preview");
@@ -715,6 +776,7 @@ $("#gs-cam-sel").addEventListener("change", (e) => {
   e.target.blur();                  // 포커스가 남으면 ↑·↓ 가 카메라를 바꾼다
 });
 $("#gs-cam-move").onclick = (e) => { e.currentTarget.blur(); bulkCamera(); };
+$("#gs-unlabel").onclick = (e) => { e.currentTarget.blur(); bulkUnlabel(); };
 $("#gs-mtpl-add").onclick = (e) => { e.currentTarget.blur(); bulkMaskTemplate("add"); };
 $("#gs-mtpl-remove").onclick = (e) => { e.currentTarget.blur(); bulkMaskTemplate("remove"); };
 $("#gs-tag-q").addEventListener("input", renderGallerySide);
