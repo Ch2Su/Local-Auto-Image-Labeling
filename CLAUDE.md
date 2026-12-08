@@ -75,7 +75,8 @@
   rebase 뒤 force push 금지 — 칠판이 해시로 가리킨다). 이력을 고쳐도 GitHub 에 옛 커밋이 남는다 — 키·개인정보가 올라갔으면 바로 알릴 것.
 - **로컬의 `refs/archive/*` 는 push 하지 말 것**(지우기 전 이력 — 대응표는 `.git/*.map`).
 - **실제 장소 이름은 git 에 넣지 말 것 — 문서·코드 주석·커밋 메시지 모두.** 카메라 키(`hw-04` 처럼)로 쓰고, **키도 지명이 드러나지 않게**
-  다음 번호로 짓는다(docs/provenance.md).
+  다음 번호로 짓는다(docs/provenance.md). **새로 모은 CCTV 카메라의 키(`xxx-k-N` 꼴)는 화면에 찍힌 지명의 줄임말이라 그것도 적지 않는다** —
+  `tools/embed_overlap.py --anon` 의 번호(`cNN`)나 '카메라 N대' 로(파일은 `tests/test_camera_key_privacy.py` 가 보지만 **커밋 메시지는 못 본다**).
 - **`user.email` 은 `.git/config` 의 noreply 다** — 새로 클론한 곳에서는 자동 커밋 훅이 돌기 전에 같은 설정을 할 것.
 - **턴이 끝날 때마다 자동 커밋된다**(Stop 훅 `.claude/hooks/autocommit.sh` — 5MB 넘는 파일·충돌·키 모양 줄·200개 넘는 변경 등은 알리고
   건너뛴다). 사용자가 고친 파일도 담긴다. 의미 있는 단위로 남기려면 턴이 끝나기 전에 직접 커밋한다. **훅 시험은 시험 저장소에서
