@@ -1076,7 +1076,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def bulk_unlabel(payload: UnlabelIn) -> dict:
         """검수 대기 이미지의 박스를 지우고 미라벨로 (2026-12-07 사용자 요청). 검수 대기가 아닌 장은 건너뛰고 skipped 에 지금 상태를
         적는다. 일괄 수정 묶음(batch)이라 상단 변경 기록에서 되돌린다 — 박스와 함께 검수 대기로 돌아간다(store.revert_batch).
-        가릴 영역·태그는 그대로. next_id 는 라벨링 한 장일 때 넘어갈 다음 검수 대기(상태 바꾸기와 같다)."""
+        가릴 영역·태그는 그대로. next_id 는 라벨링 한 장일 때 넘어갈 다음 검수 대기(상태 바꾸기와 같다).
+        답의 batch 는 **지운 박스가 있을 때만** 준다 — 박스가 없던 검수 대기 장만 보냈으면 이력 줄이 없어 되돌릴 묶음도 없다(None —
+        화면은 batch 가 있을 때만 '변경 기록' 을 안내한다)."""
         ids = list(dict.fromkeys(payload.ids))
         if not ids:
             raise HTTPException(400, "이미지를 고르세요.")
@@ -1094,7 +1096,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if len(ids) == 1 and got["skipped"].get(ids[0]) == "gone":
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         return {"ok": True, **got, "skipped": {str(k): v for k, v in got["skipped"].items()},
-                "batch": batch if got["done"] else None,
+                "batch": batch if got["boxes"] else None,
                 "next_id": store.next_image_id(ids[0], status="pending") if len(ids) == 1 else None}
 
     # ── 가릴 영역 템플릿 (사용자 요청): 고정 카메라 화면처럼 같은 자리를 여러 장에 덮을 때 이름(카메라A_1 …)을
@@ -2771,18 +2773,19 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
     def home() -> RedirectResponse:
         return RedirectResponse(f"/p/{projects[0].name}/")
 
-    # 손상된 DB(integrity.py — 앱 밖에서 쓴 꼴의 줄)인 프로젝트는 빼고 나머지를 띄운다 — 한 프로젝트 때문에 다른 프로젝트까지 검수를
-    # 못 하게 하지 않는다. 모두 손상이면 처음 것의 글로 멈춘다(cli 가 '오류:' 로 알린다).
-    from .integrity import DamagedDB
-    apps, damaged = [], []
+    # 열지 않는 DB(integrity.RefusedDB — 앱 밖에서 쓴 꼴의 줄이 든 손상 DB, 더 새 프로그램이 만든 DB)인 프로젝트는 빼고 나머지를
+    # 띄운다 — 한 프로젝트 때문에 다른 프로젝트까지 검수를 못 하게 하지 않는다(도구들과 같은 부모 예외로 잡는다). 모두 그러면 처음
+    # 것의 글로 멈춘다(cli 가 '오류:' 로 알린다). 뺀 프로젝트의 이름·폴더는 위 `known` 이 계속 지킨다.
+    from .integrity import RefusedDB
+    apps, refused = [], []
     for p in projects:
         try:
             apps.append((p, create_app(p.cfg, label=p.title, guard=False)))
-        except DamagedDB as exc:
-            damaged.append(exc)
+        except RefusedDB as exc:
+            refused.append(exc)
             print(f"[경고] 프로젝트 '{p.title}' ({p.name}) 는 띄우지 않았습니다 — {exc}")
     if not apps:
-        raise damaged[0]
+        raise refused[0]
     projects[:] = [p for p, _app in apps]
     root.state.projects = projects    # 띄운 프로젝트(cli 의 안내가 이 목록을 찍는다)
     for p, app in apps:

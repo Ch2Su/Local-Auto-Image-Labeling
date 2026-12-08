@@ -6,6 +6,8 @@ app.js 의 `unlabelCurrent`·`renderStatusButtons` 와 gallery.js 의 `gPendingI
   본 rev 를 싣는다. 409 면 다시 읽고 상태를 바꾸지 않는다. 보낸 뒤에는 S.cur 를 바로 unlabeled 로(넘어가는 사이 Space 가 승인하지
   않게), 다음 장으로 넘어간다. 그 장에 머물면 다시 읽는다(새 rev). 그리는 중·다른 일이 도는 중(navBusy)에는 묻지도 않는다.
 - 이미지 보기의 단추는 고른 것 가운데 검수 대기만 보내고(rev 없음), 대상이 없으면 꺼진다. 답의 done 만 줄을 고친다.
+- 알림은 서버 답의 batch 가 있을 때만 '변경 기록' 을 안내한다(2026-12-09 리뷰) — 박스가 없던 장만 보냈으면 이력이 없어 되돌릴 묶음도
+  없는데(batch null) 전에는 되돌릴 수 있다고 알렸다.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ CASES = {
     "stays": {"confirm": True, "stay": True},
     "busy": {"confirm": True, "busy": True},
     "drawing": {"confirm": True, "drawing": True},
+    "empty": {"confirm": True, "empty": True},            # 박스가 없던 검수 대기 — 답의 boxes 0 · batch null
 }
 
 
@@ -53,7 +56,8 @@ def got(tmp_path_factory) -> dict:
         "  if (sc.conflict) { const e = new Error('409'); e.conflict = true; throw e; }",
         "  const ids = opts.body.ids;",
         "  if (sc.skipped) return { done: [], skipped: { [ids[0]]: sc.skipped }, boxes: 0 };",
-        "  return { done: ids, skipped: {}, boxes: 2 };",
+        "  if (sc.empty) return { done: ids, skipped: {}, boxes: 0, batch: null };",
+        "  return { done: ids, skipped: {}, boxes: 2, batch: '12-09 미라벨로' };",
         "};",
         "const loadImage = async (id) => { calls.push(['loadImage', id]); };",
         "const loadState = async () => { calls.push(['loadState', S.cur && S.cur.status]); };",
@@ -93,6 +97,9 @@ def got(tmp_path_factory) -> dict:
         "  G.sel = new Set([3]); renderGalleryUnlabel();",
         "  out.gal_none = { off: $('#gs-unlabel').disabled, n: $('#gs-unlabel-n').textContent };",
         "  calls = []; await bulkUnlabel(); out.gal_none.calls = calls;",
+        "  sc = { confirm: true, empty: true }; calls = []; toasts = []; G.busy = false; G.sel = new Set([1]);",
+        "  G.items[0].status = 'pending'; S = { cur: { id: 9, status: 'approved' } };",
+        "  await bulkUnlabel(); out.gal_empty = { toasts, calls };",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -152,3 +159,14 @@ def test_gallery_sends_only_pending_and_updates_those_rows(got):
     assert "reloadCurrent" in kinds(gal) and gal["busy"] is False                  # 라벨링 쪽 지금 이미지가 대상이었다
     assert got["gal_none"]["off"] is True and got["gal_none"]["n"] == "검수 대기 0장"
     assert "api" not in kinds(got["gal_none"])
+
+
+def test_the_toast_points_to_the_change_log_only_when_there_is_a_batch_to_revert(got):
+    ok, empty = got["label"]["ok"], got["label"]["empty"]
+    assert any("변경 기록" in t and "박스 2개" in t for t in ok["toasts"]), ok["toasts"]
+    assert empty["toasts"] and not any("변경 기록" in t for t in empty["toasts"]), empty["toasts"]
+    assert empty["cur"]["id"] == 6                      # 보내고 넘어가는 것은 같다
+    assert any("변경 기록" in t for t in got["gal"]["toasts"]), got["gal"]["toasts"]
+    gal = got["gal_empty"]
+    assert "api" in [c[0] for c in gal["calls"]]
+    assert gal["toasts"] and "1장을 미라벨로" in gal["toasts"][-1] and "변경 기록" not in gal["toasts"][-1], gal["toasts"]

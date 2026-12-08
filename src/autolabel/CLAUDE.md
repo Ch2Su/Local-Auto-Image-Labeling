@@ -135,7 +135,8 @@
   목록을 달지 말 것**(`SET rowid=…` 를 못 막는다). **수의 범위는 `integrity._finite`(BETWEEN)로 — abs() 를 쓰지 말 것**(가장 작은 정수에서
   SQLite 오류). 검사·repair 는 깨진 UTF-8 글자도 읽어야 한다(`text_factory = bytes`, 고르는 image_id 는 정수만).
 - **지키지 않는 것**(다음에 열 때 잡힌다): 앱이 켜져 있는 동안 밖에서 트리거까지 지운 뒤의 쓰기, images 를 `INSERT OR REPLACE` 로 바꾼 것.
-- 여러 프로젝트를 띄우는 서버(`create_multi_app`)는 손상된 프로젝트만 빼고 `[경고]` 를 찍는다(모두 손상이면 멈춘다) — 뺀 프로젝트도 새
+- 여러 프로젝트를 띄우는 서버(`create_multi_app`)는 열지 않는 DB(`RefusedDB` — 손상·더 새 스키마)인 프로젝트만 빼고 `[경고]` 를
+  찍는다(모두 그러면 멈춘다) — 뺀 프로젝트도 새
   프로젝트 이름 겹침 검사(`name_taken`)에는 든다.
 
 ## 가릴 영역

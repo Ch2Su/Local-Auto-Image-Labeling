@@ -133,6 +133,23 @@ def test_endpoint_unlabels_one_image_with_its_rev_and_reverts(client, store, add
     assert status_of(store, a) == "pending" and n_boxes(store, a) == 2
 
 
+def test_endpoint_gives_no_batch_when_no_box_was_removed(client, store, add_image):
+    """박스가 없던 검수 대기 장은 이력 줄이 없어 되돌릴 묶음도 없다(2026-12-09 리뷰) — 전에는 그때도 batch 이름을 돌려줘 화면이
+    '변경 기록에서 되돌리기' 를 안내했다(그 묶음은 기록에 없다). 박스가 있던 장이 하나라도 섞이면 준다."""
+    empty = add_image("e.jpg", status="pending", boxes=[])
+    r = client.post("/api/bulk/unlabel", json={"ids": [empty], "rev": rev_of(store, empty)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["done"] == [empty] and body["boxes"] == 0 and body["batch"] is None
+    assert status_of(store, empty) == "unlabeled" and store.box_history(empty) == []
+    assert not any(b["source"] == "bulk" for b in store.batches())
+    empty2 = add_image("e2.jpg", status="pending", boxes=[])
+    full = add_image("f.jpg", status="pending", boxes=[box()])
+    body = client.post("/api/bulk/unlabel", json={"ids": [empty2, full]}).json()
+    assert body["done"] == [empty2, full] and body["boxes"] == 1 and body["batch"]
+    assert [b["batch"] for b in store.batches() if b["source"] == "bulk"] == [body["batch"]]
+
+
 def test_endpoint_rev_conflict_is_409_and_writes_nothing(client, store, add_image):
     a = add_image("a.jpg", status="pending", boxes=[box()])
     seen = rev_of(store, a)

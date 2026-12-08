@@ -301,6 +301,52 @@ def test_one_damaged_project_does_not_stop_the_others(cfg, tmp_path, capsys):
         create_multi_app([bad], bind_host="127.0.0.1")
 
 
+def test_one_project_from_a_newer_program_does_not_stop_the_others(cfg, tmp_path, monkeypatch, capsys):
+    """더 새 프로그램이 만든 DB(스키마 번호가 큼)인 프로젝트 하나 때문에 서버 전체가 안 뜨지 않는다(2026-12-09 리뷰 — 전에는
+    `DamagedDB` 만 잡아 `NewerSchema` 가 그대로 올라갔다). 그것만 빼고 알리고, 그 이름은 새 프로젝트가 가져가지 못한다. DB 는
+    건드리지 않는다. 모두 그러면 그 글로 멈춘다."""
+    import copy
+
+    from fastapi.testclient import TestClient
+
+    from autolabel import config as config_mod
+    from autolabel.config import Config
+    from autolabel.integrity import NewerSchema
+    from autolabel.projects import Project
+    from autolabel.server import create_multi_app
+    from autolabel.store import SCHEMA_VERSION
+
+    monkeypatch.setattr(config_mod, "ROOT", tmp_path / "root")
+
+    def project(name):
+        raw_cfg = copy.deepcopy(cfg.raw)
+        d = tmp_path / name
+        d.mkdir()
+        raw_cfg["data"].update(db=str(d / "labeling.db"), classes_txt=str(d / "classes.txt"), cameras=str(d / "cameras.yaml"))
+        c = Config(raw_cfg, tmp_path / f"{name}.yaml")
+        Store(c.db).set_classes(["car", "person"])
+        return Project(name, name.upper(), c.path, c)
+
+    good, newer = project("good"), project("newer")
+    with raw(newer.cfg.db) as con:
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    before = newer.cfg.db.read_bytes()
+    app = create_multi_app([good, newer], bind_host="127.0.0.1")
+    out = capsys.readouterr().out
+    assert "[경고] 프로젝트 'NEWER' (newer) 는 띄우지 않았습니다" in out and "더 새 프로그램" in out, out
+    assert [p.name for p in app.state.projects] == ["good"]
+    client = TestClient(app, base_url="http://127.0.0.1:7860")
+    assert client.get("/p/good/api/state").status_code == 200
+    assert client.get("/p/newer/api/state").status_code == 404
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"x")
+    r = client.post("/api/projects", json={"name": "newer", "title": "", "weights": str(weights), "classes": []})
+    assert r.status_code == 409 and "'NEWER'" in r.json()["detail"], r.text
+    assert newer.cfg.db.read_bytes() == before              # 열지도 쓰지도 않았다
+    with pytest.raises(NewerSchema):
+        create_multi_app([newer], bind_host="127.0.0.1")
+
+
 def test_repair_does_not_overwrite_an_earlier_copy(store, one):
     damage(store.db_path, one)
     first = repair(store.db_path, apply=True)["backup"]

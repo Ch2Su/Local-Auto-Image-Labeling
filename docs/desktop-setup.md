@@ -141,6 +141,14 @@ GPU 를 못 쓴다):
 출력에 `torch` 를 다시 받는다는 줄이 없으면 `--dry-run` 을 빼고 다시 돌린다. **Ultralytics 는 Windows `.venv` 와 같은 판으로 둔다**
 (판이 다르면 같은 예측의 mAP 를 다르게 센다 — 올릴 때는 CLAUDE.md 함정 8).
 
+**시스템 패키지 셋이 있어야 한다** — `opencv-python` 이 import 때 찾는 `libgl1`·`libglib2.0-0`(없으면 `import cv2` 가
+`libGL.so.1`·`libgthread` 를 못 찾는다고 멈춘다), 데이터셋을 WSL 홈으로 옮기는 `wsl/sync_dataset.sh` 가 쓰는 `rsync`. 이 PC 의
+Ubuntu 26.04 에는 셋 다 이미 있었다(2026-12-09 확인 — glib 은 `libglib2.0-0t64` 라는 이름으로). 갓 깐 Ubuntu 에 없으면:
+
+```bash
+sudo apt update && sudo apt install -y libgl1 libglib2.0-0 rsync
+```
+
 ### 4.5 확인
 
 ```bash

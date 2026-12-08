@@ -595,7 +595,7 @@ async function bulkUnlabel() {
     const skipped = Object.keys(r.skipped || {}).length;
     toast(`${r.done.length.toLocaleString()}장을 미라벨로 보냈습니다 (박스 ${r.boxes.toLocaleString()}개 지움)`
       + (skipped ? ` · 그새 검수 대기가 아니게 된 ${skipped.toLocaleString()}장은 건너뜀` : "")
-      + " — 되돌리기는 상단 '변경 기록'", !r.done.length);
+      + (r.batch ? " — 되돌리기는 상단 '변경 기록'" : ""), !r.done.length);   // 지운 박스가 없으면 되돌릴 묶음도 없다(batch null)
     loadState();                  // 상태별 장수
     // 라벨링 쪽 지금 이미지가 대상이었으면 서버 박스(빈 것)·편집 버전으로 다시 읽고 단추를 맞춘다
     if (S.cur && r.done.includes(S.cur.id)) {

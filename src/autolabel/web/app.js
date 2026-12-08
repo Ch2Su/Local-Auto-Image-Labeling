@@ -4783,7 +4783,9 @@ async function unlabelCurrent() {
       S.sel = -1;
       refresh();
     }
-    toast(`박스 ${res.boxes}개를 지우고 미라벨로 보냈습니다 — 되돌리기는 상단 '변경 기록'`);
+    // 박스가 없던 장은 이력이 없어 되돌릴 묶음도 없다(서버 답의 batch 가 null) — 그때는 '변경 기록' 을 안내하지 않는다
+    toast(res.batch ? `박스 ${res.boxes}개를 지우고 미라벨로 보냈습니다 — 되돌리기는 상단 '변경 기록'`
+      : "미라벨로 보냈습니다 (지운 박스 없음)");
     try {
       await loadState();
       const after = before.slice(before.indexOf(id) + 1);
