@@ -238,7 +238,7 @@ def test_a_stopped_scan_does_not_claim_the_left_frames_were_registered(results):
 SEARCH_CAMS = """[
   { key: 'hw-01', kind: 'cctv', place: '가짜 나들목 북쪽' },
   { key: 'hw-02', kind: 'cctv', place: '가짜 터널 입구', split: 'test' },
-  { key: 'bkw-k-0', kind: 'cctv', place: '가짜 육교' },
+  { key: 'abc-k-0', kind: 'cctv', place: '가짜 육교' },
   { key: 'x-2', kind: 'phone', place: '' },
   { key: 'x-3', kind: 'phone', place: null },
 ]"""
@@ -277,7 +277,7 @@ def search(tmp_path_factory) -> dict:
 
 
 def test_camera_search_matches_every_word_in_key_place_or_kind(search):
-    assert search["all"] == search["blank"] == ["hw-01", "hw-02", "bkw-k-0", "x-2", "x-3"]     # 빈 글이면 전부, 순서 그대로
+    assert search["all"] == search["blank"] == ["hw-01", "hw-02", "abc-k-0", "x-2", "x-3"]     # 빈 글이면 전부, 순서 그대로
     assert search["hw"] == ["hw-01", "hw-02"]                       # 대소문자 무시
     assert search["tunnel"] == ["hw-02"]                            # 장소
     assert search["both"] == ["hw-01"] and search["none"] == []     # 띄어 쓴 낱말은 모두 들어야(사이 공백 여러 개도)
@@ -289,7 +289,7 @@ def test_camera_search_matches_every_word_in_key_place_or_kind(search):
 def test_the_picker_keeps_the_chosen_camera_while_filtering(search):
     # 고른 카메라는 찾는 글에 안 맞아도 맨 위(자동 다음)에 남는다 — 빼면 칸이 말없이 '자동' 으로 보였다
     assert search["kept"]["values"] == ["", "hw-02", "hw-01"] and search["kept"]["value"] == "hw-02"
-    assert search["plain"]["values"] == ["", "hw-01", "hw-02", "bkw-k-0", "x-2", "x-3"]
+    assert search["plain"]["values"] == ["", "hw-01", "hw-02", "abc-k-0", "x-2", "x-3"]
     assert search["inQuery"]["values"] == ["", "hw-01", "hw-02"]    # 맞으면 제자리(두 번 넣지 않는다)
     # 맞는 것이 없으면 그렇다고 적는 줄(고를 수 없음) — 찾는 글은 이스케이프
     assert search["empty"]["values"] == ["", "hw-02", "!"] and search["empty"]["value"] == "hw-02"

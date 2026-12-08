@@ -1853,8 +1853,8 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
   하지 않았다.
 - **한계.** 학습 이미지 12장 차이·Ultralytics 판 차이·seed 하나가 섞여 어느 탓인지 가를 수 없다. responder 는 val 박스 8개라 크게
   흔들린다. WSL `cache: ram` 은 결정적이지 않다는 Ultralytics 경고가 있다.
-- **새 val 72장으로 다시 (12-07, 사용자 '새 val 로 두 모델 다시 재 주세요').** 학습 뒤 `bkw-k-1` 의 val 3장(id 8204–8206)을 train 으로
-  옮겼다 — `bkw-k-0`(8207, train)과 같은 카메라가 사고 처리 동안 움직인 화면이고 8–31초 사이에 찍혔다(docs/next.md 5번). 네 장 모두
+- **새 val 72장으로 다시 (12-07, 사용자 '새 val 로 두 모델 다시 재 주세요').** 학습 뒤 `c36` 의 val 3장(id 8204–8206)을 train 으로
+  옮겼다(카메라는 `tools/embed_overlap.py --anon` 의 번호로 적는다 — 키가 지명 줄임말이다) — `c39`(8207, train)와 같은 카메라가 사고 처리 동안 움직인 화면이고 8–31초 사이에 찍혔다(docs/next.md 5번). 네 장 모두
   11-15 승인이라 **두 모델 다 8207 로 학습했다**(새는 쪽은 둘 다 같았다). 같은 코드(`tools/test_baseline.py --split val --no-record`,
   1280, Ultralytics 8.4.228)로 val 72장 · 박스 411개(빠진 21개: car 17 · responder 2 · bus 1 · truck 1):
 
@@ -1879,8 +1879,8 @@ DB 의 34장은 미라벨 그대로다. 정답이 없으니 박스 수와 차이
 
 ### 또 다시 학습 (12-07 오후) — 승인 508장, 같은 설정 (사용자 '10장 정도 추가한 것 같은데 어떤 영향을 주는지 … 학습 돌려봐주세요')
 
-- **데이터.** 새로 승인한 10장만 새로 배정 — **train 5 · val 5 · test 0**(카메라 abi-k-0·wcb-k-1·shn-k-1 ×2·otb-k-1 은 train, ati-k-0·
-  cbf-k-0 ×2·jkh-k-1·vid-07 은 val). 배정은 학습 전에 DB 사본으로 `ensure_splits` 를 돌려 미리 본 것과 같았다. 이제 train 354 · val 77 · test 77.
+- **데이터.** 새로 승인한 10장만 새로 배정 — **train 5 · val 5 · test 0**(새 CCTV 카메라 4대의 5장은 train, 다른 3대의 4장과
+  vid-07 한 장은 val — 새 카메라의 키는 지명 줄임말이라 적지 않는다). 배정은 학습 전에 DB 사본으로 `ensure_splits` 를 돌려 미리 본 것과 같았다. 이제 train 354 · val 77 · test 77.
   그래서 이 학습이 더 본 것은 **train 5장**뿐이고, val 은 72 → 77장(박스 465개)으로 바뀌었다 — 아래 표는 모두 새 val 77장의 수치다.
 - **설정.** 12-07 오전과 같다(yolo26m 1280 · batch 5 · COCO 출발 · 100 epoch · WSL 8.4.228, GPU 0). 23.1초/epoch, 39분. 기록
   `runs/train_1207b/`(args.yaml · results.csv), 가중치 `models/best_y26m_10cls_1207b.pt`(sha256 `b61d13f8…`). 첫 시도는 학습 세트를 바꿔
