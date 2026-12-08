@@ -12,9 +12,13 @@
 
 **이 파일은 늘 지킬 것만 담는다** — 절마다 전문은 `docs/rules/`(`setup.md` 환경·git·WSL·UI 조작 · `data.md` 데이터 상태 · `pitfalls.md`
 함정 전문 · `classes.md`·`capture.md` 코드 규칙)에 있고, **그 일을 손대기 전에 그 파일을 읽을 것**. 사용자 문서는 [README.md](README.md)
-(처음 보는 사람이 읽을 사용법만 — 날짜·'전에는'·리뷰어 이름·이 PC 의 경로·내부 실측은 docs/ 와 여기에. 테스트 표는 `tests/README.md`).
+(처음 보는 사람이 읽을 사용법만 — 날짜·'전에는'·리뷰어 이름·내부 실측은 docs/ 와 여기에, 이 PC 의 경로는 `CLAUDE.local.md` 에. 테스트 표는 `tests/README.md`).
 줄이기 전 판은 `git show 33d9ed5:CLAUDE.md`(그 앞은 `ddcacb8`·`f7ea49a` — 함정 번호와 큰 절 이름은 같다), 학습·평가 기록은
 [docs/experiments.md](docs/experiments.md), 라벨 판정 기준 전문과 차종별 실물 예시는 [docs/label-rules.md](docs/label-rules.md).
+
+**이 PC 에만 해당하는 것(사양·도구 전체 경로·보관 폴더·백업 위치·옛 노트북)은 git 밖의 `CLAUDE.local.md` 에 있다**(12-08 사용자 '옮기기').
+새로 clone 한 PC 에는 그 파일이 없다 — 그 파일의 경로가 필요한 일(백업·보관 폴더·graft·WSL)이면 그 PC 에서 확인하고 물을 것. 문서·커밋의
+날짜 붙은 실측(시간·VRAM·경로)은 그때 PC 의 것이다(노트북 8GB → 11-15 무렵부터 데스크탑 16GB — 그 사이 기록은 어느 PC 인지 볼 것).
 
 **Gemini 와 함께 쓴다 (2026-10-25 사용자 결정).** 코드·설정·DB 수정은 **Claude**, 코드 리뷰·읽기 전용 실측 검증·아이디어는
 **Gemini** 가 맡는다. 칠판은 `docs/collab.md` — git 에 담지 않는 로컬 파일이고 150줄 안쪽으로 유지한다. 턴을 시작할 때
@@ -27,13 +31,13 @@
 - **push** — 훅은 push 하지 않는다. 사용자가 요청할 때만이고, 저장소가 public 이라 올리는 순간 누구나 본다.
 - Runpod pod 만들기 — GPU·예상 시간·비용을 말하고 허락받는다. 로보플로에 올리기·프로젝트 만들기·복원 — 스토리지
   크레딧이 다시 나간다.
-- C: 에 백업을 새로 뜨기 전에 이전 날짜 폴더를 지울지(C: 는 남은 공간이 적다).
+- 다른 디스크 백업을 새로 뜨기 전에 이전 날짜 폴더를 지울지(위치는 `CLAUDE.local.md`).
 - 로컬에서 x·l 960 을 재는 일 — VRAM 이 넘쳐 느려지니, 사용자가 GPU 를 쓰는 중이면.
 - GitHub 의 옛 저장소 `Local-Auto-Labeling-old` 를 지우거나 공개로 바꾸는 일 — 옛 이력·원래 메일이 그대로다.
 - **`labeler.py split --reset --yes` 는 사용자가 직접 돌린다** — 리셋하면 학습에 쓴 이미지가 test 로 갈 수 있어 그때까지 잰
   test 점수를 쓸 수 없게 된다.
-- 보관 폴더 `E:\local_auto_labeling_archive\` 를 지우거나 옮기는 일 — 11-10 에 비운 옛 데이터가 있고, ROAD PLUS 구간 영상
-  (`videos/`)은 거기가 유일한 사본이다.
+- 보관 폴더(위치는 `CLAUDE.local.md`)와 그 사본을 지우거나 옮기는 일 — 11-10 에 비운 옛 데이터가 있고, ROAD PLUS 구간 영상
+  (`videos/`)·옛 시드는 거기에만 있다.
 - 실제 DB 에 `labeler.py repair --apply`, 휴지통 비우기(원본 파일까지 지운다 — 새로 모은 사진은 다른 사본이 없을 수 있다).
 - **AI Hub 에서 받은 그림(카메라 `ah-*`, 11-22)을 밖으로 올리는 일**(Runpod pod·git) — AI Hub 약관이 승인 없는 제3자 제공을 막고
   국외 반출에 합의를 요구한다(docs/provenance.md '공개 데이터셋'). **Roboflow 에는 올리지 않는다**(11-23 확인 — 비공개
@@ -58,10 +62,9 @@
   (`--dev-venv .venv`) → `tests/test_deps.py`. Ultralytics 위쪽은 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv`·WSL `yolo_final` 둘 다, 12-06) — 올리려면 확인한 뒤
   고친다. 8.4.228 은 같은 예측에서 mAP 를 0.001–0.01 다르게 센다(docs/experiments.md '새 데이터 첫 분할·첫 학습').
 - **`autolabel` 을 import 하면 `YOLO_AUTOINSTALL=false` 가 기본** — Ultralytics 가 이 `.venv` 에 패키지를 스스로 깔지 않는다.
-- 블루스크린(`0x133 DPC_WATCHDOG_VIOLATION`, Ultralytics `val` 무렵)·버그체크 0 종료가 한 번씩 있었다 — 원인은 모르고 재발은 없었다.
 - **Runpod** — **pod 를 띄우기 전에 [docs/runpod.md](docs/runpod.md) 를 읽을 것**(고른다면 RTX 6000 Ada, 멈춘 pod 도 볼륨 요금). 집
   데스크탑에서 직접 세팅·운영하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)(사용자가 직접 쓰는 런북).
-- **Roboflow 워크스페이스는 비어 있다** — 옛 시드는 E: 보관 폴더와 C: 백업이 유일한 사본이다. 데이터는 **COCO 로** 받는다(함정 4).
+- **Roboflow 워크스페이스는 비어 있다** — 옛 시드는 보관 폴더와 그 사본(`CLAUDE.local.md`)이 유일한 사본이다. 데이터는 **COCO 로** 받는다(함정 4).
   다시 올리기·남의 데이터셋 넣기(카테고리 이름을 우리 클래스로, 빠짐없이 라벨했는지)는 setup.md 를 먼저 볼 것. **Objects365 는 뺐다**
   (다시 넣으면 docs/provenance.md, 넣은 뒤 `labeler.py label --all` 금지).
 
@@ -85,10 +88,10 @@
 ## 코드 찾기 — graft
 
 `graft/` 에 이 저장소의 코드 그래프가 있다(`src/autolabel/`·`tools/`·`wsl/`·`labeler.py`·`app.js`). 파일을 통째로 읽기 전에
-위치와 호출 관계를 본다 — 로컬·무료·1초 안팎이다. `graft` 도 `node` 도 PATH 에 없어서 전체 경로로 부른다:
+위치와 호출 관계를 본다 — 로컬·무료·1초 안팎이다. 이 PC 에서는 `graft`·`node` 가 PATH 에 없어 전체 경로로 부른다(명령은
+`CLAUDE.local.md`). 하위 명령(`|` 는 '또는'):
 
 ```bash
-PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/node_modules/@nanonets/graft/dist/cli.js" <명령>
 #   ask "<질문>" --source | grep "<심볼>" | skeleton <파일> | callers <심볼> --depth 2 | map
 ```
 
@@ -172,7 +175,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 
 **데이터를 넣거나 옮기거나, 분할·DB 경로·스키마·가중치·백업을 손대기 전에 전문 `docs/rules/data.md` 를 읽을 것.** 늘 지킬 것:
 - **2026-11-10 에 이미지를 전부 비우고 처음부터 다시 모은다**(풀 해상도 캡처를 통째로 쓰고 필요 없는 곳은 가릴 영역으로 덮으려고). 옛
-  데이터는 `E:\local_auto_labeling_archive\20261110\`(`ARCHIVE_INFO.txt`)와 C: 백업. **문서의 이미지 번호(8,031 이하)는 옛 DB 의 것**이고 옛
+  데이터는 보관 폴더(`ARCHIVE_INFO.txt`, 위치는 `CLAUDE.local.md`). **문서의 이미지 번호(8,031 이하)는 옛 DB 의 것**이고 옛
   test 점수는 새 test 와 견주지 않는다. responder·cone 은 12-06 운영 모델부터 배웠지만 박스가 적어 약하다 — 후보는 OWLv2(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로도.
 - **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0100`)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215` 중 남은 10대)** 는 시범이고
   밖으로 보내지 않는다(위 '먼저 물을 것'). 박스는 전부 사람이 봐야 한다. **test 의 40% 남짓이 AI Hub 라 test 점수는 직접 모은 것과
@@ -197,9 +200,9 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 - **받는 이미지 형식은 `yolo_io.IMG_EXTS` 하나**(없는 확장자는 scan 이 조용히 건너뛴다).
 - **가중치:** `models/best.pt`(운영)는 `best_y26m_10cls_1207b.pt`(12-07 오후 승인 508장으로 다시 학습한 10클래스, 사용자 결정 '그대로' —
   새 val 77장에서 12-07 0.578 · 12-07b 0.597 · split1 0.621 을 본 뒤. 수치·이전 가중치는 data.md). **학습 입력은 1280·batch 5**
-  (16GB 에서 m 1280 최대 — 노트북 8GB 는 640·10). **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다** — 운영할 가중치는 늘
+  (VRAM 16GB 에서 m 1280 최대 — 8GB 면 640·10). **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다** — 운영할 가중치는 늘
   `best_<이름>.pt` 로 따로 둔다.
-- **다른 디스크 백업은 C: 의 세 날짜 폴더**(docs/backup.md) — **11-10 뒤에 새로 모은 데이터는 아직 C: 에 없다.**
+- **다른 디스크 백업은 날짜 폴더로 뜬다**(뜨는 법 docs/backup.md, 위치·마지막 날짜는 `CLAUDE.local.md`) — 그 뒤에 모은 것은 백업에 없다.
 
 ## WSL 학습 (`wsl/`, 웹 UI 'WSL 학습' 버튼)
 
@@ -210,8 +213,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
 - **서버를 죽여도 WSL 학습은 계속 돈다** — 그때는 STOP 파일을 직접 만든다. 비교 학습의 **순서 스크립트를 `pkill` 하지 말 것**(HALT·STOP
   파일로 멈춘다), 도는 동안 웹 UI 로 학습을 시작하지 말 것.
 - **`wsl -- bash -c '... $변수 ...'` 는 바깥 셸이 변수를 먼저 푼다** — 변수가 든 일은 스크립트 파일로. Git Bash 에서는 `MSYS_NO_PATHCONV=1`.
-- 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것(`dfl=0.0` — 함정 1). **epoch 수가 다른 학습끼리 같은
-  epoch 의 mAP 를 견주지 말 것**(`cos_lr`). optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다.
+- **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr`). optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다.
 
 ---
 
@@ -277,7 +279,7 @@ PATH="/c/Program Files/nodejs:$PATH" node "C:/Users/chisu/AppData/Roaming/npm/no
   남은 쏠림(val 의 직접 모은 scooter 0)은 5번. 이제 배정은 움직이지 않고 새 이미지만 나뉜다 — `split:` 고정을 바꿔도 이미 배정된 이미지는 그대로고
   새 이미지만 그리로 가서 한 카메라가 두 분할로 갈린다(바꾸기 전에 물을 것).
 - **Runpod 로 x·1280 을 재 보는 일은 사용자가 다시 꺼내기 전에는 띄우자고 권하지 말 것**(6번).
-- 새로 모은 사진은 C: 백업에 없다 — 새 날짜 폴더로 뜨기 전에 물을 것(5번).
+- 다른 디스크 백업은 12-08 에 처음 떴다(`CLAUDE.local.md`) — 그 뒤에 모은 사진은 없으니 쌓이면 새 날짜 폴더로, 뜨기 전에 물을 것(5번).
 - `tools/auto_capture.py` 는 진짜 서버·진짜 DB 로는 아직 안 돌렸다 — 사용자가 한다(7번).
 
 ## 사용자에 대해

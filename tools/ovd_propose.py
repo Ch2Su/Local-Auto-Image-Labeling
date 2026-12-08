@@ -2,11 +2,11 @@
 
 **왜 따로 도나.** OWLv2 는 transformers 가 필요해 이 저장소의 .venv(Ultralytics)와 가상 환경을 나눈다. 그래서 이
 스크립트는 `autolabel` 을 import 하지 않고 DB 도 열지 않는다 — `import_proposals.py list` 가 쓴 이미지 목록(TSV: id·경로)을 받아
-후보만 쓴다. 이 PC 의 가상 환경은 `E:\\OpenVocab\\.venv`(python 3.12 · torch 2.10 cu128 · transformers 5.5.3 · pillow),
-모델 캐시는 `HF_HOME=E:\\OpenVocab\\hf`.
+후보만 쓴다. 처음 돌린 가상 환경은 python 3.12 · torch 2.10 cu128 · transformers 5.5.3 · pillow 였다(옛 노트북 — 지금 PC 에
+있는지·위치는 저장소의 `CLAUDE.local.md`). `<환경>` 은 그 가상 환경 폴더, `<캐시>` 는 모델 캐시(`HF_HOME`)다.
 
-    $env:HF_HOME='E:\\OpenVocab\\hf'; $env:HF_HUB_OFFLINE='1'
-    E:\\OpenVocab\\.venv\\Scripts\\python.exe tools\\ovd_propose.py runs\\ovd\\<묶음>\\images.tsv runs\\ovd\\<묶음>\\owl.jsonl
+    $env:HF_HOME='<캐시>'; $env:HF_HUB_OFFLINE='1'
+    <환경>\\Scripts\\python.exe tools\\ovd_propose.py runs\\ovd\\<묶음>\\images.tsv runs\\ovd\\<묶음>\\owl.jsonl
 
 **모델.** `google/owlv2-base-patch16-ensemble`(Apache-2.0). 아래 이름 9개를 함께 물어 상자마다 가장 높은 이름 하나만 남긴다 —
 일반 car·truck·bus·person 을 같이 물어야 '그냥 트럭'이 견인차로 남는 일이 준다. 점수 `--threshold`(기본 0.15) 이상 상자 가운데

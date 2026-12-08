@@ -9,9 +9,10 @@
 **2026-11-10 에 이미지를 전부 비우고 처음부터 다시 모은다**(사용자 결정 — 가릴 영역 `M` 이 생겨, CCTV 화면을 잘라 낸 크롭·스크린샷 대신
 풀 해상도 캡처를 통째로 쓰고 필요 없는 곳은 덮으려고).
 
-- **옛 데이터는 `E:\local_auto_labeling_archive\20261110\` 에 있다**(담긴 것·되살리기는 그 폴더의 `ARCHIVE_INFO.txt`). 이미지 5,931장
-  (legacy 시드·VIRAT·ROAD PLUS 프레임)과 비우기 직전 DB·작업별 DB 사본·분석 결과, ROAD PLUS 구간 영상(`videos/` — **C: 에 없는 유일한
-  사본**)이다. 이미지와 DB 는 C: 백업 세 폴더에도 있다(아래).
+- **옛 데이터는 보관 폴더 `…\local_auto_labeling_archive\20261110\` 에 있다**(이 PC 의 위치와 그 사본은 `CLAUDE.local.md`, 담긴 것·
+  되살리기는 그 폴더의 `ARCHIVE_INFO.txt`). 이미지 5,931장(legacy 시드·VIRAT·ROAD PLUS 프레임)과 비우기 직전 DB·작업별 DB 사본·분석
+  결과, ROAD PLUS 구간 영상(`videos/` — **보관 폴더와 그 사본에만 있다**)이다. 11월에 노트북에서 뜬 다른 디스크 백업 세 폴더(아래)는 이
+  PC 에 없다.
 - DB 는 같은 파일을 비웠다 — 클래스 10개와 id 번호(AUTOINCREMENT)는 이어지고 태그는 지웠다. **문서에 적힌 이미지 번호(8,031 이하)는 옛
   DB 의 것**이다 — 보관 폴더의 `labeling.db` 에서 찾는다. 비우기 전의 이 절은 `git show 25a3de6:CLAUDE.md`. 옛 test 점수
   (`runs/test_baseline/history.jsonl`, docs/experiments.md)는 새 test 와 견주지 않는다.
@@ -109,11 +110,11 @@ test 비교는 하지 않았다. 그 뒤 같은 카메라의 val 3장을 train �
 sha256 `f09f02f4…`)는 그 이름으로만 있고(12-07 학습이 `best.prev.pt` 를 밀어냈다), 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
 `best_visible3.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
 셋의 test 비교는 docs/experiments.md '8클래스 첫 학습'. 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10 이고,
-**학습 입력은 1280·batch 5 다**(사용자 결정 — 16GB 에서 m 1280 이 들어가는 최대, 노트북 8GB 에서는 640·10 으로 되돌릴 것. config.yaml 주석).
+**학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서 m 1280 이 들어가는 최대, 8GB 카드에서는 640·10 으로 되돌릴 것. config.yaml 주석).
 학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은 `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
 **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다**(중단한 학습은 건드리지 않는다 — 함정 8) — `best.prev.pt` 는 한 벌뿐이니
 운영할 가중치는 늘 `best_<이름>.pt` 로 따로 둔다.
 
-**다른 디스크 백업은 `C:\local_auto_labeling_backup\20261031\` 와 그 위에 차례로 더하는 `20261105\`·`20261110\`** 다(C: 는 E: 와 다른 물리
-디스크). 셋을 차례로 덮으면 11-10 에 비우기 직전의 이미지·DB 가 된다. **그 뒤에 새로 모은 데이터는 아직 C: 에 없다.** 담긴 것·다시 뜨는
-명령·되살리는 순서는 [docs/backup.md](docs/backup.md) — 새로 뜨기 전에 이전 날짜 폴더를 지울지 먼저 물을 것.
+**다른 디스크 백업은 저장소와 다른 물리 디스크에 날짜 폴더로 뜬다** — 이 PC 의 위치와 마지막 날짜(12-08 첫 백업)는 `CLAUDE.local.md`,
+그 폴더에 담긴 것은 그 안의 `BACKUP_INFO.txt`. **마지막 백업 뒤에 모은 데이터는 백업에 없다.** 다시 뜨는 명령·되살리는 순서·11월 노트북
+백업(`20261031`·`20261105`·`20261110` — 이 PC 에 없다)의 기록은 [docs/backup.md](docs/backup.md) — 새로 뜨기 전에 이전 날짜 폴더를 지울지 먼저 물을 것.

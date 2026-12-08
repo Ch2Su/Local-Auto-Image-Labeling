@@ -3,6 +3,12 @@
 2026-11-10 에 저장소 루트 CLAUDE.md 에서 낱말 그대로 옮겨 왔다(그 파일이 매 세션 읽혀 크기를 줄이느라). 글 속의 '위·아래 …' 는
 루트 CLAUDE.md 의 절을 가리킨다.
 
+**12-08 — 지금 PC(집 데스크탑)의 첫 다른 디스크 백업**(사용자 'E백업도 떠봅시다'). 저장소와 다른 물리 디스크의 날짜 폴더 `20261208` 에
+아래 robocopy 명령(`.claude\worktrees` 도 뺐다)으로 파일 6,604개 8.40GB(md5 대조 — 다른 것은 뜬 뒤 바뀐 도구 캐시 하나)와 sqlite
+`backup()` 으로 뜬 DB(integrity ok, 표 10개 행 수 원본과 같음 — 이미지 523 · 박스 7,726 · 가릴 영역 2,716)를 담았다. 보관 폴더도 같은
+디스크에 한 벌 더 떴다(7,132개 5.32GB, md5 전부 같음). **위치는 `CLAUDE.local.md`**, 담긴 것은 그 폴더의 `BACKUP_INFO.txt`. 아래의 11월
+기록(C: 세 날짜 폴더, E: 보관 폴더)은 **옛 노트북**의 것이다 — 12-08 사용자: 노트북 clone 은 없고 앞으로 안 쓴다.
+
 **다른 디스크 백업: `C:\local_auto_labeling_backup\20261031\`**(C: = 디스크 1, E: 와 다른 물리 디스크). `.venv`·`graft`·
 `data/visible/dataset`·`__pycache__`·`*.tar`·살아 있는 DB 파일을 뺀 전부(8,127개 5.11GB, md5 전수 대조)와 sqlite `backup()` 으로
 뜬 DB 다. 자세한 것은 그 폴더의 `BACKUP_INFO.txt`. Objects365 tar 는 들어 있지 않다. E: 의 외부 백업(09-11)은 11-02 에 사용자가
@@ -27,7 +33,7 @@
 `$dst`=새 날짜 폴더 — **이전 것을 지울지 먼저 물을 것**):
 
 ```powershell
-robocopy $src $dst /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /XD "$src\.venv" "$src\graft" "$src\data\visible\dataset" "$src\data\visible\thumbs" "$src\data\visible\capture" __pycache__ /XF labeling.db labeling.db-wal labeling.db-shm labeling.db-journal *.tar
+robocopy $src $dst /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /XD "$src\.venv" "$src\graft" "$src\data\visible\dataset" "$src\data\visible\thumbs" "$src\data\visible\capture" "$src\.claude\worktrees" __pycache__ /XF labeling.db labeling.db-wal labeling.db-shm labeling.db-journal *.tar
 ```
 
 종료 코드 0–7 이 성공이고, 그 뒤 DB 를 sqlite `backup()` 으로 `$dst\data\visible\labeling.db` 에 뜬다. **되살리기는 README '새

@@ -32,7 +32,7 @@ RTX 5060 Ti 16GB)에서 직접 세팅·운영하는 길은 [docs/desktop-setup.m
 런북이다(노트북 8GB 의 한도·경로 `/mnt/e` 는 그 PC 에서 `/mnt/c` 로 읽는다).
 
 **Roboflow.** claude.ai 커넥터로 붙였었다(지금은 커넥터 목록에 없다 — 다시 쓰려면 claude.ai 커넥터 설정에서). **워크스페이스는 비어 있다**
-(스토리지 크레딧 때문에 사용자가 지웠다) — **그래서 옛 시드는 E: 보관 폴더와 C: 백업이 유일한 사본이다**(아래 '현재 데이터 상태'·'다른 디스크 백업').
+(스토리지 크레딧 때문에 사용자가 지웠다) — **그래서 옛 시드는 보관 폴더와 그 사본이 유일한 사본이다**(이 PC 의 위치는 `CLAUDE.local.md`, 담긴 것은 docs/rules/data.md).
 - 데이터를 받을 때는 **COCO 로**(함정 4). Universe 검색은 조회만 한다(크레딧이 드는지는 확인하지 않았다).
 - **다시 올리게 되면 먼저 볼 것**(docs/provenance.md 의 AI Hub 약관 항목): 새 워크스페이스는 설정 'Data Licensing and Model Training' 이
   켜진 채 시작해, 비공개 프로젝트의 그림도 Roboflow 가 제품 개선과 남에게 라이선스하는 데이터셋에 쓸 수 있다(끄는 것은 무료 — 이미
@@ -124,7 +124,7 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
   시작하지 말 것.
 - **`wsl -- bash -c '... $변수 ...'` 는 바깥 셸이 변수를 먼저 풀어 빈 값이 된다** — 변수가 든 일(파일 지우기 포함)은 셸 스크립트 파일로
   돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/e/...` 가 바뀐다).
-- 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1).
+- 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1). 옛 노트북 WSL 에만 있었다.
 - **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행(예전 `probe_scale.py`·`finetune.py` 기록 포함)은 본 학습과
   이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).
 - 모델·해상도별로 들어가는 batch 는 docs/experiments.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB)·'16GB 에서 1280'·'yolo26n 은

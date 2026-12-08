@@ -39,7 +39,7 @@
      남긴다. 멈춘 학습은 로그 끝에 그 학습의 best.pt 경로를 찍는다 — 쓰려면 손으로 복사한다. 규칙은 `trainer.promote_if_finished` 한
      곳이고, 예외 둘(운영 가중치가 없을 때·마지막 epoch 에서 멈춘 때)은 그 머리말에 있다(`tests/test_promote.py`).
    - 끝난 학습의 `epochN.pt` 는 지워도 되지만(`best.pt`·`last.pt`·그래프·`results.csv` 만 남긴다) **지우기 전에 물을 것.** WSL 안에서
-     지워도 `E:\WSL\Ubuntu\ext4.vhdx` 는 저절로 줄지 않는다.
+     지워도 WSL 의 `ext4.vhdx`(이 PC 의 위치는 `CLAUDE.local.md`)는 저절로 줄지 않는다.
 9. **Windows 는 VRAM 이 모자라도 OOM 을 내지 않고 공유 메모리로 넘겨 조용히 느려진다**(배치당 1.3초 → 45초, 사람이 PC 를 쓸 때만). 판별은
    **`results.csv` 의 epoch 소요시간**으로 한다 — GPU 사용률·전력·공유 메모리 카운터·VRAM 총합은 못 쓴다. 원인은 프로세스별 전용 VRAM 을
    어댑터(LUID)로 쪼개 본다(학습 프로세스와 같은 LUID 에 뭐가 있나):
@@ -53,9 +53,9 @@
    ```
 
    예전 범인은 dGPU 에서 돈 Chrome 창을 합성하던 `dwm`(2.3GB)이었다 — `설정 → 시스템 → 디스플레이 → 그래픽` 에서 chrome.exe 를
-   '절전'(iGPU)으로 지정해 고쳤다(앱을 다시 켜야 먹는다. M365 Copilot 등도 VRAM 을 잡는다). 대처는 GPU 쓰는 앱을 닫거나
-   `labeler.py resume --batch 16`(`nbs=64` 누적이 유효 배치를 맞춘다). 빠른 확인: `nvidia-smi --query-gpu=memory.used --format=csv,noheader`
-   가 7.5GB 이상(8GB 노트북)이면 뭔가 올라온 것이다. WSL 도 똑같다.
+   '절전'(iGPU)으로 지정해 고쳤다(옛 노트북 — 내장 그래픽이 없는 PC 에서는 이 길이 없다. 앱을 다시 켜야 먹는다. M365 Copilot 등도 VRAM 을
+   잡는다). 대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch 16`(`nbs=64` 누적이 유효 배치를 맞춘다). 빠른 확인: `nvidia-smi
+   --query-gpu=memory.used --format=csv,noheader` 가 카드 총량에 가까우면(8GB 카드면 7.5GB 이상) 뭔가 올라온 것이다. WSL 도 똑같다.
 10. **`run.bat` 에 한글을 넣지 말 것**(주석까지 ASCII) — `chcp 65001` 에서 cmd 가 줄 중간부터 조각을 명령으로 실행한다. 안내 문구는
     `cli.cmd_review()` 에서 낸다.
 11. **`images.id` 는 AUTOINCREMENT 여야 한다** — 아니면 마지막 행을 지운 id 가 새 이미지에 붙고, 브라우저는 캐시한 옛 사진을 그 자리에
