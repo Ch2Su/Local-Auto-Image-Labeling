@@ -40,7 +40,7 @@ WSL 학습 환경을 직접 세팅하는 길은 [docs/desktop-setup.md](../deskt
   카테고리 이름을 먼저 우리 클래스로 바꾸고, 우리 클래스를 **빠짐없이** 라벨한 데이터인지 볼 것 — 사람이 빠진 이미지가 승인되면 모델이
   사람을 배경으로 배운다. Objects365 의 `Scooter` 는 오토바이형이고 우리 scooter 는 전동 킥보드다.
 
-**Objects365 는 프로젝트에서 뺐다**(DB 에 o365 행 없음). 다시 넣게 되면 [docs/provenance.md](../provenance.md) 'CLAUDE.md 에서 옮겨 온
+**Objects365 는 프로젝트에서 뺐다**(DB 에 o365 행 없음). 다시 넣게 되면 [docs/provenance-surveys.md](../provenance-surveys.md) 'CLAUDE.md 에서 옮겨 온
 메모' 의 Objects365 를 볼 것 — 넣은 뒤 `labeler.py label --all` 금지.
 
 ## git

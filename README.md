@@ -1594,6 +1594,7 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
 | [CLAUDE.md](CLAUDE.md) | 작업 규칙 — 실제로 겪은 함정, 먼저 물을 것, 라벨 판정 순서 요약 |
 | [docs/label-rules.md](docs/label-rules.md) | 라벨 판정 기준 전문과 차종별 실물 예시 |
 | [docs/provenance.md](docs/provenance.md) | 출처 기록 — 카메라 폴더·`cameras.yaml`·촬영 시각 규칙, 영상·공개 데이터셋 가져오기 |
+| [docs/provenance-surveys.md](docs/provenance-surveys.md) | 조사했지만 넣지 않은 공개 데이터셋·공개 가중치의 기록, 처음 모았던 데이터의 메모 |
 | [docs/experiments.md](docs/experiments.md) | 학습·평가 기록 (모델 선택 근거) |
 | [docs/experiments-old.md](docs/experiments-old.md) | 처음 모았던 데이터로 한 학습·평가 기록 (모델 크기·해상도·타일 추론 비교) |
 | [docs/next.md](docs/next.md) | 다음에 할 일 |

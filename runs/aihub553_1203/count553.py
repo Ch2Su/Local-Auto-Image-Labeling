@@ -1,6 +1,6 @@
 """AI Hub 553 라벨 zip 을 풀지 않고 차종 코드(M##)별로 센다 — 그림은 없다(라벨만 받았다).
 장 수 · 영상(rawDataID) 수 · 주행/정지 · 장당 bbox 수 · bbox 긴 변 · 해상도 · 어느 zip. 인자: 01.데이터 폴더, 출력 tsv
-2026-12-03 에 돌린 결과가 옆의 count553.tsv 다(docs/provenance.md '라벨 36개를 받아 셌다'). 받은 파일이라 `python -I` 로 돌릴 것."""
+2026-12-03 에 돌린 결과가 옆의 count553.tsv 다(docs/provenance-surveys.md '라벨 36개를 받아 셌다'). 받은 파일이라 `python -I` 로 돌릴 것."""
 import collections
 import json
 import re

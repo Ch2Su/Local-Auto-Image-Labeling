@@ -1348,7 +1348,7 @@ B5f 대 앙상블 13 / 17(p = 0.58). 기준 1 · 2 · 3: A0 대비 미달 · 통
 
 ### 이어서 — AI Hub 553 크롭을 학습에 더하기 (2026-12-03, 사용자 '진행해 주세요')
 
-AI Hub 553(주행 차량 관점의 특수 차량 형상 — docs/provenance.md)의 주인공 차 크롭을 **학습에만** 더해, 우리 responder 를 더 맞히는지
+AI Hub 553(주행 차량 관점의 특수 차량 형상 — docs/provenance-surveys.md)의 주인공 차 크롭을 **학습에만** 더해, 우리 responder 를 더 맞히는지
 같은 OOF 로 쟀다. 553 은 눈높이 근접 사진이라 CCTV 크기·시점으로 옮겨 가는지가 물음이다.
 
 - **더한 크롭:** `runs/aihub553_1203/build_553_crops.py` → `C:\datasets\aihub553_crops_20261203`(AI Hub — PC 밖으로 옮기지 말 것). 차 한 대에
@@ -1402,7 +1402,7 @@ GPU 둘에 넷까지 함께 돌렸다.
   그대로라 고쳐 다시 돌려도 ① 이 바뀔 길이 좁다.
 - 곁가지: 기하 가지를 뺀 B5n(13 · 11)이 그 전의 B5(10/32)보다 responder 를 더 맞혔다. 씨앗 차만큼이라 따로 재지 않았다.
 - **사용자 결정(같은 날): 여기서 멈춘다** — '멈추고 이제 사전학습 대신 cctv 데이터 수집에 집중하겠습니다'. 픽업 고치기·다시 돌리기는
-  하지 않았다. 이어서 사용자 '553 데이터셋은 지워주세요' 로 원본과 크롭 폴더(시트·`vehicles.csv` 포함)를 지웠다(docs/provenance.md) —
+  하지 않았다. 이어서 사용자 '553 데이터셋은 지워주세요' 로 원본과 크롭 폴더(시트·`vehicles.csv` 포함)를 지웠다(docs/provenance-surveys.md) —
   다시 돌리려면 원천을 다시 받아 `build_553_crops.py` 부터.
 
 ## Stage 1 — 가릴 영역을 칠하지 않고 그 자리의 배경 손실만 빼기: 칠하기와 차이 없음 (2026-11-28–29, 집 데스크탑, 사용자 'I만 구현·실행')
@@ -1486,7 +1486,7 @@ IoU 0.45 · 영역 안 예측은 버림, `pair_summary.json` — 박스마다의
 
 ## AI Hub 014 사전학습에서 출발한 미세조정 — COCO 출발보다 낫지 않다 (2026-12-01–02, 집 데스크탑, 사용자 '사전학습만 먼저' · 'GPU 0 에서 COCO 출발 미세조정 준비')
 
-AI Hub '객체 분할용 한국형 비전 데이터'(세트·변환은 docs/provenance.md 의 같은 이름 절)로 사전학습한 가중치가 우리 CCTV 미세조정의
+AI Hub '객체 분할용 한국형 비전 데이터'(세트·변환은 docs/provenance-surveys.md 의 같은 이름 절)로 사전학습한 가중치가 우리 CCTV 미세조정의
 출발점으로 COCO `yolo26m.pt` 보다 나은지 쟀다.
 - **사전학습:** `wsl/pretrain_014.sh` — COCO yolo26m 에서 이 데이터의 146 클래스 그대로 15 epoch·640·batch 20(train 354,195장),
   GPU 1, 25.6시간(12-01 04:29 → 12-02 04:18). epoch 하나 약 1시간 37분 — 함께 돈 fold 학습(WSL 메모리 32GB 에 스왑이 참)과 다른
@@ -1578,7 +1578,7 @@ last.pt 를 `wsl/eval_test.py --conf 0.25 --iou 0.6`(NMS) 로 640·1280 두 입�
 - **한계:** seed 하나씩이고(COCO 출발만 seed 1), val 을 다 합쳐도 291장이라 클래스별 정답이 적다(responder 33·cone 44). 라벨 편향(운영 m 의 자동
   라벨을 고침)은 이 표에도 있다.
 
-### 이어서 — VisDrone YOLO26m 에서 출발 (2026-12-03, 집 데스크탑, 사용자가 받아 준 공개 가중치 — docs/provenance.md '공개 가중치 후보')
+### 이어서 — VisDrone YOLO26m 에서 출발 (2026-12-03, 집 데스크탑, 사용자가 받아 준 공개 가중치 — docs/provenance-surveys.md '공개 가중치 후보')
 
 Hugging Face `dronefreak/visdrone-yolo26m` 의 `best.pt`(sha256 `eceacffc…` — 공개 값과 같다. Ultralytics 8.4.155, `yolo26m.pt` → VisDrone-DET
 1280 · batch 4 · 75 epoch, 클래스 11)를 출발점으로 위 표와 같은 5-fold·레시피를 돌렸다(`train_folds.sh` 에 `MODEL=…/models/pre_visdrone_y26m1280.pt

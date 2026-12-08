@@ -66,7 +66,7 @@
   데스크탑에서 직접 세팅하는 길(WSL 학습 환경 포함)은 [docs/desktop-setup.md](docs/desktop-setup.md)(사용자가 직접 쓰는 런북).
 - **Roboflow 워크스페이스는 비어 있다** — 옛 시드는 보관 폴더와 그 사본(`CLAUDE.local.md`)이 유일한 사본이다. 데이터는 **COCO 로** 받는다(함정 4).
   다시 올리기·남의 데이터셋 넣기(카테고리 이름을 우리 클래스로, 빠짐없이 라벨했는지)는 setup.md 를 먼저 볼 것. **Objects365 는 뺐다**
-  (다시 넣으면 docs/provenance.md, 넣은 뒤 `labeler.py label --all` 금지).
+  (다시 넣으면 docs/provenance-surveys.md 'Objects365', 넣은 뒤 `labeler.py label --all` 금지).
 
 ## git
 
