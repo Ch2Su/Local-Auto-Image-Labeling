@@ -6,6 +6,13 @@
 **전제 부품(2026-11-12 구매 검토)**: i5-14400F · DDR4-3200 32GB · NVMe 1TB · RTX 5060 Ti 16GB · PSU 850W. 부품이 달라졌으면 해당하는 곳만 고친다.
 GPU 가 노트북(5060 Laptop 8GB)과 **같은 Blackwell(sm_120)** 이라 환경(cu130·Ultralytics)을 그대로 옮긴다.
 
+**지금 상태 (2026-12-08):** 11-15 에 이 런북대로 옮겼고 그 뒤로 집 데스크탑이 개발 PC 다. **노트북은 12-08 부터 개발에 쓰지 않는다**
+(clone 도 없다) — 0절 표의 노트북 칸, 4절(노트북 → 집 PC 옮기기), 5.4절(노트북에서 실측한 판)은 그때의 기록이다. 실제로 깐 판은 5절과
+다르다 — Windows `.venv`·WSL `yolo_final` 모두 `locks/win-cu134-py315.txt` 의 판(Python 3.15 · torch cu134 · Ultralytics 8.4.228)이고 WSL
+conda 는 Miniforge 를 `~/miniconda3` 에 깔았다. 부품도 위 전제와 다르다(이 PC 의 사양·경로는 git 밖 `CLAUDE.local.md`). 16GB 에서 실제로
+재 본 것은 yolo26m 1280 · batch 5 까지다(5.7). 7절 원격 접속(Tailscale)은 설정한 기록이 없다. 새 PC 를 처음부터 세팅할 때는 README '새 PC
+에서 시작하기' 를 따른다.
+
 ## 0. 큰 그림
 
 - **집 PC = 본진.** 저장소·DB·이미지·학습이 전부 여기 있다. 노트북은 학교에서 브라우저로 집 PC 의 검수 UI 에 접속해 검수한다(7절).
@@ -230,7 +237,9 @@ Pillow 는 11.3 이상이어야 AVIF 를 읽고, 11.0 은 일부 JPEG 을 손상
 
 ### 5.7 16GB 에서 어디까지 되는지 재기 (학습 데이터가 생긴 뒤)
 
-노트북 8GB 의 한도(CLAUDE.md '8GB 에서 들어가는 최대치')를 면적으로 늘려 본 추정은 **l960 ≈ batch 7, x960 ≈ batch 4–5** 이지만 실측이 아니다. 실측은 학습으로 한 번 데이터셋이 WSL 에 복사된 뒤에:
+**12-02 에 잰 것: yolo26m · 1280 은 batch 5 가 최대다**(화면이 안 붙은 GPU 에서 13.19/15.90 GiB, batch 6 은 넘침 — config.yaml 주석,
+docs/experiments.md '16GB 에서 1280'). l·x 는 이 PC 에서 아직 안 쟀다. 그 전에 노트북 8GB 의 한도를 면적으로 늘려 본 추정은 **l960 ≈ batch 7,
+x960 ≈ batch 4–5** 였다(실측 아님). 실측은 학습으로 한 번 데이터셋이 WSL 에 복사된 뒤에:
 
 ```bash
 ~/miniconda3/envs/yolo_final/bin/python /mnt/c/local_auto_labeling/wsl/probe_vram.py --models m l x --imgsz 640 960 --batches 4 8 16
@@ -246,7 +255,7 @@ Pillow 는 11.3 이상이어야 AVIF 를 읽고, 11.0 은 일부 JPEG 을 손상
 
 `http://127.0.0.1:7860` 에서 `모델 → WSL 학습`. 버튼이 DB 로 데이터셋을 만들고 → WSL 로 복사하고 → 학습하고 → 끝나면 `models/best.pt` 를 바꾼다.
 
-- **끝까지 가면 `models/best.pt` 가 그 학습의 결과로 바뀌고 직전 것은 `best.prev.pt` 로 간다**(2026-11-16 부터 중단한 학습은 바꾸지 않는다 — 로그 끝에 나오는 그 학습의 best.pt 를 직접 복사해야 쓴다). 시험 학습이면 먼저 지킬 가중치를 `best_<이름>.pt` 로 복사해 둔다(지금 운영 가중치는 `models\best_y26m_10cls_1207.pt` 가, 그 전 것은 `best_y26m_10cls_split1.pt`·`best_y26m_8cls.pt` 가 따로 있다). 되돌리려면 그 파일을 `best.pt` 로 복사한다.
+- **끝까지 가면 `models/best.pt` 가 그 학습의 결과로 바뀌고 직전 것은 `best.prev.pt` 로 간다**(2026-11-16 부터 중단한 학습은 바꾸지 않는다 — 로그 끝에 나오는 그 학습의 best.pt 를 직접 복사해야 쓴다). 시험 학습이면 먼저 지킬 가중치를 `best_<이름>.pt` 로 복사해 둔다(지금 운영 가중치는 `models\best_y26m_10cls_1207b.pt` 가, 그 전 것은 `best_y26m_10cls_1207.pt`·`best_y26m_10cls_split1.pt`·`best_y26m_8cls.pt` 가 따로 있다). 되돌리려면 그 파일을 `best.pt` 로 복사한다.
 - **학습 중에는 GPU 를 쓰는 앱(게임·영상·크롬 하드웨어 가속)을 닫는다.** 집 PC 는 모니터가 학습 GPU 에 붙어 있다. epoch 소요시간이 갑자기 몇 배로 늘면 VRAM 이 넘친 것이다(CLAUDE.md 함정 9, 아래 9절).
 - **멈추기:** 작업 창의 `[중단]`. 서버를 껐다면 탐색기에서 `\\wsl.localhost\Ubuntu\home\<리눅스사용자>\new_env\yolo\runs_wsl\` 에 **`STOP`** 이라는 빈 파일을 만든다. 다음 배치에서 멈추고 `resume.pt` 를 남긴다. Ctrl+C 는 즉시 종료다.
 - **이어하기:** `모델 → WSL 이어하기`.
@@ -308,7 +317,7 @@ Start-Service sshd; Set-Service -Name sshd -StartupType Automatic
 
 - 검수 서버가 하루 한 번(켤 때, 켜 둔 채 날이 바뀌면 그날 첫 변경 앞에서) `data/visible/backups/` 에 DB 사본을 남기고 최근 14개를
   두지만 **같은 디스크**라 SSD 가 죽으면 같이 간다.
-- **주 1회 정도 다른 디스크(노트북 또는 외장)로 뜬다** — 명령은 `docs/backup.md` 의 robocopy(`$src` = `C:\local_auto_labeling`)와 sqlite `backup()` 으로 DB 를 뜨는 것. 새 날짜 폴더를 만들 때 이전 것을 지울지는 그때 정한다.
+- **주 1회 정도 다른 물리 디스크(이 PC 의 다른 SSD 나 외장)로 뜬다** — 12-08 에 처음 떴다(위치는 `CLAUDE.local.md`). 명령은 `docs/backup.md` 의 robocopy(`$src` = `C:\local_auto_labeling`)와 sqlite `backup()` 으로 DB 를 뜨는 것. 새 날짜 폴더를 만들 때 이전 것을 지울지는 그때 정한다.
 - 학습 결과 중 지킬 가중치는 `models\best_<이름>.pt` 로 Windows 쪽에 복사해 둔다(WSL 의 `ext4.vhdx` 는 한 파일이라 같이 백업하기 어렵다).
 
 ## 9. 문제가 생기면

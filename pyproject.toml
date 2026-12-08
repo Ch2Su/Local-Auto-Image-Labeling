@@ -1,13 +1,14 @@
 # 패키지 정보와 의존성 범위 (2026-11-28, 포터블 앱 7단계 — docs/portable/m01-survey.md).
 #
 # 여기는 '이 범위면 된다' 는 범위이고, 실제로 깔 버전은 locks/ 의 잠금 파일이 정한다(OS·GPU 마다 — locks/README.md).
-# 이 PC·노트북의 개발 환경은 그대로다: 노트북은 requirements.txt(Windows · Python 3.14 · CUDA 13.0), 이 데스크탑은
-# locks/win-cu134-py315.txt 와 같은 판이다. `.venv` 는 다른 프로젝트도 빌려 쓰니 이 파일로 그 안에 설치하지 말 것.
+# 개발 PC(데스크탑)의 `.venv` 는 locks/win-cu134-py315.txt 와 같은 판이다. requirements.txt(Windows · Python 3.14 · CUDA 13.0)는
+# 노트북에서 개발하던 판으로 그대로 둔다(노트북은 2026-12-08 부터 개발에 안 쓴다). `.venv` 는 다른 프로젝트도 빌려 쓰니 이 파일로
+# 그 안에 설치하지 말 것.
 #
 # **설치는 소스 폴더에서 `pip install -e .`(편집 모드)만 된다.** 그냥 `pip install .` 로 site-packages 에 넣으면
 # paths.APP 이 소스 저장소를 못 찾아 설정·데이터 자리가 틀린다(배포판은 PyInstaller 로 따로 — 계획 8단계 뒤).
 #
-# 범위의 아래쪽은 확인한 판(노트북 requirements.txt), 위쪽은 대부분 다음 큰 판 앞이다. 예외: ultralytics 는 확인한 판까지만 —
+# 범위의 아래쪽은 확인한 판(requirements.txt — 노트북에서 확인), 위쪽은 대부분 다음 큰 판 앞이다. 예외: ultralytics 는 확인한 판까지만 —
 # 정지·스냅샷·이어하기가 Ultralytics 내부 순서에 기대서(CLAUDE.md 함정 8) 올리기 전에 소스로 다시 볼 것(8.4.142 · 8.4.212 · 8.4.228 확인 —
 # 8.4.228 은 2026-12-06 Windows `.venv`·WSL `yolo_final` 둘 다 — WSL 은 짧은 학습으로 정지·이어하기·완주를 돌려 봤다).
 # 범위를 바꾸면 locks/ 를 다시 만들고 tests/test_deps.py 를 돌린다.
@@ -23,7 +24,7 @@ description = "소량의 손라벨로 YOLO 를 학습시켜 나머지를 자동 
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
-# 확인한 것: 3.14(노트북 — 3.14.1 은 torchvision 0.29.0 이 받지 않는다)·3.15(데스크탑). 더 낮은 판은 돌려 보지 않았다.
+# 확인한 것: 3.14(옛 노트북·CI — 3.14.1 은 torchvision 0.29.0 이 받지 않는다)·3.15(개발 PC 데스크탑). 더 낮은 판은 돌려 보지 않았다.
 requires-python = ">=3.14"
 dependencies = [
     # PyTorch — CUDA·CPU·MPS 빌드는 받는 곳(인덱스)이 달라 잠금 파일이 고른다(locks/README.md).

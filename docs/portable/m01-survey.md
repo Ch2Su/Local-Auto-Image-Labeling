@@ -123,7 +123,7 @@
 
 ## 6. 이 저장소에만 있는 제약 (인수인계 문서에 없는 것)
 
-- **DetectView(`E:\DetectView`, 검출 앱)가 이 저장소를 부른다** — `wsl/train_wsl.py` 의 인자·`<project>/STOP`·`RESULT_DIR` 줄,
+- **DetectView(검출 앱 — 이 PC 의 위치는 git 밖 `CLAUDE.local.md`)가 이 저장소를 부른다** — `wsl/train_wsl.py` 의 인자·`<project>/STOP`·`RESULT_DIR` 줄,
   WSL `yolo_final` 환경, `weights/yolo26s.pt`·`yolo26m.pt`. 문서의 제안대로 `weights/` 를 UserData 로 옮기거나 `wsl/` 을
   `integrations/` 로 옮기면 DetectView 가 깨진다 — 옮긴다면 옛 자리를 남기거나 DetectView 쪽과 함께 바꾼다.
 - **배포판에 데이터가 섞이면 안 된다** — `data/`(DB·이미지), `cameras.yaml`(실제 설치 장소), AI Hub 그림(약관상 제3자 제공 금지 —

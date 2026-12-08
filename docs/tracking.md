@@ -33,7 +33,7 @@
 | 영상 | 자리 | 꼴 | 쓰임 |
 |---|---|---|---|
 | ITS 돌발 지점 클립 20개 (11-24, `tools/its_incident_clips.py`) | `data/visible/its/clips/20261124/` (git 밖) | 720×480 19개 · 1280×720 1개. 30fps(하나는 15fps), 각 약 29초 | 현장이 보인 6개(사용자 판정 `review_20261130.tsv` — 공사 cone·정차한 통제 차량 등)와 안 보인 14개(정상 흐름 — 정지 오탐을 보는 대조군) |
-| ROAD PLUS 구간 영상 23개 (11-09 녹화) | `C:\datasets\local_auto_labeling_archive\20261110\data\visible\videos\` — 노트북 보관 폴더의 사본, **읽기만** | 약 1080×720, 60fps(OBS 녹화), 합 8.7분, 카메라 hw-01–05 | hw-04 의 12개는 사고 처리 현장(소방·구급·cone — docs/provenance.md 'ROAD PLUS') — responder·cone 트랙 |
+| ROAD PLUS 구간 영상 23개 (11-09 녹화) | `C:\datasets\local_auto_labeling_archive\20261110\data\visible\videos\` — 보관 폴더 사본(노트북 원본은 12-08 부터 안 쓴다 — 이것과 그 E: 사본이 전부, `CLAUDE.local.md`), **읽기만** | 약 1080×720, 60fps(OBS 녹화), 합 8.7분, 카메라 hw-01–05 | hw-04 의 12개는 사고 처리 현장(소방·구급·cone — docs/provenance.md 'ROAD PLUS') — responder·cone 트랙 |
 
 - 둘 다 트랙 정답(MOT 꼴)이 없다. 그래서 1단계는 정답 없이 재는 수치다.
 - **ITS 영상은 git 밖에만 두고, 밖으로 올리기 전에는 묻는다**(docs/provenance.md ITS '이용 조건').

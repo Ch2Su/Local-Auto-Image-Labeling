@@ -5,7 +5,7 @@ CLAUDE.md 에는 요약만 둔다. 아래는 2026-11-02 에 CLAUDE.md 의 해당
 CLAUDE.md '차량 클래스 판정 순서' 를 같이 고칠 것.
 
 **이 파일의 이미지 번호(id 8,031 이하)는 2026-11-10 에 비운 옛 DB 의 것이다** — 그 이미지와 라벨은 보관 폴더
-`E:\local_auto_labeling_archive\20261110\data\visible\labeling.db` 에서 찾는다. 판정 기준은 새로 모으는 데이터에도 그대로 쓴다.
+`…\local_auto_labeling_archive\20261110\data\visible\labeling.db` 에서 찾는다(이 PC 의 위치는 git 밖 `CLAUDE.local.md`). 판정 기준은 새로 모으는 데이터에도 그대로 쓴다.
 
 **라벨 점검 (2026-09-18, `runs/label_qa/20260918_best/`) — 끝났다.** visible-3 의 missing 후보
 366건을 눈으로 가려(대조군을 섞어 가린 채로) 진짜 누락 74곳/70장을 뽑았고, 사용자가 전부 검수했다.

@@ -1,6 +1,6 @@
 """WSL(Linux)에서 돌리는 학습 스크립트. Windows 프로젝트와 독립적이다.
 
-    # <저장소> = 이 저장소를 WSL 에서 보는 경로 — 노트북 /mnt/e/local_auto_labeling, 집 데스크탑 /mnt/c/local_auto_labeling.
+    # <저장소> = 이 저장소를 WSL 에서 보는 경로 — 예: C: 드라이브의 local_auto_labeling 이면 /mnt/c/local_auto_labeling.
     # 이 스크립트가 찍는 안내는 자기 자리(REPO)로 적는다(전에는 /mnt/e 로 박혀 있어 데스크탑에서 틀렸다).
 
     # 1) Windows 에서 만든 데이터셋을 WSL 홈으로 옮긴다 (한 번, 또는 데이터가 바뀔 때마다)

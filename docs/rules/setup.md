@@ -14,8 +14,9 @@
 .venv/Scripts/python.exe -m pip install torch==2.14.0+cu130 torchvision==0.29.0+cu130 --index-url https://download.pytorch.org/whl/cu130
 ```
 
-**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). `requirements.txt` 는 노트북의 개발
-잠금으로 그대로 두고, 이 데스크탑 `.venv` 는 `locks/win-cu134-py315.txt` 와 같은 판이다. **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
+**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). 개발 PC(데스크탑)의
+`.venv` 는 `locks/win-cu134-py315.txt` 와 같은 판이고, `requirements.txt`(cu130 · 3.14)는 노트북에서 개발하던 판으로 그대로 둔다(노트북은
+12-08 부터 개발에 안 쓴다 — 더 다시 확인하지 않는다). **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위를 바꾸거나 `.venv` 의 패키지를 올리면 `python locks/compile.py`
 (`--dev-venv .venv`) 로 잠금을 다시 만들고 `tests/test_deps.py` 를 돌린다. Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv`·WSL `yolo_final` 둘 다, 12-06)이다
 — 올리려면 확인한 뒤 위쪽을 고친다.
@@ -29,7 +30,7 @@
 **Runpod (클라우드 GPU 대여).** 다시 붙이는 명령·과금·GPU 고르기·pod 에서의 준비(Pillow·`/root`·RAM 한도)는 [docs/runpod.md](docs/runpod.md)
 — **pod 를 띄우기 전에 읽을 것.** 고른다면 RTX 6000 Ada 이고, 멈춘 pod 도 볼륨 요금이 나가며 다시 안 켜질 수 있다. **집 데스크탑(i5-14400F·
 RTX 5060 Ti 16GB)에서 직접 세팅·운영하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)** — 사용자가 Claude·MCP 없이 직접 해 보려고 쓴
-런북이다(노트북 8GB 의 한도·경로 `/mnt/e` 는 그 PC 에서 `/mnt/c` 로 읽는다).
+런북이다(11-15 에 그대로 옮겼다 — 그 안의 '노트북 → 집 PC' 절은 이제 기록이다. 그 문서 맨 위 '지금 상태').
 
 **Roboflow.** claude.ai 커넥터로 붙였었다(지금은 커넥터 목록에 없다 — 다시 쓰려면 claude.ai 커넥터 설정에서). **워크스페이스는 비어 있다**
 (스토리지 크레딧 때문에 사용자가 지웠다) — **그래서 옛 시드는 보관 폴더와 그 사본이 유일한 사본이다**(이 PC 의 위치는 `CLAUDE.local.md`, 담긴 것은 docs/rules/data.md).
@@ -113,7 +114,7 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
 - **WSL 버튼은 Windows 학습 버튼과 같은 인자로 학습한다**(`trainer.train_args(cfg)` → `train_wsl.py --bare --hyp KEY=VALUE`, `--dry-run` 으로
   확인). `train_wsl.py` 는 Windows 프로젝트 코드를 import 하지 않는다. `wsl.exe -d <배포판> --exec` 로 **셸 없이** 부르고, 값은 영숫자와
   `_ . + - =` 만 넘긴다(`wsl_train.hyp_tokens`).
-- **DB 는 WSL 로 가져가지 않는다** — `/mnt/e` 로는 SQLite 잠금이 안 먹어 검수 서버와 함께 쓰면 손상될 수 있다. 이미지·라벨(과 test 의
+- **DB 는 WSL 로 가져가지 않는다** — `/mnt/c` 같은 Windows 드라이브로는 SQLite 잠금이 안 먹어 검수 서버와 함께 쓰면 손상될 수 있다. 이미지·라벨(과 test 의
   `ignore/` 그림)만 복사한다. 프로젝트를 늘리면 WSL 데이터셋 폴더를 **반드시 다르게** 둘 것(`--delete` 동기화가 서로 덮는다).
 - **서버를 죽여도 WSL 학습은 계속 돈다** — 그때는 STOP 파일을 직접 만든다. `--stop-at N` 은 N epoch 을 마치면 정지 파일처럼 멈춘다(lr
   스케줄은 그대로, `--resume` 으로 잇는다).
@@ -123,7 +124,7 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
   말 것**(학습도 같이 죽는다) — 멈출 때는 `touch ~/new_env/yolo/runs_cmp/HALT ~/new_env/yolo/runs_cmp/STOP`. 도는 동안 웹 UI 로 학습을
   시작하지 말 것.
 - **`wsl -- bash -c '... $변수 ...'` 는 바깥 셸이 변수를 먼저 풀어 빈 값이 된다** — 변수가 든 일(파일 지우기 포함)은 셸 스크립트 파일로
-  돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/e/...` 가 바뀐다).
+  돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/c/...` 가 바뀐다).
 - 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1). 옛 노트북 WSL 에만 있었다.
 - **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행(예전 `probe_scale.py`·`finetune.py` 기록 포함)은 본 학습과
   이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).

@@ -10,11 +10,11 @@
 | `win-cpu-py314.txt` | Windows x64 · CPU | 3.14 | 새 가상 환경(3.14.10)에 이것만 깔고 회귀 테스트 801개 통과(2026-11-28, 건너뜀 0) |
 | `linux-cpu-py314.txt` | Linux x86_64 (glibc 2.28+) · CPU | 3.14 | GitHub Actions `ubuntu-latest` 에서 807개 통과·건너뜀 0(2026-11-28, 8단계). 그 전에 WSL 의 새 venv 로도 |
 | `macos-arm64-py314.txt` | macOS 14+ · Apple Silicon (CPU — MPS 는 적은 사람만) | 3.14 | GitHub Actions `macos-latest` 에서 807개 통과·건너뜀 0(2026-11-28). 그 러너는 MPS 를 못 써(가상 GPU) CPU 로만 — MPS 는 실제 Mac 에서 볼 것 |
-| `../requirements.txt` | Windows x64 · NVIDIA (CUDA 13.0 빌드) | 3.14 | 노트북의 개발 환경(직접 쓰는 패키지만 고정, 2026-10-31). 그대로 둔다 |
+| `../requirements.txt` | Windows x64 · NVIDIA (CUDA 13.0 빌드) | 3.14 | 노트북에서 개발하던 판(직접 쓰는 패키지만 고정, 2026-10-31). 그대로 둔다 — 노트북은 2026-12-08 부터 개발에 쓰지 않아 더는 다시 확인하지 않는다 |
 
 배포용 잠금(3.14)은 개발 잠금의 판을 제약으로 골라 **같은 판**이다 — 다른 것은 플랫폼에만 있는 패키지(Linux·macOS 의 `uvloop`,
 Windows 의 `colorama`)와 PyTorch 빌드(`+cpu` / `+cu134` / macOS 는 PyPI 그대로)뿐이다. 배포 대상 Python 을 3.14 로 둔 것은 잠정이다
-(노트북이 3.14 이고 휠이 넓게 있다 — 사용자가 정할 것, m01-survey 8절 2번).
+(정할 때 개발하던 노트북이 3.14 였고 휠이 넓게 있다 — 사용자가 정할 것, m01-survey 8절 2번. 지금 개발 PC 는 3.15 다).
 
 ## 깔기
 

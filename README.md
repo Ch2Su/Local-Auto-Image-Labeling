@@ -59,6 +59,8 @@ GitHub Actions 가 세 OS 에서 회귀 테스트를 돌립니다 — 다만 그
 | Ultralytics | 8.4.142 (WSL 학습 환경도 같은 판) | 8.4.228 (WSL 학습 환경도 같은 판) |
 | GPU | NVIDIA RTX 50 계열(sm_120) 8GB | NVIDIA RTX 50 계열(sm_120) 16GB |
 
+cu130 조합을 쓰던 PC 는 더 쓰지 않아, 이후 바뀐 코드는 cu134 조합(과 GitHub Actions 의 CPU 판 — 회귀 테스트)에서만 확인합니다.
+
 | 모델 | |
 |---|---|
 | 검출 모델 | Ultralytics YOLO26 — DFL-free (기본 `yolo26m`) |

@@ -129,8 +129,8 @@ def test_the_release_locks_share_the_dev_versions():
             assert not diff, f"{lock.name} 이 개발 잠금과 판이 다르다: {diff}"
 
 
-def test_the_laptop_requirements_fit_the_ranges():
-    """노트북의 requirements.txt(그대로 둔다)도 pyproject 범위 안이다 — 범위의 아래쪽이 그 판이다."""
+def test_requirements_txt_fits_the_ranges():
+    """requirements.txt(노트북에서 개발하던 cu130 · 3.14 잠금 — 그대로 둔다)도 pyproject 범위 안이다 — 범위의 아래쪽이 그 판이다."""
     got = pins(ROOT / "requirements.txt")
     for name, req in DEPS.items():
         assert name in got and req.specifier.contains(got[name], prereleases=True), (name, got.get(name))

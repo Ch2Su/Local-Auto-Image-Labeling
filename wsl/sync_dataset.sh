@@ -4,7 +4,7 @@
 #   bash <저장소>/wsl/sync_dataset.sh                  # 가시광
 #   bash <저장소>/wsl/sync_dataset.sh <원본 dataset> <WSL 폴더>   # 다른 프로젝트
 #
-# <저장소> 는 이 저장소를 WSL 에서 보는 경로다(노트북 /mnt/e/local_auto_labeling, 집 데스크탑 /mnt/c/local_auto_labeling).
+# <저장소> 는 이 저장소를 WSL 에서 보는 경로다(예: C: 드라이브의 local_auto_labeling 이면 /mnt/c/local_auto_labeling).
 # 인자 없이 돌리면 이 스크립트가 있는 저장소의 data/visible/dataset 을 쓴다(전에는 /mnt/e 로 박혀 있었다).
 #
 # 왜 복사하나

@@ -1,4 +1,5 @@
-# 노트북의 개발 잠금이다(그대로 둔다). 2026-11-28 부터 의존성 범위는 pyproject.toml, OS·GPU 별 잠금은 locks/ 다(locks/README.md) —
+# Windows · Python 3.14 · CUDA 13.0 잠금이다(README '환경' 의 cu130 조합 — 그대로 둔다). 이 판으로 개발하던 노트북은 2026-12-08 부터
+# 개발에 쓰지 않아 더는 다시 확인하지 않는다 — 개발 PC 의 판은 locks/win-cu134-py315.txt 다. 2026-11-28 부터 의존성 범위는 pyproject.toml, OS·GPU 별 잠금은 locks/ 다(locks/README.md) —
 # 이 파일의 판도 pyproject 범위 안이어야 한다(tests/test_deps.py).
 # Windows `.venv`(Python 3.14.3) 에서 검증한 버전으로 고정한다 (2026-10-31 `pip freeze`). Python 3.14.1 은
 # 안 된다 — torchvision 0.29.0 이 그 버전만 받지 않는다(Requires-Python: !=3.14.1).
