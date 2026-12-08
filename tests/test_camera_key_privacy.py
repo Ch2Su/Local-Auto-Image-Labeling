@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-KEY = re.compile(r"(?<![A-Za-z0-9-])[a-z]{3}-[a-z]{1,2}-[0-9]{1,2}(?![A-Za-z0-9])")
+KEY = re.compile(r"(?<![A-Za-z0-9-])[a-z][a-z0-9]{2}-[a-z]{1,2}-[0-9]{1,2}(?![A-Za-z0-9])")   # 가운데 글자에 숫자가 든 키도
 MADE_UP = {"abc-k-0", "xyz-j-1", "new-k-0", "xxx-k-0"}       # 테스트·문서의 예시 — 실제 카메라가 아니다
 TEXT = {".md", ".py", ".js", ".html", ".css", ".yaml", ".yml", ".json", ".txt", ".sh", ".bat", ".toml", ".csv", ".tsv", ".ini", ".cfg"}
 SKIP_DIRS = {".git", ".venv", "graft", "data", "node_modules", "__pycache__", ".trail", ".pytest_cache"}
@@ -34,7 +34,7 @@ def tracked() -> list[Path]:
 
 
 def test_the_pattern_catches_the_key_shape_and_not_the_shapes_already_in_git():
-    for hit in ("q" + "rs-k-0", "q" + "rs-jk-12"):                       # 이어 붙여 만든다(이 파일이 제 검사에 걸리지 않게)
+    for hit in ("q" + "rs-k-0", "q" + "rs-jk-12", "q" + "2s-k-1"):                       # 이어 붙여 만든다(이 파일이 제 검사에 걸리지 않게)
         assert KEY.fullmatch(hit) and KEY.search(f"카메라 `{hit}` 의 val 3장"), hit
     for ok in ("ah-0052", "vid-07", "hw-04", "cam-01", "virat-0503", "x-2", "sub-k-0x", "pre-abc-k-0", "c36"):
         assert not KEY.search(ok), ok
