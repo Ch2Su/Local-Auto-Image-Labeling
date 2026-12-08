@@ -55,7 +55,7 @@
 ## 환경 (이미 구성됨)
 
 전문(재설치 명령·잠금 다시 만들기·Runpod·Roboflow·남의 데이터셋 넣기)은 `docs/rules/setup.md`.
-- `python` 은 반드시 `.venv\Scripts\python.exe` — 시스템 Python 에는 아무것도 없다. **PyTorch 는 CUDA 인덱스에서만** 받는다(`==2.14.0`
+- `python` 은 반드시 `.venv\Scripts\python.exe` — 시스템 Python 에는 아무것도 없다. **PyTorch 는 CUDA 인덱스에서만** 받는다(`==2.15.0`
   만 적으면 CPU 빌드가 깔렸어도 '이미 설치됨' 으로 넘어간다 — 명령은 setup.md).
 - **의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/`**([locks/README.md](locks/README.md)). **이 `.venv` 에 `pip install -e .`·
   `-r locks/…` 를 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위나 `.venv` 패키지를 바꾸면 `python locks/compile.py`
@@ -234,7 +234,7 @@
    가중치를 바꾸지 않는다**(`trainer.promote_if_finished`). **Ultralytics 를 올리면 `on_fit_epoch_end`·patience 의 `trainer.stop` 을 소스로
    다시 볼 것.** 끝난 학습의 `epochN.pt` 를 지우기 전에 물을 것.
 9. **Windows 는 VRAM 이 모자라도 OOM 없이 조용히 느려진다**(WSL 도) — 판별은 **`results.csv` 의 epoch 소요시간**으로(진단 명령은 pitfalls.md).
-   대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch 16`.
+   대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch <N>` 으로 `train.batch` 보다 작게.
 10. **`run.bat` 에 한글을 넣지 말 것**(주석까지 ASCII — 안내 문구는 `cli.cmd_review()`).
 11. **`images.id` 는 AUTOINCREMENT 여야 한다** — `store.py` 의 `AUTOINCREMENT`·`server.py` 의 `Cache-Control: no-cache`·`app.js` 의
     `?v=<updated_at>` 세 겹을 하나도 되돌리지 말 것.

@@ -7,7 +7,8 @@ pod 를 만들기 전에 GPU·예상 시간·비용을 말하고 허락받는 �
 
 **Runpod (클라우드 GPU 대여).** MCP 서버 `runpod` 는 11-02 에 뺐다(필요 없는 MCP 정리 — 그날 pod·볼륨 0개를 확인했다).
 다시 쓰려면 PowerShell 에서 아래를 돌리고 새 세션을 연다 — 키는 화면에 안 나오고 `~/.claude.json` 에 그대로 적힌다(공식
-플러그인의 OAuth 는 이 데스크톱 앱에서 안 된다). 파일 전송·SSH 는 Windows 기본 `ssh`·`scp`·`tar`(`~/.ssh/id_ed25519` 등록됨).
+플러그인의 OAuth 는 이 데스크톱 앱에서 안 된다). 파일 전송·SSH 는 Windows 기본 `ssh`·`scp`·`tar` — Runpod 계정에 공개키를 올려 둔 것은 옛 노트북의 `~/.ssh/id_ed25519` 다(다른 PC 에서는 키가
+있는지부터 볼 것 — 없으면 새로 만들어 올려야 하니 먼저 물을 것).
 `claude mcp add --scope user --transport http runpod https://mcp.getrunpod.io/ --header "Authorization: Bearer $env:RUNPOD_API_KEY"`
 - 초 단위 과금이고 멈춘 pod 도 볼륨 요금($0.20/GB/월)이 나간다. **멈춘 pod 는 다시 안 켜질 수 있다** — 결과는 바로 받고 다
   쓰면 지운다. pod 는 스스로 못 멈춘다(pod 안의 키는 Unauthorized) — MCP 의 `pod-action stop` 이나 콘솔에서 멈춘다.

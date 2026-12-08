@@ -14,7 +14,7 @@
 .venv/Scripts/python.exe -m pip install torch==2.15.0+cu134 torchvision==0.29.2+cu134 --index-url https://download.pytorch.org/whl/cu134
 ```
 
-**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). 개발 PC 의 `.venv` 는
+**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](../../locks/README.md)). 개발 PC 의 `.venv` 는
 `locks/win-cu134-py315.txt` 와 같은 판이고, `requirements.txt`(cu130 · 3.14)는 옛 노트북에서 개발하던 판으로 그대로 둔다(더 다시 확인하지
 않는다). **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위를 바꾸거나 `.venv` 의 패키지를 올리면 `python locks/compile.py`
@@ -24,9 +24,9 @@
 **`autolabel` 패키지를 import 하면 `YOLO_AUTOINSTALL=false` 가 기본으로 놓인다** — Ultralytics 가 모자란 패키지를 이 `.venv` 에 스스로 깔지
 않는다(필요한 것은 `pyproject.toml` 의 범위·묶음에 맞춰 직접 깐다). 켜려면 환경 변수를 `true` 로.
 
-**Runpod (클라우드 GPU 대여).** 다시 붙이는 명령·과금·GPU 고르기·pod 에서의 준비(Pillow·`/root`·RAM 한도)는 [docs/runpod.md](docs/runpod.md)
+**Runpod (클라우드 GPU 대여).** 다시 붙이는 명령·과금·GPU 고르기·pod 에서의 준비(Pillow·`/root`·RAM 한도)는 [docs/runpod.md](../runpod.md)
 — **pod 를 띄우기 전에 읽을 것.** 고른다면 RTX 6000 Ada 이고, 멈춘 pod 도 볼륨 요금이 나가며 다시 안 켜질 수 있다. **새 Windows PC 에
-WSL 학습 환경을 직접 세팅하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)** — 사용자가 Claude 없이 따라 하는 런북이다.
+WSL 학습 환경을 직접 세팅하는 길은 [docs/desktop-setup.md](../desktop-setup.md)** — 사용자가 Claude 없이 따라 하는 런북이다.
 
 **Roboflow.** claude.ai 커넥터로 붙였었다(지금은 커넥터 목록에 없다 — 다시 쓰려면 claude.ai 커넥터 설정에서). **워크스페이스는 비어 있다**
 (스토리지 크레딧 때문에 사용자가 지웠다) — **그래서 옛 시드는 보관 폴더와 그 사본이 유일한 사본이다**(이 PC 의 위치는 `CLAUDE.local.md`, 담긴 것은 docs/rules/data.md).
@@ -40,7 +40,7 @@ WSL 학습 환경을 직접 세팅하는 길은 [docs/desktop-setup.md](docs/des
   카테고리 이름을 먼저 우리 클래스로 바꾸고, 우리 클래스를 **빠짐없이** 라벨한 데이터인지 볼 것 — 사람이 빠진 이미지가 승인되면 모델이
   사람을 배경으로 배운다. Objects365 의 `Scooter` 는 오토바이형이고 우리 scooter 는 전동 킥보드다.
 
-**Objects365 는 프로젝트에서 뺐다**(DB 에 o365 행 없음). 다시 넣게 되면 [docs/provenance.md](docs/provenance.md) 'CLAUDE.md 에서 옮겨 온
+**Objects365 는 프로젝트에서 뺐다**(DB 에 o365 행 없음). 다시 넣게 되면 [docs/provenance.md](../provenance.md) 'CLAUDE.md 에서 옮겨 온
 메모' 의 Objects365 를 볼 것 — 넣은 뒤 `labeler.py label --all` 금지.
 
 ## git
@@ -131,7 +131,7 @@ torch 를 안 건드리는지 먼저 볼 것** — PyPI 의 torch 가 CUDA 빌�
 
 ## UI 조작
 
-전문은 [src/autolabel/CLAUDE.md](src/autolabel/CLAUDE.md)·화면 규칙은 [src/autolabel/web/CLAUDE.md](src/autolabel/web/CLAUDE.md)(그 폴더의 파일을 다룰 때 읽힌다.
+전문은 [src/autolabel/CLAUDE.md](../../src/autolabel/CLAUDE.md)·화면 규칙은 [src/autolabel/web/CLAUDE.md](../../src/autolabel/web/CLAUDE.md)(그 폴더의 파일을 다룰 때 읽힌다.
   클래스·캡처 규칙은 docs/rules/classes.md·capture.md. `tools/` 만 고치더라도 박스 저장·가릴 영역·검수
 서버를 건드리면 먼저 읽을 것). 늘 알아야 할 것만:
 - **편집은 0.6초 뒤 자동 저장된다** — UI 를 시험하면 실제 작업물이 바뀐다. 시험은 **DB 복사본** 서버에서, `backup.keep: 0` 으로. **같은

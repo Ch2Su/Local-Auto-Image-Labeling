@@ -70,7 +70,7 @@
 - 시드: `seed_coco: data/visible/seed`(지금은 없다 — 없으면 시드 없이 돈다)는 하위 폴더까지 COCO 주석 json 을 **전부** 찾아
   (`coco_io.find_annotation_files`) 검수 없이 승인으로 넣으니, 검토 전 데이터나 json 사본을 그 아래에 두지 말 것(회차마다 `seedN/` 에
   `coco/*.json` + `images/`). 시드 사진을 휴지통 비우기로 지우면 json 에 이름이 남아 scan 이 알리니 `tools/prune_seed_json.py` 로 뺀다.
-- **출처 기록 ([docs/provenance.md](docs/provenance.md))** — 새 수집분은 `unlabeled/<카메라키>/…` 에 두고 카메라를
+- **출처 기록 ([docs/provenance.md](../provenance.md))** — 새 수집분은 `unlabeled/<카메라키>/…` 에 두고 카메라를
   `data/visible/cameras.yaml`(실제 장소 — git 에 넣지 말 것)에 먼저 등록한다. 등록 안 된 폴더가 있으면 scan 이 아무것도 넣지 않고 멈춘다.
   분할은 **카메라째 한 묶음**이고 `cameras.yaml` 의 `split:` 으로 고정할 수 있다(고정이 다른 카메라가 dHash 로 이어지면 분할이 멈춘다).
   split 보고의 `카메라별:` 줄로 어디로 갔는지 볼 것. `test_baseline.py --domains` 의 `cctv`·`drone`·`noncctv` 는 `images.domain`, 비어 있으면
@@ -123,5 +123,5 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
   운영할 가중치는 늘 `best_<이름>.pt` 로 따로 둔다.
 
 **다른 디스크 백업은 저장소와 다른 물리 디스크에 날짜 폴더로 뜬다** — 이 PC 의 위치와 마지막 날짜는 `CLAUDE.local.md`, 담긴 것은 그
-폴더의 `BACKUP_INFO.txt`, 다시 뜨는 명령·되살리기는 [docs/backup.md](docs/backup.md). **마지막 백업 뒤에 모은 데이터는 백업에 없다.** 새로
+폴더의 `BACKUP_INFO.txt`, 다시 뜨는 명령·되살리기는 [docs/backup.md](../backup.md). **마지막 백업 뒤에 모은 데이터는 백업에 없다.** 새로
 뜨기 전에 이전 날짜 폴더를 지울지 먼저 물을 것.

@@ -79,7 +79,7 @@
 - 서버가 내주거나 휴지통 비우기가 지우는 파일은 `Config.image_file_ok`(그림 폴더 안 + `IMG_EXTS` + DB 폴더의 메타 폴더 밖)로 본다.
   **학습 세트 만들기(`build_dataset`)·템플릿 비율(`_display_ratio`)은 일부러 이 검사를 하지 않는다**(DB 사본 실험이 원래 그림을
   가리킨다). 그림 자리 검사를 새로 만들면 **링크를 푼 자리**의 확장자·메타 폴더로 볼 것(`image_file_ok`·`Store._rel_target` 이 그렇다).
-- **`yolo_io.image_size` 는 PIL 의 원래 `Image.open`(`plain_image_open`)으로 연다** — Ultralytics(8.4.212)가 import 때 갈아 끼운
+- **`yolo_io.image_size` 는 PIL 의 원래 `Image.open`(`plain_image_open`)으로 연다** — Ultralytics(8.4.212·8.4.228 에서 확인)가 import 때 갈아 끼운
   `Image.open` 은 못 알아보는 파일에서 `pi-heif` 를 지금 파이썬 환경에 설치하려 든다(`.venv` 는 다른 프로젝트도 쓴다). **이 패키지에서
   그림을 여는 곳은 전부 그것으로** — 직접 부르는 줄이 생기면 `tests/test_yolo_io.py` 가 막는다(주석에도 그 글자를 괄호까지 쓰면 걸린다).
   `YOLO_AUTOINSTALL=false` 만으로는 `ModuleNotFoundError`(OSError 가 아니다)가 나므로 여는 쪽은 여전히 `plain_image_open` 이어야 한다.

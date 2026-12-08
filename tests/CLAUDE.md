@@ -25,7 +25,7 @@
   OS 마다 달라진다.** 픽스처 `picked` 는 두 테스트가 장수까지 단언하니 새 경우는 제 폴더를 쓸 것.
 - 스캔·올리기를 거치는 테스트의 그림은 작은 진짜 JPEG 이고 **장마다 색을 달리 할 것** — 바이트가 같으면 중복 검사에 걸려 안
   들어간다(`tests/test_workbatch.py`·`test_upload.py`).
-- **Ultralytics 를 올리면 `tests/test_eval_test.py` 부터 볼 것** — 8.4.212 의 검증기는 혼동 행렬을 val 의 conf 0.001·IoU 0.5 로 세서
+- **Ultralytics 를 올리면 `tests/test_eval_test.py` 부터 볼 것** — 8.4.212·8.4.228 의 검증기는 혼동 행렬을 val 의 conf 0.001·IoU 0.5 로 세서
   `at_conf`(놓침·헛 박스)가 에러 없이 달라진다. val 에 `conf=0.25` 를 넘겨 고치지 말 것(mAP 까지 0.25 위에서만 센다) — 혼동 행렬이 받는
   값만 바꾼다(`pin_confusion_thresholds`). 이어서 `test_ignore_regions.py`(`IgnoreValidator` 가 `update_metrics`·예측 사전 꼴·
   `scale_boxes` 에 기댄다 — 꼴이 다르면 검증기가 멈춘다)와 `test_train_ignore.py`(학습기·손실·배정기를 이어받는다)도 볼 것.

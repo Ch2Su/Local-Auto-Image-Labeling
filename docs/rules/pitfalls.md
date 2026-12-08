@@ -54,7 +54,7 @@
 
    예전 범인은 dGPU 에서 돈 Chrome 창을 합성하던 `dwm`(2.3GB)이었다 — `설정 → 시스템 → 디스플레이 → 그래픽` 에서 chrome.exe 를
    '절전'(iGPU)으로 지정해 고쳤다(옛 노트북 — 내장 그래픽이 없는 PC 에서는 이 길이 없다. 앱을 다시 켜야 먹는다. M365 Copilot 등도 VRAM 을
-   잡는다). 대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch 16`(`nbs=64` 누적이 유효 배치를 맞춘다). 빠른 확인: `nvidia-smi
+   잡는다). 대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch <N>` 으로 `train.batch` 보다 작게(`nbs=64` 누적이 유효 배치를 맞춘다). 빠른 확인: `nvidia-smi
    --query-gpu=memory.used --format=csv,noheader` 가 카드 총량에 가까우면(8GB 카드면 7.5GB 이상) 뭔가 올라온 것이다. WSL 도 똑같다.
 10. **`run.bat` 에 한글을 넣지 말 것**(주석까지 ASCII) — `chcp 65001` 에서 cmd 가 줄 중간부터 조각을 명령으로 실행한다. 안내 문구는
     `cli.cmd_review()` 에서 낸다.

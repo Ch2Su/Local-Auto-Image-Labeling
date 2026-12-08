@@ -534,7 +534,7 @@ Ctrl+C 는 즉시 종료입니다(진행 중이던 epoch 하나만 잃습니다)
 ```bash
 .venv\Scripts\python.exe labeler.py resume --check     # 이어할 지점만 확인
 .venv\Scripts\python.exe labeler.py resume             # 이어서 학습
-.venv\Scripts\python.exe labeler.py resume --batch 16  # 배치를 줄여 이어서 학습
+.venv\Scripts\python.exe labeler.py resume --batch 4   # 배치를 줄여 이어서 학습 (설정의 train.batch 보다 작게)
 ```
 
 이어하기는 중단할 때의 설정을 그대로 씁니다 — `config.yaml` 을 고쳐도 대부분 무시되고,
@@ -1572,6 +1572,9 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
                        (원본 DB 는 읽기만, 기본은 보기만, --apply)
   work_batch.py        이미 있는 이미지를 작업 배치 하나로 묶는다 (출처·카메라·상태·id 로 고름, 상태·박스는 그대로,
                        기본은 보기만, --apply, --dissolve 로 풂)
+  (그 밖)              특정 데이터·실험용 도구 — AI Hub 넣기(import_aihub_pm·import_aihub_mv), 추적 평가(track_eval·
+                       track_compare), 차종 분류 실험(build_vehicle_crops·train_refiner·eval_refiner), embed_overlap,
+                       its_incident_clips — 는 tools/CLAUDE.md 의 표에 있습니다
 ```
 
 도구마다의 옵션은 각 도구의 `--help`, 조심할 것은 [tools/CLAUDE.md](tools/CLAUDE.md) 의 표에 있습니다.
