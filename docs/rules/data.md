@@ -15,7 +15,7 @@
   결과, ROAD PLUS 구간 영상(`videos/` — **보관 폴더와 그 사본에만 있다**)이다.
 - DB 는 같은 파일을 비웠다 — 클래스 10개와 id 번호(AUTOINCREMENT)는 이어지고 태그는 지웠다. **문서에 적힌 이미지 번호(8,031 이하)는 옛
   DB 의 것**이다 — 보관 폴더의 `labeling.db` 에서 찾는다. 비우기 전의 이 절은 `git show 25a3de6:CLAUDE.md`. 옛 test 점수
-  (`runs/test_baseline/history.jsonl`, docs/experiments.md)는 새 test 와 견주지 않는다.
+  (`runs/test_baseline/history.jsonl`, docs/experiments-old.md)는 새 test 와 견주지 않는다.
 - 운영 가중치(`models/best.pt` — 아래 '가중치')로 새 이미지를 자동 라벨링한다. responder·cone 은 12-06 운영 가중치부터 배웠지만
   학습 박스가 적어 놓치는 것이 많다 — OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로도 채운다.
 - **AI Hub '개인형 이동장치 안전 데이터'**(사용자 결정 — 시범, source `aihub_pm`, 카메라 `ah-0001`–`ah-0200` 가운데 185대·185장,
@@ -99,7 +99,8 @@
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
 여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). `yolo26x.pt` 는 없다.
 
-`models/` 의 가중치(sha256 앞자리는 12-08 에 다시 잰 것 — 학습 조건·점수는 docs/experiments.md 의 그 절):
+`models/` 의 가중치(sha256 앞자리는 12-08 에 다시 잰 것 — 학습 조건·점수는 docs/experiments.md 의 그 절, 8클래스·visible-3·
+DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 
 | 파일 | 무엇 | sha256 |
 |---|---|---|

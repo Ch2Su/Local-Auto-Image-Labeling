@@ -187,7 +187,7 @@ sqlite3 의 쓰기까지 막고, 열 때 한 번 검사한다** — 그래서 st
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 모델이 모르는 클래스의 라벨과 영역이 반 이상 덮은 자리는
   견주지 않는다(예측 하한만 label_qa 0.10, P 는 `predict.conf`). **자동 라벨링(`AutoLabeler`)은 예열하지 않는다** — 첫 추론이 CUDA
   초기화로 길어지면 NMS 시간 제한에 걸려 검출이 'NMS time limit exceeded' 경고만 남기고 잘릴 수 있다(한 번 봤고 조건은 모른다).
-- **타일 추론(`tiling.py` — 운영 조합·문턱·측정은 그 머리말과 docs/experiments.md '타일 추론'·'통째 1280 + 작은 박스만 타일')** 은 자동
+- **타일 추론(`tiling.py` — 운영 조합·문턱·측정은 그 머리말과 docs/experiments-old.md '타일 추론'·docs/experiments.md '통째 1280 + 작은 박스만 타일')** 은 자동
   라벨링의 선택지다. 그림은 `ultralytics.utils.patches.imread`(Ultralytics 가 경로로 읽을 때와 같은 함수)로 읽는다. 예측 비교(P)는 통째 그대로다.
   - 조각 박스의 확대 확인(`zoom_conf`, `predict.tiles.verify_px`)은 **통째가 낸 박스에는 걸지 않는다**(1280 으로 학습한 모델에서 통째의
     진짜 작은 박스를 버렸다 — 넓히자고 권하지 말 것). 남은 박스의 좌표·신뢰도·클래스는 조각이 낸 그대로다.

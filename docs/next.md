@@ -3,7 +3,7 @@
 **남은 일과 그 일을 할 때 지킬 것만 둔다** — 일이 끝나거나 생기면 여기를 고친다. 글 속의 '위·아래 …' 는 루트 CLAUDE.md 의 절을, 파일
 경로는 저장소 루트를 가리킨다. 2026-12-08 에 경위·사본 수치를 덜어 냈다 — **다른 문서·주석이 'docs/next.md N번의 … 항목' 으로 가리키는
 경위는 줄이기 전 판(`git show 137f1ed:docs/next.md`)의 같은 번호에 있다**(번호 3–8 은 그대로다). 학습·평가의 수치와 결론은
-[docs/experiments.md](experiments.md), 장기 목표(포터블 앱)의 단계 계획은 [docs/portable/](portable/m01-survey.md) — 지금 일과의 순서는
+[docs/experiments.md](experiments.md)(11-10 전 옛 데이터의 것은 [experiments-old.md](experiments-old.md)), 장기 목표(포터블 앱)의 단계 계획은 [docs/portable/](portable/m01-survey.md) — 지금 일과의 순서는
 사용자가 정한다.
 
 **지금 (12-08, DB 를 읽기 전용으로 센 값):** 승인 523장 — train 354 · val 77 · test 77, 아직 분할이 없는 것 15장(다음 학습 때 배정된다).
@@ -13,13 +13,14 @@
 ## 3. 작은 물체 — 타일 추론
 
 타일 모드는 '통째 1280 + 조각(1280)의 작은 박스만 + 조각 박스를 원본 해상도로 다시 확인'(`predict.tiles`)이고, 보통 자동 라벨링에는
-차량 병합(`predict.class_iou` 0.6)이 걸려 있다. 근거는 docs/experiments.md '타일 추론'·'통째 1280 + 작은 박스만 타일'.
+차량 병합(`predict.class_iou` 0.6)이 걸려 있다. 근거는 docs/experiments-old.md '타일 추론'과
+docs/experiments.md '통째 1280 + 작은 박스만 타일'.
 - **남은 것:** 실제 DB 의 test(12-06 부터 있다)로는 통째와 타일을 아직 견주지 않았다 — `tools/test_tiles.py`. 그 전 수치는 옛 데이터나
   5-fold val 로 잰 것이다.
 
 ## 4. 8클래스 학습 — 끝난 일
 
-11-08 에 한 번 했고 그 데이터는 11-10 에 비웠다(docs/experiments.md '8클래스 첫 학습'). 지금 운영은 10클래스다(5번).
+11-08 에 한 번 했고 그 데이터는 11-10 에 비웠다(docs/experiments-old.md '8클래스 첫 학습'). 지금 운영은 10클래스다(5번).
 
 ## 5. 새 데이터 모으기 (진행 중)
 
@@ -62,7 +63,7 @@
 ## 6. 라벨링 모델을 더 무겁게 (보류 — 11-10 사용자 결정으로 열어 둔 일)
 
 자동 라벨링·P·label_qa 가 쓰는 `best.pt` 는 DetectView 배포 모델에 맞출 필요가 없다. 같은 데이터로 m·l·x 를 끝까지 학습해 test 클래스별
-점수와 conf 0.25 의 놓친 박스·헛 박스 수로 고르는 것이 계획이다(근거는 docs/experiments.md 의 09-18 A40 비교).
+점수와 conf 0.25 의 놓친 박스·헛 박스 수로 고르는 것이 계획이다(근거는 docs/experiments-old.md 의 09-18 A40 비교).
 - **Runpod 로 x·1280 을 재는 일은 사용자가 다시 꺼내기 전에는 띄우자고 권하지 말 것.** 꺼내면 조합과 그때 가격·시간을 말하고 허락받는다
   (docs/runpod.md — 묶음에 AI Hub 그림이 섞이지 않게).
 - 이 PC(16GB)에서 잰 것은 m 1280 batch 5 까지다. l·x 가 960·1280 으로 들어가는지는 모른다 — **재기 전에 물을 것**(VRAM 이 넘치면 조용히

@@ -69,7 +69,7 @@ model:
   # 운영 가중치가 됐고, test 749장에서 visible-3(s) 보다 모든 클래스가 높았습니다(pickup 뺀 7클래스
   # 0.6585 -> 0.7398). 아래 train 의 epochs·close_mosaic 도 그 학습과 같은 100·10 이다.
   # 연산은 s 의 약 3.3배(22.8 -> 75.0 GFLOPs)이고 DetectView 도 yolo26m 을 쓴다.
-  # docs/experiments.md '8클래스 첫 학습' 참고.
+  # docs/experiments-old.md '8클래스 첫 학습' 참고.
   # 사전학습 가중치는 weights/ 에 모아 둔다 (2026-09-11 정리). 이름만 적어도
   # config.pretrained_path() 가 weights/ 에서 찾지만, 경로를 적는 편이 분명하다.
   base: weights/yolo26m.pt
@@ -98,7 +98,7 @@ train:
   # 여유가 빠듯하니(b20 기준 약 460MB) epoch 시간이 튀면 바로 되돌릴 것.
   #
   # yolo26m + imgsz 640 (2026-11-08 부터): b10 이 8GB 에서 들어가는 최대치다(wsl/probe_vram.py,
-  # docs/experiments.md 'VRAM'). 11-08 WSL 학습(b10)은 nvidia-smi 6.5~6.6GB, epoch 중앙값 99.6초
+  # docs/experiments-old.md 'VRAM'). 11-08 WSL 학습(b10)은 nvidia-smi 6.5~6.6GB, epoch 중앙값 99.6초
   # (373 step)라 100 epoch 이면 약 2.8시간이다(그 학습은 2.74시간). Windows 학습으로는 m 을 재 보지 않았다 — epoch 시간이
   # 튀면(CLAUDE.md 함정 9) 배치를 줄일 것.
   #
@@ -213,7 +213,7 @@ predict:
   # 라벨링·예측 비교 P 는 통째 그대로). 통째 추론에 더해 긴 변이 min_side 를 넘는 이미지는 grid×grid 조각(겹침 overlap)으로도
   # 추론하고, 조각 안쪽 경계에 닿아 잘린 박스는 버린 뒤, 조각↔통째 사이에만 cross_iou 로 겹친 것을 지운다(src/autolabel/tiling.py).
   # 값은 11-03 측정에서 고른 것이다(옛 CCTV test, visible-3 — 통째 대비 재현율 +1.8pt·오검출 +22%·F1 같음·mAP +0.035, 3×3 은
-  # 2×2 보다 느리고 낫지 않았다 — docs/experiments.md '타일 추론').
+  # 2×2 보다 느리고 낫지 않았다 — docs/experiments-old.md '타일 추론').
   tiles:
     # 2026-12-02 부터 타일 모드는 '통째(위 predict.imgsz 1280) + 조각에서 나온 작은 박스만' 이다(사용자 결정 '문턱 32' — 옛 타일
     # 모드는 통째 1280 보다 찾음이 같고 헛 박스만 2.3배였다. 근거·수치는 src/autolabel/tiling.py 머리말, docs/experiments.md

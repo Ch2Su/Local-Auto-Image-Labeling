@@ -1,6 +1,6 @@
 """타일 추론(SAHI 식) — 통째 추론에 K×K 타일 추론을 더해 작은 객체를 더 잡는다.
 
-측정(`tools/test_tiles.py`, 2026-11-03 — docs/experiments.md '타일 추론')과 운영(자동 라벨링의 '타일' 선택지 —
+측정(`tools/test_tiles.py`, 2026-11-03 — docs/experiments-old.md '타일 추론')과 운영(자동 라벨링의 '타일' 선택지 —
 `AutoLabeler.run(tiles=True)`, 웹 UI '자동 라벨링 (타일)', `labeler.py label --tiles`, 2026-11-10)이 **이 모듈을 함께 쓴다**
 — 같은 코드라야 잰 것과 같은 결과가 나온다. 함수는 test_tiles.py 에 있던 것을 그대로 옮겼다.
 

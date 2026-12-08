@@ -13,7 +13,7 @@ pod 를 만들기 전에 GPU·예상 시간·비용을 말하고 허락받는 �
   쓰면 지운다. pod 는 스스로 못 멈춘다(pod 안의 키는 Unauthorized) — MCP 의 `pod-action stop` 이나 콘솔에서 멈춘다.
 - **고른다면 RTX 6000 Ada** — x960 b16 한 스텝이 A40 869ms / Ada 513ms / A100 423ms 라 A40 과 총비용은 같고 시간은 60%다
   (스텝은 RAM 캐시로 잴 것 — 아니면 디코딩을 잰다). 09-18 A40 비교(300 스케줄의 60 epoch) 결과는 `runs/compare_a40/`·
-  docs/experiments.md — resume.pt 는 pod 와 함께 사라져 300 epoch 은 처음부터다(비용도 그 기준으로 말할 것).
+  docs/experiments-old.md — resume.pt 는 pod 와 함께 사라져 300 epoch 은 처음부터다(비용도 그 기준으로 말할 것).
 - 절차는 `runs/runpod/`(묶음 tar → scp → `pod_probe.sh` → `pod_compare.sh`). 묶음을 만든 `make_bundle.py` 는 저장소에 없다 —
   DB 로 `data/visible/dataset` 을 만들어 tar 로 묶는 스크립트를 새로 짤 것.
 - **실험용 묶음은 `tools/build_subset_dataset.py … --apply --tar`(2026-11-12)** — 원본 DB 를 읽기 전용으로 사본 떠, 고른 승인

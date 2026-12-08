@@ -14,7 +14,7 @@
 함정 전문 · `classes.md`·`capture.md` 코드 규칙)에 있고, **그 일을 손대기 전에 그 파일을 읽을 것**. 사용자 문서는 [README.md](README.md)
 (처음 보는 사람이 읽을 사용법만 — 날짜·'전에는'·리뷰어 이름·내부 실측은 docs/ 와 여기에, 이 PC 의 경로는 `CLAUDE.local.md` 에. 테스트 표는 `tests/README.md`).
 줄이기 전 판은 `git show 33d9ed5:CLAUDE.md`(그 앞은 `ddcacb8`·`f7ea49a` — 함정 번호와 큰 절 이름은 같다), 학습·평가 기록은
-[docs/experiments.md](docs/experiments.md), 라벨 판정 기준 전문과 차종별 실물 예시는 [docs/label-rules.md](docs/label-rules.md).
+[docs/experiments.md](docs/experiments.md)(11-10 전 옛 데이터의 것은 `docs/experiments-old.md`), 라벨 판정 기준 전문과 차종별 실물 예시는 [docs/label-rules.md](docs/label-rules.md).
 
 **이 PC 에만 해당하는 것(사양·도구 전체 경로·보관 폴더·백업 위치·옛 노트북)은 git 밖의 `CLAUDE.local.md` 에 있다**(12-08 사용자 '옮기기').
 새로 clone 한 PC 에는 그 파일이 없다 — 그 파일의 경로가 필요한 일(백업·보관 폴더·graft·WSL)이면 그 PC 에서 확인하고 물을 것. 문서·커밋의

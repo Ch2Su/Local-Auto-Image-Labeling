@@ -1592,6 +1592,7 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
 | [docs/label-rules.md](docs/label-rules.md) | 라벨 판정 기준 전문과 차종별 실물 예시 |
 | [docs/provenance.md](docs/provenance.md) | 출처 기록 — 카메라 폴더·`cameras.yaml`·촬영 시각 규칙, 영상·공개 데이터셋 가져오기 |
 | [docs/experiments.md](docs/experiments.md) | 학습·평가 기록 (모델 선택 근거) |
+| [docs/experiments-old.md](docs/experiments-old.md) | 처음 모았던 데이터로 한 학습·평가 기록 (모델 크기·해상도·타일 추론 비교) |
 | [docs/next.md](docs/next.md) | 다음에 할 일 |
 | [docs/backup.md](docs/backup.md) | 다른 디스크 백업 — 담긴 것·다시 뜨기·되살리기 |
 | [docs/desktop-setup.md](docs/desktop-setup.md) | 새 Windows PC 에 WSL2 학습 환경 세팅하기, 원격 검수 |

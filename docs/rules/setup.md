@@ -124,7 +124,7 @@ torch 를 안 건드리는지 먼저 볼 것** — PyPI 의 torch 가 CUDA 빌�
   돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/c/...` 가 바뀐다).
 - **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행(예전 `probe_scale.py`·`finetune.py` 기록 포함)은 본 학습과
   이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).
-- 모델·해상도별로 들어가는 batch 는 docs/experiments.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB)·'16GB 에서 1280'·'yolo26n 은
+- 모델·해상도별로 들어가는 batch 는 docs/experiments-old.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB), docs/experiments.md 의 '16GB 에서 1280'·'yolo26n 은
   어디까지'(16GB — 화면이 붙은 GPU 0 은 약 1GB 덜). WSL 도 넘치면 OOM 없이 느려진다(함정 9).
 - 손으로 돌리는 명령(동기화·학습·STOP·`--resume`)은 `wsl/train_wsl.py` 머리말에 있다. `wsl/train_ignore.py`(가릴 영역을 칠하지 않고 손실에서
   빼는 실험, docs/ignore-loss.md)는 Ultralytics 의 학습기를 이어받아 돌며 이어하기·정지 파일이 없다.
