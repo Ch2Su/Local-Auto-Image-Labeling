@@ -141,12 +141,12 @@ cu134 잠금을 쓰려면 `py -3.15`, macOS·Linux 는 `python3.14 -m venv .venv
 `requirements.txt` 방식에서 `2.14.0 False` 처럼 `+cu130` 이 없으면 CPU 빌드가 깔린 것이니 첫 명령을
 다시 돌리세요 — 버전을 `+cu130` 까지 적었기 때문에 깔려 있던 CPU 빌드를 cu130 빌드로 바꿉니다.
 `tools/label_qa_claude.py`(Claude API 파일럿)를 돌릴 때만 `anthropic==1.6.0` 을 더 받습니다. WSL 학습 버튼을 쓰려면 WSL 안의
-conda 환경이 따로 있어야 합니다(만드는 순서는 [docs/desktop-setup.md](docs/desktop-setup.md) 5절, 지킬 것은
+conda 환경이 따로 있어야 합니다(만드는 순서는 [docs/desktop-setup.md](docs/desktop-setup.md) 4절, 지킬 것은
 [CLAUDE.md](CLAUDE.md) 'WSL 학습').
 
 **4. 데이터·DB·가중치 되살리기.** 아래 네 폴더는 git 에 없습니다. 쓰던 PC 나 백업에서 이 폴더들만 저장소의 같은 자리로
 복사하세요. 쓰던 PC 에서 옮길 때 DB 는 파일을 그냥 복사하지 말고 sqlite `backup()` 으로 뜹니다(명령은
-[docs/desktop-setup.md](docs/desktop-setup.md) 4절).
+[docs/desktop-setup.md](docs/desktop-setup.md) 3절).
 
 다른 디스크에 백업을 뜨고 되살리는 명령은 [docs/backup.md](docs/backup.md) 에 있습니다. 백업에 저장소 폴더가 통째로 들어
 있다면 그것으로 덮지 말고 위 폴더들만 복사하세요 — 그 안의 `.git` 과 옛 문서까지 덮여 저장소가 백업 시점으로 돌아갑니다.

@@ -7,30 +7,26 @@
 ## 환경 (이미 구성됨)
 
 `python` 은 반드시 `.venv\Scripts\python.exe` 를 쓴다 — 시스템 Python 에는 아무것도 없다. **PyTorch 는 CUDA 인덱스에서만** 받는다
-(`requirements.txt` 가 `+cu130` 까지 고정해 CPU 빌드로 조용히 바뀌는 대신 'No matching distribution' 으로 멈춘다). 다시 깔 때는 아래를
-돌린다(`==2.14.0` 만 적으면 CPU 빌드가 깔렸어도 '이미 설치됨' 으로 넘어간다):
+(잠금이 `+cu134` 까지 고정해 CPU 빌드로 조용히 바뀌는 대신 'No matching distribution' 으로 멈춘다). 이 PC 의 `.venv` 에 torch 를 다시 깔
+때는 잠금의 판을 빌드 표시까지 적는다(`==2.15.0` 만 적으면 CPU 빌드가 깔렸어도 '이미 설치됨' 으로 넘어간다):
 
 ```bash
-.venv/Scripts/python.exe -m pip install torch==2.14.0+cu130 torchvision==0.29.0+cu130 --index-url https://download.pytorch.org/whl/cu130
+.venv/Scripts/python.exe -m pip install torch==2.15.0+cu134 torchvision==0.29.2+cu134 --index-url https://download.pytorch.org/whl/cu134
 ```
 
-**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). 개발 PC(데스크탑)의
-`.venv` 는 `locks/win-cu134-py315.txt` 와 같은 판이고, `requirements.txt`(cu130 · 3.14)는 노트북에서 개발하던 판으로 그대로 둔다(노트북은
-12-08 부터 개발에 안 쓴다 — 더 다시 확인하지 않는다). **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
+**의존성 범위는 `pyproject.toml`, OS·GPU 별 잠금은 `locks/` 다**([locks/README.md](locks/README.md)). 개발 PC 의 `.venv` 는
+`locks/win-cu134-py315.txt` 와 같은 판이고, `requirements.txt`(cu130 · 3.14)는 옛 노트북에서 개발하던 판으로 그대로 둔다(더 다시 확인하지
+않는다). **이 `.venv` 에 `pip install -e .`·`-r locks/…` 를
 하지 말 것**(다른 프로젝트가 빌려 쓴다 — 시험은 새 venv 에서). 범위를 바꾸거나 `.venv` 의 패키지를 올리면 `python locks/compile.py`
 (`--dev-venv .venv`) 로 잠금을 다시 만들고 `tests/test_deps.py` 를 돌린다. Ultralytics 는 범위 위쪽이 함정 8 을 소스로 확인한 판(8.4.228 — Windows `.venv`·WSL `yolo_final` 둘 다, 12-06)이다
 — 올리려면 확인한 뒤 위쪽을 고친다.
 
 **`autolabel` 패키지를 import 하면 `YOLO_AUTOINSTALL=false` 가 기본으로 놓인다** — Ultralytics 가 모자란 패키지를 이 `.venv` 에 스스로 깔지
-않는다(필요한 것은 `requirements.txt` 로). 켜려면 환경 변수를 `true` 로.
-
-블루스크린(`0x133 DPC_WATCHDOG_VIOLATION`, Ultralytics `val` 무렵)과 버그체크 0 종료(WSL 학습을 정상 중단한 뒤)가 한 번씩 있었다 —
-원인은 모르고, 같은 작업을 그 뒤 여러 번 돌렸을 때는 문제없었다.
+않는다(필요한 것은 `pyproject.toml` 의 범위·묶음에 맞춰 직접 깐다). 켜려면 환경 변수를 `true` 로.
 
 **Runpod (클라우드 GPU 대여).** 다시 붙이는 명령·과금·GPU 고르기·pod 에서의 준비(Pillow·`/root`·RAM 한도)는 [docs/runpod.md](docs/runpod.md)
-— **pod 를 띄우기 전에 읽을 것.** 고른다면 RTX 6000 Ada 이고, 멈춘 pod 도 볼륨 요금이 나가며 다시 안 켜질 수 있다. **집 데스크탑(i5-14400F·
-RTX 5060 Ti 16GB)에서 직접 세팅·운영하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)** — 사용자가 Claude·MCP 없이 직접 해 보려고 쓴
-런북이다(11-15 에 그대로 옮겼다 — 그 안의 '노트북 → 집 PC' 절은 이제 기록이다. 그 문서 맨 위 '지금 상태').
+— **pod 를 띄우기 전에 읽을 것.** 고른다면 RTX 6000 Ada 이고, 멈춘 pod 도 볼륨 요금이 나가며 다시 안 켜질 수 있다. **새 Windows PC 에
+WSL 학습 환경을 직접 세팅하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)** — 사용자가 Claude 없이 따라 하는 런북이다.
 
 **Roboflow.** claude.ai 커넥터로 붙였었다(지금은 커넥터 목록에 없다 — 다시 쓰려면 claude.ai 커넥터 설정에서). **워크스페이스는 비어 있다**
 (스토리지 크레딧 때문에 사용자가 지웠다) — **그래서 옛 시드는 보관 폴더와 그 사본이 유일한 사본이다**(이 PC 의 위치는 `CLAUDE.local.md`, 담긴 것은 docs/rules/data.md).
@@ -106,9 +102,10 @@ RTX 5060 Ti 16GB)에서 직접 세팅·운영하는 길은 [docs/desktop-setup.m
 
 ## WSL 학습 (`wsl/`, 웹 UI 'WSL 학습' 버튼)
 
-학습은 WSL 이 **약 4배 빠르다**(같은 조건 epoch 258초 → 62초 — ram 캐시·워커 8·fork 덕인데 몫은 가르지 않았다). 환경은 WSL Ubuntu 의
-miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이런으로 torch 를 안 건드리는지 먼저 볼 것** — PyPI 의 torch 가 CUDA
-빌드를 덮어쓸 수 있다. 되돌릴 기준은 `~/yolo_final_freeze_before_upgrade.txt`.
+학습은 WSL 이 **약 4배 빠르다**(9월에 옛 노트북에서 같은 조건 epoch 258초 → 62초 — ram 캐시·워커 8·fork 덕인데 몫은 가르지 않았다).
+환경은 WSL Ubuntu 의 conda `~/miniconda3/envs/yolo_final`(만드는 순서·지금 판은 docs/desktop-setup.md 4절). **패키지를 올릴 때는 드라이런으로
+torch 를 안 건드리는지 먼저 볼 것** — PyPI 의 torch 가 CUDA 빌드를 덮어쓸 수 있다. 올리기 전에 `pip freeze` 를 파일로 남겨 되돌릴 기준으로
+삼는다.
 
 버튼의 흐름(데이터셋 → 복사 → 학습 → 승격)·[중단] 은 `wsl_train.py` 머리말, 설정은 `config.yaml` 의 `wsl:`.
 - **WSL 버튼은 Windows 학습 버튼과 같은 인자로 학습한다**(`trainer.train_args(cfg)` → `train_wsl.py --bare --hyp KEY=VALUE`, `--dry-run` 으로
@@ -125,7 +122,6 @@ miniconda `~/miniconda3/envs/yolo_final`. **패키지를 올릴 때는 드라이
   시작하지 말 것.
 - **`wsl -- bash -c '... $변수 ...'` 는 바깥 셸이 변수를 먼저 풀어 빈 값이 된다** — 변수가 든 일(파일 지우기 포함)은 셸 스크립트 파일로
   돌린다. Git Bash 에서 `wsl` 을 부를 때는 `MSYS_NO_PATHCONV=1` 을 붙인다(아니면 `/mnt/c/...` 가 바뀐다).
-- 사용자의 원래 스크립트 `~/new_env/yolo/train_yolo_v3_1.py` 는 다시 쓰지 말 것 — `dfl=0.0` 이다(함정 1). 옛 노트북 WSL 에만 있었다.
 - **optimizer `auto` 는 `warmup_bias_lr` 을 0 으로 바꾼다** — MuSGD 를 이름으로 고정한 직접 실행(예전 `probe_scale.py`·`finetune.py` 기록 포함)은 본 학습과
   이 값이 다르다. **epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것**(`cos_lr` 이 총 epoch 에 묶인다).
 - 모델·해상도별로 들어가는 batch 는 docs/experiments.md 의 '모델 크기 × 해상도 × batch 별 학습 VRAM'(8GB)·'16GB 에서 1280'·'yolo26n 은

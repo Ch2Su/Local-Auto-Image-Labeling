@@ -2,7 +2,8 @@
 
 루트 `CLAUDE.md` 에서 글자 그대로 옮겨 온 절이다(2026-12-06 — 늘 실리는 파일을 줄이려고. 루트에는 늘 지킬 것만 요약해 두었다).
 **규칙을 고치면 이 파일을 고치고, 루트의 요약은 뜻이 바뀔 때만 함께 고친다.** 글 속의 '위·아래 …' 는 루트 CLAUDE.md 의 절이다.
-**데이터를 넣거나 옮기거나, 분할·DB 경로·스키마·가중치·백업을 손대기 전에 읽을 것.**
+**데이터를 넣거나 옮기거나, 분할·DB 경로·스키마·가중치·백업을 손대기 전에 읽을 것.** 12-08 에 가중치·백업의 경위를 덜어 냈다(줄이기
+전 판은 `git show 137f1ed:docs/rules/data.md`, 수치는 docs/experiments.md).
 
 ## 현재 데이터 상태
 
@@ -11,16 +12,15 @@
 
 - **옛 데이터는 보관 폴더 `…\local_auto_labeling_archive\20261110\` 에 있다**(이 PC 의 위치와 그 사본은 `CLAUDE.local.md`, 담긴 것·
   되살리기는 그 폴더의 `ARCHIVE_INFO.txt`). 이미지 5,931장(legacy 시드·VIRAT·ROAD PLUS 프레임)과 비우기 직전 DB·작업별 DB 사본·분석
-  결과, ROAD PLUS 구간 영상(`videos/` — **보관 폴더와 그 사본에만 있다**)이다. 11월에 노트북에서 뜬 다른 디스크 백업 세 폴더(아래)는 이
-  PC 에 없다.
+  결과, ROAD PLUS 구간 영상(`videos/` — **보관 폴더와 그 사본에만 있다**)이다.
 - DB 는 같은 파일을 비웠다 — 클래스 10개와 id 번호(AUTOINCREMENT)는 이어지고 태그는 지웠다. **문서에 적힌 이미지 번호(8,031 이하)는 옛
   DB 의 것**이다 — 보관 폴더의 `labeling.db` 에서 찾는다. 비우기 전의 이 절은 `git show 25a3de6:CLAUDE.md`. 옛 test 점수
   (`runs/test_baseline/history.jsonl`, docs/experiments.md)는 새 test 와 견주지 않는다.
 - 운영 가중치(`models/best.pt` — 아래 '가중치')로 새 이미지를 자동 라벨링한다. responder·cone 은 12-06 운영 가중치부터 배웠지만
-  학습 박스가 적어(val 에 8·14개, recall 0.6·0.5) 놓치는 것이 많다 — OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나
-  손으로도 채운다.
-- **AI Hub '개인형 이동장치 안전 데이터'**(사용자 결정 — 시범, source `aihub_pm`, 카메라 `ah-0001`–`ah-0100`, `tools/import_aihub_pm.py`,
-  경위·수치는 docs/provenance.md '공개 데이터셋'). 박스는 운영 모델 예측 + AI Hub 단서로 넣은 후보(출처 `aihub`)라 전부 사람이 봐야 한다.
+  학습 박스가 적어 놓치는 것이 많다 — OWLv2 후보(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로도 채운다.
+- **AI Hub '개인형 이동장치 안전 데이터'**(사용자 결정 — 시범, source `aihub_pm`, 카메라 `ah-0001`–`ah-0200` 가운데 185대·185장,
+  `tools/import_aihub_pm.py`, 경위·수치는 docs/provenance.md '공개 데이터셋'). 박스는 운영 모델 예측 + AI Hub 단서로 넣은 후보(출처
+  `aihub`)라 전부 사람이 봐야 한다.
   - **카메라 키는 '화면이 다른 것만 골랐다' 는 어림이다**(이 데이터에는 카메라 번호가 없고 같은 장소를 여러 자리에서 찍었다). **AI Hub
     카메라도 다른 카메라처럼 분할에 들어간다**(11-27 사용자 결정 — 영상 id·`same_camera` 로 같은 자리로 이어진 6대만 train 고정,
     `runs/aihub_split_1127/unpin.py`). 도구도 새 카메라에 고정을 적지 않는다.
@@ -97,24 +97,30 @@
 `.jpg .jpeg .png .bmp .webp .tif .tiff .avif`. AVIF 는 Pillow 11.3+ 에서 된다. `.heic` 를 받으려면 `pillow-heif` 를 먼저 깔고 추가할 것.
 
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
-여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). **`models/best.pt`(운영)는 `best_y26m_10cls_1207b.pt`** 다(2026-12-07 오후 사용자 결정 '그대로' — 새로 승인한 10장 가운데 train 5 · val 5 를
-더한 승인 508장(train 354 · val 77 · test 77)으로 같은 설정 다시 학습, epoch 86, sha256 `b61d13f8…`. 새 val 77장에서 mAP50-95 0.597 —
-직전 운영 12-07 0.578 · 그 전 split1 0.621 사이, 클래스마다 오르내림이 섞였다(docs/experiments.md '또 다시 학습 (12-07 오후)'). 되돌리자고
-다시 권하지 말 것. test 비교는 아직이다). 직전 운영 `best_y26m_10cls_1207.pt`(그 이름과 `best.prev.pt` — 2026-12-07 사용자 결정 '새 모델 그대로' — 승인 498장
-(train 346 · val 75 · test 77, 새로 승인된 20장만 새로 배정)으로 같은 설정 다시 학습, WSL Ultralytics 8.4.228 첫 학습, epoch 70, sha256
-`265c5b0e…`. **같은 val 75장에서 직전 운영보다 낮다** — mAP50-95 0.612 대 0.650(responder 0.330 대 0.580 · scooter · pickup · person 이
-낮고 car · motorcycle · bus · truck 이 높다, docs/experiments.md '다시 학습 (12-07)'). 그 결과를 본 뒤에도 사용자가 새 모델을 골랐다 —
-test 비교는 하지 않았다. 그 뒤 같은 카메라의 val 3장을 train 으로 옮겨 val 72장, 12-07 오후 새 5장으로 77장 — docs/next.md 5번). 그 전 운영 `best_y26m_10cls_split1.pt`(그 이름으로만 — 2026-12-06 실제 DB 의 첫 분할로
-학습한 10클래스, yolo26m 1280·COCO 출발, epoch 81, val mAP50 0.833 · mAP50-95 0.669, sha256 `678edce4…`. test 의 공통 8클래스는
-이전 운영보다 낮다(0.621 대 0.663) — docs/experiments.md '새 데이터 첫 분할·첫 학습'. 그 결과를 본 뒤에도 사용자가 유지를 골랐다). 그 전 운영 `best_y26m_8cls.pt`(8클래스 첫 학습, yolo26m 640, epoch 84, 옛 데이터 val 0.693,
-sha256 `f09f02f4…`)는 그 이름으로만 있고(12-07 학습이 `best.prev.pt` 를 밀어냈다), 그보다 전 visible-3(yolo26s 7클래스, epoch 156, val 0.654, sha256 `ca1f9f5c…`)은
-`best_visible3.pt` 에 있다. `best_detectview_y26m.pt` 는 DetectView 배포 모델 원본의 사본(7클래스, sha256 `785b3542…`)이다 —
-셋의 test 비교는 docs/experiments.md '8클래스 첫 학습'. 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10 이고,
-**학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서 m 1280 이 들어가는 최대, 8GB 카드에서는 640·10 으로 되돌릴 것. config.yaml 주석).
-학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은 `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
-**`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다**(중단한 학습은 건드리지 않는다 — 함정 8) — `best.prev.pt` 는 한 벌뿐이니
-운영할 가중치는 늘 `best_<이름>.pt` 로 따로 둔다.
+여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). `yolo26x.pt` 는 없다.
 
-**다른 디스크 백업은 저장소와 다른 물리 디스크에 날짜 폴더로 뜬다** — 이 PC 의 위치와 마지막 날짜(12-08 첫 백업)는 `CLAUDE.local.md`,
-그 폴더에 담긴 것은 그 안의 `BACKUP_INFO.txt`. **마지막 백업 뒤에 모은 데이터는 백업에 없다.** 다시 뜨는 명령·되살리는 순서·11월 노트북
-백업(`20261031`·`20261105`·`20261110` — 이 PC 에 없다)의 기록은 [docs/backup.md](docs/backup.md) — 새로 뜨기 전에 이전 날짜 폴더를 지울지 먼저 물을 것.
+`models/` 의 가중치(sha256 앞자리는 12-08 에 다시 잰 것 — 학습 조건·점수는 docs/experiments.md 의 그 절):
+
+| 파일 | 무엇 | sha256 |
+|---|---|---|
+| `best_y26m_10cls_1207b.pt` | **운영 — `best.pt` 와 같은 파일**(12-07 오후, 승인 508장, 사용자 결정 '그대로') | `b61d13f8…` |
+| `best_y26m_10cls_1207.pt` | 직전 운영 — `best.prev.pt` 와 같은 파일(12-07, 승인 498장) | `265c5b0e…` |
+| `best_y26m_10cls_split1.pt` | 12-06 실제 DB 의 첫 분할로 학습한 첫 10클래스 | `678edce4…` |
+| `best_y26m_8cls.pt` | 옛 데이터의 8클래스(yolo26m 640) — 11-08 부터 12-06 까지 운영 | `f09f02f4…` |
+| `best_visible3.pt` | 그 전 운영 visible-3(yolo26s 7클래스) | `ca1f9f5c…` |
+| `best_detectview_y26m.pt` | DetectView 배포 모델 원본의 사본(7클래스) | `785b3542…` |
+| `best_y26{n,s,n16,s10}_10cls_1208cmp.pt` | 12-08 모델 크기·batch 비교(운영에 올린 적 없다) | |
+| `best_new260_from_old10.pt` · `pre014_m640_best.pt` · `pre_visdrone_y26m1280.pt` | 끝난 실험(11-25 옛 10클래스 출발 · AI Hub 014 사전학습 · VisDrone 사전학습) | |
+| `best_ft960.pt` · `best_visible2.pt` | 9월의 옛 가중치 | |
+
+- 10클래스 모델 셋은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다. **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
+  되돌리자고 다시 권하지 말 것**(되돌리는 법은 그 파일을 `best.pt` 로 복사). 클래스 수가 다른 모델은 클래스별로만 견준다.
+- 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10, **학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서
+  m 1280 이 들어가는 최대, 8GB 카드에서는 640·10 으로 되돌릴 것. config.yaml 주석). 학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은
+  `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
+- **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다**(중단한 학습은 건드리지 않는다 — 함정 8) — `best.prev.pt` 는 한 벌뿐이니
+  운영할 가중치는 늘 `best_<이름>.pt` 로 따로 둔다.
+
+**다른 디스크 백업은 저장소와 다른 물리 디스크에 날짜 폴더로 뜬다** — 이 PC 의 위치와 마지막 날짜는 `CLAUDE.local.md`, 담긴 것은 그
+폴더의 `BACKUP_INFO.txt`, 다시 뜨는 명령·되살리기는 [docs/backup.md](docs/backup.md). **마지막 백업 뒤에 모은 데이터는 백업에 없다.** 새로
+뜨기 전에 이전 날짜 폴더를 지울지 먼저 물을 것.

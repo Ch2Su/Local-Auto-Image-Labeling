@@ -271,12 +271,12 @@ wsl:
   # (train.overrides 의 cache 는 Windows 용이라 WSL 로 가지 않고 아래 cache 를 쓴다)
   enabled: true
   distro: Ubuntu
-  python: ~/miniconda3/envs/yolo_final/bin/python   # ultralytics 8.4.142 (2026-09-11 올림)
+  python: ~/miniconda3/envs/yolo_final/bin/python   # Ultralytics 는 Windows .venv 와 같은 판으로 (docs/desktop-setup.md 4절)
   project: ~/new_env/yolo/runs_wsl                   # 결과·STOP 파일이 여기
   dataset: ~/datasets/visible                        # data/visible/dataset 의 복사본
   name: visible
-  workers: 8            # WSL 에 CPU 12개 할당. fork 라 워커가 싸다
-  cache: ram            # WSL 에 RAM 30GB 할당. 이 데이터셋은 5.3GB 를 쓴다
+  workers: 8            # fork 라 워커가 싸다
+  cache: ram            # 데이터셋을 RAM 에 올린다 — WSL 메모리 한도(.wslconfig)가 넉넉해야 한다
 
 review:
   # 검수 우선순위 점수(불확실도) 계산 파라미터.

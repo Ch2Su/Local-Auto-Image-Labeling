@@ -3,7 +3,7 @@
 사용자가 Gemini 와 따로 나눈 '모델 직접 설계' 대화의 Stage 1(손실·할당기 개조) 가운데 **이 프로젝트에만 있는 문제**부터 한다.
 Stage 1 의 나머지 둘은 미룬다: NWD 는 그 동기의 절반(작은 박스에 앵커가 없다)이 Ultralytics 8.4.212 에 이미 들어가 있고
 (`TaskAlignedAssigner.select_candidates_in_gts` 가 16px 미만 변을 16px 로 늘려 후보를 고른다), cone 의 높은 IoU 문턱은 라벨 정밀도
-한계일 수 있다(docs/experiments.md 11-28 'IoU 문턱별 AP'). 목적은 자동 라벨링 정확도 + 공부. **아직 코드는 없다.**
+한계일 수 있다(docs/experiments.md 11-28 'IoU 문턱별 AP'). 목적은 자동 라벨링 정확도 + 공부. 코드는 `wsl/train_ignore.py`, 결론은 아래 '진행'.
 Stage 3(VehicleRefiner)의 결론 — 이 데이터 크기에서는 구조보다 사전학습·데이터가 크다 — 을 염두에 두고, 효과가 작을 수 있음을 먼저
 적어 둔다.
 

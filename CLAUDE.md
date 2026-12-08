@@ -63,7 +63,7 @@
   고친다. 8.4.228 은 같은 예측에서 mAP 를 0.001–0.01 다르게 센다(docs/experiments.md '새 데이터 첫 분할·첫 학습').
 - **`autolabel` 을 import 하면 `YOLO_AUTOINSTALL=false` 가 기본** — Ultralytics 가 이 `.venv` 에 패키지를 스스로 깔지 않는다.
 - **Runpod** — **pod 를 띄우기 전에 [docs/runpod.md](docs/runpod.md) 를 읽을 것**(고른다면 RTX 6000 Ada, 멈춘 pod 도 볼륨 요금). 집
-  데스크탑에서 직접 세팅·운영하는 길은 [docs/desktop-setup.md](docs/desktop-setup.md)(사용자가 직접 쓰는 런북).
+  데스크탑에서 직접 세팅하는 길(WSL 학습 환경 포함)은 [docs/desktop-setup.md](docs/desktop-setup.md)(사용자가 직접 쓰는 런북).
 - **Roboflow 워크스페이스는 비어 있다** — 옛 시드는 보관 폴더와 그 사본(`CLAUDE.local.md`)이 유일한 사본이다. 데이터는 **COCO 로** 받는다(함정 4).
   다시 올리기·남의 데이터셋 넣기(카테고리 이름을 우리 클래스로, 빠짐없이 라벨했는지)는 setup.md 를 먼저 볼 것. **Objects365 는 뺐다**
   (다시 넣으면 docs/provenance.md, 넣은 뒤 `labeler.py label --all` 금지).
@@ -177,7 +177,7 @@
 - **2026-11-10 에 이미지를 전부 비우고 처음부터 다시 모은다**(풀 해상도 캡처를 통째로 쓰고 필요 없는 곳은 가릴 영역으로 덮으려고). 옛
   데이터는 보관 폴더(`ARCHIVE_INFO.txt`, 위치는 `CLAUDE.local.md`). **문서의 이미지 번호(8,031 이하)는 옛 DB 의 것**이고 옛
   test 점수는 새 test 와 견주지 않는다. responder·cone 은 12-06 운영 모델부터 배웠지만 박스가 적어 약하다 — 후보는 OWLv2(`tools/ovd_propose.py` → `tools/import_proposals.py`)나 손으로도.
-- **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0100`)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215` 중 남은 10대)** 는 시범이고
+- **AI Hub '개인형 이동장치'(`aihub_pm`, `ah-0001`–`ah-0200` 가운데 185대)·'다각도 CCTV'(`aihub_mv`, `ah-0201`–`ah-0215` 중 남은 10대)** 는 시범이고
   밖으로 보내지 않는다(위 '먼저 물을 것'). 박스는 전부 사람이 봐야 한다. **test 의 40% 남짓이 AI Hub 라 test 점수는 직접 모은 것과
   AI Hub 를 나눠 볼 것.** 같은 장소가 val·test 와 train 에 갈린 것이 나오면 **val·test 쪽을 train 으로**
   옮긴다(반대 금지). 손으로 더 넣으면 **카메라 키를 `ah-NNNN` 으로** 등록하고 겹침은 `import_aihub_pm.py --check <폴더>` 로 잰다. **mv 키에서는
@@ -275,7 +275,7 @@
 
 목록·수치·경위는 [docs/next.md](docs/next.md)(번호는 그대로다). **다음 일을 고르거나 학습·데이터 수집·분할·Runpod·자동 캡처를 손대기 전에
 읽을 것.** 늘 지킬 것만:
-- **첫 분할은 12-06 에 실제 DB 에 썼다**(사용자 결정 — 사본으로 미리 견준 안 중 B, train 334 · val 72 · test 72). 경위·`split:` 고정·
+- **첫 분할은 12-06 에 실제 DB 에 썼다**(사용자 결정 — 사본으로 미리 견준 안 중 B — 12-08 에는 train 354 · val 77 · test 77). 경위·`split:` 고정·
   남은 쏠림(val 의 직접 모은 scooter 0)은 5번. 이제 배정은 움직이지 않고 새 이미지만 나뉜다 — `split:` 고정을 바꿔도 이미 배정된 이미지는 그대로고
   새 이미지만 그리로 가서 한 카메라가 두 분할로 갈린다(바꾸기 전에 물을 것).
 - **Runpod 로 x·1280 을 재 보는 일은 사용자가 다시 꺼내기 전에는 띄우자고 권하지 말 것**(6번).
