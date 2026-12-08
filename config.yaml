@@ -1,117 +1,76 @@
 # ===========================================================
 #  로컬 자동 라벨링 파이프라인 설정
 #  경로는 이 파일이 있는 폴더 기준 상대경로 또는 절대경로
+#  값을 고른 경위·실측은 docs/experiments.md (2026-11-10 전의 것은 docs/experiments-old.md).
+#  줄이기 전의 주석(옛 실측 표 포함)은 git show 65b5461:config.yaml
 # ===========================================================
 
 data:
   # 이미 손으로 라벨링해 둔 시드 데이터 (YOLO 포맷). 하위 폴더까지 재귀 탐색합니다.
-  #
   # 경로에 images/ 폴더가 있으면 같은 위치의 labels/ 에서 .txt 를 찾습니다.
-  # 따라서 아래 두 레이아웃이 모두 그대로 동작합니다.
   #   data/visible/seed/images/x.jpg                -> data/visible/seed/labels/x.txt
   #   data/visible/seed/{train,valid,test}/images/  -> 각 폴더의 labels/   (Roboflow 내보내기)
-  #
-  # seed 루트를 통째로 지정하면 train/valid/test 를 전부 학습 풀에 넣고, 이 도구의
-  # 분할(train.val_ratio·test_ratio, DB 에 고정)로 다시 나눕니다.
+  # seed 루트를 통째로 지정하면 train/valid/test 를 전부 학습 풀에 넣고, 이 도구의 분할로 다시 나눕니다.
   # (지금은 아래 seed_coco 를 쓰므로 이 두 줄은 읽히지 않습니다.)
   seed_images: data/visible/seed
   seed_labels: data/visible/seed/labels
-  # COCO JSON 으로 시드를 읽으려면 여기에 폴더(또는 json 파일)를 지정합니다.
-  # 지정하면 위의 seed_images/seed_labels 대신 이쪽을 사용합니다.
-  #
-  # 루트만 지정하면 하위의 COCO json 을 전부 찾아 읽습니다 — 회차마다 seedN/{coco/*.json, images/} 로 넣고
-  # scan 만 돌리면 됩니다. 이미지는 json 옆이나 같은 폴더의 images/ 어느 쪽에 있어도 찾습니다
-  # (coco_io._image_dirs 참고). **시드는 검수 없이 곧바로 승인으로 들어간다** — 검토 전 데이터나 json 사본을
-  # 이 아래에 두지 말 것. 폴더가 없으면 시드 없이 돈다.
-  # 2026-11-10: 데이터를 비우고 처음부터 다시 모으면서 옛 시드(로보플로 내보내기 seed1·seed2, 그때까지
-  # data/visible/legacy/seed)는 다른 옛 데이터와 함께 프로젝트 밖 보관 폴더로 옮겼다(docs/provenance.md).
+  # COCO JSON 시드 — 폴더(또는 json 파일). 지정하면 위의 seed_images/seed_labels 대신 이쪽을 씁니다.
+  # 루트만 지정하면 하위의 COCO json 을 전부 찾아 읽습니다(회차마다 seedN/{coco/*.json, images/} 로 넣고 scan —
+  # 이미지는 json 옆이나 같은 폴더의 images/ 어느 쪽에 있어도 찾습니다). **시드는 검수 없이 곧바로 승인으로
+  # 들어간다** — 검토 전 데이터나 json 사본을 이 아래에 두지 말 것. 폴더가 없으면 시드 없이 돈다.
   seed_coco: data/visible/seed
 
-  # 자동 라벨링할 이미지들 (하위 폴더까지 재귀 탐색)
-  # 2026-11-03 부터 새 수집분은 unlabeled/<카메라키>/[<YYYYMMDD>/]<파일> 에 둔다 — 첫 폴더가 카메라다.
-  # 카메라는 아래 cameras 파일에 먼저 등록해야 하고, 등록 안 된 폴더가 있으면 scan 이 아무것도 넣지 않고
-  # 멈춘다. 바로 아래 둔 파일은 출처 없이 들어간다. 규칙 전문은 docs/provenance.md.
+  # 자동 라벨링할 이미지들 (하위 폴더까지 재귀 탐색). 새 수집분은 unlabeled/<카메라키>/[<YYYYMMDD>/]<파일> 에
+  # 둔다 — 첫 폴더가 카메라다. 카메라는 아래 cameras 파일에 먼저 등록해야 하고, 등록 안 된 폴더가 있으면 scan 이
+  # 아무것도 넣지 않고 멈춘다. 바로 아래 둔 파일은 출처 없이 들어간다. 규칙 전문은 docs/provenance.md.
   unlabeled: data/visible/unlabeled
   # 카메라(출처 단위) 등록 파일. 실제 설치 장소를 담으니 data/ 밖(저장소)으로 옮기지 말 것.
   cameras: data/visible/cameras.yaml
-  # '정리' 버튼으로 검수 완료 이미지를 옮겨 모으는 곳.
-  # 이미지와 라벨 .txt 가 함께 저장되므로 그 자체로 완결된 YOLO 데이터셋이 됩니다.
-  # 첫 '정리' 때 만들어진다(2026-11-10 에 비웠다 — 옛 정리분은 보관 폴더에).
+  # '정리' 버튼으로 검수 완료 이미지를 옮겨 모으는 곳. 이미지와 라벨 .txt 가 함께 저장되므로 그 자체로
+  # 완결된 YOLO 데이터셋이 됩니다. 첫 '정리' 때 만들어진다.
   labeled: data/visible/labeled
   # 학습용으로 자동 빌드되는 데이터셋 (직접 건드릴 필요 없음)
   dataset: data/visible/dataset
   # 라벨/검수 상태 DB
   db: data/visible/labeling.db
-  # scan 이 새 파일을 등록할 때, 이미 있는 이미지와 **내용(바이트)이 같으면** 등록하지 않고
-  # 리포트에만 남긴다 (2026-09-23, dupcheck.py). 로보플로 재내보내기가 새 이름으로 들어와
-  # train·test 에 같은 사진이 생기는 것을 막는다. 일부러 넣어야 하면 true.
+  # scan 이 새 파일을 등록할 때, 이미 있는 이미지와 **내용(바이트)이 같으면** 등록하지 않고 리포트에만 남긴다
+  # (dupcheck.py — 같은 사진이 새 이름으로 들어와 train·test 에 갈리는 것을 막는다). 일부러 넣어야 하면 true.
   allow_duplicates: false
 
 # 클래스 목록. 비워두면 DB 옆의 classes.txt(data/visible/classes.txt) -> 시드 라벨의 클래스 ID 순으로 정한다.
 # 예: ["helmet", "person", "vest"]
 # 순서 = 클래스 번호다. 박스가 번호로 가리키므로 **중간에 끼워 넣거나 빼지 말고 뒤에만 붙일 것.**
-# pickup 은 2026-09-20 에 검수 UI 에서 추가한 것을 여기 적어 둔 것이다. 같은 날 넣은 van(8번)은 11-02 에
-# car 로 합쳐 뺐다(tools/merge_class.py — 맨 끝이라 다른 번호는 그대로다).
-# responder(8, 출동 차량)·cone(9, 라바콘)은 2026-11-09 사용자 결정으로 붙였다 — DetectView 유고 단서용. 판정은 docs/label-rules.md
-# '출동 차량·라바콘'. 처음엔 박스가 없고, 미리 라벨은 tools/ovd_propose.py → tools/import_proposals.py(OWLv2 후보 → 검수).
+# 맨 끝 클래스를 없앨 때는 tools/merge_class.py (van 을 그렇게 car 로 합쳤다). responder(8, 출동 차량)·cone(9, 라바콘)의
+# 판정은 docs/label-rules.md '출동 차량(responder)·라바콘(cone)'.
 classes: ["bicycle", "bus", "car", "motorcycle", "person", "scooter", "truck", "pickup", "responder", "cone"]
 
 model:
-  # 콜드스타트용 COCO 사전학습 가중치 (최초 1회 자동 다운로드)
-  #   yolo26n/s/m = 최신. DFL 대신 L1 로 박스 거리를 학습 (reg_max=1)
+  # 학습의 출발 가중치 (COCO 사전학습). weights/ 에 모아 둔다 — 이름만 적어도 config.pretrained_path() 가
+  # weights/ 에서 찾지만, 경로를 적는 편이 분명하다.
+  #   yolo26n/s/m = DFL 대신 L1 로 박스 거리를 학습 (reg_max=1)
   #   yolo11n/s/m = DFL 사용 (reg_max=16)
   # 어느 쪽이든 train.overrides.dfl 은 1.5 로 두어야 합니다. 아래 설명 참고.
-  #
-  # n -> s 로 올렸습니다 (2026-09-09). 같은 조건 60 epoch A/B 에서
-  # mAP50-95 0.6495 -> 0.7288 이고 train/val 손실이 둘 다 낮았습니다.
-  # 추론 비용도 s@640 4.47ms 로 n@960 4.58ms 와 같습니다. (tools/probe_scale.py 로 잼 — 그 도구는 12-06 에 뺐다, git 이력.)
-  # s -> m 으로 올렸습니다 (2026-11-08, 사용자 결정). m 으로 한 8클래스 첫 학습(640 b10, WSL)이
-  # 운영 가중치가 됐고, test 749장에서 visible-3(s) 보다 모든 클래스가 높았습니다(pickup 뺀 7클래스
-  # 0.6585 -> 0.7398). 아래 train 의 epochs·close_mosaic 도 그 학습과 같은 100·10 이다.
-  # 연산은 s 의 약 3.3배(22.8 -> 75.0 GFLOPs)이고 DetectView 도 yolo26m 을 쓴다.
-  # docs/experiments-old.md '8클래스 첫 학습' 참고.
-  # 사전학습 가중치는 weights/ 에 모아 둔다 (2026-09-11 정리). 이름만 적어도
-  # config.pretrained_path() 가 weights/ 에서 찾지만, 경로를 적는 편이 분명하다.
+  # n → s (2026-09-09) → m (2026-11-08, 사용자 결정 — DetectView 도 yolo26m) 으로 올렸다. 근거는
+  # docs/experiments-old.md '8클래스 첫 학습'.
   base: weights/yolo26m.pt
   # 학습 후 생성되는 가중치. 존재하면 자동 라벨링에 이 파일을 사용.
   weights: models/best.pt
-  # 학습 입력 크기. 1280 으로 올렸다 (2026-12-02, 사용자 결정) — 새 데이터는 풀 해상도 캡처라 640 이면 작은
-  # 물체가 너무 줄어든다(자동 라벨링도 같은 날 1280 — 아래 predict.imgsz). 11-27 COCO 출발 m 은 1280 b5 로 201장
-  # 학습에서 앞 8클래스 test 가 운영 m 과 같았다(docs/experiments.md '16GB 에서 1280' 아래 절). batch 는 아래 train.batch.
+  # 학습 입력 크기. 1280 (2026-12-02, 사용자 결정) — 새 데이터는 풀 해상도 캡처라 640 이면 작은 물체가 너무
+  # 줄어든다 (docs/experiments.md '16GB 에서 1280'). batch 는 아래 train.batch.
   # tools/test_baseline.py 등의 --imgsz 기본값도 이 값이다.
   imgsz: 1280
   device: 0            # 0 = 첫 번째 GPU, "cpu" = CPU, "mps" = Apple GPU(확인 안 됨 — 적은 사람만), "auto" = CUDA 가 있으면 그것, 없으면 CPU(키를 빼도 auto)
 
 train:
-  # 운영 m(8클래스 첫 학습 — DetectView y26m 과 같은 설정)과 같게 100 으로 맞췄다 (2026-11-08, 사용자
-  # 결정 — 그 전 s 는 300). 그 학습의 best 는 epoch 84 였다. cos_lr 이 총 epoch 에 묶여 있으니 epoch 수가
-  # 다른 학습끼리 같은 epoch 의 mAP 를 견주지 말 것.
+  # 운영 m 과 같은 100. cos_lr 이 총 epoch 에 묶여 있으니 epoch 수가 다른 학습끼리 같은 epoch 의 mAP 를
+  # 견주지 말 것.
   epochs: 100
-  # (s 시절 기록, batch 20) yolo26s + imgsz 640 기준 실측 VRAM (8GB 카드, AMP):
-  #   b16  4.47 GiB   220 ms/step   실제 학습 262초/epoch (300 step)
-  #   b20  약 5.5 GiB (추정)         240 step
-  #   b24  6.61 GiB   650 ms/step   공유 메모리 페이징 시작 (3배 느림)
-  #   b40 10.93 GiB  6866 ms/step   OOM 없이 10배 느려짐 (CLAUDE.md 함정 9)
-  #
-  # epoch 시간은 스텝 수 x 약 0.87초다. 스텝당 시간이 배치와 거의 무관해서
-  # (b4 도 b40 도 1.1 s/it) 배치를 키우면 그만큼 총 시간이 줄어든다.
-  # 여유가 빠듯하니(b20 기준 약 460MB) epoch 시간이 튀면 바로 되돌릴 것.
-  #
-  # yolo26m + imgsz 640 (2026-11-08 부터): b10 이 8GB 에서 들어가는 최대치다(wsl/probe_vram.py,
-  # docs/experiments-old.md 'VRAM'). 11-08 WSL 학습(b10)은 nvidia-smi 6.5~6.6GB, epoch 중앙값 99.6초
-  # (373 step)라 100 epoch 이면 약 2.8시간이다(그 학습은 2.74시간). Windows 학습으로는 m 을 재 보지 않았다 — epoch 시간이
-  # 튀면(CLAUDE.md 함정 9) 배치를 줄일 것.
-  #
-  # yolo26m + imgsz 1280 (2026-12-02 부터, 사용자 결정): b5 가 16GB(집 데스크탑 RTX 5060 Ti)에서 들어가는
-  # 최대치다 — 화면이 안 붙은 GPU 1 에서 13.19/15.90 GiB, b6 은 넘침(docs/experiments.md '16GB 에서 1280').
-  # 화면이 붙은 GPU 0 에서도 들어간다(12-02 fold 학습이 WSL 의 0번에서 b5 로 돌았다). **8GB 카드에는 안
-  # 들어간다** — 거기서는 imgsz 640·batch 10 으로 되돌릴 것. 장당 시간은 640 의 약 3배다(12-02 WSL: train 283장
-  # 100 epoch 2,515초 = 42분). 기울기는 64장마다 모아 갱신하니(nbs=64) batch 를 줄여도 한 번에 반영하는 양은 같다.
+  # yolo26m + imgsz 1280 은 b5 가 16GB 에서 들어가는 최대치다 (b6 은 넘침 — docs/experiments.md '16GB 에서 1280').
+  # **8GB 카드에는 안 들어간다** — 거기서는 imgsz 640·batch 10 으로 되돌릴 것 (m 640 의 8GB 최대치, wsl/probe_vram.py).
+  # VRAM 이 넘치면 OOM 없이 몇 배 느려진다 (CLAUDE.md 함정 9) — epoch 시간이 튀면 batch 를 줄일 것. 기울기는 64장마다
+  # 모아 갱신하니 (nbs=64) batch 를 줄여도 한 번에 반영하는 양은 같다. 옛 실측 (s·m 640) 은 docs/experiments-old.md 'VRAM'.
   batch: 5
-  # 개선 없이 N epoch 지나면 조기 종료.
-  # 75 였을 때 close_mosaic 을 만나지 못하고 끝났습니다 — best 184 + 75 = 259 에서
-  # 멈췄는데 close_mosaic 은 285 에서 켜질 예정이었습니다. 아래 close_mosaic 참고.
-  # epochs 100 에서는 120 이 걸리지 않아 끝까지 간다 — 운영 m 학습도 그랬다 (2026-11-08).
+  # 개선 없이 N epoch 지나면 조기 종료. epochs 100 에서는 120 이 걸리지 않아 끝까지 간다.
   patience: 120
   # 학습/검증 분할 비율. 배정은 **DB(images.split)에 고정**되고, 새로 승인된 이미지만
   # 클래스 비중이 모자란 쪽으로 들어간다(계층화, src/autolabel/split.py).
@@ -141,8 +100,7 @@ train:
     # Windows 는 워커 프로세스를 spawn 으로 띄우므로 RAM 캐시(수 GB 의 numpy 배열)를
     # 워커마다 통째로 피클해 보내려다 OSError: [Errno 22] Invalid argument 로 죽는다.
     # 'disk' 는 .npy 경로만 들고 있어 안전하고, 결과도 재현 가능하다.
-    #   disk  = .npy 로 캐시. 실측 장당 2.4MB → 약 5,960장이면 **14GB**
-    #           (data/visible/dataset 은 이미지 3.3GB + 캐시 14GB = 약 17GB 를 씁니다)
+    #   disk  = .npy 로 캐시 (data/visible/dataset 아래에 이미지보다 큰 캐시가 생긴다)
     #   false = 캐시 없음 (디스크를 아끼려면)
     cache: disk
 
@@ -155,15 +113,9 @@ train:
     # 0.0 으로 두면 두 경우 모두 박스 위치 학습이 통째로 꺼집니다. 반드시 0 이 아닌 값으로.
     dfl: 1.5
 
-    # 마지막 N epoch 는 mosaic 증강을 끈다. epochs - N 에서 발동하므로 100-10 = 90.
-    # 운영 m 과 같게 10 으로 맞췄다 (2026-11-08 — 그 전 s 는 300-30). 이득은 아직 못 봤다: s 에서 두 번,
-    # 운영 m 학습에서도 91~100 평균이 81~90 보다 0.010 낮았다(끄지 않은 학습과 직접 비교한 적은 없다).
-    #
-    # (s 시절 기록) patience 와 짝을 맞춰야 한다. 조기 종료는 `현재 epoch - best epoch >= patience`
-    # 일 때 걸리므로, 270 에 닿으려면 **best 가 epoch 150 이후에 나와야** 한다
-    # (150 + 120 = 270). 지난 학습은 15/75 조합이라 항상 못 만나는 구조였다.
-    # s 프로브가 60 epoch 에서도 계속 오르던 중이었으니 150 이후일 가능성이 높지만,
-    # 그보다 이르면 이번에도 mosaic 을 끄는 구간 없이 끝난다.
+    # 마지막 N epoch 는 mosaic 증강을 끈다. epochs - N 에서 발동하므로 100-10 = 90 (운영 m 과 같게).
+    # 이득은 아직 못 봤다 (끄지 않은 학습과 직접 비교한 적은 없다). patience 와 짝을 맞출 것 — 조기 종료
+    # (`현재 epoch - best epoch >= patience`) 가 먼저 걸리면 mosaic 을 끄는 구간 없이 끝난다.
     close_mosaic: 10
 
     # 증강
@@ -176,54 +128,33 @@ train:
     save_period: 20    # N epoch 마다 체크포인트 저장
 
 predict:
-  # 추론 해상도. 비우면 model.imgsz 를 그대로 쓴다.
-  #
-  # **가중치와 짝을 맞춰야 한다.** 모델마다 최적 해상도가 다르다. 실측 mAP50-95:
-  #
-  #          yolo26n@640   n을 960미세조정   yolo26s@640(60ep)
-  #   640      0.7050         0.6916            0.7311   <- s 는 여기가 정점
-  #   960      0.7193         0.7239            0.7294
-  #  1280      0.6959          미측정            0.6810
-  #
-  # n 은 960 이 정점이라 960 을 썼지만, s 는 640 이 정점이다(960 은 -0.0018,
-  # 1280 은 -0.0501). 그래서 s 로 갈아타며 640 으로 되돌렸습니다 (2026-09-09).
-  # n 계열 가중치로 되돌린다면 이 값도 960 으로 함께 되돌릴 것.
-  # m(2026-11-08 운영)은 640 으로 학습·평가했고 다른 해상도는 재지 않았다.
-  #
-  # **2026-12-02 부터 1280 (사용자 결정).** 위 표는 옛 크롭 데이터(물체가 크다)의 것이고, 11-10 부터 모으는 풀 해상도
-  # 캡처에서는 같은 운영 가중치(640 학습)를 입력만 1280 으로 올려도 놓친 박스가 31 → 8, person mAP 0.528 → 0.744 였다
-  # (newtest8 119장, 1920 은 1280 과 같음). 11-20 평가 세트 175장에서는 통째 1280 이 타일 모드만큼 찾고(809 대 811) 헛 박스는
-  # 63 대 84 — 장당 77ms(640 은 40–50ms). docs/experiments.md '새 풀 프레임 데이터'·'타일 모드로 중복이 얼마나 주는지'.
+  # 추론 해상도. 비우면 model.imgsz 를 그대로 쓴다. **가중치와 짝을 맞춰야 한다** — 모델마다 잘 나오는 해상도가
+  # 다르다 (옛 크롭 데이터의 n·s 해상도 표는 docs/experiments-old.md).
+  # 2026-12-02 부터 1280 (사용자 결정) — 풀 해상도 캡처에서는 640 으로 학습한 가중치도 입력만 1280 으로 올리면 놓친
+  # 박스가 크게 줄었다 (docs/experiments.md '새 풀 프레임 데이터'·'타일 모드로 중복이 얼마나 주는지').
   # 예측 비교(P)·label_qa·auto_capture·AI Hub 넣기 도구도 이 값을 쓴다. 타일 모드는 아래 tiles.imgsz 로 따로.
   imgsz: 1280
   conf: 0.25           # 이 신뢰도 미만 예측은 버림
   iou: 0.6             # NMS IoU
-  max_det: 300         # 한 장에 남길 최대 박스 수. 2026-12-03 에 100 → 300(사용자 결정): 사람이 많은 보행가 CCTV 26장 중 23장이
-                       # 100 에서 잘려 박스 26% 가 조용히 버려졌다(한도를 풀면 장당 최대 189개, 타일 216개 — docs/experiments.md
+  max_det: 300         # 한 장에 남길 최대 박스 수. 100 이면 사람이 많은 장면에서 박스가 조용히 잘린다 (docs/experiments.md
                        # '군중 장면의 박스 한도'). 300 보다 올리지 말 것: 타일 모드의 성분 원검출이 tiling.RAW_MAXDET(300)에서 먼저 막힌다
-  class_iou: 0.6       # 통째 자동 라벨링도(2026-11-20 사용자 결정) 차량 클래스(car·truck·bus·pickup·responder)끼리는 클래스가
-                       # 달라도 이 IoU 이상 겹치면 신뢰도 높은 쪽만 남긴다 — 같은 차에 car·responder 처럼 클래스만 다른 박스가
-                       # 겹쳐 나왔다(새 풀 프레임 평가 175장, 운영 가중치: 중복 42 → 10, 찾음·클래스까지 그대로 — docs/experiments.md
-                       # '타일 모드로 중복이 얼마나 주는지'). 같은 클래스끼리는 건드리지 않는다. 0 이면 끔. 타일 모드는 아래
-                       # tiles.class_iou 를 따로 쓰고, 예측 비교(P)·label_qa 는 걸지 않는다(모델이 낸 그대로 견준다).
-  keep_iou: 0.5        # 자동 라벨링은 이미지에 있던 박스 가운데 자기가 낸 것(origin auto)이 아닌 것을 지우지 않고 남기며, 그 박스와 클래스를 가리지 않고
-                       # 이 IoU 이상 겹친 예측은 더하지 않는다(2026-12-07 사용자 결정 — 전에는 미라벨에 손으로 그린 박스가 예측으로
-                       # 통째로 바뀌었다, predictor.keep_human_boxes). 0 초과 1 이하.
-  # 타일 추론 (2026-11-10) — 웹 UI '모델 → 자동 라벨링 (타일)' 과 `labeler.py label --tiles` 에서만 쓴다(보통 자동
-  # 라벨링·예측 비교 P 는 통째 그대로). 통째 추론에 더해 긴 변이 min_side 를 넘는 이미지는 grid×grid 조각(겹침 overlap)으로도
-  # 추론하고, 조각 안쪽 경계에 닿아 잘린 박스는 버린 뒤, 조각↔통째 사이에만 cross_iou 로 겹친 것을 지운다(src/autolabel/tiling.py).
-  # 값은 11-03 측정에서 고른 것이다(옛 CCTV test, visible-3 — 통째 대비 재현율 +1.8pt·오검출 +22%·F1 같음·mAP +0.035, 3×3 은
-  # 2×2 보다 느리고 낫지 않았다 — docs/experiments-old.md '타일 추론').
+  class_iou: 0.6       # 통째 자동 라벨링에서 차량 클래스(car·truck·bus·pickup·responder)끼리는 클래스가 달라도 이 IoU 이상
+                       # 겹치면 신뢰도 높은 쪽만 남긴다 (같은 차에 car·responder 처럼 클래스만 다른 박스가 겹쳐 나온다).
+                       # 같은 클래스끼리는 건드리지 않는다. 0 이면 끔. 타일 모드는 아래 tiles.class_iou 를 따로 쓰고,
+                       # 예측 비교(P)·label_qa 는 걸지 않는다(모델이 낸 그대로 견준다).
+  keep_iou: 0.5        # 자동 라벨링은 이미지에 있던 박스 가운데 자기가 낸 것(origin auto)이 아닌 것을 지우지 않고 남기며, 그 박스와
+                       # 클래스를 가리지 않고 이 IoU 이상 겹친 예측은 더하지 않는다 (predictor.keep_human_boxes). 0 초과 1 이하.
+  # 타일 추론 — 웹 UI '모델 → 자동 라벨링 (타일)' 과 `labeler.py label --tiles` 에서만 쓴다(보통 자동 라벨링·예측 비교 P 는
+  # 통째 그대로). 통째 추론에 더해 긴 변이 min_side 를 넘는 이미지는 grid×grid 조각(겹침 overlap)으로도 추론하고, 조각 안쪽
+  # 경계에 닿아 잘린 박스는 버린 뒤, 조각↔통째 사이에만 cross_iou 로 겹친 것을 지운다. 값의 근거는 src/autolabel/tiling.py
+  # 머리말과 docs/experiments-old.md '타일 추론'·docs/experiments.md 의 "통째 1280 + '작은 박스만 타일'".
   tiles:
-    # 2026-12-02 부터 타일 모드는 '통째(위 predict.imgsz 1280) + 조각에서 나온 작은 박스만' 이다(사용자 결정 '문턱 32' — 옛 타일
-    # 모드는 통째 1280 보다 찾음이 같고 헛 박스만 2.3배였다. 근거·수치는 src/autolabel/tiling.py 머리말, docs/experiments.md
-    # '통째 1280 + 작은 박스만 타일').
+    # 타일 모드는 '통째(위 predict.imgsz) + 조각에서 나온 작은 박스만' 이다 (2026-12-02 사용자 결정 '문턱 32').
     imgsz: 1280        # 조각 하나의 입력 크기(통째 성분은 위 predict.imgsz). 640 이면 작은 것이 덜 보인다. 적지 않으면 predict.imgsz
     small_px: 32       # 조각이 낸 박스 가운데 긴 변(이미지 긴 변을 predict.imgsz 로 줄였을 때의 px)이 이보다 작은 것만 받는다.
                        # 큰 물체는 통째에 맡긴다. 64 는 찾음이 조금 더 많고 헛 박스도 그만큼 붙었다. 0 이면 조각 박스 전부(옛 방식)
-    # 조각이 낸 박스는 저장 전에 원본 해상도로 확대해 다시 본다(2026-12-02 사용자 결정 '조각 박스만 확인'). 큰 사진(5760px)은
-    # 2x2 조각도 1280 입력으로 2.5배 줄어 노이즈·얼룩이 작은 사람·오토바이로 나왔다 — 박스 둘레를 원본에서 잘라 다시 보면
-    # 진짜는 그대로 나오고(같은 자리 신뢰도 중앙 0.85) 가짜는 안 나온다(0.01~0.09). 통째가 낸 박스에는 걸지 않는다.
+    # 조각이 낸 박스는 저장 전에 원본 해상도로 확대해 다시 본다 (2026-12-02 사용자 결정 '조각 박스만 확인' — 큰 사진에서
+    # 노이즈·얼룩이 작은 사람·오토바이로 나왔다). 통째가 낸 박스에는 걸지 않는다.
     verify_px: 64      # 박스의 긴 변이 640 입력에서 이 px 가 되게 잘라 넣는다. 0 이면 확인을 끈다
     verify_conf: 0.25  # 다시 봤을 때 같은 자리(IoU 0.3 이상, 클래스 무관)의 최고 신뢰도가 이 미만이면 그 조각 박스를 버린다
     grid: 2
@@ -232,38 +163,25 @@ predict:
     min_side: 800      # 긴 변이 이 값 이하인 이미지는 조각을 쓰지 않는다(통째만)
     cross_iou: 0.3     # 조각↔통째 사이 NMS IoU (같은 쪽끼리는 위 iou 그대로)
     class_iou: 0.6     # 차량 클래스(car·truck·bus·pickup·responder)끼리는 클래스가 달라도 이 IoU 이상 겹치면 신뢰도 높은
-                       # 쪽만 남긴다(2026-11-17 — 통째는 car, 조각은 truck 이라고 낸 같은 차가 둘 다 남았다). 0 이면 끔
+                       # 쪽만 남긴다 (통째는 car, 조각은 truck 이라고 낸 같은 차가 둘 다 남는다). 0 이면 끔
   confident_at: 0.90   # 이 이상이면 UI에서 '확실'로 표시
 
 sam:
-  # 검수 UI 의 'SAM 클릭' 모드. 클릭 한 번 또는 대충 그린 박스를
-  # 사람이 그린 수준의 박스로 바꿔 준다. 마스크는 저장하지 않고 외접 박스만 쓴다.
-  #
-  # 모델 비교 실측 (val 12장 / 객체 61개, 정답 박스에 ±15% 지터를 준 것을 입력으로):
-  #                      VRAM    인코더  클릭   거친박스→다듬음   클릭 1회만
-  #   mobile_sam.pt     0.31GB    18ms  16ms   0.758 → 0.825      0.475
-  #   sam2.1_t.pt       0.55GB    13ms  15ms   0.758 → 0.888      0.755   <- 선택
-  #
-  # sam2.1_t 는 클릭 한 번으로 손으로 그린 박스와 같은 품질이 나오고 실패(IoU<0.5)가
-  # 0% 다. 2026-11-25 에 지금 데이터(직접 모은 그림 943박스)로 sam2.1_s·SAM 3.1 과 다시
-  # 견줬는데 둘 다 t 보다 낫지 않았다(s 는 클릭이 -0.03, SAM 3.1 은 작은 물체만 낫고
-  # 인코딩 9배 — docs/experiments.md 'SAM 클릭 모델 비교'). 가중치는 weights/ 에 있다(약 80MB).
+  # 검수 UI 의 'SAM 클릭' 모드. 클릭 한 번 또는 대충 그린 박스를 사람이 그린 수준의 박스로 바꿔 준다.
+  # 마스크는 저장하지 않고 외접 박스만 쓴다. sam2.1_t 를 고른 근거(mobile_sam·sam2.1_s·SAM 3.1 과의 비교)는
+  # docs/experiments.md 'SAM 클릭 모델 비교'. 가중치는 weights/ 에 있다(약 80MB).
   enabled: true
   model: weights/sam2.1_t.pt
-  # 작게 나오면 주변만 잘라 다시 묻는다(2026-11-25 — segmenter.py 머리말). 통째 그림에서 나온 박스의
+  # 작게 나오면 주변만 잘라 다시 묻는다(segmenter.py 머리말). 통째 그림에서 나온 박스의
   # 짧은 변이 crop_below(원본 px) 미만이면 클릭 주변 crop_size 정사각형(박스면 박스 긴 변 x2 와 큰 쪽)만
-  # 넣어 한 번 더 묻는다. 같은 측정에서 클릭·거친 박스 모두 IoU +0.02~0.03. 0 이면 끈다.
+  # 넣어 한 번 더 묻는다. 0 이면 끈다.
   crop_below: 64
   crop_size: 512
 
 wsl:
   # 웹 UI 'WSL 학습' 버튼. DB 로 data/visible/dataset 을 만들어 WSL 홈으로 복사한 뒤
-  # WSL 에서 학습하고, 끝나면 best.pt 를 models/best.pt 로 가져온다.
-  #
-  # 같은 설정(yolo26s / 640 / batch 20 / Ultralytics 8.4.142)에서 실측:
-  # Windows epoch 258초 -> WSL 62초 (2026-09-12, 중앙값). yolo26m / 640 / batch 10 은
-  # WSL epoch 중앙값 99.6초다 (2026-11-08, 학습 3,725장).
-  # Linux 라 cache: ram 을 쓸 수 있고(Windows 는 불가) 워커가 fork 로 뜨기 때문이다.
+  # WSL 에서 학습하고, 끝나면 best.pt 를 models/best.pt 로 가져온다. Linux 라 cache: ram 을 쓸 수 있고
+  # 워커가 fork 로 떠서 Windows 학습보다 몇 배 빠르다 (docs/rules/setup.md 'WSL 학습').
   #
   # 경로는 전부 WSL 안의 경로다. ~ 는 WSL 홈으로 풀린다.
   # 학습 인자(모델·epoch·batch·patience 와 train.overrides 의 증강·손실 게인 전부)는
@@ -291,7 +209,6 @@ server:
   port: 7860
 
 backup:
-  # 검수 서버가 하루 한 번 DB 사본을 data/visible/backups/ 에 남긴다 — 켤 때, 켜 둔 채 날이 바뀌면 그날 첫 변경 요청 앞에서 (2026-09-23, 11-21).
+  # 검수 서버가 하루 한 번 DB 사본을 data/visible/backups/ 에 남긴다 — 켤 때, 켜 둔 채 날이 바뀌면 그날 첫 변경 요청 앞에서.
   # 가장 최근 keep 개만 남기고 오래된 사본은 지운다(이 기능이 만든 사본만). 0 이면 끈다.
-  # DB 가 7MB 라 14개면 약 100MB.
   keep: 14
