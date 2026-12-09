@@ -500,6 +500,13 @@ async function hcOpenFiltered({ cls = null, camera = "", split = "", tag = null,
   try {
     // 고치던 박스(라벨링에 열어 둔 장)를 먼저 저장한다 — 못 하면 필터도 목록도 건드리지 않는다(app.js reloadList 와 같다)
     if (!(await saveBeforeLeaving())) return;
+    // 넘길 카메라·분할·태그가 이 탭의 필터 칸에 아직 없으면(점검을 받은 뒤 새로 생겼다) 그 목록부터 받는다 — 없는 값을 칸에 넣으면 칸은
+    // '전체' 로 보이고, 다음 목록 받기(loadCameras 등)가 없는 값이라며 그 필터를 풀었다. workOpen 이 배치 목록을 먼저 받는 것과 같다
+    // (2026-12-09 Gemini 묶음 15 P3)
+    const has = (sel, v) => [...($(sel)?.options || [])].some((o) => o.value === v);
+    if (camera && !has("#filter-camera", camera)) await loadCameras();
+    if (split && !has("#filter-split", split)) await loadSplits();
+    if (tag != null && !(tag in (S.tagName || {}))) await loadTags();
     // 상태 칸은 서버가 준 값 — 범위 '휴지통만 빼고 전부' 는 목록의 '전체'(휴지통 포함)가 아니라 'live' 다
     const want = noFilters(H.data.list_status);
     if (cls != null) want.classes.push(cls);

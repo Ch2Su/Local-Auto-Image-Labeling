@@ -271,6 +271,33 @@ def test_live_prediction_uses_the_class_map(root, template, monkeypatch):
     assert {k: v for k, v in again.items() if k != "ms"} == {k: v for k, v in out.items() if k != "ms"}
 
 
+def test_live_prediction_filters_and_merges_like_auto_labeling(cfg, tmp_path, monkeypatch):
+    """예측 비교(P)도 자동 라벨링과 같이 — 프로젝트로 옮겨지지 않는 모델 클래스는 모델에 넘겨 NMS·max_det 전에 거르고, 모델 클래스
+    여럿이 합쳐진 프로젝트 클래스는 한 번 더 지운다 (2026-12-09 Gemini 묶음 15 P3). 전에는 둘 다 없어 같은 차의 Car·Truck 이 vehicle
+    두 박스로 보였다(자동 라벨링은 하나만 남긴다 — test_merged_model_classes_are_deduplicated_and_unused_classes_are_filtered_first)."""
+    names = {0: "Car", 1: "Truck", 2: "person", 3: "dog"}
+    cfg.raw["class_map"] = {"Car": "vehicle", "Truck": "vehicle"}
+    asked = []
+
+    class Recording(FakeModel):
+        def predict(self, source=None, **kw):
+            asked.append(kw.get("classes"))
+            return super().predict(source, **kw)
+
+    same_car = [[100, 100, 300, 260, 0.9, 0], [104, 102, 298, 262, 0.7, 1]]
+    model = Recording(names, [*same_car, [*far(4), 0.8, 2]])
+    live = LiveDetector(cfg)
+    live._key = ("best.pt", 0.0, "cpu")
+    monkeypatch.setattr(live, "_load", lambda device: model)
+    out = live.predict(tmp_path / "x.jpg", ["vehicle", "person"])
+    assert [(p["cls"], p["conf"]) for p in out["preds"]] == [(0, 0.9), (1, 0.8)]
+    assert asked == [[0, 1, 2]]
+    model.names = {0: "Car", 1: "person"}                  # 모델 클래스를 다 쓰면 거르지 않는다(자동 라벨링과 같다)
+    model.dets = [[*far(0), 0.9, 0]]
+    live.predict(tmp_path / "x.jpg", ["vehicle", "person"])
+    assert asked[-1] is None
+
+
 # ───────────────────────────── 만들기 ─────────────────────────────
 
 def test_create_project_writes_config_db_and_registry(root, template, monkeypatch):

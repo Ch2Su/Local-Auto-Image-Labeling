@@ -181,6 +181,7 @@ const LEFT_REVERTING = [];
 // 서버 — 읽기는 바로 답하고, 바꾸기·만들기·적용·되돌리기(와 HOLD_PREVIEW·HOLD_HISTORY·HOLD_MODEL 이면 같은 자리 미리 보기·변경 기록·
 // 지금 설정)는 테스트가 답할 때까지 기다린다
 let PENDING = [], HOLD_PREVIEW = false, HOLD_HISTORY = false, HOLD_MODEL = false, HOLD_SAVE = false, HOLD_RELOAD = false;
+let HOLD_NP_WEIGHTS = false;           // 새 프로젝트 창의 가중치 목록도 테스트가 답할 때까지(npWeightsCase)
 let CUR_NEXT = null;                   // 이것이 있으면 지금 설정(GET model)은 이것 — 바꾸기가 끝난 뒤의 설정·시작 모델 파일이 있는 설정
 const later = (url, body = null) => new Promise((resolve, reject) => PENDING.push({ url, body, resolve, reject }));
 // 시작 모델 파일이 없는 설정 — 창이 경로 칸을 채우지도 읽지도 않는다. 코드가 채워 읽는 길(파일이 있는 흔한 경우)은 CUR_NEXT 로 base_exists
@@ -197,7 +198,7 @@ const api = async (url, o = {}) => {
 };
 const rootApi = async (url, o = {}) => {
   log("rootApi", url, o.method || "GET");
-  if (url === "/api/projects/weights") return { weights: [] };
+  if (url === "/api/projects/weights") return HOLD_NP_WEIGHTS ? later(url) : { weights: [] };
   return later(url);
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -206,6 +207,7 @@ const sent = (url) => calls.filter((c) => (c[0] === "api" || c[0] === "rootApi")
 const toasts = () => calls.filter((c) => c[0] === "toast").map((c) => [c[1], c[2]]);
 function reset() {
   calls = []; PENDING = []; HOLD_PREVIEW = false; HOLD_HISTORY = false; HOLD_MODEL = false; HOLD_SAVE = false; HOLD_RELOAD = false;
+  HOLD_NP_WEIGHTS = false;
   CUR_NEXT = null; CONFIRM = true;
   AUDIT_BATCHES = [BATCH_X]; REVERTED = [];
   if (AUDIT.reverting?.size) LEFT_REVERTING.push([...AUDIT.reverting]);     // 앞 시나리오가 남긴 것(ma-2)
@@ -528,6 +530,24 @@ async function npCase(how, ans) {
     stay = npShot();
   }
   return { g1, during, reopened, again, after, waited, stay };
+}
+
+// 새 프로젝트 창을 열고(가중치 목록 요청 A) 닫았다가 다시 연다(요청 B). B 의 목록이 먼저 와 사람이 골랐는데 A 의 늦은 답(성공·실패)이
+// 새 창의 칸을 덮으면 안 된다(2026-12-09 Gemini 묶음 15 P3 — 전에는 '칸이 있는가' 만 보아 덮었다)
+async function npWeightsCase(late) {
+  reset();
+  HOLD_NP_WEIGHTS = true;
+  const runA = openNewProject();                       // PENDING[0]
+  await tick();
+  closeModal();
+  const runB = openNewProject();                       // PENDING[1]
+  await tick();
+  answer({ weights: [{ path: "weights/b.pt", size: 1, uses: [] }] }, 1);
+  await runB;
+  const mine = $("#np-weights").innerHTML;
+  answer(late, 0);
+  await runA;
+  return { mine, after: $("#np-weights").innerHTML, open: modalOpen() };
 }
 
 async function spCase(how, ans) {
@@ -1214,6 +1234,10 @@ async function auditStale(lateA = { batches: [], entries: [entry(1)] }) {   // l
                                    ["reopen_no", "reopen", NO]]) {
     out.np[name] = await settle(npCase(how, ans));
   }
+  out.npWeights = {};
+  for (const [name, late] of [["ok", { weights: [{ path: "weights/a.pt", size: 1, uses: [] }] }], ["err", "목록 오류"]]) {
+    out.npWeights[name] = await settle(npWeightsCase(late));
+  }
   const DONE = { changed: 2 };
   const MOVED = "대상이 바뀌었습니다 — 다시 보세요";
   for (const [name, how, ans] of [["same_ok", "same", DONE], ["same_no", "same", MOVED], ["other_ok", "other", DONE],
@@ -1618,6 +1642,14 @@ def test_new_project_keeps_busy_and_writes_only_into_its_own_dialog(got):
     assert a["open"] is True and a["seq"] == case["g1"] + 1
     assert a["problems"] == [] and a["busy"] is False and a["disabled"] is False
     assert a["toasts"] == [[f"만들지 못했습니다: {NO}", True]]
+
+
+def test_new_project_late_weights_list_does_not_fill_the_reopened_dialog(got):
+    """창을 닫고 다시 연 뒤 앞 창의 가중치 목록 답(성공·실패)이 늦게 와도 새 창의 칸을 덮지 않는다 (2026-12-09 Gemini 묶음 15 P3 —
+    시작 모델 창 openModelChange 와 같이 modalIs 로 본다)."""
+    for name, case in got["npWeights"].items():
+        assert case["open"] is True and "weights/b.pt" in case["mine"], name
+        assert case["after"] == case["mine"], name
 
 
 def test_new_project_can_create_again_when_the_tab_stays(got):

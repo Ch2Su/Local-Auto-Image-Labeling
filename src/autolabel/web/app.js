@@ -4126,6 +4126,12 @@ function placeFindLabel(bx, by, bw, bh, tw, th, W, H, placed) {
 }
 
 function acceptFinding(f) {
+  // 승인처럼 이 이미지의 사진이 뜬 뒤에만 — 다음 장의 사진이 아직 받는 중인데 예측이 먼저 오면 A 가 사람이 보지 못한 박스를 넣었다
+  // (A 키·목록의 ✓ 둘 다 여기를 지난다. 2026-12-09 Gemini 묶음 15 P3)
+  if (!S.cur || S.imgId !== S.cur.id) {
+    toast("이 이미지의 사진이 아직 화면에 없어 받지 않았습니다", true);
+    return;
+  }
   const p = f.pred >= 0 ? S.pred.preds[f.pred] : null;
   if (!p) return;
   pushUndo();
@@ -4656,12 +4662,19 @@ async function setStatusNow(status, approving = status === "approved") {
   }
   // 자동 라벨링이 도는 중이면 승인 전에 서버의 박스를 한 번 더 본다 — 보는 사이 작업이 이 이미지에 박스를 넣었으면
   // 사람이 보지 않은 박스가 승인된다. 작업이 끝난 뒤는 syncCurrentAfterJob 이 맞춘다.
+  // 이 확인이 실패하면 상태는 아직 그대로다 — 여기서 알리고 멈춘다(setStatus 의 '상태는 바꿨지만 …' 은 보낸 뒤의 실패만 — 전에는 이
+  // 확인의 실패에도 그 글이 떠 승인된 줄 알았다, 2026-12-09 Gemini 묶음 15 P3)
   if (approving && S.jobKind === "predict") {
-    const now = await api(`/api/images/${id}`);
-    if (!S.cur || S.cur.id !== id) return;
-    if (!sameBoxes(now.boxes, S.boxes)) {
-      toast("자동 라벨링이 그새 이 이미지에 박스를 넣었습니다 — 다시 읽었으니 확인한 뒤 승인하세요", true);
-      await loadImage(id);
+    try {
+      const now = await api(`/api/images/${id}`);
+      if (!S.cur || S.cur.id !== id) return;
+      if (!sameBoxes(now.boxes, S.boxes)) {
+        toast("자동 라벨링이 그새 이 이미지에 박스를 넣었습니다 — 다시 읽었으니 확인한 뒤 승인하세요", true);
+        await loadImage(id);
+        return;
+      }
+    } catch (err) {
+      toast(`자동 라벨링 중이라 서버의 박스를 다시 보려다 실패해 상태를 바꾸지 않았습니다: ${err.message}`, true);
       return;
     }
   }
@@ -4891,7 +4904,8 @@ async function startJob(kind, body = {}) {
     if (res.queue) noteQueue(res.queue, res.queued ? S.jobNow : res);
     const note = queuedNote(res);
     if (note) toast(note);
-    if (res.queued) { queuePollNext(); return; }
+    // 서 있던 항목이 답을 받기 전에 빠졌으면(다른 탭이 빼기) 따라갈 작업이 없다 — watchJob(undefined) 를 부르지 않는다(Gemini 묶음 15 P3)
+    if (res.queued || res.id == null) { queuePollNext(); return; }
     $("#job").classList.remove("hidden");
     watchJob(res.id);
   } catch (err) {

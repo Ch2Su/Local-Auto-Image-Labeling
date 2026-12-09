@@ -68,6 +68,9 @@ def approve(node, tmp_path_factory) -> dict:
         "hold_predict_changed": {"work": HOLD, "status": "pending", "job": "predict", "serverBoxes": 3},
         "hold_predict_same": {"work": HOLD, "status": "pending", "job": "predict", "serverBoxes": 2},
         "hold_save_fails": {"work": HOLD, "status": "pending", "saveOk": False},
+        # 자동 라벨링 중 서버 박스 다시 보기가 실패 — 상태는 그대로라 '상태는 바꿨지만' 이라고 하지 않는다(2026-12-09 Gemini 묶음 15 P3)
+        "hold_predict_check_fails": {"work": HOLD, "status": "pending", "job": "predict", "serverFails": True},
+        "none_advance_fails": {"work": None, "status": "pending", "advanceFails": True},     # 보낸 뒤의 실패 — 그 글이 맞다
         # 승인이 아닌 것은 그대로
         "hold_skip": {"work": HOLD, "status": "pending", "to": "skipped", "imgId": None},
         "hold_back": {"work": HOLD, "status": "reviewed", "to": "pending"},
@@ -89,9 +92,10 @@ def approve(node, tmp_path_factory) -> dict:
         "const loadState = async () => {}, loadImageList = async () => {}, openChunkWith = async () => {};",
         "const keepCurrentRow = async (fn) => fn();",
         "const loadImage = async (id) => { log.loaded.push(id); };",
-        "const advanceFrom = async (id) => { log.advanced.push(id); };",
+        "const advanceFrom = async (id) => { log.advanced.push(id); if (sc.advanceFails) throw new Error('목록 오류'); };",
         "const api = async (path, opts) => {",
         "  if (opts && opts.method === 'POST') { log.posts.push([path, opts.body.status]); return { ok: true }; }",
+        "  if (sc.serverFails) throw new Error('서버 오류');",
         "  return { boxes: new Array(sc.serverBoxes ?? 2).fill({}) };     // 자동 라벨링 중의 '서버 박스 다시 보기'",
         "};",
         *(js_function(app, name) for name in APP_PARTS),
@@ -155,6 +159,17 @@ def test_the_checks_before_approval_also_guard_reviewed(approve):
     assert changed["posts"] == [] and changed["loaded"] == [5] and "자동 라벨링" in changed["toasts"][0]
     assert approve["hold_predict_same"]["posts"] == [["/api/images/5/status", "reviewed"]]
     assert approve["hold_save_fails"]["posts"] == []             # 저장을 못 했으면 상태도 바꾸지 않는다
+
+
+def test_a_failure_before_the_status_is_sent_does_not_say_it_was_changed(approve):
+    """자동 라벨링 중 승인 전에 서버 박스를 다시 보다 실패하면 상태는 그대로다 — 전에는 setStatus 가 '상태는 바꿨지만 다음 이미지로
+    넘어가지 못했습니다' 로 알려 승인된 줄 알았다(2026-12-09 Gemini 묶음 15 P3). 보낸 뒤의 실패에는 그 글이 그대로 맞다."""
+    got = approve["hold_predict_check_fails"]
+    assert got["posts"] == [] and got["status"] == "pending" and got["busy"] is False
+    assert len(got["toasts"]) == 1 and "바꾸지 않았습니다" in got["toasts"][0] and "바꿨지만" not in got["toasts"][0]
+    after = approve["none_advance_fails"]
+    assert after["posts"] == [["/api/images/5/status", "approved"]] and after["status"] == "approved"
+    assert len(after["toasts"]) == 1 and after["toasts"][0].startswith("상태는 바꿨지만 다음 이미지로 넘어가지 못했습니다")
 
 
 def test_other_status_changes_are_left_alone(approve):

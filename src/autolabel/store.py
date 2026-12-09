@@ -2592,6 +2592,7 @@ class Store:
             ).fetchall()
             bodies = _hist_bodies(con, rows)
             todo = []
+            kept: set[int] = set()              # 영역만 되돌리는 장 — 박스는 지금 것 그대로라 아래 클래스 검사에서 뺀다
             for r in rows:
                 cur = con.execute(
                     "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id",
@@ -2601,6 +2602,7 @@ class Store:
                 before = _boxes_from_json(_hist_text(bodies, r["before"]))
                 if r["masks_after"] is not None and [_box_key(b) for b in before] == [_box_key(b) for b in after]:
                     before = [Box(**dict(b)) for b in cur]      # 영역만 바꾼 줄 — 박스는 지금 것을 그대로 둔다
+                    kept.add(r["image_id"])
                 elif [_box_key(b) for b in cur] != [_box_key(b) for b in after]:
                     skipped += 1
                     continue
@@ -2616,7 +2618,9 @@ class Store:
                 back_to_pending = not after and bool(before) and r["masks_after"] is None
                 todo.append((r["image_id"], before, masks_before, back_to_pending))
             known = {c["idx"] for c in con.execute("SELECT idx FROM classes")}
-            gone = sorted({b.cls for _, before, _m, _p in todo for b in before} - known)
+            # 영역만 되돌리는 장의 박스는 바꾸지 않으니 보지 않는다 — 전에는 그 장의 지금 박스에 목록 밖 번호가 하나 있으면(앱 밖에서
+            # 쓴 줄 등) 영역 되돌리기 묶음 전체가 이 오류로 멈췄다(2026-12-09 Gemini 묶음 15 P3)
+            gone = sorted({b.cls for image_id, before, _m, _p in todo if image_id not in kept for b in before} - known)
             if gone:
                 raise ValueError(f"되돌리면 클래스 목록에 없는 {', '.join(map(str, gone))}번 박스가 생깁니다"
                                  " — '클래스 추가' 로 그 클래스를 먼저 되살리세요.")

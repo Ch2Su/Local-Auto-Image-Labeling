@@ -37,6 +37,9 @@ async function scenario(sc) {
   Object.assign($("#filter-domain"), { value: "cctv", on: true });
   Object.assign($("#filter-split"), { value: "train", on: true });
   Object.assign($("#filter-work"), { value: "7", on: true });       // 작업 배치 7 을 열어 둔 채다 (2026-11-23)
+  // 필터 칸의 항목 — 이 탭이 아는 카메라·분할(sc.knownCameras·knownSplits 로 바꾼다). 없는 값으로 넘기면 그 목록부터 받는다(hcOpenFiltered)
+  $("#filter-camera").options = (sc.knownCameras ?? ["", "old-cam", "cam-02"]).map((value) => ({ value }));
+  $("#filter-split").options = (sc.knownSplits ?? ["", "train", "val", "test"]).map((value) => ({ value }));
   Object.assign($("#hc-scope"), { value: "all" });
   Object.assign($("#hc-masked"), { value: "keep" });
 
@@ -44,7 +47,8 @@ async function scenario(sc) {
   const S = { classes: ["person", "bicycle", "car", "truck"].slice(0, sc.knownClasses ?? 4), filterClasses: new Set([1]),
               filterEmpty: false,
               filterCamera: "old-cam", filterDomain: "cctv", filterSplit: "train", filterWork: "7",
-              tagF: { inc: [7], exc: [9], any: true, none: false }, images: [{ id: 11 }] };
+              tagF: { inc: [7], exc: [9], any: true, none: false }, images: [{ id: 11 }],
+              tagName: Object.fromEntries((sc.knownTags ?? [7, 9, 12]).map((t) => [t, `t${t}`])) };
   const H = { data: { list_status: "live", scope: "all" }, heat: { cells: [] }, seq: 3, heatSeq: 5, opening: false,
               heatQ: { scope: "approved", masked: "drop", cls: "", cam: "cam-01" }, cls: "2", cam: "", hover: -1,
               sizeReady: false, savedSize: 960 };          // 입력 크기 칸은 아직 안 채워졌고, 지난번에 960 을 남겨 두었다
@@ -54,7 +58,8 @@ async function scenario(sc) {
     tagF: JSON.parse(JSON.stringify(S.tagF)),
     selects: ["#filter-camera", "#filter-domain", "#filter-split", "#filter-work"].map((s) => [$(s).value, $(s).on]),
   });
-  const log = { api: [], opened: [], views: [], toasts: [], listedWith: [], loaded: [], syncs: 0, renders: 0, saved: null };
+  const log = { api: [], opened: [], views: [], toasts: [], listedWith: [], loaded: [], syncs: 0, renders: 0, saved: null,
+                lists: [] };
 
   const world = {
     S, H, $,
@@ -84,6 +89,10 @@ async function scenario(sc) {
       return wait("list").then((images) => { S.images = images; return images; });
     },
     loadImage: async (id) => { log.loaded.push(id); },
+    // 필터 칸의 목록 받기 — 진짜처럼 받은 항목을 칸에 넣는다(여기서는 그 값이 생긴다)
+    loadCameras: async () => { log.lists.push("cameras"); $("#filter-camera").options.push({ value: sc.newCamera ?? "" }); },
+    loadSplits: async () => { log.lists.push("splits"); },
+    loadTags: async () => { log.lists.push("tags"); },
     setView: async (v) => { log.views.push(v); world.VIEW = v; },
     syncListControls: () => { log.syncs++; },
     syncClassFilter: () => {},

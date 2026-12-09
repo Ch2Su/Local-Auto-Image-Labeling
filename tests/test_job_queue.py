@@ -356,6 +356,73 @@ def test_a_reply_for_an_item_that_started_meanwhile_is_the_started_job(client, s
     assert wait_job(client, got)["status"] == "done" and GatedLabeler.ran == [a, b]
 
 
+def test_a_reply_for_an_item_that_started_and_finished_meanwhile_is_that_job(client, store, add_image, monkeypatch):
+    """위와 같은데 답을 만들 때 그 항목의 작업이 벌써 끝나 다음 항목이 이어 시작했다 — 답은 여전히 그 항목에서 시작한 작업이다
+    (2026-12-09 Gemini 묶음 15 P3). 전에는 지금 작업만 보아 `queued: null`·id 없는 답이 나가 화면이 watchJob(undefined) 를 불렀다."""
+    monkeypatch.setattr("autolabel.server.AutoLabeler", GatedLabeler)
+    GatedLabeler.ran = []
+    GatedLabeler.gate = threading.Event()
+    a, b = store.create_work_batch("scan"), store.create_work_batch("scan")
+    real_queue = JobManager.queue
+    hold = {"on": False}
+    third = threading.Event()
+
+    def queue_after_two_handoffs(self):
+        if hold["on"]:
+            hold["on"] = False
+            self.submit("predict", lambda job: (third.wait(10), {})[1], "다음 항목", key="next")   # b 뒤에 선다
+            GatedLabeler.gate.set()                                    # 앞 작업을 끝내면 b 가 돌고 끝나 다음 항목이 시작한다
+            for _ in range(1000):
+                cur = self.current()
+                if cur is not None and cur.key == "next":
+                    break
+                threading.Event().wait(0.01)
+        return real_queue(self)
+
+    monkeypatch.setattr(JobManager, "queue", queue_after_two_handoffs)
+    try:
+        first = client.post("/api/jobs/predict", json={"work_batch": a}).json()
+        hold["on"] = True
+        got = client.post("/api/jobs/predict", json={"work_batch": b}).json()
+        assert "queued" not in got and got["work_batch"] == b and got["id"] == first["id"] + 1
+        assert got["status"] == "done" and got["queued_id"] is not None
+    finally:
+        GatedLabeler.gate.set()
+        third.set()
+    assert GatedLabeler.ran == [a, b]
+
+
+def test_the_screen_does_not_follow_a_reply_without_a_job(tmp_path):
+    """서 있던 항목이 답을 받기 전에 빠졌으면(다른 탭이 빼기) 답에 작업 번호가 없다 — 화면은 작업 칸을 열거나 watchJob(undefined) 를
+    부르지 않는다(2026-12-09 Gemini 묶음 15 P3)."""
+    node = find_node()
+    src = (WEB / "app.js").read_text(encoding="utf-8")
+    script = js_function(src, "startJob") + """
+const calls = [];
+const S = { jobNow: null };
+const $ = () => ({ classList: { remove: () => calls.push("open") } });
+const api = async () => REPLY;
+const noteQueue = () => calls.push("noteQueue");
+const queuedNote = () => "";
+const toast = (m) => calls.push("toast:" + m);
+const queuePollNext = () => calls.push("poll");
+const watchJob = (id) => calls.push("watch:" + id);
+let REPLY;
+(async () => {
+  const out = [];
+  for (const r of [{ queued: null, already: null, queue: [] }, { id: 7, status: "done", queue: [] }]) {
+    calls.length = 0; REPLY = r;
+    await startJob("predict", { work_batch: 1 });
+    out.push([...calls]);
+  }
+  console.log(JSON.stringify(out));
+})();
+"""
+    gone, started = run_node(node, script, tmp_path)
+    assert gone == ["noteQueue", "poll"]
+    assert started == ["noteQueue", "open", "watch:7"]
+
+
 # ================================================================= 서 있던 것이 상태를 받기 전에 끝났다 (2026-12-07 리뷰)
 # 화면은 `/api/state` 의 '지금 작업' 하나만 받는다 — 서 있던 것이 시작해 3초 폴링(또는 앞 작업의 끝 처리) 전에 실패하면 받을 때 이미
 # '실패' 라 작업 칸이 따라가지 않았고, 그 뒤 다음 항목이 이어 시작했으면 지금 작업도 아니라 아무것도 뜨지 않았다. 이제 대기열에서

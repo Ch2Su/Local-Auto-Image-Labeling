@@ -61,6 +61,17 @@ def test_a_gap_on_the_same_path_is_one_break():
     assert abs(br[0]["gap_s"] - 10 * DT) < 1e-3
 
 
+def test_a_track_ending_on_a_box_without_size_is_not_a_break_and_does_not_crash():
+    """끝 박스의 폭·높이가 0 이면(좌표가 한 점 — 추적기가 그렇게 낼 수 있다) 거리를 그 크기로 나눌 수 없다 — 전에는 ZeroDivisionError 로
+    통째로 멈췄다(2026-12-09 Gemini 묶음 15 P3). 그 끝은 짝을 찾지 않고 나머지는 그대로 센다."""
+    a = path(1, 0, 20, x0=300, vx=5)
+    b = path(2, 30, 60, x0=300 + 5 * 30, vx=5)
+    dot = path(3, 0, 20, x0=600, w=0, h=0)          # 한 점으로 끝난다
+    c = path(4, 30, 60, x0=600)
+    tracks = te.group_tracks(a + b + dot + c)
+    assert [(x["end"], x["start"]) for x in te.find_breaks(tracks, 90, DT, W, H)] == [(1, 2)]
+
+
 def test_far_or_differently_sized_or_late_starts_are_not_breaks():
     a = path(1, 0, 20, x0=300)
     far = path(2, 25, 60, x0=600)                 # 박스 긴 변(60)의 다섯 배 떨어짐

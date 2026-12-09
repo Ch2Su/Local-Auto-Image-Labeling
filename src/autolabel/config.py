@@ -31,6 +31,12 @@ META_DIRS = ("backups", "thumbs", "capture", "upload", "autocapture")
 # Config.max_det 하나다(부르는 곳마다 기본값 100 을 따로 적어 config.yaml 과 어긋났다)
 MAX_DET = 300
 
+# 설정에 wsl.dataset·wsl.name 이 없을 때 WSL 학습이 쓰는 값(새 프로젝트는 늘 제 것을 적는다). wsl_train 이 쓰고, 새 프로젝트 이름 겹침
+# (projects._taken)도 본다 — 여기 두어 projects 가 wsl_train 을 불러 오지 않게 했다(WSL 은 Windows 의 선택 기능이라 그 요청이 올 때만
+# 올린다 — 2026-12-09 Gemini 묶음 15 P3, 전에는 서버를 켜면 projects 를 거쳐 늘 올라왔다)
+WSL_DEFAULT_DATASET = "~/datasets/visible"
+WSL_DEFAULT_NAME = "visible"
+
 
 def inside(path: str | Path, roots: list[Path]) -> bool:
     """path 가 roots 가운데 하나의 아래(또는 그 자리)인가 — 둘 다 링크·`..` 를 푼 자리로 견준다(DB 폴더 안의 링크가 밖을

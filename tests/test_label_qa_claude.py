@@ -277,6 +277,30 @@ def test_items_saved_before_the_rule_are_dropped_too(cfg, monkeypatch, data, qa,
     assert "승인 이미지(또는 그 파일)가 없는" not in said                      # '지운 이미지' 로 잘못 알리지 않는다
 
 
+@pytest.mark.parametrize("dry", [True, False])
+def test_an_unreadable_picture_is_left_out_instead_of_stopping(cfg, monkeypatch, data, qa, api, capsys, dry):
+    """승인 이미지의 파일이 깨졌으면(이름만 .jpg) 그 항목을 이번 실행에서 빼고 나머지를 돈다 (2026-12-09 Gemini 묶음 15 P3) — 전에는 시트용
+    크롭을 그리다 첫 장에서 traceback 으로 멈췄다(드라이런도). items.json 에는 남아 그림을 고치면 다음에 다시 든다."""
+    with sqlite3.connect(cfg.db) as con:
+        path = con.execute("SELECT path FROM images WHERE id=?", (data.n2,)).fetchone()[0]
+    with open(path, "wb") as f:
+        f.write(b"not a picture")
+    out = run(cfg, monkeypatch, qa, *(["--dry-run"] if dry else []))
+    items = read_items(out)
+    n2_keys = {it["key"] for it in items if it["image_id"] == data.n2}
+    assert n2_keys                                                          # 목록에는 남는다
+    crops = {p.name for p in (out / "crops").iterdir()}
+    assert crops == {f"{it['key']}.jpg" for it in items if it["image_id"] != data.n2}
+    said = capsys.readouterr().out
+    assert "그림을 열 수 없어 뺍니다" in said and "그림을 열 수 없는 항목" in said
+    if dry:
+        assert "드라이런" in said and api.sent == []
+    else:
+        assert len(api.sent) == len(crops) and all(is_gray(c) for colors in api.sent for c in colors)
+        sent = {json.loads(line)["key"] for line in open(out / "results.jsonl", encoding="utf-8")}
+        assert sent and not sent & n2_keys
+
+
 def test_only_local_only_candidates_means_nothing_to_send(cfg, monkeypatch, data, tmp_path, api, capsys):
     folder = tmp_path / "qa-held"
     write_candidates(folder, [("missing", data.h_both), ("missing", data.h_pool[1])])

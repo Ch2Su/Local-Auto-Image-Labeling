@@ -292,6 +292,7 @@ def cmd_status(args) -> int:
         ("reviewed", "검수 끝   "),       # 작업 배치의 '모아서 한꺼번에' — 아직 데이터셋(승인)에 넣지 않은 것
         ("approved", "승인      "),
         ("skipped", "건너뜀    "),
+        ("trashed", "휴지통    "),     # 합계에 든다 — 전에는 줄이 없어 위 줄들의 합이 합계와 달랐다(2026-12-09 Gemini 묶음 15 P3)
     ]:
         print(f"  {label}: {counts[key]:>6}")
     print(f"  {'합계      '}: {counts['total']:>6}")

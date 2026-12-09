@@ -21,6 +21,7 @@ const W = {
   doneOpen: false,   // '끝난 배치' 를 펼쳤나
   limits: null,      // /api/upload 의 한도·형식 {max_files, max_bytes, exts}
   left: [],          // 서버에 남은 넣지 않은 묶음 (창을 새로 고쳐 잃어버린 올리기)
+  leftBusy: false,   // 남은 묶음을 넣거나 버리는 중(workLeft) — 기다리는 사이 또 누른 것은 버린다
   up: null,          // 고른 파일 묶음 {files, skipped: [글], sid, sending, cancel, done, failed: [{name, why}]}
 };
 
@@ -208,20 +209,33 @@ function workRenderLeft() {
   $("#wk-left-drop").onclick = () => workLeft(left, false);
 }
 
+/** 남은 묶음을 넣거나(commit) 버린다. 도는 동안 또 누른 것은 버리고(W.leftBusy — 전에는 묻기부터 다시 해 같은 묶음을 두 번 보냈다),
+ *  넣은 것이 있으면 라벨링 목록도 다시 받는다(이미지 넣기의 끝과 같다 — 전에는 상태·배치만 받아 새 이미지가 목록에 없었다.
+ *  2026-12-09 Gemini 묶음 15 P3). */
 async function workLeft(sessions, commit) {
+  if (W.leftBusy) return;
   if (!confirm(commit
     ? `남아 있는 묶음 ${sessions.length}개를 올릴 때 고른 카메라로 그대로 넣을까요?`
     : `남아 있는 묶음 ${sessions.length}개를 버릴까요?\n서버의 임시 사본만 지웁니다 — 원본 파일은 그대로입니다.`)) return;
-  for (const s of sessions) {
-    try {
-      if (commit) workShowResult(await api(`/api/upload/${s.sid}/commit`, { method: "POST" }), []);
-      else await api(`/api/upload/${s.sid}`, { method: "DELETE" });
-    } catch (err) {
-      if (err.status !== 404) toast(err.message, true);
+  W.leftBusy = true;
+  try {
+    let added = 0;
+    for (const s of sessions) {
+      try {
+        if (commit) { workShowResult(await api(`/api/upload/${s.sid}/commit`, { method: "POST" }), []); added++; }
+        else await api(`/api/upload/${s.sid}`, { method: "DELETE" });
+      } catch (err) {
+        if (err.status !== 404) toast(err.message, true);
+      }
     }
+    try {
+      await loadState(); await loadWorks();
+      if (added) await loadImageList();
+    } catch { /* 아래에서 다시 받는다 */ }
+    await workReload();
+  } finally {
+    W.leftBusy = false;
   }
-  try { await loadState(); await loadWorks(); } catch { /* 아래에서 다시 받는다 */ }
-  await workReload();
 }
 
 /* ───────────────────────── 배치 동작 ───────────────────────── */

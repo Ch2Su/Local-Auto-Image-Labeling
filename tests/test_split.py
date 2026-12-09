@@ -278,6 +278,30 @@ def test_reset_also_clears_unapproved_images(cfg, store, add_image, singles):
     assert len(assign) == len(ids)
 
 
+def test_reset_clears_unapproved_images_even_with_nothing_approved(cfg, store, add_image, singles):
+    """승인 이미지가 하나도 없어도 다시 나누기는 옛 분할·묶음을 비운다 (2026-12-09 Gemini 묶음 15 P3) — 전에는 '승인 없음' 에서
+    먼저 돌아가 남은 test 분할이 다음에 승인할 때 그대로 섞였다."""
+    ids = singles(30)
+    ensure_splits(cfg, store)
+    for i in ids:
+        store.set_status(i, "pending")
+    _, rep = ensure_splits(cfg, store, reset=True)
+    assert rep.total == 0 and rep.cleared == len(ids)
+    assert set(db_splits(store).values()) == {None} and set(db_groups(store).values()) == {None}
+
+
+def test_the_split_score_weighs_image_counts_without_any_box():
+    """박스가 하나도 없으면(배경만) 장수 몫의 무게가 0 이라 어느 배정이든 점수가 0 으로 같았다 (2026-12-09 Gemini 묶음 15 P3) —
+    흔들어 본 배정 가운데 장수 비율에 가까운 것을 고르게 무게는 1 을 남긴다."""
+    from autolabel.split import _deviation
+
+    groups = {f"g{i}": [{"counts": {}}] for i in range(10)}
+    ratios = {"train": 0.7, "val": 0.15, "test": 0.15}
+    near = {f"g{i}": s for i, s in enumerate(["train"] * 7 + ["val"] * 2 + ["test"])}
+    far = {f"g{i}": "train" for i in range(10)}
+    assert _deviation(groups, near, ratios) < _deviation(groups, far, ratios)
+
+
 def test_images_without_any_box_still_spread_over_the_splits(cfg, store, add_image):
     """박스가 하나도 없는 데이터(배경만·전부 가려짐)도 장수 비율로 나뉜다 (2026-11-29, Gemini 리뷰 — 전에는 전부 train 이었다)."""
     for k, h in enumerate(far_hashes(40, 3)):

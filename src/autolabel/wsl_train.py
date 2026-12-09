@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import Config
+from .config import WSL_DEFAULT_DATASET, WSL_DEFAULT_NAME, Config
 from .eta import EpochClock, parse_mark
 from .paths import APP
 from .store import Store
@@ -95,8 +95,8 @@ def _wsl_home(distro: str) -> str:
     return _home_cache[distro]
 
 
-DEFAULT_DATASET = "~/datasets/visible"     # 설정에 wsl.dataset·wsl.name 이 없을 때 — 새 프로젝트는 늘 제 것을 적는다
-DEFAULT_NAME = "visible"                   # (projects.project_config·_taken)
+DEFAULT_DATASET = WSL_DEFAULT_DATASET      # 설정에 wsl.dataset·wsl.name 이 없을 때 — 새 프로젝트는 늘 제 것을 적는다
+DEFAULT_NAME = WSL_DEFAULT_NAME            # (값은 config.py — projects._taken 이 이 모듈을 불러 오지 않고 보게)
 
 
 @dataclass

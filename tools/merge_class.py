@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
-from autolabel.config import Config  # noqa: E402
+from autolabel.config import Config, write_classes_txt  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
 from autolabel.store import Store, _iou_xywh, _now, _write_lock, copy_db, free_backup_path  # noqa: E402
@@ -152,9 +152,13 @@ def run(args, cfg: Config) -> int:
         if left:
             raise RuntimeError(f"{args.src} 박스가 {left}개 남아 되돌렸습니다.")
         con.execute("DELETE FROM classes WHERE idx=?", (si,))
-    # DB 옆 classes.txt 는 이름을 잃었을 때 되살릴 기록이다 (server.py '클래스 추가' 와 같은 꼴)
-    cfg.classes_txt.write_text("\n".join(keep) + "\n", encoding="utf-8")
+    # DB 옆 classes.txt 는 이름을 잃었을 때 되살릴 기록이다 — 서버의 클래스 더하기·지우기와 같은 함수로 쓴다(임시 이름에 쓰고 바꿔
+    # 끼운다). DB 는 이미 바꿨으니 못 써도 실패로 끝내지 않고 알린다 — 전에는 그대로 써서, 못 쓰면 합친 뒤 traceback 으로 끝나
+    # 실패처럼 보였다(2026-12-09 Gemini 묶음 15 P3)
+    warn = write_classes_txt(cfg, keep)
     print(f"합쳤습니다 — 이미지 {len(images):,}장, 변경 기록 묶음 '{batch}'")
+    if warn:
+        print(f"  [경고] {warn}")
     print("  클래스:", store.get_classes())
     print("  승인 박스 수:", approved_counts(store, keep))
     return 0

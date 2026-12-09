@@ -459,22 +459,29 @@ class LiveDetector:
             # free_gpu() 가 모델을 내려도, 깨어난 요청이 예전 판단대로 GPU 에 다시 올렸다.
             device = "cpu" if gpu_busy() else self.cfg.device
             model = self._load(device)
+            names = classmap.names_dict(model.names)   # 목록 꼴 names 도(dict() 는 목록에서 멈췄다)
+            cmap = build_class_map(names, classes, self.cfg.class_map)
+            # 자동 라벨링(AutoLabeler.run)과 같은 두 정리 — 프로젝트로 옮겨지지 않는 모델 클래스는 NMS·max_det 전에 거르고(keep_ids),
+            # 모델 클래스 여럿이 합쳐진 프로젝트 클래스는 한 번 더 지운다(_nms_merged). 전에는 둘 다 없어 P 가 자동 라벨링이 내지 않을
+            # 박스(합친 클래스의 같은 물체 두 박스)를 보였다(2026-12-09 Gemini 묶음 15 P3). 차량 겹침 정리는 P 에 걸지 않는다(그대로)
+            keep_ids = sorted(cmap) if cmap and len(cmap) < len(names) else None   # 하나도 안 이어지면 거르지 않는다(아래서 다 버린다)
+            merged = {p for p, n in Counter(cmap.values()).items() if n > 1}
+            iou = float(self.cfg.get("predict.iou", 0.6))
             t0 = time.perf_counter()
             res = model.predict(
                 source=str(path),
                 conf=float(self.cfg.get("predict.conf", 0.25)),
-                iou=float(self.cfg.get("predict.iou", 0.6)),
+                iou=iou,
                 max_det=self.cfg.max_det,
                 imgsz=int(self.cfg.get("predict.imgsz") or self.cfg.imgsz),
                 device=device,
                 verbose=False,
+                classes=keep_ids,
             )[0]
             ms = (time.perf_counter() - t0) * 1000
-            names = classmap.names_dict(model.names)   # 목록 꼴 names 도(dict() 는 목록에서 멈췄다)
             weights = Path(self._key[0]).name
 
-        cmap = build_class_map(names, classes, self.cfg.class_map)
-        preds = []
+        found: list[Box] = []
         if res.boxes is not None:
             for (cx, cy, w, h), c, cf in zip(res.boxes.xywhn.tolist(), res.boxes.cls.tolist(),
                                               res.boxes.conf.tolist()):
@@ -483,8 +490,10 @@ class LiveDetector:
                     continue
                 b = Box(mapped, cx, cy, w, h, float(cf), "auto").clamped()
                 if b.is_valid():
-                    preds.append({"cls": b.cls, "cx": b.cx, "cy": b.cy, "w": b.w, "h": b.h,
-                                  "conf": round(b.conf, 4)})
+                    found.append(b)
+        if merged:
+            found = _nms_merged(found, merged, iou)
+        preds = [{"cls": b.cls, "cx": b.cx, "cy": b.cy, "w": b.w, "h": b.h, "conf": round(b.conf, 4)} for b in found]
         preds.sort(key=lambda p: -p["conf"])
         known = sorted(set(cmap.values()))
         return {

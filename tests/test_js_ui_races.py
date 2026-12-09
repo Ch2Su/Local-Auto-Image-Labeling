@@ -338,3 +338,66 @@ def test_status_buttons_let_go_of_focus_when_pressed(button):
 
     app = (WEB / "app.js").read_text(encoding="utf-8")
     assert re.search(r'\$\("#' + re.escape(button) + r'"\)\.onclick = \(e\) => \{\s*e\.currentTarget\.blur\(\);', app), button
+
+
+def test_a_prediction_is_not_taken_before_the_photo_is_shown(tmp_path):
+    """예측 비교의 항목 받기(A·✓)는 승인처럼 이 이미지의 사진이 뜬 뒤에만 (2026-12-09 Gemini 묶음 15 P3) — 다음 장의 사진이 아직 받는
+    중인데 예측이 먼저 오면 사람이 보지 못한 박스를 넣었다."""
+    node = find_node()
+    src = (WEB / "app.js").read_text(encoding="utf-8")
+    script = js_function(src, "acceptFinding") + """
+const out = [];
+const toasts = [];
+const toast = (m) => toasts.push(m);
+let S;
+const pushUndo = () => S.undo.push(1), markDirty = () => {}, selectBox = (i) => { S.sel = i; };
+for (const imgId of [6, 7]) {                      // 6 = 앞 장의 사진이 아직 떠 있다, 7 = 이 장의 사진이 떴다
+  S = { cur: { id: 7 }, imgId, boxes: [], undo: [], sel: -1, findHot: 0,
+        pred: { preds: [{ cls: 1, cx: 0.5, cy: 0.5, w: 0.1, h: 0.1 }] } };
+  acceptFinding({ kind: "missing", pred: 0 });
+  out.push(S.boxes.length);
+}
+console.log(JSON.stringify({ out, toasts }));
+"""
+    got = run_node(node, script, tmp_path)
+    assert got["out"] == [0, 1]
+    assert len(got["toasts"]) == 1 and "사진이 아직 화면에 없어" in got["toasts"][0]
+
+
+def test_putting_in_leftover_uploads_runs_once_and_refreshes_the_list(tmp_path):
+    """남은 묶음 넣기·버리기(work.js workLeft)는 도는 동안 또 누른 것을 버리고, 넣은 것이 있으면 라벨링 목록도 다시 받는다
+    (2026-12-09 Gemini 묶음 15 P3) — 전에는 묻기부터 다시 해 같은 묶음을 두 번 보냈고, 상태·배치만 받아 새 이미지가 목록에 없었다."""
+    node = find_node()
+    src = (WEB / "work.js").read_text(encoding="utf-8")
+    script = js_function(src, "workLeft") + """
+const calls = [];
+const W = { leftBusy: false };
+let release;
+const gate = () => new Promise((r) => { release = r; });
+const confirm = () => { calls.push("confirm"); return true; };
+const api = async (url, o) => { calls.push(o.method + " " + url); await gate(); return { added: 1 }; };
+const workShowResult = () => calls.push("shown");
+const toast = (m) => calls.push("toast:" + m);
+const loadState = async () => calls.push("loadState"), loadWorks = async () => calls.push("loadWorks");
+const loadImageList = async () => calls.push("loadImageList"), workReload = async () => calls.push("workReload");
+const tick = () => new Promise((r) => setTimeout(r, 0));
+(async () => {
+  const out = {};
+  for (const commit of [true, false]) {
+    calls.length = 0;
+    const first = workLeft([{ sid: "s1" }], commit);
+    await tick();
+    await workLeft([{ sid: "s1" }], commit);         // 기다리는 사이 또 눌렀다
+    release();
+    await first;
+    out[commit ? "commit" : "drop"] = [...calls];
+  }
+  out.busyAfter = W.leftBusy;
+  console.log(JSON.stringify(out));
+})();
+"""
+    got = run_node(node, script, tmp_path)
+    assert got["commit"] == ["confirm", "POST /api/upload/s1/commit", "shown", "loadState", "loadWorks", "loadImageList",
+                             "workReload"]
+    assert got["drop"] == ["confirm", "DELETE /api/upload/s1", "loadState", "loadWorks", "workReload"]
+    assert got["busyAfter"] is False

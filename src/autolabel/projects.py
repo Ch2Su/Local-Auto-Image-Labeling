@@ -48,8 +48,9 @@ import yaml
 from . import config as _config
 from . import classmap as _classmap
 from .classmap import plan_classes
-from .config import Config, resolve
-from .wsl_train import DEFAULT_DATASET as DEFAULT_WSL_DATASET, DEFAULT_NAME as DEFAULT_WSL_NAME
+from .config import WSL_DEFAULT_DATASET as DEFAULT_WSL_DATASET, WSL_DEFAULT_NAME as DEFAULT_WSL_NAME, Config, resolve
+# wsl_train 은 여기서 불러 오지 않는다 — 서버가 켜질 때 이 모듈을 불러 WSL 모듈까지 올라왔다(P3, 루트 CLAUDE.md 'wsl_train 을 맨
+# 위에서 import 하지 말 것')
 
 PROJECTS_YAML = "projects.yaml"
 ADDED_YAML = Path("data") / "projects_added.yaml"   # projects.yaml 옆(사용자 데이터 기준) — 머리말

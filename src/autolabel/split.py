@@ -275,7 +275,9 @@ def _deviation(groups: dict[str, list[dict]], assign: dict[str, str],
     out = 0.0
     for s, r in ratios.items():
         out += sum(abs(per[s][k] / totals[k] - r) for k in totals if totals[k])
-        out += abs(n_per[s] / max(n_all, 1) - r) * len(totals)
+        # 장수 몫의 무게는 클래스 수(클래스 비중과 맞먹게) — 박스가 하나도 없으면(배경만) 0 이 되어 어느 배정이든 0 으로 같아,
+        # 흔들어 본 배정 가운데 장수가 덜 틀어진 것을 고르지 못했다(1 은 남긴다 — 2026-12-09 Gemini 묶음 15 P3)
+        out += abs(n_per[s] / max(n_all, 1) - r) * max(1, len(totals))
     return out
 
 
@@ -309,6 +311,10 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     items = store.approved_class_counts()
     report = SplitReport(total=len(items), ratios=ratios, reset=reset)
     if not items:
+        if reset:
+            # 승인 이미지가 하나도 없어도 다시 나누기는 승인 아닌 이미지의 옛 분할·묶음을 비운다 — 전에는 여기서 먼저 돌아가 남은
+            # 옛 분할이 다음에 승인할 때 섞였다(아래 else 와 같은 까닭, 2026-12-09 Gemini 묶음 15 P3)
+            report.cleared = store.clear_unapproved_splits()
         return {}, report
     # 이미 배정된 분할이 지금 비율 설정에 없으면 **아무것도 쓰기 전에** 멈춘다. test_ratio 를 0 으로
     # 바꾸면 _ratios 가 test 를 빼서, 예전에는 test 이미지가 경고 없이('새로 배정' 으로 세어) train·val 로 다시

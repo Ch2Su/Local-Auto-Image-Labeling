@@ -78,6 +78,10 @@ SCENARIOS = {
     "filtered_left_view": [["filtered", {"split": "test"}], ["leave"], ["answer"]],
     "filtered_empty_list": [["filtered", {"tag": 12}], ["answer", []]],
     "filtered_save_fails": {"saveFails": True, "steps": [["filtered", {"camera": "cam-02"}]]},
+    # 넘길 값이 이 탭의 필터 칸에 아직 없다(점검 뒤 새로 생긴 카메라·태그·분할) — 그 목록부터 받는다 (2026-12-09 Gemini 묶음 15 P3)
+    "filtered_new_camera": {"newCamera": "cam-new", "steps": [["filtered", {"camera": "cam-new"}], ["answer"]]},
+    "filtered_new_tag": {"steps": [["filtered", {"tag": 31}], ["answer"]]},
+    "filtered_new_split": {"knownSplits": ["", "train", "val"], "steps": [["filtered", {"split": "test"}], ["answer"]]},
     # id 목록으로 넘기기
     "ids": [["ids", [1, 2], 3], ["answer"]],
     "ids_left_view": [["ids", [1, 2], 0], ["leave"], ["answer"]],
@@ -235,6 +239,18 @@ def test_a_row_sets_that_one_filter_and_opens_the_gallery(hc):
     assert hc["filtered_tag_none"]["filters"]["tagF"] == {**NO_TAGS, "none": True}
     empty = hc["filtered_empty_list"]                                # 맞는 이미지가 없으면 첫 장을 열지 않고 넘어간다
     assert (empty["loaded"], empty["views"], empty["filters"]["tagF"]["inc"]) == ([], ["gallery"], [12])
+
+
+def test_a_value_the_filter_controls_do_not_know_yet_fetches_that_list_first(hc):
+    """점검을 받은 뒤 새로 생긴 카메라·태그·분할로 넘기면 그 목록부터 받는다 (2026-12-09 Gemini 묶음 15 P3) — 전에는 없는 값을 칸에
+    넣어 칸은 '전체' 로 보이고 다음 목록 받기(loadCameras 등)가 그 필터를 풀었다. 이미 아는 값이면 받지 않는다."""
+    got = hc["filtered_new_camera"]
+    assert got["lists"] == ["cameras"] and got["filters"]["camera"] == "cam-new" and got["listedWith"][0]["camera"] == "cam-new"
+    assert hc["filtered_new_tag"]["lists"] == ["tags"] and hc["filtered_new_tag"]["filters"]["tagF"]["inc"] == [31]
+    assert hc["filtered_new_split"]["lists"] == ["splits"] and hc["filtered_new_split"]["filters"]["split"] == "test"
+    for name in ("filtered", "filtered_class_zero", "filtered_left_view", "filtered_empty_list"):
+        assert hc[name]["lists"] == [], name
+    assert hc["filtered_save_fails"]["lists"] == []                  # 저장을 못 하면 아무것도 받지 않는다
 
 
 def test_filters_go_back_when_the_list_cannot_be_fetched(hc):

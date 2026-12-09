@@ -91,7 +91,8 @@
 - **사람이 보지 않은 것은 승인되지 않게.** 승인·건너뛰기·Q·W·E·T·새로 받기는 서로 겹치지 않는다(`navBusy()` — 도는 중에 들어온 것은
   버린다), Space·Enter·S 는 키 반복(`e.repeat`)을 버린다. 승인은 지금 이미지의 사진이 뜬 뒤에만(`S.imgId`, 로드는 `S.loadSeq` 로 마지막
   것만), 휴지통 이미지는 승인하지 않는다(검수 대기로 먼저). 상태를 바꾸면 `S.cur.status` 는 바로 바꾼다(Space 가 휴지통 장을 승인하지
-  않게 — `tests/test_js_ui_races.py`).
+  않게 — `tests/test_js_ui_races.py`). 예측 비교의 항목 받기(A·✓ — `acceptFinding`)도 사진이 뜬 뒤에만. 상태를 보내기 전에 멈추는 길은
+  제 글로 알리고 돌아간다(`setStatus` 의 '상태는 바꿨지만 …' 은 보낸 뒤의 실패만 — `tests/test_js_work.py`).
 - 자동 라벨링이 도는 중(`S.jobKind`)에는 승인 전에 서버 박스를 다시 보고 다르면 다시 읽는다. 이미지를 바꾸는 작업(`IMAGE_JOBS`)이 끝나면
   `syncCurrentAfterJob` 이 지금 이미지를 맞춘다(`tests/test_js_sync.py`) — **`IMAGE_JOBS` 에 학습·스캔은 넣지 말 것**(긴 학습이 끝날 때
   되돌리기·확대가 날아간다).
@@ -162,9 +163,10 @@
 - **화면에 서버의 값을 따로 적지 말 것** — 박스 크기 칸 이름·'32px 미만' 도 `size_bins.edges` 로 만든다. 수치의 뜻·'눈여겨볼 것' 의
   규칙은 위 폴더 CLAUDE.md '데이터 점검'.
 - 눌러 넘기기의 상태 칸은 서버가 준 `list_status`(범위 all → 목록의 `live`, `all` 이 아니다)로 맞춘다. 넘기는 길은 기다리는 동안 다른
-  보기로 갔거나 다시 받기 시작했으면 버리고, 목록을 못 받으면 필터를 되돌린다(`tests/test_js_health.py`).
+  보기로 갔거나 다시 받기 시작했으면 버리고, 목록을 못 받으면 필터를 되돌린다(`tests/test_js_health.py`). 넘길 카메라·분할·태그가 필터 칸에
+  아직 없으면 그 목록(`loadCameras`·`loadSplits`·`loadTags`)부터 받는다(없는 값은 다음 목록 받기가 풀어 버린다).
 - 데이터 점검은 키를 쓰지 않는다(`VIEWS` 표에 `key` 없음).
 - `setStatus` 는 승인 전 확인을 **먼저** 하고 그 뒤에 `approveTarget` 으로 갈 상태를 정한다(순서를 바꾸면 `tests/test_js_work.py` 가
   실패한다 — reviewed 는 위 폴더 CLAUDE.md '작업 배치').
 - 배치 열기(`workOpen`)는 `hcOpenFiltered` 와 같은 약속이다(저장 먼저 · 못 받으면 필터 되돌리기 · 받는 사이 다른 보기로 갔으면 끌고
-  오지 않기).
+  오지 않기). 남은 올린 묶음 넣기·버리기(`workLeft`)는 `W.leftBusy` 로 한 번만 돌고, 넣은 것이 있으면 라벨링 목록도 다시 받는다.

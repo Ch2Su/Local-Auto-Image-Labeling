@@ -336,6 +336,11 @@ class JobManager:
                         break
             return out
 
+    def started_from(self, qid: int) -> Job | None:
+        """대기 항목 qid 에서 시작한 작업(끝났어도). 없으면(아직 서 있거나 빠졌다) None."""
+        with self._lock:
+            return next((j for j in self._jobs.values() if j.queued_id == qid), None)
+
     def unqueue(self, qid: int) -> QueuedJob | None:
         """대기 항목을 뺀다(시작하기 전에만). 없으면(이미 시작했거나 없는 번호) None."""
         with self._lock:

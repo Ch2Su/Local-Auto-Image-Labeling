@@ -59,10 +59,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve
-from autolabel.masks import DROP, covered, from_row
+from autolabel.masks import DROP, UNREADABLE, covered, from_row
 from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.provenance import load_cameras
-from autolabel.yolo_io import display_size
+from autolabel.yolo_io import display_size, plain_image_open
 
 # USD / 1M 토큰 (입력, 출력). 2026-09-18 platform.claude.com/docs/en/about-claude/pricing
 PRICES = {
@@ -241,7 +241,10 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
         # 픽셀 좌표는 EXIF 회전을 적용한 화면 기준이다 — label_qa 의 후보 박스가 그렇다.
         # DB 의 width/height 는 회전 전 크기라 회전 사진(정사각 아닌 4장)에서 어긋난다.
         if Path(path).exists():
-            w, h = display_size(Path(path))
+            try:
+                w, h = display_size(Path(path))
+            except UNREADABLE:
+                pass                    # 못 여는 그림 — DB 크기로 두고, 크롭을 그릴 때 그 항목을 뺀다(main — 묶음 15 P3)
         images[iid] = {"path": path, "W": w, "H": h, "split": split}
     gt = defaultdict(list)
     for iid, c, cx, cy, w, h in con.execute(
@@ -344,7 +347,9 @@ def render(item, images, gt):
     from PIL import Image, ImageDraw, ImageOps
 
     im = images[item["image_id"]]
-    img = ImageOps.exif_transpose(Image.open(im["path"])).convert("RGB")
+    # Ultralytics 가 갈아 끼운 열기를 거치지 않는다(못 알아보는 파일에서 패키지를 깔려 든다 — yolo_io.plain_image_open)
+    with plain_image_open()(im["path"]) as raw:
+        img = ImageOps.exif_transpose(raw).convert("RGB")
     W, H = img.size
     b = item["box"]
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
@@ -408,7 +413,8 @@ def render_sheet(rows, crops_dir: Path, path: Path, title: str):
     d.text((6, 6), title, fill="black")
     for k, r in enumerate(rows):
         x, y = (k % cols) * tile, 24 + (k // cols) * (tile + 28)
-        sheet.paste(Image.open(crops_dir / f"{r['key']}.jpg").resize((tile, tile)), (x, y))
+        with plain_image_open()(crops_dir / f"{r['key']}.jpg") as crop:
+            sheet.paste(crop.resize((tile, tile)), (x, y))
         d.text((x + 3, y + tile + 1), f"#{k + 1} id{r['image_id']} {r['cls']} {r['conf']:.2f} {r['side_px']:.0f}px", fill="black")
         d.text((x + 3, y + tile + 13), f"{r['verdict']}/{r['object_class'] or '-'}: {r['note'][:34]}", fill="black")
     sheet.save(path)
@@ -512,10 +518,25 @@ def main():
     print(f"결과 폴더 {out}")
     print(f"항목 {len(items)}: " + ", ".join(f"{k} {v}" for k, v in Counter(it['group'] for it in items).items()))
 
-    for it in items:            # 시트용 그린 크롭은 전송 여부와 상관없이 만든다
+    # 시트용 그린 크롭은 전송 여부와 상관없이 만든다. 못 여는 그림(깨진 파일·손상 EXIF·너무 큰 그림)의 항목은 이번 실행에서 뺀다 —
+    # 전에는 첫 장에서 traceback 으로 멈췄다(드라이런도). items.json 은 그대로 두니 그림을 고치면 다음 실행에 다시 든다(묶음 15 P3)
+    broken = Counter()
+    readable = []
+    for it in items:
         f = out / "crops" / f"{it['key']}.jpg"
         if not f.exists():
-            render(it, images, gt)[1].save(f, quality=88)
+            try:
+                render(it, images, gt)[1].save(f, quality=88)
+            except UNREADABLE as exc:
+                broken[it["group"]] += 1
+                print(f"  [알림] 그림을 열 수 없어 뺍니다: {it['key']} (이미지 {it['image_id']}) — {type(exc).__name__}: {str(exc)[:120]}")
+                continue
+        readable.append(it)
+    items = readable
+    if broken:
+        print(f"[알림] 그림을 열 수 없는 항목 {sum(broken.values())}건을 이번 실행에서 뺐습니다: {dict(broken)}")
+    if not items:
+        sys.exit("거를 항목이 없습니다 — 남은 항목의 그림을 모두 열 수 없습니다.")
 
     results_file = out / "results.jsonl"
     results = {}

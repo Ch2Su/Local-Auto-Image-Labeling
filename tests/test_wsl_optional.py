@@ -30,6 +30,19 @@ def test_loading_the_server_does_not_load_the_wsl_module():
     assert done.stdout.strip() == "False"
 
 
+def test_the_project_registry_does_not_load_the_wsl_module():
+    """서버를 켜면 `create_app` 이 projects 를 불러 온다 — projects 가 맨 위에서 wsl_train 을 불러, 켜진 서버에는 늘 WSL 모듈이 올라와
+    있었다(2026-12-09 Gemini 묶음 15 P3 — 위 테스트는 server 를 import 만 해서 못 봤다). WSL 기본 이름은 config.py 에 두고 둘이 같은지 본다."""
+    code = "import sys; import autolabel.projects; print('autolabel.wsl_train' in sys.modules)"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT,
+                          env={**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")}, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "False"
+    from autolabel import config
+
+    assert (wsl_train.DEFAULT_DATASET, wsl_train.DEFAULT_NAME) == (config.WSL_DEFAULT_DATASET, config.WSL_DEFAULT_NAME)
+
+
 def test_supported_only_on_windows_with_the_scripts(monkeypatch, tmp_path):
     assert wsl_train.supported("win32") == (True, "")
     assert wsl_train.supported("linux") == (False, "WSL 학습은 Windows 에서만 됩니다.")

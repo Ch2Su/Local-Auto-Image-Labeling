@@ -365,6 +365,12 @@ def test_the_cli_scan_makes_a_batch_too(cfg, cams, capsys):
     assert cli.main(["--config", str(cfg.path), "status"]) == 0
     out = capsys.readouterr().out
     assert "검수 끝" in out and "작업 배치 : 1개 (할 일이 남은 배치 1개)" in out
+    # 휴지통도 한 줄 — 합계에 드는데 줄이 없어 위 줄들의 합이 합계와 달랐다(2026-12-09 Gemini 묶음 15 P3)
+    s.set_status(s.list_images()[0]["id"], "trashed")
+    assert cli.main(["--config", str(cfg.path), "status"]) == 0
+    out = capsys.readouterr().out
+    shown = [int(line.rsplit(":", 1)[1]) for line in out.splitlines() if line.startswith("  ") and ":" in line]
+    assert "휴지통" in out and sum(shown[:-1]) == shown[-1] == 1, out
 
 
 # ================================================================= 서버

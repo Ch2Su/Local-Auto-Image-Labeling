@@ -12,7 +12,7 @@
 - **자리(설정·데이터 기준·화면 파일·소스 저장소)는 `paths.py` 의 `APP` 한 곳에서 정한다** — 패키지에서 `__file__` 로 자리를 새로
   구하지 말 것(`tests/test_paths.py`).
 - **`wsl_train` 을 맨 위에서 import 하지 말 것** — WSL 학습은 Windows 의 선택 기능이라 서버는 WSL 요청이 올 때만 불러 온다
-  (`server._wsl`, `tests/test_wsl_optional.py`).
+  (`server._wsl`, `tests/test_wsl_optional.py`). 서버가 켜질 때 부르는 모듈(`projects` 등)도 — WSL 기본 이름은 `config.WSL_DEFAULT_*` 에 둔다.
 - **장치는 `cfg.device` 로 읽고 정하는 곳은 `devices.py` 하나다** — `torch.cuda.is_available()` 을 따로 부르지 말 것. 사람이 적은
   장치는 CUDA 가 없어도 바꾸지 않고, `auto` 는 MPS 를 고르지 않는다(사용자 결정 — devices.py 머리말).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
@@ -58,6 +58,8 @@
 - **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel`)는 **검수 대기만** 박스를 모두 지우고 미라벨로 돌린다(다른 상태는
   skipped, 가릴 영역·태그는 그대로 — 사용자 결정). `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
   돌리고(박스가 든 미라벨은 다음 자동 라벨링이 덮는다), 되돌리기(revert·restore)는 비어 있던 장에도 이력을 남긴다(`tests/test_unlabel.py`).
+  묶음 이름 끝에는 다른 일괄 수정처럼 `#xxxx` 를 붙인다(같은 초 두 번이 한 묶음으로 합치지 않게). `revert_batch` 의 '목록 밖 클래스면 멈춤'
+  은 박스를 되살리는 줄만 본다 — 영역만 되돌리는 장은 지금 박스를 그대로 두니 보지 않는다.
 - **태그**(`tags`·`image_tags`)는 라벨이 아니라 `updated_at`·변경 이력에 남기지 않고, 학습·분할·`test_baseline` 은 보지 않는다. 분할 등에
   쓰게 되면 **id 로 가리킬 것**(이름은 바뀐다).
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
@@ -93,7 +95,8 @@
 - **작업 대기열(`JobManager.submit` — 흐름은 jobs.py 머리말)** 은 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`, key
   `predict:<배치>`)만 쓴다. 다음 항목은 끝나는 작업 스레드가 **상태를 적기 전에, 그 관리자의 잠금 안에서** 꺼낸다(`_drain_locked` —
   떼어 놓지 말 것). 대기열은 메모리에만 둔다. 다른 종류를 더하면 그 작업 함수가 '시작할 때' 설정·대상을 읽는지 볼 것(선 사이 클래스·
-  시작 모델이 바뀔 수 있다). 화면 쪽 짝은 아래 표(`tests/test_job_queue.py`).
+  시작 모델이 바뀔 수 있다). 화면 쪽 짝은 아래 표(`tests/test_job_queue.py`). 세운 답을 만드는 사이 그 항목이 시작했으면(끝났어도)
+  `JobManager.started_from` 의 작업으로 답한다 — id 없는 답을 내지 말 것(화면 `startJob` 은 id 가 없으면 작업 칸을 열지 않는다).
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
@@ -166,7 +169,8 @@
 ## 예측 비교·타일
 
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 모델이 모르는 클래스의 라벨과 영역이 반 이상 덮은 자리는
-  견주지 않는다(예측 하한만 label_qa 0.10, P 는 `predict.conf`). **자동 라벨링(`AutoLabeler`)은 예열하지 않는다** — 첫 추론이 CUDA
+  견주지 않는다(예측 하한만 label_qa 0.10, P 는 `predict.conf`). 안 쓰는 모델 클래스 거르기(`classes=keep_ids`)·합친 클래스의 겹친
+  박스 지우기(`_nms_merged`)는 자동 라벨링과 같게 건다(차량 겹침 정리는 아래대로 걸지 않는다). **자동 라벨링(`AutoLabeler`)은 예열하지 않는다** — 첫 추론이 CUDA
   초기화로 길어지면 'NMS time limit exceeded' 경고만 남기고 검출이 잘릴 수 있다(한 번 봤고 조건은 모른다).
 - **타일 추론(`tiling.py` — 운영 조합·문턱·측정은 그 머리말과 docs/experiments-old.md '타일 추론'·docs/experiments.md '통째 1280 + 작은
   박스만 타일')** 은 자동 라벨링의 선택지다. 예측 비교(P)는 통째 그대로다.

@@ -596,6 +596,35 @@ def test_merge_class_does_not_count_a_negative_class_number_as_the_last_class(tm
     assert merge_class.approved_counts(s, ["car", "truck", "van"]) == {"van": 1, "cls_-1": 1}
 
 
+def test_merge_class_warns_instead_of_failing_when_classes_txt_cannot_be_written(tmp_path, monkeypatch, capsys):
+    """합친 뒤 classes.txt 를 못 쓰면(다른 프로그램이 쥐었다·경로가 틀렸다) DB 는 이미 바뀌었으니 경고만 한다 — 전에는 그대로 써서
+    traceback 으로 끝나 실패처럼 보였다(2026-12-09 Gemini 묶음 15 P3). 서버와 같은 `config.write_classes_txt` 로 쓰고, 쓸 수 있으면
+    임시 파일 없이 목록이 그대로 남는다."""
+    import yaml
+
+    import merge_class
+
+    s, cfg, a, b, c = _merge_db(tmp_path)
+    raw = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x", encoding="utf-8")
+    raw["data"]["classes_txt"] = str(blocker / "classes.txt")                  # 폴더 자리에 파일 — 쓸 수 없다
+    cfg.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg), "--apply"])
+    assert merge_class.main() == 0
+    said = capsys.readouterr().out
+    assert "합쳤습니다" in said and "[경고]" in said and "classes.txt" in said
+    assert s.get_classes() == ["car", "truck"]
+    # 쓸 수 있는 자리면 그대로 쓴다
+    s2, cfg2, *_ = _merge_db(tmp_path / "ok")
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg2), "--apply"])
+    assert merge_class.main() == 0
+    from autolabel.config import Config
+
+    txt = Config.load(cfg2).classes_txt
+    assert txt.read_text(encoding="utf-8") == "car\ntruck\n" and not txt.with_name(txt.name + ".tmp").exists()
+
+
 
 def test_import_proposals_scores_without_boxes_the_masks_drop(cfg, store, add_image):
     """OWLv2 후보를 넣은 뒤 매기는 우선순위도 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — a0bd31f 와 같은 규칙).

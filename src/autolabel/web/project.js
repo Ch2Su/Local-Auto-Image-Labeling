@@ -212,10 +212,13 @@ async function openNewProject() {
   npRender();               // 만드는 중에 다시 연 창은 처음부터 '만드는 중…'(busy — 2026-12-05 264755c 검증 C5)
   $("#np-name").focus();
 
+  // 이 창의 표 — 목록을 받는 사이 닫고 다시 열었으면 새 창의 칸을 옛 답으로 덮지 않는다(새 창은 제 요청을 보냈다 — 덮으면 새 창에서 고른
+  // 가중치가 '목록에서 고르기…' 로 돌아간다. 시작 모델 창 openModelChange 와 같다 — 2026-12-09 Gemini 묶음 15 P3)
+  const dlg = NP.dlg;
   try {
     const data = await rootApi("/api/projects/weights");
     const sel = $("#np-weights");
-    if (!sel) return;                                  // 그 사이 닫았다
+    if (!modalIs(dlg) || !sel) return;                 // 그 사이 닫았거나 다시 열었다
     const opts = (data.weights || []).map((w) => {
       const uses = w.uses && w.uses.length ? ` · ${w.uses.join(", ")}` : "";
       return `<option value="${esc(w.path)}">${esc(w.path)} (${npMB(w.size)}${esc(uses)})</option>`;
@@ -223,7 +226,7 @@ async function openNewProject() {
     sel.innerHTML = `<option value="">${opts.length ? "목록에서 고르기…" : "weights/·models/ 에 가중치가 없습니다 — 아래에 경로를 적으세요"}</option>` + opts.join("");
   } catch (err) {
     const sel = $("#np-weights");
-    if (sel) sel.innerHTML = `<option value="">목록을 받지 못했습니다 — 아래에 경로를 적으세요</option>`;
+    if (modalIs(dlg) && sel) sel.innerHTML = `<option value="">목록을 받지 못했습니다 — 아래에 경로를 적으세요</option>`;
   }
 }
 

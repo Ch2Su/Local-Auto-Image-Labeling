@@ -189,6 +189,8 @@ def find_breaks(tracks: dict[int, list[Det]], n_frames: int, dt: float, width: i
         vx, vy = velocity(tracks[e], dt)
         size = max(le.w, le.h)
         area = le.w * le.h
+        if size <= 0:
+            continue                    # 넓이 없는 끝 박스(좌표가 한 점) — 거리를 그 크기로 나눌 수 없다(전에는 ZeroDivisionError, 묶음 15 P3)
         for s in starts:
             if s == e:
                 continue

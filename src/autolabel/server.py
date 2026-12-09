@@ -1097,8 +1097,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(400, "이미지를 고르세요.")
         if payload.rev is not None and len(ids) != 1:
             raise HTTPException(400, "rev 는 한 장일 때만 보냅니다.")
+        # 끝의 #xxxx — 같은 초에 같은 장수로 두 번 보내도(두 탭) 묶음 이름이 겹쳐 되돌리기가 둘을 함께 되돌리지 않게(다른 일괄
+        # 수정과 같다 — 2026-12-09 Gemini 묶음 15 P3)
         batch = (f"{datetime.now():%m-%d %H:%M:%S} 미라벨로 {len(ids)}장"
-                 + (f" (id {ids[0]})" if len(ids) == 1 else "") + " — 라벨 지움")
+                 + (f" (id {ids[0]})" if len(ids) == 1 else "") + f" — 라벨 지움 #{secrets.token_hex(2)}")
         try:
             got = store.unlabel_pending(ids, batch=batch,
                                         expect_revs=None if payload.rev is None else {ids[0]: payload.rev})
@@ -2015,10 +2017,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             return {**out, "queue": queue}
         mine = next((q for q in queue if q["id"] == it.id), None)
         if mine is None:
-            # 세운 뒤 대기열을 다시 읽는 사이 앞 작업이 끝나 이 항목이 시작했다 — 시작한 작업으로 답한다(화면이 작업 칸을 연다)
-            cur = jobs.current()
-            if cur is not None and cur.key == it.key:
-                return {**cur.to_dict(), "queue": queue}
+            # 세운 뒤 대기열을 다시 읽는 사이 앞 작업이 끝나 이 항목이 시작했다 — 시작한 작업으로 답한다(화면이 작업 칸을 연다).
+            # 지금 작업이 아니어도(벌써 끝나 다음 항목이 이어 시작했다) 그 항목에서 시작한 작업을 찾는다 — 전에는 지금 작업만 보아
+            # `queued: null`·id 없는 답이 나가 화면이 watchJob(undefined) 를 불렀다(2026-12-09 Gemini 묶음 15 P3)
+            started = jobs.started_from(it.id)
+            if started is not None:
+                return {**started.to_dict(), "queue": queue}
         return {"queued": mine, "already": "waiting" if how == "waiting" else None, "queue": queue}
 
     @app.post("/api/jobs/train")

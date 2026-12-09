@@ -117,6 +117,19 @@ def test_reverting_a_mask_template_batch_leaves_status_alone(store, add_image):
     assert status_of(store, a) == "unlabeled" and store.get_masks(a) == []
 
 
+def test_reverting_masks_is_not_blocked_by_a_box_outside_the_class_list(store, add_image):
+    """영역만 되돌리는 장은 박스를 바꾸지 않는다 — 그 장의 지금 박스에 목록 밖 번호가 있어도(앱 밖에서 쓴 줄 등) 영역은 되돌린다
+    (2026-12-09 Gemini 묶음 15 P3). 전에는 지금 박스까지 클래스 검사에 넣어 묶음 전체가 ValueError 로 멈췄다. 박스를 되살리는 줄의
+    검사는 그대로다(test_store 의 클래스를 뺀 묶음 되돌리기)."""
+    n = len(store.get_classes())
+    a = add_image("a.jpg", status="pending", size=(100, 100), boxes=[box(cls=n + 3)])
+    b = add_image("b.jpg", status="pending", size=(100, 100), boxes=[box()])
+    assert store.apply_mask_template([a, b], [MASK], mode="add", batch="m1")["changed"] == 2
+    assert store.revert_batch("m1") == (2, 0)
+    assert store.get_masks(a) == [] and store.get_masks(b) == []
+    assert [x.cls for x in store.get_boxes(a)] == [n + 3]
+
+
 # ───────────────────────────── server ─────────────────────────────
 
 def test_endpoint_unlabels_one_image_with_its_rev_and_reverts(client, store, add_image):
@@ -131,6 +144,30 @@ def test_endpoint_unlabels_one_image_with_its_rev_and_reverts(client, store, add
     back = client.post("/api/history/batch/revert", json={"batch": body["batch"]})
     assert back.status_code == 200, back.text
     assert status_of(store, a) == "pending" and n_boxes(store, a) == 2
+
+
+def test_two_unlabels_in_the_same_second_are_separate_batches(client, store, add_image, monkeypatch):
+    """같은 초에 같은 장수를 두 번 미라벨로 보내면(두 탭) 묶음 이름이 같아 변경 기록이 하나로 합치고, 하나를 되돌리면 다른 것까지
+    되돌렸다(2026-12-09 Gemini 묶음 15 P3) — 다른 일괄 수정처럼 끝에 #xxxx 를 붙인다. 시각을 못 박아 같은 초를 만든다."""
+    from datetime import datetime as real
+
+    class Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 12, 9, 12, 0, 0)
+
+    monkeypatch.setattr("autolabel.server.datetime", Frozen)
+    a = add_image("a.jpg", status="pending", boxes=[box()])
+    b = add_image("b.jpg", status="pending", boxes=[box(), box(cx=0.2)])
+    one = client.post("/api/bulk/unlabel", json={"ids": [a]}).json()["batch"]
+    assert client.post("/api/history/batch/revert", json={"batch": one}).status_code == 200
+    two = client.post("/api/bulk/unlabel", json={"ids": [a]}).json()["batch"]
+    three = client.post("/api/bulk/unlabel", json={"ids": [b]}).json()["batch"]
+    assert one != two and len({one, two, three}) == 3
+    # 마지막 것만 되돌리면 그 장만 돌아온다 — a 는 미라벨 그대로
+    assert client.post("/api/history/batch/revert", json={"batch": three}).status_code == 200
+    assert status_of(store, b) == "pending" and n_boxes(store, b) == 2
+    assert status_of(store, a) == "unlabeled" and n_boxes(store, a) == 0
 
 
 def test_endpoint_gives_no_batch_when_no_box_was_removed(client, store, add_image):
