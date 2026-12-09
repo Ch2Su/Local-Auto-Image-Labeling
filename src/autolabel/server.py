@@ -1945,7 +1945,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             with ingest_lock:
                 # 이 스캔이 새로 등록한 미라벨 이미지는 작업 배치 하나가 된다 (workbatch.py)
                 report = ingest_as_batch(cfg, store, "scan")
-            discover_classes(cfg, store)
+            # 목록 쓰기만 class_lock 안에서 (2026-12-09, Gemini 리뷰 묶음 15) — 클래스 더하기는 작업 큐 밖이라(jobs.idle 이 없다)
+            # 전에는 이 쓰기와 겹쳐, DB 목록이 비었을 때 방금 더한 이름을 임시 이름(class_0)으로 덮고 classes.txt 도 서로 덮었다.
+            # 스캔 본체는 그대로 잠금 밖이다(몇 분 동안 더하기를 세우지 않게 — 아래 '영상 캡처' 머리 주석)
+            with class_lock:
+                discover_classes(cfg, store)
             print(report.summary())
             return {"counts": store.counts(), "classes": store.get_classes(), "work": report.work}
 
@@ -2188,9 +2192,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     # 넣기는 class_lock 도 쥔다 — 작업 큐 밖이라 jobs.idle 이 막지 못해, 스캔이 시드 COCO 의 카테고리를
     # 읽어 둔 목록의 번호로 잇는 사이 맨 끝 클래스를 지우면 그 시드 박스가 목록 밖 번호로 남았다(다음에 더한 클래스가 가져갔다). 잠금
     # 순서는 capman.commit_lock → ingest_lock → class_lock — class_lock 을 쥔 길(클래스 더하기·지우기·목록·시작 모델 바꾸기)은 앞의
-    # 둘을 쥐지 않는다. 다른 프로세스(CLI 스캔)와는 store.ingest_batch(check_classes) 가 쓰는 순간 본다. '폴더 스캔' 작업은 쥐지
-    # 않는다 — 작업 큐에서 돌아 클래스 지우기·목록 바꾸기·시작 모델 바꾸기(jobs.idle)와 겹치지 않고, 몇 분 걸리는 스캔 동안 클래스
-    # 더하기를 세우지 않게(더하기는 뒤에 붙이기만 해 스캔의 번호를 바꾸지 않는다).
+    # 둘을 쥐지 않는다. 다른 프로세스(CLI 스캔)와는 store.ingest_batch(check_classes) 가 쓰는 순간 본다. '폴더 스캔' 작업은 스캔
+    # 본체에서는 쥐지 않는다 — 작업 큐에서 돌아 클래스 지우기·목록 바꾸기·시작 모델 바꾸기(jobs.idle)와 겹치지 않고, 몇 분 걸리는
+    # 스캔 동안 클래스 더하기를 세우지 않게(더하기는 뒤에 붙이기만 해 스캔의 번호를 바꾸지 않는다). 스캔 뒤의 목록 쓰기
+    # (discover_classes)만 ingest_lock 을 놓은 뒤 class_lock 안에서 한다(job_scan).
 
     def _capture_ingest(mine=None, note: str | None = None):
         with ingest_lock, class_lock:

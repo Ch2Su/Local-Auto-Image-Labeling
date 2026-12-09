@@ -2234,13 +2234,18 @@ class Store:
         expect_rev: int | None = None,
         check_classes: bool | Mapping[int, str] = False,
         score: Callable[[list[Box]], float] | None = None,
+        status: str | None = None,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
         돌려준 버전을 화면이 다음 저장의 expect_rev 로 쓴다. check_classes 면 같은 트랜잭션 안에서 박스의 클래스 번호가 지금
         목록에 있는지 보고, 없으면 아무것도 쓰지 않고 `UnknownClass` — 검수 서버의 저장·되돌리기. {번호: 이름}(화면이 번호를 고를 때
         든 목록)이면 이름까지 보고 다르면 `ClassesChanged`(아무것도 안 씀 — `_check_classes`). score 를 주면 uncertainty 대신
-        같은 트랜잭션에서 쓴 뒤의 가릴 영역으로 다시 매긴다(`_score_now` — 가려져 학습에서 빠지는 박스는 세지 않는다)."""
+        같은 트랜잭션에서 쓴 뒤의 가릴 영역으로 다시 매긴다(`_score_now` — 가려져 학습에서 빠지는 박스는 세지 않는다).
+        status 를 주면 같은 쓰기에서 상태도 바꾼다 — 박스를 바꾸며 승인을 검수 대기로 돌리는 도구(`tools/import_proposals.py`)가
+        expect_rev 와 함께 써, 본 뒤에 휴지통·건너뜀으로 간 장을 되살리지 않는다(상태 바꾸기도 편집 버전을 올린다)."""
+        if status is not None and status not in STATUSES:
+            raise ValueError(f"알 수 없는 상태: {status}")
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
@@ -2264,6 +2269,9 @@ class Store:
             if model_version is not None:
                 fields.append("model_version=?")
                 args.append(model_version)
+            if status is not None:
+                fields.append("status=?")
+                args.append(status)
             args.append(image_id)
             con.execute(f"UPDATE images SET {', '.join(fields)} WHERE id=?", args)
             row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()

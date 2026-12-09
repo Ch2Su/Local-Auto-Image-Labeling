@@ -147,6 +147,35 @@ def test_the_rule_is_source_or_camera_key():
     assert not lqc.local_only(None, None)
 
 
+def test_its_frames_are_held_too(cfg, store, tmp_path):
+    """국가교통정보센터(ITS) 영상의 프레임도 밖으로 보내지 않는다 (2026-12-09, Gemini 리뷰 묶음 15) — 키를 `its-` 로 등록한 카메라,
+    그리고 영상 캡처가 카메라를 고르지 않고 넣어 자동 등록한 카메라 가운데 장소에 ITS 받기 도구의 파일 이름이 적힌 것. 전에는
+    AI Hub 만 막아 그 크롭이 Claude API 로 나갈 수 있었다. 등록 파일을 못 읽으면 가를 수 없으니 멈춘다."""
+    assert lqc.local_only("collected", "its-1234") and not lqc.local_only("collected", "xits-1")
+    cfg.cameras.write_text(
+        "cameras:\n"
+        "  cam-01:\n    kind: cctv\n    place: 시험 장소 A\n"
+        "  vid-05:\n    kind: cctv\n    place: 모름 — 영상 its-1234_20261124_101500.mp4\n"
+        "  vid-06:\n    kind: cctv\n    place: 모름 — 영상 clip-its.mp4\n", encoding="utf-8")
+    ids = {}
+    for name, camera in (("a", "cam-01"), ("b", "its-1234"), ("c", "vid-05"), ("d", "vid-06")):
+        path = tmp_path / "img" / f"{name}.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", SIZE, GRAY).save(path, "JPEG", quality=95)
+        store.ingest_batch([{"path": str(path), "source": "collected", "width": SIZE[0], "height": SIZE[1],
+                             "status": "approved", "boxes": labels(), "camera": camera}])
+        with store.connect() as con:
+            ids[name] = int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+    qa = tmp_path / "qa"
+    write_candidates(qa, [("missing", i) for i in ids.values()])
+    items, images, _gt, held = lqc.build_items(cfg, qa, 0, 0)
+    assert held == {ids["b"], ids["c"]} and set(images) == {ids["a"], ids["d"]}
+    assert {it["image_id"] for it in items} == {ids["a"], ids["d"]}
+    cfg.cameras.write_text("cameras: [\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="카메라 등록 파일을 읽지 못해"):
+        lqc.build_items(cfg, qa, 0, 0)
+
+
 def test_the_rule_names_what_the_import_tool_writes():
     """넣는 도구가 출처 이름이나 키 꼴을 바꾸면 여기서 어긋난다 — 출처는 같은 값, 키는 그 도구가 쓰는 꼴을 전부 막고 더 넓다."""
     import import_aihub_pm as ah

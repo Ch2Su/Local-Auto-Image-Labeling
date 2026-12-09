@@ -47,14 +47,17 @@ def got(table, tmp_path_factory) -> dict:
         "const localStorage = { setItem() {} }, VIEW_KEY = 'view', S = { predOn: false };",
         "const closeMenus = () => {}, markCurrent = () => {}, fetchPreds = () => {};",
         "const resizeCanvas = () => { calls.push('resizeCanvas'); };",
-        "let VIEW = 'label';",
+        "let VIEW = 'label', drag = null;",
+        "const toast = (m) => { calls.push('toast:' + m); };",
+        # 진짜 dropDrag 는 test_js_drag 가 돌린다 — 여기서는 끌기가 있을 때 불렸는지만
+        "const dropDrag = () => { if (drag) { calls.push('dropDrag:' + drag.mode); drag = null; } };",
         # 보기마다의 진짜 함수 자리 — 불렸는지만 적는다
         *(f"const {n}Show = () => {{ calls.push('{n}Show'); }}, {n}Hide = () => {{ calls.push('{n}Hide'); }}, "
           f"{n}Key = (e) => {{ calls.push('{n}Key:' + e.key); }};" for n in NAMES),
         table,
         # 나중에 누가 보기를 하나 더했다 — 표에 show·hide 만 적고 keydown 은 손대지 않았다
         "VIEWS.brandnew = { show: () => { calls.push('newShow'); }, hide: () => { calls.push('newHide'); } };",
-        *(js_function(app, name) for name in ("viewOf", "setView", "viewKeydown")),
+        *(js_function(app, name) for name in ("viewOf", "setView", "viewSwitchBlock", "viewKeydown")),
         "const press = async (key, mods = {}) => {",
         "  const e = { key, ctrlKey: false, metaKey: false, altKey: false, ...mods, preventDefault() {} };",
         "  const handled = viewKeydown(e);",
@@ -88,6 +91,17 @@ def got(table, tmp_path_factory) -> dict:
         "  out.same = await go('brandnew');",
         "  out.to_label = await go('label');",
         "  out.unknown = [viewOf('toString'), viewOf('label'), viewOf(null), viewOf('health') === VIEWS.health];",
+        # 끄는 중·그리는 중의 V (2026-12-09, Gemini 리뷰 묶음 15)
+        "  drag = { mode: 'move' }; out.drag_v = [...await press('v'), drag && drag.mode];",
+        "  drag = null; S.cur = { id: 3 }; S.poly = { id: 3, pts: [[1, 1]] };",
+        "  out.poly_v = await press('ㅍ');",
+        "  out.poly_v_repeat = await press('v', { repeat: true });",
+        "  S.poly = { id: 9, pts: [[1, 1]] };",          # 다른 이미지에 남은 다각형 — 지금 이미지에 그리는 중이 아니다
+        "  out.other_poly_v = await press('v');",
+        "  S.poly = { id: 3, pts: [[1, 1]] };",          # 이미지 보기에서 돌아가는 V 는 막지 않는다
+        "  out.back_with_poly = await press('v');",
+        "  drag = { mode: 'new' };",                     # 단추로 떠난다 — 끌던 것을 놓는다
+        "  out.button_leave = [...await go('health'), drag];",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -152,3 +166,16 @@ def test_a_view_added_to_the_table_is_safe_without_touching_keydown(got):
     assert got["same"] == [[], ["view-brandnew"]]                          # 같은 보기로는 다시 들어가지 않는다
     assert got["to_label"] == [["newHide", "resizeCanvas"], []]
     assert got["unknown"] == [None, None, None, True]                      # 'toString' 같은 이름이 보기로 읽히지 않는다
+
+
+def test_v_does_not_leave_labeling_while_dragging_or_drawing(got):
+    """끄는 중·지금 이미지에 다각형을 그리는 중의 V 는 보기를 바꾸지 않고 알리기만 한다(2026-12-09, Gemini 리뷰 묶음 15 — 전에는 V 가
+    다각형·사각형의 키 처리보다 먼저 받아 이미지 보기로 넘어갔고, 숨은 캔버스에서 끌기가 이어져 엉뚱한 자리에 박스가 생기거나 옮기던
+    박스가 따라 움직였다). 키 반복은 알리지 않는다. 막는 것은 라벨링에서 나갈 때뿐이고, 단추 등 다른 길로 떠나면 setView 가 끌던 것을
+    놓는다(dropDrag — 무엇을 남기고 버리는지는 test_js_drag)."""
+    assert got["drag_v"] == [True, "label", ["toast:마우스를 누른 채 끄는 중입니다 — 놓은 뒤 보기를 바꾸세요"], "move"]
+    assert got["poly_v"] == [True, "label", ["toast:그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 보기를 바꾸세요"]]
+    assert got["poly_v_repeat"] == [True, "label", []]
+    assert got["other_poly_v"] == [True, "gallery", ["galleryShow"]]
+    assert got["back_with_poly"] == [True, "label", ["galleryHide", "resizeCanvas"]]
+    assert got["button_leave"] == [["dropDrag:new", "healthShow"], ["view-full", "view-health"], None]

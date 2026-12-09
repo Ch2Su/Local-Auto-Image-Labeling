@@ -1217,6 +1217,19 @@ function stopNativeDrag(e) {
 }
 document.addEventListener("dragstart", stopNativeDrag, true);
 
+/** 라벨링을 떠날 때(setView) 끌던 것을 놓는다 (2026-12-09, Gemini 리뷰 묶음 15). 남겨 두면 숨은 캔버스 위의 mousemove·mouseup 이
+ *  옮기던 박스를 계속 옮기거나, 크기가 0 인 캔버스로 잰 자리에 새 박스·영역을 만들어 보지 않는 사이 자동 저장했다.
+ *  - 옮기기·크기 조절·꼭짓점 끌기는 **onMouseUp 으로 끝낸다** — 그 분기는 놓은 자리를 보지 않고, 손댄 박스를 사람이 고친 것
+ *    (origin human)으로 두는 일이 거기 있다(web/CLAUDE.md '끌기를 끝내는 새 길도 onMouseUp').
+ *  - 새 박스·가릴 영역·SAM 범위·다각형 점·화면 끌기는 놓은 자리가 있어야 뜻이 있으니 아무것도 만들지 않고 버린다(Esc 와 같다). */
+function dropDrag() {
+  if (!drag) return;
+  if (drag.mode === "move" || drag.mode === "resize" || drag.mode === "vertex") { onMouseUp({}); return; }
+  drag = null;
+  renderMode();
+  draw();
+}
+
 canvas.addEventListener("wheel", (e) => {
   if (!S.cur) return;
   e.preventDefault();
@@ -3783,8 +3796,10 @@ function renderBatches(batches) {
       // 지금 열린 창이 일괄 수정 묶음 보기면 목록을 새로 — 그새 닫았거나 다른 창(다른 보기의 변경 기록도)을 열었으면 알림만. 기다린
       // 뒤에 본다(지금 이미지를 다시 읽는 사이에 닫았을 수 있다 — modal-app-2)
       if (modalIs(AUDIT.dlg) && AUDIT.mode === "bulk") openAudit("bulk");
-      // 이미지 보기면 칸도 새로 받는다 — 되돌린 장의 박스 수·상태가 바뀌었다('미라벨로' 를 되돌린 뒤 0 이 남았다, 2026-12-07)
-      if (VIEW === "gallery") galleryLoad();
+      // 목록도 새로 받는다 — 되돌린 장의 박스 수·상태가 바뀌었다('미라벨로' 를 되돌린 뒤 0 이 남았다, 2026-12-07). 이미지 보기면
+      // 그 칸도 함께(loadImageList 가 galleryLoad 를 부른다). 2026-12-09(Gemini 리뷰 묶음 15) 전에는 이미지 보기에서만 받아, 라벨링
+      // 보기의 왼쪽 목록은 옛 박스 수로 남았다 — 같은 자리 일괄 수정의 적용과 같은 길이다
+      loadImageList().catch(() => {});
     };
   });
 }
@@ -4193,13 +4208,24 @@ function togglePred(on = !S.predOn) {
   else { clearTimeout(S._predTimer); S.pred = null; S.predLoading = false; S.findings = []; S.findHot = -1; draw(); }
 }
 
-/** 서버에서 박스가 바뀌었을 때(일괄 수정·되돌리기) 지금 이미지의 박스를 다시 읽는다. */
+/** 서버에서 박스가 바뀌었을 때(일괄 수정·되돌리기) 지금 이미지의 박스를 다시 읽는다.
+ *  상태·우선순위·정보 줄·목록의 그 줄도 서버 값으로 맞춘다(2026-12-09, Gemini 리뷰 묶음 15) — '미라벨로' 묶음을 되돌리면 서버는 그
+ *  장을 검수 대기로 돌리는데, 전에는 박스만 다시 읽어 화면은 미라벨인 채로 '미라벨로' 단추가 숨고 정보 줄·목록의 박스 수가 옛 값이었다.
+ *  열었을 때의 박스 수(S.loadedCount — 저장 표시가 '박스 3→0' 처럼 줄어든 것을 알린다)도 다시 읽은 수로. */
 async function reloadCurrentBoxes() {
   if (!S.cur || !(await saveBeforeLeaving())) return;
   const id = S.cur.id;
   const meta = await api(`/api/images/${id}`);
   if (!S.cur || S.cur.id !== id) return;
   S.cur.rev = meta.rev;     // 다시 읽은 박스의 편집 버전 — 다음 저장이 이것과 견준다
+  S.cur.status = meta.status;
+  S.cur.uncertainty = meta.uncertainty;
+  S.loadedCount = meta.boxes.length;
+  const row = S.images.find((im) => im.id === id);
+  if (row) row.status = meta.status;
+  setRowBoxes(id, meta.boxes.length, meta.uncertainty);
+  renderStatusButtons();
+  renderImgMeta(meta);
   S.boxes = meta.boxes.map((b) => ({ ...b, cls0: b.cls }));
   polyCancel("그리던 다각형을 버렸습니다 (서버에서 다시 읽음)");
   S.masks = (meta.masks || []).map(maskFromWire);
@@ -5596,6 +5622,9 @@ function viewOf(name) {
 
 async function setView(v) {
   if (v === VIEW) return;
+  // 라벨링을 떠나면 끌던 것을 놓는다(dropDrag — 숨은 캔버스에서 끌기가 이어지지 않게). V 는 viewKeydown 이 끄는 동안 막고, 여기는
+  // 다른 길(Tab 으로 간 단추를 Space 로 누름 등)
+  if (!viewOf(VIEW)) dropDrag();
   viewOf(VIEW)?.hide();
   VIEW = v;
   const view = viewOf(v);
@@ -5613,6 +5642,16 @@ async function setView(v) {
   }
 }
 
+/** 라벨링에서 V 로 보기를 바꾸지 않는 때의 알림 글, 바꿔도 되면 "" (2026-12-09, Gemini 리뷰 묶음 15) — 마우스를 누른 채 끄는
+ *  중(drag)이거나 지금 이미지에 다각형을 그리는 중. 전에는 V 가 다각형·사각형의 키 처리(polyKey·rectKey)보다 먼저 받아 그대로
+ *  이미지 보기로 넘어갔다 — 숨은 캔버스에서 끌기가 이어지고, 그리던 다각형은 Enter·Esc 가 닿지 않는 채 남았다. Q·E·T 처럼 키만
+ *  막는다(보기 단추는 그대로 — 그 길은 setView 가 끌기를 놓는다, 다각형은 남아 돌아오면 이어 그린다). */
+function viewSwitchBlock() {
+  if (drag) return "마우스를 누른 채 끄는 중입니다 — 놓은 뒤 보기를 바꾸세요";
+  if (S.cur && S.poly && S.poly.id === S.cur.id) return "그리던 다각형이 있습니다 — Enter 로 닫거나 Esc 로 버린 뒤 보기를 바꾸세요";
+  return "";
+}
+
 /** 지금 보기가 이 키를 가져가는가 — 라벨링이 아닌 보기에서는 키를 그 보기에 넘기거나(key) **버리고** true 를 돌려준다.
  *  숨은 라벨링 이미지에 Space(승인)·S·Q 가 먹으면 안 된다. V(라벨링 ↔ 이미지 보기)는 라벨링과 vToggle 보기에서만 먹는다 —
  *  영상 캡처·데이터 점검에서는 V 도 보기를 바꾸지 않는다. */
@@ -5620,6 +5659,8 @@ function viewKeydown(e) {
   const view = viewOf(VIEW);
   if ((!view || view.vToggle) && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "v" || e.key === "V" || e.key === "ㅍ")) {
     e.preventDefault();
+    const busy = view ? "" : viewSwitchBlock();
+    if (busy) { if (!e.repeat) toast(busy); return true; }
     setView(view ? "label" : "gallery");
     return true;
   }

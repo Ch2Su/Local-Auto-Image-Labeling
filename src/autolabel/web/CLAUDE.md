@@ -107,7 +107,9 @@
 - **박스·영역을 고르려고 누른 손의 떨림은 옮기기가 아니다** — 옮기기·크기 조절·꼭짓점 끌기는 누른 자리에서 `CLICK_SLOP`(6 화면 px —
   `pastClickSlop`)을 넘어야 시작한다(이유·실측은 그 주석 — 화면 끌기·다각형 첫 점의 4px 판정은 따로다). **mouseup 을 놓쳐도 끌기는 끝난다**(`stopNativeDrag`, `onMouseMove` 의
   `e.buttons === 0`). 마우스 처리기는 `tests/test_js_drag.py` 가 글자로 떼어 돌리니 이름·모양을 바꾸면 그 `PARTS`·`OLD` 도 맞출 것.
-  **끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것**(origin human·자동 저장이 거기 있다).
+  **끌기를 끝내는 새 길도 `onMouseUp` 을 거칠 것**(origin human·자동 저장이 거기 있다). **라벨링을 떠나면 끌던 것을 놓는다** — 끄는 중·
+  다각형을 그리는 중의 V 는 막고(`viewSwitchBlock`), 다른 길로 떠나면 `setView` 가 `dropDrag`(옮기기·크기 조절은 onMouseUp 으로, 새 박스·
+  영역·화면 끌기는 버린다)를 부른다 — 숨은 캔버스에서 끌기를 잇지 말 것(`tests/test_js_views.py`·`test_js_drag.py`).
 - **`미라벨로`(`#btn-unlabel` → `unlabelCurrent`)는 검수 대기에서만 보이고 한 번 묻는다.** 승인과 같이 `S.statusBusy`(`navBusy`)를 쥐고,
   저장이 먼저, 이 화면의 rev 를 싣고(409 면 다시 읽기), 보낸 뒤 `S.cur.status` 를 바로 unlabeled 로 둔다. 이미지 보기의 `bulkUnlabel` 은
   고른 것 가운데 검수 대기만 보낸다(`tests/test_js_unlabel.py`). 이 단추가 보이면 1024px 창에서 윗줄(`foot-meta`)이 둘째 줄로 간다
@@ -118,7 +120,8 @@
 - **편집 버전 `images.rev` 로 두 탭·작업의 저장이 서로를 덮지 않게 한다.** 화면은 `S.cur.rev` 를 박스 저장·상태 바꾸기에 싣고 다르면
   409(아무것도 안 씀). 박스 저장의 409 는 그린 것을 화면에 둔 채 사람이 고를 때까지 다시 보내지 않고, 상태의 409 는 다시 읽고 다시
   누르게 한다(보지 않은 것을 승인하지 않게). **서버가 지금 이미지를 바꾼 뒤 그 화면에 머무는 새 길은 응답·다시 읽은 `rev` 를
-  `S.cur.rev` 로 받을 것**(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`).
+  `S.cur.rev` 로 받을 것**(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`). 상태도
+  바뀌었을 수 있으면 `S.cur.status`·단추·정보 줄·목록의 그 줄까지(`reloadCurrentBoxes` — 되돌리기가 미라벨을 검수 대기로 돌린다).
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
 
 ## 가릴 영역 (화면)
@@ -149,6 +152,8 @@
 - **뽑은 프레임은 끌지 않는다**(크롬은 페이지 안 `<img>` 를 끌어도 파일로 실어 끌어다 놓기가 영상으로 받는다). 끌기가 없으면 끌었다
   놓은 것이 클릭이 되므로 칸 클릭에 새 처리를 더하면 `capWasDrag` 검사 뒤에 둘 것.
 - 화면 `capReset` 은 타이머와 `C.startPending` 을 함께 버린다(`tests/test_js_capture.py`).
+- '캡처 시작'(`capRun`)은 답을 기다리는 동안 다시 보내지 않는다(`C.starting` — 그 영상의 `C.seq` 일 때만 막는다). 둘째 요청이 `C.seq` 를
+  올리면 첫 요청의 성공한 답을 버려 화면이 진행을 받지 않는다.
 
 ## 데이터 점검·작업 배치 화면
 

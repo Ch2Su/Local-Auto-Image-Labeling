@@ -53,6 +53,8 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
 from autolabel.config import Config, resolve
@@ -277,10 +279,12 @@ def check_class_order(model_names, names: list[str], weights: str) -> None:
 
 
 def write_yaml(path: Path, root: Path, val: str, names: list[str]) -> Path:
-    """학습은 하지 않으므로 train 도 val 과 같게 둔다. val 은 폴더나 이미지 목록 txt."""
-    listing = "\n".join(f"  {i}: {n}" for i, n in enumerate(names))
-    path.write_text(f"path: {root}\ntrain: {val}\nval: {val}\ntest: {val}\nnames:\n{listing}\n",
-                    encoding="utf-8")
+    """학습은 하지 않으므로 train 도 val 과 같게 둔다. val 은 폴더나 이미지 목록 txt.
+
+    yaml.safe_dump 로 쓴다(2026-12-09, Gemini 리뷰 묶음 15 P3) — 전에는 글자를 이어 붙여, ': '·'#' 가 든 경로나 클래스 이름이 다른
+    값으로 읽혔다. width 를 넓혀 빈칸이 든 긴 경로도 한 줄로 둔다(기본 80자에서 접힌다)."""
+    spec = {"path": str(root), "train": val, "val": val, "test": val, "names": dict(enumerate(names))}
+    path.write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False, width=10_000), encoding="utf-8")
     return path
 
 
@@ -393,7 +397,13 @@ def main():
     plan = []
     if args.data:
         data = resolve(args.data)
-        print(f"데이터셋 {data} (이미 있는 것)")
+        try:
+            spec = yaml.safe_load(data.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise SystemExit(f"데이터셋 {data} 를 읽지 못했습니다: {exc}") from None
+        if not isinstance(spec, dict) or not spec.get(args.split):
+            raise SystemExit(f"데이터셋 {data} 에 '{args.split}' 분할이 없습니다 — 그 yaml 에 있는 분할을 --split 으로 고르세요.")
+        print(f"데이터셋 {data} (이미 있는 것) — {args.split} 분할")
         plan.append((f"data:{data.name}", f"데이터셋 {data.name}", None, data))
     else:
         items = build_split(cfg, args.split, out, args.like, args.not_like)
@@ -438,7 +448,10 @@ def main():
     history = load_history(hist_path)
     new_recs = []
     for key, label, sub, data in plan:
-        res = model.val(data=str(data), split="val", imgsz=imgsz, device=cfg.device,
+        # 이 도구가 만든 yaml 은 train·val·test 가 같은 목록이라 val 로 잰다. --data 로 받은 yaml 은 --split 의 분할을 잰다 —
+        # 2026-12-09(Gemini 리뷰 묶음 15) 전에는 여기도 val 이라, 기본 --split test 로 학습 세트의 data.yaml 을 주면 val 을 재고
+        # 기록에는 test 로 남겼다. 그 yaml 에 그 분할이 없으면 위(--data)에서 멈춘다
+        res = model.val(data=str(data), split=args.split if args.data else "val", imgsz=imgsz, device=cfg.device,
                         workers=0, plots=False, verbose=False, validator=validator,
                         project=str(out.parent), name=f"{out.name}_{file_key(key)}_val", exist_ok=True)
         counts = sum((it["counts"] for it in sub), Counter()) if sub is not None else None

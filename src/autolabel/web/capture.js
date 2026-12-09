@@ -32,6 +32,7 @@ const C = {
   hintHtml: "",       // 시작 시각 안내 — 바뀔 때만 다시 쓴다(뽑는 동안 0.7초마다 그리면 누르던 버튼이 사라진다)
   xhr: null,          // 올리는 중인 요청
   committing: false,
+  starting: 0,        // 답을 기다리는 '캡처 시작' 요청의 순번(C.seq) — 0 이면 없다(capRun)
   shown: false,       // 이 보기가 떠 있나
   pv: -1,             // 크게 보는 프레임 (-1 = 닫힘)
   size: 220,
@@ -381,12 +382,18 @@ function capEstimate() {
   };
 }
 
+/** '캡처 시작'(단추·구간 칸의 Enter). 답을 기다리는 동안 다시 누른 것은 버린다(C.starting — 2026-12-09, Gemini 리뷰 묶음 15). 전에는
+ *  빨리 두 번 누르면 둘째가 C.seq 를 올려 첫 요청의 성공한 답을 버리고, 둘째는 서버가 409('이미 뽑는 중')로 막아 — 서버는 뽑는데
+ *  화면은 진행을 받지 않았다(첫 뽑기가 벌써 끝났으면 둘째가 묻지 않고 다시 뽑았다). 다른 영상을 열거나 비우면(C.seq 가 오름) 그
+ *  영상의 시작은 막지 않는다. */
 async function capRun() {
-  if (!C.cur || capRunning()) return;
+  if (!C.cur || capRunning() || (C.starting && C.starting === C.seq)) return;
   const est = capEstimate();
   if (!est.ok) { toast(est.text, true); return; }
   if (C.frames.length && !confirm(`다시 뽑으면 지금 뽑은 ${C.frames.length}장과 넣기/빼기 고른 것이 지워집니다. 계속할까요?`)) return;
   const sid = C.cur.sid, seq = ++C.seq;
+  C.starting = seq;
+  capRenderExtract();
   try {
     const d = await api(`/api/capture/${sid}/extract`, {
       method: "POST", body: { every: est.every, t_from: est.from, t_to: est.to },
@@ -407,6 +414,8 @@ async function capRun() {
     capStartPoll();
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    if (C.starting === seq) { C.starting = 0; capRenderExtract(); }
   }
 }
 
@@ -619,7 +628,8 @@ function capRenderExtract() {
   estEl.textContent = est ? est.text : "";
   estEl.classList.toggle("warn", !!est && !est.ok);
   const run = $("#cap-run");
-  run.disabled = !c || running || !est || !est.ok || ["uploading", "committing"].includes(c.state) || C.committing;
+  run.disabled = !c || running || !est || !est.ok || ["uploading", "committing"].includes(c.state) || C.committing
+    || (!!C.starting && C.starting === C.seq);       // 시작 요청이 답을 기다린다(capRun)
   run.textContent = c && C.frames.length && !running ? "다시 캡처" : "캡처 시작";
   $("#cap-stop").classList.toggle("hidden", !running);
   const prog = $("#cap-progress");

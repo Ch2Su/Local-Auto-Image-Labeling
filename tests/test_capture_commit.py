@@ -242,6 +242,40 @@ def test_a_reextract_that_ran_while_fingerprinting_stops_the_commit(cfg, session
     assert err.value.status == 404
 
 
+def test_closing_a_session_shuts_out_a_commit_or_reextract_while_it_waits_for_the_extractor(cfg, session):
+    """닫기(discard)가 뽑던 스레드를 기다리는 사이 (2026-12-09, Gemini 리뷰 묶음 15) — 고치기 전에는 닫는다는 표시를 기다린 뒤에야
+    달아서, 그사이 뽑기가 멈춰 상태가 stopped 가 되면 다른 화면의 넣기가 지나가 프레임을 미라벨 폴더로 옮겼다(닫은 세션인데).
+    다시 뽑기도 같은 틈으로 들어가 지울 폴더에 새 프레임을 만들었다. 이제 둘 다 404 이고 아무것도 옮기지 않는다."""
+    from autolabel.capture import CaptureError
+
+    man = manager(cfg)
+    s = man.get(SID)
+    seen: list = []
+
+    def attempt(fn, *a):
+        try:
+            seen.append(fn(*a))
+        except CaptureError as exc:
+            seen.append(exc.status)
+
+    class Extractor:                                         # 닫기가 기다리는 뽑기 스레드 — 기다리는 동안 다른 화면이 누른다
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            with s.lock:
+                s.state = "stopped"                          # 뽑기가 멈춤 신호를 보고 끝나며 상태를 적었다
+            attempt(man.commit, SID, "cam-01", "2026-11-10 12:00:00", [0, 1])
+            attempt(man.start_extract, SID, 1.0)
+
+    with s.lock:
+        s.state, s.thread = "extracting", Extractor()
+    assert man.discard(SID) is None
+    assert seen == [404, 404]
+    assert not cfg.unlabeled.exists() or not any(cfg.unlabeled.rglob("*.jpg"))
+    assert not session.exists() and SID not in man.sessions
+
+
 def test_the_next_auto_camera_skips_numbers_taken_in_another_case(cfg):
     """자동 카메라 번호는 대소문자를 가리지 않고 피한다 (2026-11-29, Gemini 리뷰) — Windows·macOS 는 폴더 이름의 대소문자를 안 가려,
     손으로 만든 `VID-03` 폴더가 있을 때 `vid-03` 을 고르면 같은 폴더에 섞였다(대문자 번호는 '가장 큰 번호' 에도 안 들었다)."""

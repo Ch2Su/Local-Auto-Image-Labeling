@@ -34,6 +34,8 @@ AI Hub 에서 받은 그림(source `aihub_pm`, 카메라 키 `ah-*`)은 약관�
 국외 반출에 합의를 요구해서(docs/provenance.md '공개 데이터셋') 사용자가 'Claude 는 AI Hub 그림을
 열지 않는다' 고 정했다. 그래서 그 그림의 후보는 건너뛰고 대조군으로도 쓰지 않는다 — `--dry-run` 도
 그 크롭을 만들지 않는다. 끄는 옵션은 없다(`local_only`). 그 후보는 사람이 직접 본다.
+국가교통정보센터(ITS) 영상의 프레임(카메라 키 `its-*`, 또는 장소에 ITS 받기 도구의 파일 이름이 적힌 자동 등록
+카메라 — `its_cameras`)도 같은 까닭으로 뺀다(2026-12-09).
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 from autolabel.config import Config, resolve
 from autolabel.masks import DROP, covered, from_row
 from autolabel.integrity import RefusedDB, open_readonly
+from autolabel.provenance import load_cameras
 from autolabel.yolo_io import display_size
 
 # USD / 1M 토큰 (입력, 출력). 2026-09-18 platform.claude.com/docs/en/about-claude/pricing
@@ -79,13 +82,28 @@ _Norm = namedtuple("_Norm", "cx cy w h")    # masks.covered 가 읽는 박스 �
 # 틀리면(scan 은 출처를 collected 로 적는다) 그 그림이 밖으로 나갈 수 있었다. 더 막는 쪽으로 틀리는 것은 괜찮다.
 # 출처와 카메라 키 **어느 쪽이든** 걸리면 뺀다 — 몇 장만 다른 카메라로 옮기면 키는 바뀌고 출처는 남는다.
 # 2026-11-30 — AI Hub '다각도 CCTV 생활안전'(`tools/import_aihub_mv.py` 의 `SOURCE`)도 같은 약관이라 더했다.
+# 2026-12-09(Gemini 리뷰 묶음 15) — 국가교통정보센터(ITS) 영상의 프레임도 뺀다: Claude 는 그 그림을 열지 않고(tools/CLAUDE.md
+# `track_eval` 줄) 밖으로 올리기 전에는 사용자에게 묻는다(docs/provenance.md 의 ITS 절 '이용 조건'). 키를 `its-` 로 등록한 카메라와,
+# 영상 캡처가 카메라를 고르지 않고 넣어 자동 등록한 카메라 가운데 장소에 ITS 받기 도구의 파일 이름이 적힌 것(`its_cameras`). 그
+# 영상을 다른 키로 손수 등록했으면 가려낼 수 없다.
 LOCAL_ONLY_SOURCES = frozenset({"aihub_pm", "aihub_mv"})
-LOCAL_ONLY_CAMERA = re.compile(r"^ah-")
+LOCAL_ONLY_CAMERA = re.compile(r"^(ah|its)-")
+ITS_VIDEO = re.compile(r"(?<![A-Za-z0-9])its-\d+_\d{8}_\d{6}")     # tools/its_incident_clips.py 의 파일 이름
 
 
 def local_only(source: str | None, camera: str | None) -> bool:
     """이 그림을 PC 밖으로 보내면 안 되는가."""
     return (source or "") in LOCAL_ONLY_SOURCES or bool(LOCAL_ONLY_CAMERA.match(camera or ""))
+
+
+def its_cameras(cfg: Config) -> set[str]:
+    """등록 파일에서 ITS 영상으로 넣은 카메라 — 영상 캡처의 자동 등록은 장소를 '모름 — 영상 <파일 이름>' 으로 적는다
+    (`capture._auto_camera`). 등록 파일을 못 읽으면 가를 수 없으니 멈춘다."""
+    try:
+        cams = load_cameras(cfg.cameras)
+    except ValueError as exc:
+        raise SystemExit(f"[중단] 카메라 등록 파일을 읽지 못해 밖으로 보내면 안 되는 카메라를 가를 수 없다: {exc}") from None
+    return {k for k, c in cams.items() if ITS_VIDEO.search(c.place or "")}
 
 SYSTEM_TMPL = """You audit bounding-box labels of an object-detection dataset. Most images are CCTV or street scenes; some are photos and video frames.
 Label classes: {classes}.
@@ -212,11 +230,12 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     set_classes([names[i] for i in sorted(names)])
     images = {}
     held = set()
+    its = its_cameras(cfg)
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     camera_col = "camera" if "camera" in cols else "NULL"     # 카메라 열이 생기기(11-03) 전의 DB — 출처로만 가른다
     for iid, path, w, h, split, source, camera in con.execute(
             f"SELECT id, path, width, height, split, source, {camera_col} FROM images WHERE status='approved'"):
-        if local_only(source, camera):
+        if local_only(source, camera) or (camera or "") in its:
             held.add(iid)
             continue
         # 픽셀 좌표는 EXIF 회전을 적용한 화면 기준이다 — label_qa 의 후보 박스가 그렇다.

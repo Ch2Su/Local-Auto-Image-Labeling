@@ -56,7 +56,9 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import ClassAdopts, ClassNameClash, Store, copy_db, free_backup_path, scored_boxes  # noqa: E402
+from autolabel.store import (  # noqa: E402
+    ClassAdopts, ClassNameClash, EditConflict, Store, UnknownClass, copy_db, free_backup_path,
+)
 from autolabel.yolo_io import Box  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
@@ -302,15 +304,19 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
     with log.open("w", encoding="utf-8") as f:
         f.write("id\told_status\tn_before\tn_after\tdid\tbefore\n")
         for img, before, after, did in todo:
-            if [box_key(b) for b in store.get_boxes(img["id"])] != [box_key(b) for b in before]:
-                moved += 1   # 고른 뒤 사람이 고쳤다 — 덮지 않는다
+            # 고른 때의 편집 버전과 한 트랜잭션에서 견주고 박스·상태를 함께 쓴다(2026-12-09, Gemini 리뷰 묶음 15) — 전에는 박스만
+            # 견주고 상태는 따로 써서, 고른 뒤 휴지통·건너뜀으로 간 승인 장(박스는 그대로)을 검수 대기로 되살렸다. 상태 바꾸기·
+            # 가릴 영역도 편집 버전을 올리니 박스가 같아도 건너뛴다. 우선순위는 쓴 뒤의 가릴 영역으로(store.scored_boxes —
+            # 서버 저장과 같은 규칙)
+            try:
+                store.set_boxes_rev(img["id"], after, expect_rev=int(img["rev"]), check_classes=True,
+                                    score=lambda bs: image_uncertainty([b.conf for b in bs], low=low, high=high, empty=empty),
+                                    source="bulk", batch=batch,
+                                    status="pending" if img["status"] == "approved" else None)
+            except (EditConflict, LookupError, UnknownClass):
+                moved += 1   # 고른 뒤 사람이 고쳤거나 지웠다 — 덮지 않는다
                 continue
-            # 우선순위는 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙)
-            score = image_uncertainty([b.conf for b in scored_boxes(after, store.get_masks(img["id"]))],
-                                      low=low, high=high, empty=empty)
-            store.set_boxes(img["id"], after, uncertainty=score, source="bulk", batch=batch)
             if img["status"] == "approved":
-                store.set_status(img["id"], "pending")
                 changed_status += 1
             f.write(f"{img['id']}\t{img['status']}\t{len(before)}\t{len(after)}\t{json.dumps(dict(did))}\t"
                     f"{json.dumps([b.to_dict() for b in before])}\n")
@@ -320,7 +326,10 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
 
 
 def cmd_restore(cfg: Config, store: Store, a) -> int:
-    """묶음을 되돌린 뒤 — 박스가 원래대로 돌아왔고 지금 검수 대기인 옛 승인 이미지를 승인으로."""
+    """묶음을 되돌린 뒤 — 박스가 원래대로 돌아왔고 지금 검수 대기인 옛 승인 이미지를 승인으로.
+
+    --apply 는 DB 를 먼저 뜨고, 확인할 때 본 편집 버전 그대로인 장만 돌린다(2026-12-09, Gemini 리뷰 묶음 15 — 전에는 사본 없이,
+    확인한 뒤 그 장을 고쳤어도 승인으로 돌렸다)."""
     n_ok, n_skip = [], collections.Counter()
     for line in a.log.read_text(encoding="utf-8").splitlines()[1:]:
         image_id, old_status, _nb, _na, _did, before = line.split("\t")
@@ -334,14 +343,23 @@ def cmd_restore(cfg: Config, store: Store, a) -> int:
         if [box_key(b) for b in store.get_boxes(int(image_id))] != want:
             n_skip["박스가 원래와 다름(되돌리지 않았거나 그 뒤 고침)"] += 1
             continue
-        n_ok.append(int(image_id))
+        n_ok.append((int(image_id), int(img["rev"])))     # 행을 먼저 읽었다 — 그 뒤 박스가 바뀌었으면 아래에서 버전이 다르다
     print(f"승인으로 돌릴 이미지 {len(n_ok):,}장 · 건너뜀 {dict(n_skip)}")
-    if a.apply:
-        for image_id in n_ok:
-            store.set_status(image_id, "approved")
-        print("돌렸다")
-    else:
+    if not a.apply:
         print("(보기만 했다 — 돌리려면 --apply)")
+        return 0
+    if not n_ok:
+        return 0
+    print(f"DB 를 떠 두었다: {backup(cfg)}")
+    done = moved = 0
+    for image_id, rev in n_ok:
+        try:
+            store.set_status(image_id, "approved", expect_rev=rev)
+        except (EditConflict, LookupError):
+            moved += 1       # 확인한 뒤 고쳤거나 지웠다 — 돌리지 않는다
+            continue
+        done += 1
+    print(f"돌렸다: {done:,}장 · 그 사이 바뀌어 건너뜀 {moved}")
     return 0
 
 

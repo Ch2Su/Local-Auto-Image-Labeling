@@ -313,3 +313,66 @@ def test_camera_search_is_wired():
     choose = js_function(src, "capCamChoose")
     assert "if (!C.cur) return;" in choose and "body: { camera: key }" in choose
     assert '$("#cap-cam-search").disabled = !c;' in js_function(src, "capRenderCommit")    # 영상이 없으면 고르기 칸과 함께 꺼진다
+
+
+def test_a_second_start_while_the_first_is_waiting_is_dropped(tmp_path):
+    """'캡처 시작' 을 답이 오기 전에 또 누르면(단추 두 번·구간 칸 Enter) 둘째는 버린다 — 단추도 그동안 꺼진다(capture.js `capRun`·
+    `capRenderExtract`, 2026-12-09 Gemini 리뷰 묶음 15). 전에는 둘째가 C.seq 를 올려 첫 요청의 성공한 답을 버리고, 둘째는 서버가 409('이미
+    뽑는 중')로 막아 서버는 뽑는데 화면은 진행을 받지 않았다. 답이 오면(성공·실패) 다시 켜지고, 기다리는 사이 다른 영상을 열었으면 그
+    영상의 시작은 막지 않는다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const sent = [], toasts = [], waiting = [];",
+        # 서버 — 답은 테스트가 줄 때까지 기다린다
+        "const api = (path, opts) => { sent.push(path); return new Promise((ok, no) => waiting.push({ ok, no })); };",
+        "const mk = () => { const c = new Set(); return { textContent: '', disabled: false, style: {},",
+        "  classList: { add: (n) => c.add(n), remove: (n) => c.delete(n), toggle: (n, on) => { if (on) c.add(n); else c.delete(n); } } }; };",
+        "const els = {}; const $ = (q) => (els[q] = els[q] || mk());",
+        "const toast = (m) => toasts.push(String(m)), confirm = () => true;",
+        "const localStorage = { setItem() {} };",
+        "const capEstimate = () => ({ ok: true, text: '', every: 1, from: 0, to: null });",
+        "const capClosePreview = () => {}, capStartPoll = () => {}, capRenderAll = () => capRenderExtract(), capClock = String;",
+        js_const_lines(src, "CAP_RUNNING"),
+        js_const_lines(src, "CAP_EVERY_KEY"),
+        "const C = { cur: { sid: 'a', state: 'ready', start: '', camera: '' }, frames: [], seq: 0, committing: false, starting: 0,",
+        "  keepTimer: null, keepDirty: false };",
+        js_function(src, "capRunning"),
+        js_function(src, "capRenderExtract"),
+        js_function(src, "capRun"),
+        "const tick = () => new Promise((done) => setImmediate(done));",
+        "(async () => {",
+        "  const out = {};",
+        "  const first = capRun(); await tick();",
+        "  out.off = $('#cap-run').disabled;",
+        "  const second = capRun(); await tick();",
+        "  out.sent = sent.length;",
+        "  waiting[0].ok({ sid: 'a', state: 'extracting', frames: [] }); await first; await second;",
+        "  out.after = { state: C.cur.state, starting: C.starting, toasts: [...toasts] };",
+        # 실패해도 다시 켜진다
+        "  C.cur = { sid: 'a', state: 'done', start: '', camera: '' };",
+        "  const third = capRun(); await tick();",
+        "  waiting[1].no(new Error('이미 넣었습니다')); await third;",
+        "  out.failed = { off: $('#cap-run').disabled, starting: C.starting, toasts: [...toasts], sent: sent.length };",
+        # 기다리는 사이 다른 영상을 열었다(capOpen 이 C.seq 를 올린다) — 그 영상은 바로 시작할 수 있다
+        "  const fourth = capRun(); await tick();",
+        "  C.seq++; C.cur = { sid: 'b', state: 'ready', start: '', camera: '' };",
+        "  const fifth = capRun(); await tick();",
+        "  out.other = { sent: sent.slice(-2) };",
+        "  waiting[2].ok({ sid: 'a', state: 'extracting', frames: [] }); await fourth;",
+        "  out.other.stillB = C.cur.sid; out.other.startingKept = C.starting === C.seq;",
+        "  waiting[3].ok({ sid: 'b', state: 'extracting', frames: [] }); await fifth;",
+        "  out.other.end = { sid: C.cur.sid, state: C.cur.state, starting: C.starting };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    assert out["off"] is True and out["sent"] == 1
+    assert out["after"] == {"state": "extracting", "starting": 0, "toasts": []}       # 첫 답을 받아 진행을 본다
+    assert out["failed"] == {"off": False, "starting": 0, "toasts": ["이미 넣었습니다"], "sent": 2}
+    other = out["other"]
+    assert other["sent"] == ["/api/capture/a/extract", "/api/capture/b/extract"]
+    assert other["stillB"] == "b" and other["startingKept"] is True      # 옛 영상의 답은 버리고, 새 영상의 기다림은 그대로
+    assert other["end"] == {"sid": "b", "state": "extracting", "starting": 0}

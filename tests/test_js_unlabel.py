@@ -170,3 +170,46 @@ def test_the_toast_points_to_the_change_log_only_when_there_is_a_batch_to_revert
     gal = got["gal_empty"]
     assert "api" in [c[0] for c in gal["calls"]]
     assert gal["toasts"] and "1장을 미라벨로" in gal["toasts"][-1] and "변경 기록" not in gal["toasts"][-1], gal["toasts"]
+
+
+def test_reloading_after_a_revert_takes_the_status_back_from_the_server(tmp_path):
+    """'미라벨로' 묶음을 되돌리면 서버는 그 장을 검수 대기로 돌린다 — 지금 이미지를 다시 읽는 `reloadCurrentBoxes` 가 상태·우선순위·
+    열었을 때의 박스 수·정보 줄·단추·목록의 그 줄까지 서버 값으로 맞춘다(2026-12-09, Gemini 리뷰 묶음 15). 전에는 박스와 rev 만 받아
+    화면은 미라벨인 채로 '미라벨로' 단추가 숨고 정보 줄·목록의 박스 수가 옛 값이었다. 그새 다른 이미지로 갔으면 아무것도 바꾸지 않는다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "let S, calls = [];",
+        "const META = { rev: 9, status: 'pending', uncertainty: 0.4, boxes: [{ cls: 0 }, { cls: 1 }], masks: [], n_history: 2 };",
+        "let moveAway = false;",
+        "const api = async (path) => { calls.push(['api', path]); if (moveAway) S.cur = { id: 6, status: 'approved' };",
+        "  return JSON.parse(JSON.stringify(META)); };",
+        "const saveBeforeLeaving = async () => true;",
+        "const polyCancel = () => {}, maskFromWire = (m) => m, renderMaskTemplates = () => {}, setHistCount = () => {};",
+        "const refresh = () => {}, loadHistory = () => {};",
+        "const renderStatusButtons = () => calls.push(['buttons', S.cur.status]);",
+        "const renderImgMeta = (m) => calls.push(['meta', m.status, m.uncertainty]);",
+        "const setRowBoxes = (id, n, u) => calls.push(['row', id, n, u]);",
+        js_function(app, "reloadCurrentBoxes"),
+        "(async () => {",
+        "  const fresh = () => ({ cur: { id: 5, status: 'unlabeled', rev: 3, uncertainty: 0 }, loadedCount: 0, boxes: [],",
+        "    images: [{ id: 5, status: 'unlabeled', n_boxes: 0, uncertainty: 0 }], histOpen: false });",
+        "  const out = {};",
+        "  S = fresh(); await reloadCurrentBoxes();",
+        "  out.back = { cur: S.cur, loaded: S.loadedCount, row: S.images[0], boxes: S.boxes.length, calls };",
+        "  S = fresh(); calls = []; moveAway = true; await reloadCurrentBoxes();",
+        "  out.away = { cur: S.cur, loaded: S.loadedCount, row: S.images[0], calls };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    back = out["back"]
+    assert back["cur"] == {"id": 5, "status": "pending", "rev": 9, "uncertainty": 0.4}
+    assert back["loaded"] == 2 and back["boxes"] == 2 and back["row"]["status"] == "pending"
+    assert ["buttons", "pending"] in back["calls"] and ["meta", "pending", 0.4] in back["calls"]
+    assert ["row", 5, 2, 0.4] in back["calls"]
+    away = out["away"]                                  # 받는 사이 다른 이미지로 갔다 — 그 이미지·목록을 건드리지 않는다
+    assert away["cur"] == {"id": 6, "status": "approved"} and away["loaded"] == 0
+    assert away["row"]["status"] == "unlabeled" and [c[0] for c in away["calls"]] == ["api"]

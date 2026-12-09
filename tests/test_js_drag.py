@@ -32,7 +32,7 @@ from test_js_parity import find_node, js_const, js_function
 CONSTS = ("HANDLE", "CLICK_SLOP", "MASK_MAX", "MASK_MAX_PTS", "clamp01")
 PARTS = ("pastClickSlop", "mousePos", "dragLost", "editDragBox", "effectiveMode", "toImage", "toScreen", "boxRect",
          "clipRect", "rectToBox", "rectToBoxInside", "tooSmall", "handlePositions", "hitHandle", "hitBox", "hitMask",
-         "pushUndo", "clampImg", "onCanvasMouseDown", "onMouseMove", "onMouseUp", "stopNativeDrag")
+         "pushUndo", "clampImg", "onCanvasMouseDown", "onMouseMove", "onMouseUp", "stopNativeDrag", "dropDrag")
 # 고치기 전 꼴 — (지금 글자, 옛 글자). 지금 글자가 없으면 테스트가 먼저 멈춘다(규칙을 바꿨으면 여기도)
 OLD = (
     ("  return Math.hypot(sx - d.sx, sy - d.sy) >= CLICK_SLOP;", "  return Math.abs(sx - d.sx) + Math.abs(sy - d.sy) >= 3;"),
@@ -110,6 +110,11 @@ SCENARIOS = {
     "poly_moving_click": {"mode": "mask", "poly": True, "events": [down(400, 300), move(406, 304), up(412, 308)]},
     "poly_moving_on_mask": {"mode": "mask", "poly": True, "events": [down(675, 100), move(680, 103), up(690, 110)]},
     "pan_ctrl_drag": {"ctrl": True, "events": [down(275, 200), move(295, 200), up(295, 200)]},
+    # 끄는 도중 라벨링을 떠났다(setView → dropDrag, 2026-12-09 Gemini 리뷰 묶음 15) — 그 뒤의 움직임·놓기는 숨은 캔버스 위다
+    "leave_mid_move": [down(275, 200), move(300, 200), {"t": "leave"}, move(340, 220), up(340, 220)],
+    "leave_mid_new": [down(100, 400), move(160, 460), {"t": "leave"}, move(40, 30), up(40, 30)],
+    "leave_mid_mask_rect": {"mode": "mask", "events": [down(100, 400), move(160, 460), {"t": "leave"}, up(40, 30)]},
+    "leave_mid_pan": {"mode": "pan", "events": [down(275, 200), {"t": "leave"}, up(275, 200)]},
 }
 
 
@@ -155,6 +160,7 @@ def build(app: str, old=()) -> str:
         "    else if (e.t === 'move') onMouseMove(ev(e));",
         "    else if (e.t === 'up') onMouseUp(ev(e));",
         "    else if (e.t === 'dragstart') stopNativeDrag(ev({}));",
+        "    else if (e.t === 'leave') dropDrag();",
         "    else if (e.t === 'mark') marks.push({ drag: !!drag, box: { ...S.boxes[0] } });",
         "  }",
         "  out[name] = { boxes: S.boxes, masks: S.masks, sel: S.sel, msel: S.msel, marks: S.marks, undo: S.undo.length,",
@@ -332,3 +338,18 @@ def test_the_old_polygon_rule_reproduces_the_report(old_poly):
     assert old_poly["poly_click"]["polyClicks"] == [[400, 300]]
     assert old_poly["poly_moving_click"]["polyClicks"] == []
     assert old_poly["poly_moving_on_mask"]["polyClicks"] == []
+
+
+def test_leaving_labeling_mid_drag_ends_it_without_using_the_hidden_canvas(got):
+    """끄는 도중 라벨링을 떠났다(보기 단추 등 — setView 가 dropDrag 를 부른다, 2026-12-09 Gemini 리뷰 묶음 15). 그 뒤 숨은 캔버스 위의
+    움직임·놓기는 아무것도 바꾸지 않는다 — 전에는 옮기던 박스가 계속 따라 움직이고, 새 박스·영역은 크기 0 인 캔버스로 잰 자리에
+    생겨 자동 저장됐다.
+    - 옮기던 박스는 떠나기 전까지 옮긴 자리에 남고 onMouseUp 처럼 사람이 고친 박스(origin human)가 된다.
+    - 새 박스·가릴 영역 사각형·화면 끌기는 놓은 자리가 없으니 아무것도 만들지 않는다(화면 끌기의 '클릭이면 고르기' 도 없다)."""
+    r = got["leave_mid_move"]
+    box = r["boxes"][0]
+    assert same_place(box, shifted(A, 25 / 0.5, 0)) and (box["origin"], box["conf"]) == ("human", None)
+    assert r["boxes"][1] == B and r["undo"] == 1 and r["drag"] is None
+    for name in ("leave_mid_new", "leave_mid_mask_rect", "leave_mid_pan"):
+        r = got[name]
+        assert untouched(r) and r["drag"] is None and r["sel"] == -1 and r["masksTouched"] is False, name

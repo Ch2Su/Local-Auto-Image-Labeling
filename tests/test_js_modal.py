@@ -144,7 +144,7 @@ let CONFIRM = true;                    // 확인 창의 답 — false 면 사람
 const confirm = () => CONFIRM;
 const toast = (m, err) => log("toast", m, !!err);
 const loadState = () => { log("loadState"); return Promise.resolve(); };
-const loadImageList = () => Promise.resolve();
+const loadImageList = () => { log("loadImageList"); return Promise.resolve(); };
 const openIds = async () => {};
 // 저장·지금 이미지 다시 읽기 — HOLD_SAVE·HOLD_RELOAD 면 테스트가 답할 때까지 기다린다
 const saveBeforeLeaving = () => { log("save"); return HOLD_SAVE ? later("save") : Promise.resolve(true); };
@@ -703,7 +703,8 @@ async function auditTwo() {
   answerAll(of(BATCH_Y), { reverted: 200, skipped: 0 });
   await settle(runY); await settle(runY2 ?? null);
   await tick(); await tick();
-  return { g1, xOff, sentBoth, mid, after: { open: modalOpen(), seq: MODAL.seq, ...auditView() }, toasts: toasts() };
+  return { g1, xOff, sentBoth, mid, after: { open: modalOpen(), seq: MODAL.seq, ...auditView() }, toasts: toasts(),
+           lists: calls.filter((c) => c[0] === "loadImageList").length, galleries: calls.filter((c) => c[0] === "galleryLoad").length };
 }
 
 // 누른 단추의 꺼짐·글 — 도는 동안 '되돌리는 중…', 실패하면 다시 켠 '되돌리기'(5935117 독립 검증 ma-4: 글을 한 번도 보지 않아 실패 뒤 켜진
@@ -1717,6 +1718,9 @@ def test_bulk_revert_refreshes_the_list_after_each_revert(got):
     assert a["open"] is True and a["seq"] == s["g1"] + 2 and a["histories"] == 3
     assert a["mode"] == "bulk" and a["lastUrl"] == "/api/history?limit=500" and a["buttons"] == 0 and a["undone"] == 2
     assert s["toasts"] == [["되돌림 300장", False], ["되돌림 200장", False]]
+    # 라벨링 보기에서도 되돌릴 때마다 왼쪽 목록을 새로 받는다(2026-12-09, Gemini 리뷰 묶음 15 — 전에는 이미지 보기에서만 칸을 새로 받아
+    # 라벨링 목록의 박스 수가 옛 값으로 남았다. 이미지 보기의 칸은 loadImageList 가 함께 받는다)
+    assert (s["lists"], s["galleries"]) == (2, 0)
     # 못 되돌리면 다시 켠다 — 누른 단추는 도는 동안 '되돌리는 중…', 다시 켜면 '되돌리기'(2026-12-05 5935117 독립 검증 ma-4: 글을 보지
     # 않아 실패 뒤 켜진 단추에 '되돌리는 중…' 이 남아도, 누를 때 글을 바꾸지 않아도 통과했다)
     assert got["auditRevertFails"] == {"during": {"off": True, "text": "되돌리는 중…"},

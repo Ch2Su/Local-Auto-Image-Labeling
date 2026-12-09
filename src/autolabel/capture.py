@@ -817,20 +817,23 @@ class CaptureManager:
             return out
 
     def discard(self, sid: str, *, force: bool = False) -> str | None:
-        """세션을 닫고 폴더(영상 사본·프레임)를 지운다. 다 못 지웠으면 그 이유를 돌려준다."""
+        """세션을 닫고 폴더(영상 사본·프레임)를 지운다. 다 못 지웠으면 그 이유를 돌려준다.
+
+        닫는다는 표시(deleted)는 **처음 잠금 안에서** 단다 — 2026-12-09(Gemini 리뷰 묶음 15) 전에는 뽑던 스레드를 기다린(최대 15초)
+        뒤에야 달아서, 그사이 뽑기가 멈춰 상태가 stopped 가 되면 다른 화면의 넣기·다시 뽑기가 지나가 프레임을 옮기거나 새로 뽑는
+        도중에 아래의 폴더 지우기가 돌았다. 넣기(`commit`)·다시 뽑기(`start_extract`)는 deleted 를 잠금 안에서 보고 404 로 멈춘다."""
         s = self.get(sid)
         with s.lock:
             if not force and s.state in ("uploading", "committing"):
                 raise CaptureError(409, "올리는 중입니다 — 올리기를 취소하세요." if s.state == "uploading"
                                    else "넣는 중입니다.")
             s.stop.set()
+            s.deleted = True             # 여기서부터 넣기·다시 뽑기는 404 — 뽑던 스레드도 이것을 보고 멈춘다
             th = s.thread if s.state == "extracting" else None
         if th is not None and th.is_alive() and th is not threading.current_thread():
             # 뽑던 스레드가 영상·파일을 놓을 때까지 (Windows 는 열린 파일을 못 지운다). 잠금을 기다리기만 하던 스레드는
             # 파일을 만지지 않으니 기다리지 않는다 — 깨어나면 deleted 를 보고 끝난다.
             th.join(timeout=15)
-        with s.lock:
-            s.deleted = True
         with self._lock:
             self.sessions.pop(sid, None)
         errors = _rmtree(s.dir)

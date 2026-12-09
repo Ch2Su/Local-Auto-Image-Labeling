@@ -83,7 +83,7 @@
 
 - 작업 상태(끝남·오류)는 GPU 자리를 놓은 **뒤에** 적는다. 작업이 돌지 않을 때만 할 일은 `with jobs.idle():`(돌면 `JobBusy` → 409),
   클래스 더하기·목록 바꾸기·시작 모델 바꾸기는 `class_lock` 도. 영상 캡처·이미지 넣기의 스캔도 `class_lock` 을 쥔다(작업 큐 밖이라
-  `jobs.idle` 이 못 막는다 — '폴더 스캔' 작업은 작업 큐에서 돌아 `class_lock` 을 쥐지 않는다). **잠금 순서는 `capman.commit_lock` →
+  `jobs.idle` 이 못 막는다 — '폴더 스캔' 작업은 작업 큐에서 돌아 스캔 본체에서는 `class_lock` 을 쥐지 않고, 스캔 뒤 목록 쓰기(`discover_classes`)만 쥔다). **잠금 순서는 `capman.commit_lock` →
   `ingest_lock` → `class_lock`** — `class_lock` 을 쥔 길은 앞의 둘을 쥐지 않는다. **스캔(`ingest`)을 부르는 새 길은
   `server.ingest_lock` 을 쥘 것**(`job_scan`·영상 캡처 넣기가 쥔다).
 - **작업 대기열(`JobManager.submit` — 흐름은 jobs.py 머리말)** 은 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`, key

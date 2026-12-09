@@ -47,6 +47,44 @@ def client(cfg, store):
         yield c
 
 
+def test_the_scan_job_writes_its_class_list_under_the_class_lock(client, store):
+    """폴더 스캔 작업의 목록 쓰기(discover_classes)와 클래스 더하기는 겹치지 않는다 (2026-12-09, Gemini 리뷰 묶음 15). 더하기는
+    작업 큐 밖이라 jobs.idle 이 막지 못하는데, 전에는 스캔이 그 쓰기를 class_lock 없이 해서 — DB 목록이 비었으면 방금 더한 이름을
+    임시 이름(class_0)으로 덮고 classes.txt 도 서로 덮었다. 목록 쓰기가 멈춰 있는 동안 더하기는 기다린다."""
+    import threading
+
+    import autolabel.server as server
+
+    real = server.discover_classes
+    entered, release = threading.Event(), threading.Event()
+
+    def held(cfg_, store_):
+        entered.set()
+        release.wait(10)
+        return real(cfg_, store_)
+
+    got: dict = {}
+    th = threading.Thread(target=lambda: got.update(r=client.post("/api/classes", json={"name": "kite"})), daemon=True)
+    mp = pytest.MonkeyPatch()
+    mp.setattr(server, "discover_classes", held)
+    try:
+        job = client.post("/api/jobs/scan").json()
+        assert entered.wait(10), job
+        th.start()
+        th.join(0.5)
+        waited = th.is_alive()                           # 목록 쓰기가 끝나기를 기다린다
+    finally:
+        release.set()
+        mp.undo()
+    th.join(10)
+    for _ in range(500):
+        if client.get(f"/api/jobs/{job['id']}").json()["status"] != "running":
+            break
+        threading.Event().wait(0.02)
+    assert waited
+    assert got["r"].status_code == 200 and "kite" in store.get_classes()
+
+
 # ----------------------------------------------------------------- 세기
 
 

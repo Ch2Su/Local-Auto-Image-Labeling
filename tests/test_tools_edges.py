@@ -207,6 +207,79 @@ def _split_cfg(tmp_path):
     return Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
 
 
+def test_baseline_with_a_given_dataset_measures_the_split_it_records(tmp_path, monkeypatch):
+    """`--data` 로 받은 yaml 은 `--split` 의 분할을 잰다 (2026-12-09, Gemini 리뷰 묶음 15) — 전에는 늘 val 을 재고 기록에는 기본값
+    test 로 남겨, 학습 세트의 data.yaml 을 주면 val 점수가 test 기록으로 쌓였다. 그 yaml 에 없는 분할이면 재기 전에 멈춘다.
+    모델은 올리지 않는다(가짜 YOLO 가 받은 분할만 적는다)."""
+    import json
+    import types
+
+    import yaml
+
+    import test_baseline as tb
+
+    cfg = _split_cfg(tmp_path)
+    conf = tmp_path / "conf.yaml"
+    conf.write_text(yaml.safe_dump({"data": {"db": str(cfg.db)}}), encoding="utf-8")
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"weights")
+    data = tmp_path / "set" / "data.yaml"
+    data.parent.mkdir()
+    spec = {"path": str(data.parent), "train": "images/train", "val": "images/val", "test": "images/test",
+            "names": {0: "car"}}
+    data.write_text(yaml.safe_dump(spec), encoding="utf-8")
+    asked: list = []
+
+    class Res:
+        box = types.SimpleNamespace(map=0.5, map50=0.6, mp=0.7, mr=0.8)
+        ap_class_index: list = []
+
+    class YOLO:
+        names = {0: "car"}
+
+        def __init__(self, w):
+            pass
+
+        def val(self, **kw):
+            asked.append(kw["split"])
+            return Res()
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
+    monkeypatch.setattr(tb, "ignore_validator", lambda: None)
+    monkeypatch.setattr(tb, "HISTORY", str(tmp_path / "history.jsonl"))
+
+    def run(*extra):
+        monkeypatch.setattr(sys, "argv", ["test_baseline.py", "--config", str(conf), "--weights", str(weights),
+                                          "--data", str(data), "--out", str(tmp_path / "out"), *extra])
+        tb.main()
+
+    run()
+    run("--split", "val")
+    assert asked == ["test", "val"]
+    recs = [json.loads(ln) for ln in (tmp_path / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["split"] for r in recs] == ["test", "val"]
+    del spec["test"]
+    data.write_text(yaml.safe_dump(spec), encoding="utf-8")
+    with pytest.raises(SystemExit, match="'test' 분할이 없습니다"):
+        run()
+    assert asked == ["test", "val"]                                         # 재지 않았다
+
+
+def test_baseline_yaml_keeps_odd_paths_and_names_as_they_are(tmp_path):
+    """이 도구가 쓰는 data yaml 은 yaml.safe_dump 로 (2026-12-09, Gemini 리뷰 묶음 15 P3) — 글자를 이어 붙이던 때는 ': '·'#' 가 든
+    경로·클래스 이름이 다른 값으로 읽혔다."""
+    import yaml
+
+    import test_baseline as tb
+
+    root = tmp_path / "a: b #c" / ("긴 폴더 " * 12)
+    p = tb.write_yaml(tmp_path / "data.yaml", root, "test_all.txt", ["car", "x: y", "#z"])
+    got = yaml.safe_load(p.read_text(encoding="utf-8"))
+    assert got["path"] == str(root) and got["val"] == got["test"] == "test_all.txt"
+    assert got["names"] == {0: "car", 1: "x: y", 2: "#z"}
+    assert len(p.read_text(encoding="utf-8").splitlines()) == 8          # path·train·val·test·names + 3 — 긴 경로도 한 줄
+
+
 def test_build_split_clears_only_folders_it_made(tmp_path, monkeypatch):
     """test_baseline·test_tiles 의 결과 폴더는 없거나 빈 폴더, 기본 자리(runs/test_baseline·runs/test_tiles 의 **아래**), 이 도구의 표식이 있는
     폴더만 비운다 (2026-12-01) — 전에는 있으면 통째로 지워, `--out` 에 다른 폴더를 잘못 주면 그 폴더가 사라졌다. 기본 자리는 임시
@@ -502,6 +575,55 @@ def test_import_proposals_scores_without_boxes_the_masks_drop(cfg, store, add_im
     assert ip.cmd_apply(cfg, store, run) == 0
     assert sorted(b.cls for b in store.get_boxes(i)) == [2, 9]                 # cone 은 넣었다 — 박스는 그대로 저장
     assert store.get_image(i)["uncertainty"] == image_uncertainty([0.95]) != image_uncertainty([0.95, 0.45])
+
+
+def test_import_proposals_never_revives_an_image_trashed_after_it_was_picked(cfg, store, add_image, capsys, monkeypatch):
+    """apply 가 고른 뒤 사람이 휴지통에 넣은 승인 장(박스는 그대로)은 그대로 둔다 (2026-12-09, Gemini 리뷰 묶음 15) — 전에는 박스만
+    견주고 상태는 따로 써서 그 장을 검수 대기로 되살렸다. restore --apply 도 DB 를 먼저 뜨고, 확인한 뒤 고친 장은 승인으로 돌리지
+    않는다. 끼어들기는 DB 를 뜨는 자리(고르기와 쓰기 사이)에서 한다."""
+    import json
+    from types import SimpleNamespace
+
+    import import_proposals as ip
+    from helpers import CLASSES
+
+    store.set_classes(CLASSES, drop_extra=True)
+    cfg.raw["classes"] = list(CLASSES)
+    ids = [add_image(f"{n}.jpg", status="approved", size=(100, 100), boxes=[box(2, 0.2, 0.5, 0.2, 0.2)]) for n in "ab"]
+    props = cfg.db.parent / "owl.jsonl"
+    props.write_text("".join(json.dumps({"id": i, "w": 100, "h": 100, "boxes": [
+        {"label": "traffic cone", "score": 0.45, "xyxy": [70, 70, 85, 90]}]}) + "\n" for i in ids), encoding="utf-8")
+    real = ip.backup
+    meddle: list = []
+
+    def backup_then(cfg_):
+        out = real(cfg_)
+        for act in meddle:
+            act()
+        return out
+
+    monkeypatch.setattr(ip, "backup", backup_then)
+    trashed, kept = ids
+    meddle[:] = [lambda: store.set_status(trashed, "trashed")]
+    run = SimpleNamespace(proposals=props, min_responder=0.3, min_cone=0.4, show=0, apply=True, adopt_boxes=None)
+    assert ip.cmd_apply(cfg, store, run) == 0
+    assert "그 사이 바뀌어 건너뜀 1" in capsys.readouterr().out
+    assert store.get_image(trashed)["status"] == "trashed" and [b.cls for b in store.get_boxes(trashed)] == [2]
+    assert store.get_image(kept)["status"] == "pending" and sorted(b.cls for b in store.get_boxes(kept)) == [2, 9]
+
+    (log,) = cfg.db.parent.glob("applied_*.tsv")
+    store.set_boxes(kept, [box(2, 0.2, 0.5, 0.2, 0.2)])                     # 묶음을 되돌렸다(박스만 — 상태는 검수 대기)
+    n_bak = len(list(cfg.db.parent.glob("*.bak_owl_*")))
+    meddle[:] = [lambda: store.set_masks(kept, [(0.6, 0.6, 0.9, 0.9)])]     # 확인한 뒤 그 장에 영역을 넣었다
+    restore = SimpleNamespace(log=log, apply=True)
+    assert ip.cmd_restore(cfg, store, restore) == 0
+    assert "그 사이 바뀌어 건너뜀 1" in capsys.readouterr().out
+    assert store.get_image(kept)["status"] == "pending"
+    assert len(list(cfg.db.parent.glob("*.bak_owl_*"))) == n_bak + 1         # 돌리기 전에 DB 를 떴다
+    meddle[:] = []
+    assert ip.cmd_restore(cfg, store, restore) == 0
+    assert store.get_image(kept)["status"] == "approved"
+
 
 TOOL_RUNS = {
     "crop_images": lambda c, i, o: ["crop_images.py", "--config", c, "--camera", "x", "--ids", str(i), "--box", "0,0,10,10", "--apply"],
