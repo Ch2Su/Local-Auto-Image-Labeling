@@ -160,3 +160,181 @@ def test_staying_on_the_image_shows_its_new_buttons(moving):
 def test_approving_keeps_the_same_buttons_while_moving(moving):
     for what, cur, status, buttons in _while_moving(moving["approve_then_next"]):
         assert buttons == ["trash", "approve"], (what, buttons)
+
+
+# ----------------------------------------------------------------- 기다리는 사이 바뀐 것 (2026-12-09 Gemini 묶음 15 P2-14)
+
+@pytest.fixture(scope="module")
+def waits(tmp_path_factory) -> dict:
+    """답을 기다리는(await) 사이 화면이 바뀌었을 때 — 함수는 app.js·gallery.js·capture.js 에서 글자로 떼어 그대로 돌린다.
+    - 이미지 보기의 여러 장 바꾸기(가릴 영역 템플릿·미라벨로)는 첫 await 앞에서 G.busy 를 쥔다 — 기다리는 사이 또 누른 것이 확인창을
+      거쳐 한 번 더 보냈다.
+    - 목록 받기(loadImageList)는 밀린 호출의 실패도 버린다(첫 페이지·묶음 받기 둘 다) — 그 오류가 부른 쪽으로 가 '못 받았다' 를 띄웠다.
+    - 영상 캡처: 목록을 받는 사이 다른 보기로 가면 영상을 열거나 비우지 않고(captureShow), 멈추기의 답은 그 영상을 아직 볼 때만
+      쓴다(capStop). 카메라 등록·지우기 뒤에는 라벨링 쪽 목록(loadState — S.camReg)도 다시 받는다.
+    - 이미지 보기·영상 캡처의 Space·Enter 는 Tab 으로 온 단추면 그 단추에 맡긴다(keyForControl)."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    gal = (WEB / "gallery.js").read_text(encoding="utf-8")
+    cap = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const el = () => ({ value: '', textContent: '', disabled: false, focus() {},",
+        "  classList: { add() {}, remove() {}, toggle() {} } });",
+        "const els = {}; const $ = (q) => (els[q] = els[q] || el());",
+        "$('#chunk-size').value = '500'; $('#gs-mtpl-sel').value = '3';",
+        "let S = { chunks: [], images: [], listSeq: 0, total: 0, cur: null, focusByPointer: false, curTag: null };",
+        "let G = { busy: false, sel: new Set([1]), items: [{ id: 1, status: 'pending', n_boxes: 2 }], pos: new Map([[1, 0]]) };",
+        "const C = { shown: false, cur: null, sessions: [], cameras: [], camMode: 'new', pv: -1, focus: 0, frames: [{ k: false }] };",
+        "const VIEW = 'list', MASK_MAX = 500, CAP_CUR_KEY = 'k';",
+        "let calls = [], toasts = [];",
+        "const log = (...a) => calls.push(a);",
+        "const toast = (m) => toasts.push(String(m));",
+        "const confirm = () => { log('confirm'); return true; };",
+        "const listReplies = []; let handler = async () => ({});",
+        "const api = async (path, opts) => { if (path === 'list') return await listReplies.shift(); log('api', path); return handler(path, opts); };",
+        # loadImageList 의 둘레
+        "const listUrl = () => 'list', syncListControls = () => {}, listControls = () => ({}), renderImageList = () => {};",
+        "const renderEmptyHint = () => {}, galleryLoad = async () => {};",
+        "let chunkGate = null; const fetchChunk = async () => { if (chunkGate) await chunkGate; };",
+        "const flatImages = () => S.chunks.flatMap((c) => (c.open ? c.images : []));",
+        # 이미지 보기의 둘레
+        "let freshGate = null, saveGate = null;",
+        "const freshMaskTemplate = async () => { log('fresh'); await freshGate; return { id: 3, name: 't', rects: [1] }; };",
+        "const saveBeforeLeaving = async () => { log('save'); if (saveGate) await saveGate; return true; };",
+        "const selIds = () => [...G.sel], loadMaskTemplates = () => {}, reloadCurrentBoxes = async () => {};",
+        "const applyToRows = () => {}, renderStatusButtons = () => {};",
+        "const loadState = async () => log('loadState');",
+        "const setSel = () => log('setSel'), moveFocus = () => {}, gridCols = () => 4, toggleFocusSel = () => log('toggleFocusSel');",
+        "const openSelInLabel = () => log('openSelInLabel'), bulkDomain = () => {}, bulkTag = () => {};",
+        # 영상 캡처의 둘레
+        "let listGate = null; const capLoadList = async () => { await listGate; C.sessions = [{ sid: 's1' }]; };",
+        "const capOpen = async (sid) => log('capOpen', sid), capReset = () => log('capReset'), capRenderAll = () => {};",
+        "const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };",
+        "const capRenderExtract = () => {}, capRenderCameras = () => {}, capRenderCommit = () => {}, capCamFormClose = () => {};",
+        "const capCamEditSave = async () => {}, camKeyProblem = () => null, camNewSeries = () => null;",
+        "const capCamDelKeys = () => ['zz-1'], capCamDelRender = () => {}, capCamDelClose = () => {}, capCamDelCount = () => {};",
+        "const capMoveFocus = () => {}, capGridCols = () => 4, capClosePreview = () => {};",
+        "const capSetKeep = () => log('capSetKeep'), capPreview = (i) => log('capPreview', i);",
+        js_function(app, "loadImageList"),
+        js_function(app, "keyForControl"),
+        *(js_function(gal, n) for n in ("gPendingIds", "bulkMaskTemplate", "bulkUnlabel", "galleryKey")),
+        *(js_function(cap, n) for n in ("captureShow", "capStop", "capCamSave", "capCamDelSave", "captureKey")),
+        "const gate = () => { let open; const p = new Promise((r, j) => { open = { ok: r, fail: j }; }); return [p, open]; };",
+        "const tick = () => new Promise((r) => setTimeout(r, 0));",
+        "const key = (k, onButton) => ({ key: k, repeat: false, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,",
+        "  prevented: false, preventDefault() { this.prevented = true; },",
+        "  target: { closest: () => (onButton ? {} : null) } });",
+        "async function settle(p) { try { await p; return 'ok'; } catch (err) { return `threw: ${err.message}`; } }",
+        "(async () => {",
+        "  const out = {};",
+        # 목록 받기 — 밀린 첫 페이지가 늦게 실패한다
+        "  let [old, oldCtl] = gate(); listReplies.push(old, { total: 1, images: [{ id: 'new' }] });",
+        "  const a = loadImageList(), b = loadImageList();",
+        "  await b; oldCtl.fail(new Error('boom'));",
+        "  out.stale_first = { a: await settle(a), list: S.images.map((im) => im.id) };",
+        # 밀린 호출의 묶음 받기가 늦게 실패한다(첫 페이지는 받았다)
+        "  let chunkCtl; [chunkGate, chunkCtl] = gate();",
+        "  listReplies.push({ total: 1000, images: [{ id: 'c0' }] });",
+        "  const c = loadImageList(new Set([0, 500])); await tick();          // 첫 페이지를 받고 둘째 묶음을 기다린다",
+        "  chunkGate = null; listReplies.push({ total: 1, images: [{ id: 'newer' }] });",
+        "  await loadImageList(new Set([0])); chunkCtl.fail(new Error('chunk'));",
+        "  out.stale_chunk = { c: await settle(c), list: S.images.map((im) => im.id) };",
+        # 지금 요청의 실패는 그대로 올라간다
+        "  listReplies.push(Promise.reject(new Error('down')));",
+        "  out.live_fail = await settle(loadImageList());",
+        # 이미지 보기 — 가릴 영역 템플릿을 받는 사이 또 눌렀다
+        "  calls = []; handler = async () => ({ changed: 1 }); let freshCtl; [freshGate, freshCtl] = gate();",
+        "  const m1 = bulkMaskTemplate('add'), m2 = bulkMaskTemplate('add'); await tick(); freshCtl.ok(); await m1; await m2;",
+        "  out.mask = { calls, busy: G.busy };",
+        # 미라벨로 — 저장을 기다리는 사이 또 눌렀다
+        "  calls = []; handler = async (p, o) => ({ done: o.body.ids, skipped: {}, boxes: 2, batch: 'b' });",
+        "  let saveCtl; [saveGate, saveCtl] = gate();",
+        "  const u1 = bulkUnlabel(), u2 = bulkUnlabel(); await tick(); saveCtl.ok(); await u1; await u2; saveGate = null;",
+        "  out.unlabel = { calls, busy: G.busy };",
+        # 영상 캡처 — 목록을 받는 사이 다른 보기로 갔다 / 그대로 있다
+        "  calls = []; let listCtl; [listGate, listCtl] = gate(); C.cur = { sid: 's1' };",
+        "  const s1 = captureShow(); C.shown = false; listCtl.ok(); await s1;",
+        "  out.show_hidden = [...calls];",
+        "  calls = []; listGate = null; await captureShow(); out.show_kept = [...calls];",
+        # 멈추기의 답이 오기 전에 다른 영상을 열었다 / 비웠다
+        "  toasts = []; let stopCtl; handler = async () => { await stopCtl.p; return { state: 'stopped' }; };",
+        "  const mkStop = () => { const [p, ctl] = gate(); stopCtl = { p, ...ctl }; };",
+        "  mkStop(); C.cur = { sid: 'a', state: 'running' }; const t1 = capStop(); await tick();",
+        "  C.cur = { sid: 'b', state: 'running' }; stopCtl.ok(); await t1;",
+        "  out.stop_other = { cur: C.cur, toasts: [...toasts] };",
+        "  mkStop(); C.cur = { sid: 'a', state: 'running' }; const t2 = capStop(); await tick();",
+        "  C.cur = null; stopCtl.ok(); await t2;",
+        "  out.stop_cleared = { toasts: [...toasts] };",
+        "  mkStop(); C.cur = { sid: 'a', state: 'running' }; const t3 = capStop(); await tick(); stopCtl.ok(); await t3;",
+        "  out.stop_same = C.cur;",
+        # 카메라 등록·지우기 뒤 라벨링 쪽 목록
+        "  calls = []; C.cur = null; $('#cc-key').value = 'zz-1'; $('#cc-place').value = '어딘가';",
+        "  handler = async () => ({ cameras: [{ key: 'zz-1' }], key: 'zz-1' });",
+        "  await capCamSave(); out.cam_add = calls.map((c) => c[0]);",
+        "  calls = []; handler = async () => ({ cameras: [], removed: ['zz-1'] });",
+        "  await capCamDelSave(); out.cam_del = calls.map((c) => c[0]);",
+        # Space·Enter — Tab 으로 온 단추 위 / 그냥
+        "  out.keys = {};",
+        "  for (const [name, fn] of [['gallery', galleryKey], ['capture', captureKey]]) {",
+        "    for (const k of [' ', 'Enter']) for (const onButton of [true, false]) {",
+        "      calls = []; const e = key(k, onButton); fn(e);",
+        "      out.keys[`${name}|${k}|${onButton}`] = { calls: calls.map((c) => c[0]), prevented: e.prevented };",
+        "    }",
+        "  }",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("waits"))
+
+
+def test_a_stale_list_request_that_fails_late_is_dropped(waits):
+    assert waits["stale_first"] == {"a": "ok", "list": ["new"]}            # 앞 요청의 늦은 실패는 버린다 — 새 목록 그대로
+    assert waits["stale_chunk"] == {"c": "ok", "list": ["newer"]}          # 밀린 호출의 묶음 받기 실패도
+    assert waits["live_fail"] == "threw: down"                              # 지금 요청의 실패는 부른 쪽이 안다
+
+
+def test_gallery_bulk_actions_take_busy_before_their_first_wait(waits):
+    mask = [c[0] for c in waits["mask"]["calls"]]
+    assert mask == ["fresh", "confirm", "save", "api"] and waits["mask"]["busy"] is False
+    unlabel = [c[0] for c in waits["unlabel"]["calls"]]
+    assert unlabel == ["confirm", "save", "api", "loadState"] and waits["unlabel"]["busy"] is False
+
+
+def test_capture_does_not_open_or_clear_a_video_after_leaving_the_view(waits):
+    assert waits["show_hidden"] == []
+    assert waits["show_kept"] == [["capOpen", "s1"]]
+
+
+def test_a_stop_reply_only_touches_the_video_it_stopped(waits):
+    assert waits["stop_other"] == {"cur": {"sid": "b", "state": "running"}, "toasts": []}
+    assert waits["stop_cleared"] == {"toasts": []}                          # 비운 뒤의 답 — TypeError 알림이 없다
+    assert waits["stop_same"] == {"sid": "a", "state": "stopped"}
+
+
+def test_registering_or_removing_a_camera_refreshes_the_label_side(waits):
+    assert waits["cam_add"] == ["api", "loadState"]
+    assert waits["cam_del"] == ["confirm", "api", "loadState"]
+
+
+def test_space_and_enter_on_a_tabbed_button_press_that_button(waits):
+    keys = waits["keys"]
+    for view in ("gallery", "capture"):
+        for k in (" ", "Enter"):
+            assert keys[f"{view}|{k}|true"] == {"calls": [], "prevented": False}, (view, k)
+    assert keys["gallery| |false"] == {"calls": ["toggleFocusSel"], "prevented": True}
+    assert keys["gallery|Enter|false"] == {"calls": ["openSelInLabel"], "prevented": True}
+    assert keys["capture| |false"] == {"calls": ["capSetKeep"], "prevented": True}
+    assert keys["capture|Enter|false"] == {"calls": ["capPreview"], "prevented": True}
+
+
+@pytest.mark.parametrize("button", ["btn-approve", "btn-trash", "btn-to-pending", "btn-purge", "btn-unlabel", "btn-skip"])
+def test_status_buttons_let_go_of_focus_when_pressed(button):
+    """상태 단추는 누르자마자 포커스를 놓는다(P2-14) — 확인창이 닫히면 포커스가 그 단추로 돌아오는데 누른 지 500ms 가 지나
+    keyForControl 이 키보드로 온 단추로 보고, 다음 Space 가 승인 대신 그 단추(휴지통 비우기 등)를 다시 눌렀다. 처리기 연결은
+    글자로만 본다(화면 조작은 테스트가 못 본다)."""
+    import re
+
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'\$\("#' + re.escape(button) + r'"\)\.onclick = \(e\) => \{\s*e\.currentTarget\.blur\(\);', app), button

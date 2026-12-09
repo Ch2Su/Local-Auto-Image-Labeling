@@ -45,7 +45,8 @@ import numpy as np  # noqa: E402
 from autolabel.config import Config  # noqa: E402
 from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.masks import DROP, MAX_MASKS, bbox, clean, covered, paint_array  # noqa: E402
-from autolabel.store import Store, copy_db, free_backup_path  # noqa: E402
+from autolabel.scoring import image_uncertainty  # noqa: E402
+from autolabel.store import Store, copy_db, free_backup_path, preview_problem  # noqa: E402
 
 Rect = tuple[int, int, int, int]
 
@@ -151,6 +152,9 @@ def main() -> int:
 
     cfg = Config.load(a.config)
     try:
+        why = None if a.apply else preview_problem(cfg.db)     # 보기만은 DB 를 만들거나 스키마를 올리지 않는다
+        if why:
+            raise SystemExit(f"[중단] {why}")
         store = Store(cfg.db)
     except RefusedDB as exc:
         raise SystemExit(str(exc))
@@ -205,9 +209,15 @@ def main() -> int:
 
     bak = copy_db(cfg.db, free_backup_path(cfg.db, "mask"))     # 같은 초에 두 번 돌려도 앞 사본을 덮지 않는다
     print(f"\nDB 를 떠 두었다: {bak}")
+    low, high = float(cfg.get("review.low_band", 0.30)), float(cfg.get("review.high_band", 0.80))
+    empty = float(cfg.get("review.empty_score", 0.60))
+
+    def score(boxes) -> float:          # 검수 우선순위 — 서버의 score_of 와 같은 설정값. store 가 쓴 뒤의 영역으로 센 박스를 넘긴다
+        return image_uncertainty([b.conf for b in boxes], low=low, high=high, empty=empty)
+
     done, changed = 0, []
     for r, new in plan:
-        if store.set_masks(r["id"], new, expect=(r["status"], r["rev"]), source="mask"):
+        if store.set_masks(r["id"], new, expect=(r["status"], r["rev"]), source="mask", score=score):
             done += 1
         else:
             changed.append(r["id"])

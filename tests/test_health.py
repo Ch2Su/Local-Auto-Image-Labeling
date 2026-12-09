@@ -336,6 +336,20 @@ def test_a_box_of_a_class_the_list_does_not_know_still_gets_a_row(store, add_ima
     assert len(rows) == len(CLASSES) + 2 and rows[-1]["name"] == f"cls_{len(CLASSES) + 1}" and rows[-1]["boxes"] == 1
 
 
+def test_a_negative_class_number_gets_its_own_row_not_the_last_class(store, add_image, client):
+    """음수 번호의 박스(무결성 검사는 정수인지만 본다 — 앱 밖 SQL 로 쓸 수 있다)는 제 'cls_-1' 줄로 센다 (2026-12-09 Gemini 묶음 15 P2-8) —
+    전에는 목록의 cls[-1] 로 맨 끝 클래스에 더해져 그 클래스의 박스 수가 늘었다. 그 줄을 누르면 여는 박스 위치(히트맵)도 받는다."""
+    i = add_image("neg.jpg", camera="cam-01", boxes=[box(CAR)])
+    with store.connect() as con:
+        con.execute("INSERT INTO boxes(image_id, cls, cx, cy, w, h, origin) VALUES (?, -1, 0.5, 0.5, 0.2, 0.2, 'human')", (i,))
+    rows = {r["idx"]: r for r in rep(store)["classes"]}
+    assert rows[len(CLASSES) - 1]["boxes"] == 0                     # 맨 끝 클래스에 더하지 않는다
+    assert rows[-1]["name"] == "cls_-1" and rows[-1]["boxes"] == 1 and rows[-1]["listed"] is False
+    assert len(rows) == len(CLASSES) + 1
+    h = client.get("/api/health/heatmap", params={"cls": -1}).json()
+    assert h["boxes"] == 1
+
+
 def test_an_empty_database_gives_zeros_not_errors(store):
     r = rep(store)
     assert (r["images"], r["boxes"], r["empty"], r["per_image"]["max_id"]) == (0, 0, 0, None)
@@ -440,7 +454,8 @@ def test_the_endpoint_serves_the_report_and_reads_only(client, cfg, store, data,
     assert (h["boxes"], h["sample_id"], "cell" in h) == (2, data["b"], False)
     for bad in ("48,0", "0,27", "a,b", "3"):
         assert client.get("/api/health/heatmap", params={"cell": bad}).status_code == 400, bad
-    assert client.get("/api/health/heatmap", params={"cls": -1}).status_code == 400
+    # 목록 밖 번호(음수 포함)도 받는다 — 그런 박스가 없으면 빈 격자(P2-8 — 전에는 음수만 400)
+    assert client.get("/api/health/heatmap", params={"cls": -1}).json()["boxes"] == 0
     assert client.get("/api/health/heatmap", params={"scope": "x"}).status_code == 400
 
     assert store.health_snapshot(approved_only=False) == before
@@ -463,7 +478,7 @@ def test_the_report_can_carry_the_heatmap_of_the_same_snapshot(client, store, da
         assert both.pop("heatmap") == alone, extra
         base = {k: v for k, v in extra.items() if k in ("scope", "masked")}
         assert both == client.get("/api/health", params=base).json(), extra    # cls·camera 는 히트맵만 거른다
-    assert client.get("/api/health", params={"heat": 1, "cls": -1}).status_code == 400
+    assert client.get("/api/health", params={"heat": 1, "cls": -1}).json()["heatmap"]["boxes"] == 0   # 목록 밖 번호도 받는다(P2-8)
 
     # 히트맵만 받을 때는 태그 수를 세지 않는다(쓰지 않는다)
     day = store.create_tag("day")

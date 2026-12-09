@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from .config import inside
 from .provenance import is_camera_key
 
 _COPY_MARGIN = 1 << 30          # 하드링크가 안 돼 복사할 때, 복사한 뒤에도 남아야 하는 공간
@@ -97,6 +98,10 @@ def plan_rename(cfg, store, old: str, new: str) -> RenamePlan:
         for p in sorted(o.rglob("*")):
             if not p.is_file():
                 continue
+            if not inside(p, [o]):
+                # 글자로는 카메라 폴더 안인데 링크·정션을 풀면 밖이다 — rglob 는 정션 폴더 안으로 들어간다(Windows, 12-09 확인). 옮기면
+                # 새 이름을 만든 뒤 옛 이름을 지워 바깥 파일을 제자리에서 없앴다(2026-12-09 Gemini 묶음 15 P2-4, camera_move 와 같은 검사)
+                raise RenameBlocked(f"카메라 폴더 밖을 가리키는 링크 너머의 파일입니다: {p} — 그 링크를 먼저 치우세요")
             rel = p.relative_to(o)
             name = new_name(p.name, old, new)
             plan.files.append((p, n / rel.parent / name))

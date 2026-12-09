@@ -86,6 +86,11 @@ def run(args, cfg: Config) -> int:
             dst.close()
             src.close()
         store = Store(copy)
+    # 번호에 빈 자리가 있으면 멈춘다 — 아래는 목록의 자리(get_classes)를 번호로 쓰는데, 빈 자리 뒤에서는 자리와 DB 번호가 어긋나 다른
+    # 클래스의 박스를 옮기거나 '맨 끝' 을 잘못 볼 수 있다(2026-12-09 Gemini 묶음 15 P2-13 — 서버의 클래스 지우기와 같은 확인)
+    numbering = store.class_numbering_problem()
+    if numbering:
+        sys.exit(f"[중단] {numbering}")
     names = store.get_classes()
     for n in (args.src, args.dst):
         if n not in names:

@@ -45,7 +45,8 @@ class TidyReport:
     dest: Path | None = None
     errors: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)     # 도는 사이 승인을 풀었거나 경로가 바뀌어 옮기지 않은 것
-    outside: list[str] = field(default_factory=list)     # 미라벨 폴더 아래로 적혔지만 `..`·링크를 풀면 밖인 것 — 옮기지 않았다
+    outside: list[str] = field(default_factory=list)     # 미라벨 폴더 아래로 적혔지만 `..`·링크를 풀면 밖이거나 그림 파일 자리가
+                                                         # 아닌 것(폴더·그림 아닌 확장자 — Config.image_file_ok) — 옮기지 않았다
 
     def summary(self) -> str:
         if not self.moved and not self.errors and not self.changed and not self.outside:
@@ -65,7 +66,8 @@ class TidyReport:
             lines.append(f"  정리하는 사이 상태나 경로가 바뀌어 옮기지 않은 이미지 {len(self.changed)}장"
                          f" (예: {self.changed[:2]})")
         if self.outside:
-            lines.append(f"  미라벨 폴더 밖을 가리켜 옮기지 않은 이미지 {len(self.outside)}장 (예: {self.outside[:2]})")
+            lines.append(f"  미라벨 폴더 밖을 가리키거나 그림 파일이 아니라 옮기지 않은 이미지 {len(self.outside)}장"
+                         f" (예: {self.outside[:2]})")
         if self.errors:
             lines.append(f"  오류 {len(self.errors)}건: {self.errors[:3]}")
         return "\n".join(lines)
@@ -396,6 +398,12 @@ def tidy_approved(
             if not inside(path, [unlabeled_root]):
                 report.outside.append(str(path))    # 글자로는 아래인데 `..`·링크를 풀면 밖 — 남의 파일을 옮기지 않는다
                 continue
+            # 그림 파일 자리가 아니면(그림 확장자가 아님·DB 폴더의 메타 자리·폴더) 옮기지 않는다 — 휴지통 비우기와 같은 검사
+            # (Config.image_file_ok). 폴더를 가리키는 행을 옮기면 그 안의 다른 이미지가 통째로 딸려 가 '파일 없음' 이 되고, 바로
+            # 뒤의 prune 이 그 행들을 라벨째 지웠다(2026-12-09 Gemini 묶음 15 P2-1). 사라진 파일은 아래에서 '원본이 사라짐' 으로 센다
+            if not cfg.image_file_ok(path) or path.is_dir():
+                report.outside.append(str(path))
+                continue
             targets.append(row)
 
     if not targets:
@@ -439,17 +447,18 @@ def tidy_approved(
             if not moved:
                 report.errors.append(f"{src.name}: {exc}")
                 continue
-            boxes = store.get_boxes(int(row["id"]))
             # DB 를 못 바꾸면 파일을 제자리로 돌린다. 파일만 옮겨지면 그 행은 '파일 없음' 이 되고
-            # 뒤이어 도는 prune 이 행을 라벨째 지운다 (09-27 에 실제로 그렇게 두 장을 잃었다).
+            # 뒤이어 도는 prune 이 행을 라벨째 지운다 (09-27 에 실제로 그렇게 두 장을 잃었다). **되돌리기가 먼저다** — 박스를 읽는
+            # 것도 DB 라 같은 까닭(잠김·디스크)으로 실패할 수 있고, 전에는 그것을 먼저 해 그 예외가 되돌리기를 건너뛰고 나갔다
+            # (2026-12-09 Gemini 묶음 15 P2-1)
             try:
                 shutil.move(str(dst), str(src))
             except Exception as exc2:
                 # 되돌리지도 못했다 — 파일은 dst, DB 는 옛 경로다. 라벨을 파일 옆에 남기고 여기서
                 # 멈춘다(예외가 나가면 웹 UI 작업의 뒤이은 prune 도 돌지 않는다). 그 라벨을 못 남겨도 아래의 알림(DB 경로를 고칠 것)이
                 # 묻히면 안 된다
-                with contextlib.suppress(OSError):
-                    write_yolo_txt(lbl, boxes)
+                with contextlib.suppress(Exception):
+                    write_yolo_txt(lbl, store.get_boxes(int(row["id"])))
                 raise RuntimeError(
                     f"{src.name}: DB 경로 갱신({exc})과 되돌리기({exc2})가 모두 실패했습니다. 파일은 "
                     f"{dst} 에 있습니다 — prune 을 돌리기 전에 DB 경로(id {row['id']})를 고칠 것."

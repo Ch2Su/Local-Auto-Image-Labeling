@@ -239,6 +239,35 @@ def test_a_live_wal_database_is_read_with_its_recent_commits(tmp_path):
         w.close()
 
 
+def test_a_failed_wal_read_closes_its_connection(tmp_path, monkeypatch):
+    """옆에 `-wal` 이 있어 WAL 까지 읽으려다 실패하면 그 연결을 닫고 본 파일만 읽는다 (2026-12-09 Gemini 묶음 15 P2-11) — 전에는 실패한
+    연결을 쥔 채 두어 Windows 에서 그 DB 를 옮기거나 지울 수 없었다."""
+    db = tmp_path / "x.db"
+    make_db(db, [(1, "a.jpg", "x/a.jpg", "c1", "approved", None, "collected", None)])
+    (tmp_path / "x.db-wal").write_bytes(b"")
+    real = sqlite3.connect
+    opened = []
+
+    class Fails:                                   # WAL 까지 읽는 연결 — 첫 읽기에서 실패한다
+        closed = False
+
+        def execute(self, *a):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        def close(self):
+            self.closed = True
+
+    def connect(database, *a, **kw):
+        if "immutable" in str(database):
+            return real(database, *a, **kw)
+        opened.append(Fails())
+        return opened[-1]
+
+    monkeypatch.setattr(eo.sqlite3, "connect", connect)
+    assert [r["name"] for r in eo.ro_rows(db, "SELECT name FROM images")] == ["a.jpg"]
+    assert len(opened) == 1 and opened[0].closed
+
+
 def test_the_cache_is_not_reused_for_another_model(tmp_path, monkeypatch):
     """캐시 이름은 특징 종류·긴 변뿐이라 `--weights` 를 바꿔도 옛 모델의 임베딩을 그대로 썼다 (2026-12-01, 리뷰). 모델(가중치 파일이면
     자리·크기·수정 시각)을 캐시에 적고, 다르거나 적혀 있지 않으면 버린다."""

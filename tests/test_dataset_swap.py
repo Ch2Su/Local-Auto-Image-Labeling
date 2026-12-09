@@ -51,6 +51,18 @@ def test_a_rebuild_replaces_the_set_and_leaves_nothing_beside_it(cfg, store, pho
     assert leftovers(root) == []
 
 
+def test_a_long_path_with_spaces_stays_on_one_line(cfg, store, photos, tmp_path):
+    """data.yaml 의 path 는 한 줄이다 (2026-12-09 Gemini 묶음 15 P2-9) — yaml 은 빈칸이 든 80자 넘는 글을 두 줄로 접었고, WSL 로 옮길 때
+    `path:` 한 줄만 바꾸는 wsl/sync_dataset.sh 가 다음 줄의 나머지를 남겨 깨진 YAML 을 만들었다(YAML 로 읽으면 같은 값이라 안 보였다)."""
+    deep = tmp_path / "a folder with spaces" / ("long name " * 8).strip() / "dataset"
+    cfg.raw["data"]["dataset"] = str(deep)
+    rep = build_dataset(cfg, store)
+    text = rep.data_yaml.read_text(encoding="utf-8")
+    (line,) = [ln for ln in text.splitlines() if ln.startswith("path:")]
+    assert yaml.safe_load(line)["path"] == str(cfg.dataset)                # 그 한 줄만으로 경로 전부
+    assert len(str(cfg.dataset)) > 80
+
+
 def test_a_failed_build_keeps_the_old_set(cfg, store, photos):
     build_dataset(cfg, store)
     root = cfg.dataset

@@ -4375,8 +4375,16 @@ async function loadImageList(keepOpen = null) {
   // 마지막으로 부른 것만 반영한다 — 필터를 빨리 바꾸면 늦게 온 앞 응답이 목록을 덮거나, 그새 바뀐 S.chunks 의 번호로 묶음을 받다
   // TypeError 가 났다. 밀린 호출은 지금 목록을 그대로 돌려준다
   const seq = ++S.listSeq;
-  // 첫 페이지를 받아 전체 개수를 알아낸다.
-  const first = await api(listUrl(size, 0));
+  // 첫 페이지를 받아 전체 개수를 알아낸다. 밀린 호출의 실패도 버린다 — 전에는 앞 요청이 늦게 실패하면 그 오류가 부른 쪽
+  // (reloadList)으로 가, 새 요청이 이미 그린 목록 옆에서 '목록을 받지 못했습니다' 를 띄우고 칸을 앞 조건으로 되돌렸다
+  // (2026-12-09 Gemini 묶음 15 P2-14)
+  let first;
+  try {
+    first = await api(listUrl(size, 0));
+  } catch (err) {
+    if (seq !== S.listSeq) return S.images;
+    throw err;
+  }
   if (seq !== S.listSeq) return S.images;
   S.total = first.total;
   S.missingIds = first.missing || [];
@@ -4398,7 +4406,12 @@ async function loadImageList(keepOpen = null) {
   const wanted = openBefore.size ? openBefore : new Set([0]);
   for (let i = 0; i < S.chunks.length; i++) {
     if (!wanted.has(S.chunks[i].start)) continue;
-    if (!S.chunks[i].images.length) await fetchChunk(i);
+    try {
+      if (!S.chunks[i].images.length) await fetchChunk(i);
+    } catch (err) {
+      if (seq !== S.listSeq) return S.images;   // 밀린 호출의 실패 — 위와 같다
+      throw err;
+    }
     if (seq !== S.listSeq) return S.images;     // 받는 사이 새 목록 요청이 왔다 — 그쪽이 그린다
     S.chunks[i].open = true;
   }
@@ -5329,14 +5342,18 @@ $("#modal-close").onclick = closeModal;
 // 바깥(어두운 배경)을 누르면 닫는다. 안쪽을 누른 것은 무시한다.
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 
-$("#btn-approve").onclick = () => setStatus("approved");
+// 상태 단추는 누른 뒤 포커스를 놓는다(#btn-unlabel 과 같다 — 2026-12-09 Gemini 묶음 15 P2-14). 확인창(confirm)을 거치면 닫힌 뒤
+// 포커스가 그 단추로 돌아오는데, 그때는 누른 지 500ms 가 지나 keyForControl 이 '키보드로 온 단추' 로 보고 다음 Space 가 승인 대신
+// 그 단추(휴지통 비우기·검수 대기로…)를 다시 눌렀다
+$("#btn-approve").onclick = (e) => { e.currentTarget.blur(); setStatus("approved"); };
 $("#save-state").onclick = () => {                  // 충돌 표시를 눌러 고른다
   if (S.conflict) resolveConflict().catch((err) => toast(`충돌을 풀지 못했습니다: ${err.message}`, true));
 };
-$("#btn-trash").onclick = () => setStatus("trashed");
-$("#btn-to-pending").onclick = () => backToPending();
+$("#btn-trash").onclick = (e) => { e.currentTarget.blur(); setStatus("trashed"); };
+$("#btn-to-pending").onclick = (e) => { e.currentTarget.blur(); backToPending(); };
 $("#btn-unlabel").onclick = (e) => { e.currentTarget.blur(); unlabelCurrent(); };
-$("#btn-purge").onclick = () => {
+$("#btn-purge").onclick = (e) => {
+  e.currentTarget.blur();
   const n = (S.counts && S.counts.trashed) || 0;
   if (!n) { toast("휴지통이 비어 있습니다."); return; }
   const msg = `휴지통의 ${n}장을 영구 삭제합니다.\n\n`
@@ -5346,7 +5363,7 @@ $("#btn-purge").onclick = () => {
     + "계속할까요?";
   if (confirm(msg)) startJob("purge", {});
 };
-$("#btn-skip").onclick = () => skipOrAdvance();
+$("#btn-skip").onclick = (e) => { e.currentTarget.blur(); skipOrAdvance(); };   // 건너뜀은 묻는다 — 위 상태 단추와 같은 까닭
 // 그리는 도구 (2026-11-29 재배치) — 누른 도구로 간다(이미 그 도구면 그대로 — 전의 SAM·가릴 영역 단추는 다시 누르면 새 박스로
 // 돌아갔는데, 이제 새 박스 단추가 따로 있다). 포커스를 놓는다 — 남으면 Space 가 승인 대신 이 단추를 또 누를 수 있다
 document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {

@@ -54,7 +54,7 @@ from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.masks import clean as clean_masks  # noqa: E402
 from autolabel.masks import clip_poly, is_poly  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
-from autolabel.store import Store, copy_db, free_backup_path, scored_boxes  # noqa: E402
+from autolabel.store import Store, copy_db, free_backup_path, preview_problem, scored_boxes  # noqa: E402
 from autolabel.yolo_io import Box, display_size, write_yolo_txt  # noqa: E402
 
 KEEP = 0.3                                   # 영역에 원래 넓이의 이만큼도 안 남는 박스는 버린다
@@ -174,6 +174,9 @@ def main() -> int:
 
     cfg = Config.load(a.config)
     try:
+        why = None if a.apply else preview_problem(cfg.db)     # 보기만은 DB 를 만들거나 스키마를 올리지 않는다
+        if why:
+            raise SystemExit(f"[중단] {why}")
         store = Store(cfg.db)
     except RefusedDB as exc:
         raise SystemExit(str(exc))

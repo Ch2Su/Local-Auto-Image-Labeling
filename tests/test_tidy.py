@@ -163,7 +163,51 @@ def test_tidy_does_not_move_a_file_that_only_looks_inside_the_unlabeled_folder(c
     assert (tmp_path / "secret" / "a.jpg").read_bytes() == b"not ours"
     assert store.get_image(sneaky)["path"] == str(sneaky_path)
     assert rep.moved == 1 and Path(store.get_image(ok)["path"]).parent.parent.name == "images"
-    assert rep.outside == [str(sneaky_path)] and "밖을 가리켜 옮기지 않은 이미지 1장" in rep.summary()
+    assert rep.outside == [str(sneaky_path)] and "그림 파일이 아니라 옮기지 않은 이미지 1장" in rep.summary()
+
+
+def test_tidy_does_not_move_a_folder_or_a_non_picture_row(cfg, store, put):
+    """승인 행이 미라벨 폴더 안의 **폴더**나 그림 아닌 파일을 가리키면 옮기지 않는다 (2026-12-09 Gemini 묶음 15 P2-1) — 전에는
+    `exists()` 만 봐서 폴더를 통째로 labeled/ 로 옮겼고, 그 안의 다른 이미지가 '파일 없음' 이 되어 바로 뒤의 prune 이 라벨째
+    지웠다. 휴지통 비우기와 같은 검사(Config.image_file_ok·폴더 아님)."""
+    folder = cfg.unlabeled / "cam-1" / "sub.jpg"
+    folder.mkdir(parents=True)
+    inner = folder / "inner.jpg"
+    inner.write_bytes(b"jpeg inner")
+    store.ingest_batch([{"path": str(folder), "source": "collected", "width": 8, "height": 8, "status": "approved",
+                         "boxes": [], "camera": "cam-1"},
+                        {"path": str(inner), "source": "collected", "width": 8, "height": 8, "status": "pending",
+                         "boxes": [box()], "camera": "cam-1"}])
+    note = cfg.unlabeled / "cam-1" / "notes.txt"
+    note.write_text("메모", encoding="utf-8")
+    store.ingest_batch([{"path": str(note), "source": "collected", "width": 8, "height": 8, "status": "approved",
+                         "boxes": [], "camera": "cam-1"}])
+    ok = put("ok.jpg", "approved")
+    rep = tidy_approved(cfg, store)
+    assert folder.is_dir() and inner.read_bytes() == b"jpeg inner" and note.read_text(encoding="utf-8") == "메모"
+    assert sorted(rep.outside) == sorted([str(folder), str(note)]) and rep.moved == 1
+    assert Path(store.get_image(ok)["path"]).parent.parent.name == "images"
+    assert prune_missing(cfg, store).deleted == 0                   # 그 안의 검수 대기 장도 그대로 남는다
+
+
+def test_tidy_puts_the_file_back_even_when_reading_the_boxes_fails_too(cfg, store, put, monkeypatch):
+    """DB 를 못 고쳤을 때 파일을 제자리로 돌리는 것이 **먼저다** (2026-12-09 Gemini 묶음 15 P2-1) — 전에는 되돌리기 전에 박스를 DB 에서
+    읽었고, DB 가 잠겼거나 깨져 그 읽기도 실패하면 그 예외가 되돌리기를 건너뛰고 나가 파일만 labeled/ 에 남았다(뒤이은 prune 이
+    그 행을 라벨째 지운다 — 함정 13)."""
+    a = put("a.jpg", "approved")
+    before = Path(store.get_image(a)["path"])
+
+    def broken():
+        raise RuntimeError("disk full")
+
+    def no_read(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("autolabel.store._now", broken)       # move_row 가 파일을 옮긴 뒤 경로를 고칠 때 부른다
+    monkeypatch.setattr(store, "get_boxes", no_read)
+    report = tidy_approved(cfg, store)
+    assert before.exists() and not list((cfg.labeled / "images").rglob("*.jpg"))
+    assert report.moved == 0 and "되돌렸습니다" in report.errors[0]
 
 
 def test_purge_does_not_delete_db_folder_meta_files(cfg, store, put, tmp_path):

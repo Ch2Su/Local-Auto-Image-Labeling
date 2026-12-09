@@ -174,9 +174,14 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
             unit_pin[u] = pins[0]
     used = used_splits(val_ratio, test_ratio)
 
-    n_cls = max([len(classes), *(c + 1 for _i, c, *_ in snap["boxes"])])
-    cls = [{"boxes": 0, "images": set(), "cams": Counter(), "units": Counter(), "split": _zero_splits(),
-            "sizes": [0] * (len(SIZE_EDGES) + 1), "px": [], "masked_out": 0} for _ in range(n_cls)]
+    # 클래스 번호마다 한 줄 — 0 부터 목록 길이·박스가 쓰는 가장 큰 번호까지(목록 밖은 cls_N), 그리고 박스가 쓰는 음수 번호. 음수도 목록
+    # 밖 번호다: 무결성 검사는 정수인지만 보니 앱 밖 SQL 로 -1 을 쓸 수 있고, 전에는 목록(list)의 cls[-1] 로 **맨 끝 클래스** 에
+    # 더해져 그 클래스의 수가 늘었다(2026-12-09 Gemini 묶음 15 P2-8)
+    box_cls = {c for _i, c, *_ in snap["boxes"]}
+    n_cls = max([len(classes), *(c + 1 for c in box_cls)])
+    cls = {c: {"boxes": 0, "images": set(), "cams": Counter(), "units": Counter(), "split": _zero_splits(),
+               "sizes": [0] * (len(SIZE_EDGES) + 1), "px": [], "masked_out": 0}
+           for c in [*sorted(c for c in box_cls if c < 0), *range(n_cls)]}
     cam: dict[str | None, dict] = {}
     per_image: Counter = Counter()
     split_boxes = _zero_splits()
@@ -231,7 +236,7 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
         row["classes"].add(c)
 
     class_rows = []
-    for i, st in enumerate(cls):
+    for i, st in cls.items():
         # 한 곳 몫 — 박스가 가장 많은 **묶음** 하나의 몫. 카메라로 세면 출처 없는 이미지 전부가 '한 곳' 이 됐다(11-15 리뷰)
         top = None
         if st["boxes"]:
@@ -242,7 +247,7 @@ def report(snap: dict, classes: list[str], cameras: dict, *, scope: str, imgsz: 
         class_rows.append({
             # listed: 클래스 목록 안의 번호인가 — 밖이면(손상된 박스 — cls_N) 화면은 이미지 보기 필터 대신 박스 위치로 보낸다
             # (목록이 없는 클래스 번호를 400 으로 막는다)
-            "idx": i, "name": classes[i] if i < len(classes) else f"cls_{i}", "listed": i < len(classes),
+            "idx": i, "name": classes[i] if 0 <= i < len(classes) else f"cls_{i}", "listed": 0 <= i < len(classes),
             "boxes": st["boxes"], "images": len(st["images"]),
             "cameras": sum(1 for k in st["cams"] if k), "no_camera_boxes": st["cams"].get(None, 0),
             "units": len(st["units"]), "free_units": len(st["units"]) - sum(pinned.values()), "pinned_units": dict(pinned),

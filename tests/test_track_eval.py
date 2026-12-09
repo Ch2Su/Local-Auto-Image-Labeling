@@ -280,3 +280,32 @@ def test_a_break_off_the_frame_gives_a_blank_crop_not_a_crash(tmp_path, monkeypa
     tracks = {1: [Det(0, 1, "car", 0.9, 5000, 300, 5004, 304)], 2: [Det(5, 2, "car", 0.9, 5001, 300, 5005, 304)]}
     s = {"break_list": [{"end": 1, "start": 2, "gap_s": 0.1, "dist": 1.0}]}
     assert te.make_sheet([(tmp_path / "v.mp4", s, tracks, 1)], tmp_path / "s.jpg", 1) == 1
+
+
+def test_the_sheet_is_written_under_a_folder_with_a_korean_name(tmp_path, monkeypatch):
+    """시트는 한글 폴더 아래에도 생긴다 (2026-12-09 Gemini 묶음 15 P2-12) — `cv2.imwrite` 는 Windows 에서 ASCII 가 아닌 경로면 아무 말 없이
+    False 만 돌려줘 CSV 만 남고 그림이 없었다. 이제 인코딩한 바이트를 파이썬으로 쓴다(`write_jpg`) — 읽어 되돌려 같은 크기인지 본다."""
+    import cv2
+    import numpy as np
+
+    class Cap:
+        def __init__(self, _path):
+            pass
+
+        def set(self, *_a):
+            pass
+
+        def read(self):
+            return True, np.full((360, 640, 3), 90, np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", Cap)
+    out = tmp_path / "추적 시트" / "끊김.jpg"
+    out.parent.mkdir()
+    tracks = {1: [Det(0, 1, "car", 0.9, 100, 100, 160, 140)], 2: [Det(5, 2, "car", 0.9, 102, 100, 162, 140)]}
+    s = {"break_list": [{"end": 1, "start": 2, "gap_s": 0.1, "dist": 1.0}]}
+    assert te.make_sheet([(tmp_path / "v.mp4", s, tracks, 1)], out, 1) == 1
+    img = cv2.imdecode(np.fromfile(str(out), np.uint8), cv2.IMREAD_COLOR)
+    assert img is not None and img.shape[0] == 184 and out.with_suffix(".csv").is_file()

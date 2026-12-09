@@ -411,21 +411,23 @@ async function bulkMaskTemplate(mode) {
   if (G.busy) return;
   const picked = $("#gs-mtpl-sel").value;
   if (!picked) { toast("템플릿을 먼저 고르세요 (라벨링 화면 오른쪽 '가릴 영역 템플릿' 에서 만듭니다)", true); return; }
-  // 다른 창에서 바꾸거나 지웠을 수 있다 — 확인창에 보일 이름·개수와 서버가 넣을 영역이 같도록 지금 것을 받는다
-  const t = await freshMaskTemplate(Number(picked));
-  if (!t) { toast("그 템플릿은 지워졌습니다 (다른 창에서 지웠을 수 있습니다)", true); return; }
-  const ids = selIds();
-  if (!ids.length) { toast("이미지를 먼저 고르세요 (클릭·Shift+클릭·Ctrl+A)"); return; }
-  if (!confirm(`고른 ${ids.length.toLocaleString()}장${mode === "add" ? "에" : "에서"} 템플릿 '${t.name}' 의 가릴 영역`
-    + ` ${t.rects.length}개를 ${mode === "add" ? "더합니다" : "뺍니다"}.\n`
-    + (mode === "add"
-      ? "화면 비율이 템플릿을 만든 그림과 다른 이미지는 건너뜁니다. 이미 같은 자리에 있는 영역은 다시 넣지 않습니다.\n"
-      : "템플릿과 좌표가 같은 영역만 뺍니다 — 손으로 옮긴 영역은 남습니다.\n")
-    + "상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째 되돌릴 수 있습니다. 계속할까요?")) return;
-  // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 서버에서 바꾼 영역을 덮지 않게
-  if (!(await saveBeforeLeaving())) return;
+  // 첫 await(템플릿 받기) 앞에서 쥔다 — 전에는 저장이 끝난 뒤에야 쥐어, 받는 사이 또 누른 것도 확인창을 거쳐 같은 템플릿을 한 번
+  // 더 보냈다(2026-12-09 Gemini 묶음 15 P2-14 — bulkCamera 와 같은 자리)
   G.busy = true;
   try {
+    // 다른 창에서 바꾸거나 지웠을 수 있다 — 확인창에 보일 이름·개수와 서버가 넣을 영역이 같도록 지금 것을 받는다
+    const t = await freshMaskTemplate(Number(picked));
+    if (!t) { toast("그 템플릿은 지워졌습니다 (다른 창에서 지웠을 수 있습니다)", true); return; }
+    const ids = selIds();
+    if (!ids.length) { toast("이미지를 먼저 고르세요 (클릭·Shift+클릭·Ctrl+A)"); return; }
+    if (!confirm(`고른 ${ids.length.toLocaleString()}장${mode === "add" ? "에" : "에서"} 템플릿 '${t.name}' 의 가릴 영역`
+      + ` ${t.rects.length}개를 ${mode === "add" ? "더합니다" : "뺍니다"}.\n`
+      + (mode === "add"
+        ? "화면 비율이 템플릿을 만든 그림과 다른 이미지는 건너뜁니다. 이미 같은 자리에 있는 영역은 다시 넣지 않습니다.\n"
+        : "템플릿과 좌표가 같은 영역만 뺍니다 — 손으로 옮긴 영역은 남습니다.\n")
+      + "상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째 되돌릴 수 있습니다. 계속할까요?")) return;
+    // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 서버에서 바꾼 영역을 덮지 않게
+    if (!(await saveBeforeLeaving())) return;
     let r;
     try {
       r = await api("/api/bulk/mask-template", { method: "POST", body: { ids, template_id: t.id, mode } });
@@ -580,10 +582,11 @@ async function bulkUnlabel() {
     + (other ? `검수 대기가 아닌 ${other.toLocaleString()}장은 그대로 둡니다.\n` : "")
     + "가릴 영역·태그는 그대로입니다. 상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째 되돌리면 박스와 함께 검수 대기로 "
     + "돌아옵니다. 계속할까요?")) return;
-  // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 지운 박스를 되살리지 않게
-  if (!(await saveBeforeLeaving())) return;
+  // 저장(await) 앞에서 쥔다 — 전에는 저장이 끝난 뒤에야 쥐어, 기다리는 사이 또 누른 것이 확인창을 거쳐 한 번 더 보냈다(P2-14)
   G.busy = true;
   try {
+    // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 지운 박스를 되살리지 않게
+    if (!(await saveBeforeLeaving())) return;
     let r;
     try {
       r = await api("/api/bulk/unlabel", { method: "POST", body: { ids } });
@@ -731,8 +734,10 @@ function galleryKey(e) {
     case "ArrowUp": e.preventDefault(); moveFocus(-gridCols(), e.shiftKey); break;
     case "Home": e.preventDefault(); moveFocus(-G.items.length, e.shiftKey); break;
     case "End": e.preventDefault(); moveFocus(G.items.length, e.shiftKey); break;
-    case " ": e.preventDefault(); toggleFocusSel(); break;
-    case "Enter": e.preventDefault(); openSelInLabel(); break;
+    // Tab 으로 온 단추·링크면 그 단추에 맡긴다(라벨링의 keydown 과 같다 — keyForControl). 전에는 Tab 으로 '미라벨로'·'옮기기'
+    // 에 가서 Enter 를 눌러도 그 단추 대신 고른 것을 라벨링에서 열었다(2026-12-09 Gemini 묶음 15 P2-14)
+    case " ": if (keyForControl(e)) break; e.preventDefault(); toggleFocusSel(); break;
+    case "Enter": if (keyForControl(e)) break; e.preventDefault(); openSelInLabel(); break;
     case "q": case "Q": case "ㅂ": case "ㅃ": e.preventDefault(); bulkDomain("cctv"); break;
     case "w": case "W": case "ㅈ": case "ㅉ": e.preventDefault(); bulkDomain("noncctv"); break;
     case "e": case "E": case "ㄷ": case "ㄸ": e.preventDefault(); bulkDomain("drone"); break;

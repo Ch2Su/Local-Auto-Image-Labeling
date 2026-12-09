@@ -179,7 +179,9 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
     # Ultralytics 는 data.yaml 에 train·val 이 없으면 받지 않는다 — 같은 폴더를 가리키게 둔다(평가 전용)
     spec = {"path": str(root), "train": "images/test", "val": "images/test", "test": "images/test",
             "names": {i: name for i, name in enumerate(names)}}
-    (root / "data.yaml").write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    # width — 빈칸이 든 긴 path 를 두 줄로 접지 않게(trainer.build_dataset 와 같다 — wsl/sync_dataset.sh 는 `path:` 한 줄만 바꾼다)
+    (root / "data.yaml").write_text(yaml.safe_dump(spec, allow_unicode=True, sort_keys=False, width=10_000),
+                                    encoding="utf-8")
     return {"test": n, "boxes": boxes_n, "masked": masked, "mask_dropped": dropped_n}
 
 

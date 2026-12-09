@@ -460,6 +460,50 @@ def test_import_proposals_stops_when_the_db_spells_a_new_class_another_way(cfg, 
     assert store.get_classes() == [*CLASSES[:8], "responder", "Cone"]         # 'cone' 은 붙이지 않았다
 
 
+def outside(db, sql: str, params=()) -> None:
+    """앱 밖의 손(sqlite3 셸) — classes 표의 번호를 바꿔 빈 자리를 낸다."""
+    con = sqlite3.connect(db)
+    try:
+        with con:
+            con.execute(sql, params)
+    finally:
+        con.close()
+
+
+def test_import_proposals_stops_on_a_gap_in_the_class_numbers(cfg, store, capsys):
+    """클래스 번호에 빈 자리가 있으면 import_proposals 는 아무것도 붙이지 않고 멈춘다 (2026-12-09 Gemini 묶음 15 P2-13) — 이름 → 번호를 목록의
+    자리(get_classes)로 셈해, 빈 자리 뒤에서는 후보 박스가 다른 클래스 번호로 저장됐다(cone 을 9번이 아니라 8번으로)."""
+    import import_proposals as ip
+    from helpers import CLASSES
+
+    store.set_classes(CLASSES, drop_extra=True)                              # responder(8)·cone(9) 가 이미 있다
+    outside(store.db_path, "UPDATE classes SET idx = 11 WHERE idx = 9")     # cone 을 11 로 — 9·10 이 빈다
+    for write in (False, True):
+        assert ip.class_index(cfg, store, write=write) is None
+        assert "[멈춤]" in capsys.readouterr().out
+    assert store.class_names_by_idx()[11] == "cone"                         # 아무것도 바꾸지 않았다
+
+
+def test_merge_class_stops_on_a_gap_in_the_class_numbers(tmp_path, monkeypatch):
+    """merge_class 도 클래스 번호에 빈 자리가 있으면 멈춘다(P2-13) — 목록의 자리를 번호로 써서 빈 자리 뒤의 '맨 끝' 클래스를 그 자리
+    번호로 옮기려 했다(DB 번호와 다르다)."""
+    import yaml
+
+    import merge_class
+
+    db = tmp_path / "d" / "labeling.db"
+    Store(db).set_classes(["car", "truck", "van"])
+    outside(db, "UPDATE classes SET idx = 5 WHERE idx = 2")                 # van 을 5 로 — 2·3·4 가 빈다
+    c = tmp_path / "c.yaml"
+    c.write_text(yaml.safe_dump({"data": {"db": str(db)}, "classes": ["car", "truck"]}), encoding="utf-8")
+    for extra in ([], ["--apply"]):
+        monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(c), *extra])
+        with pytest.raises(SystemExit) as caught:
+            merge_class.main()
+        assert str(caught.value.code).startswith("[중단]"), caught.value.code
+    assert Store(db).class_names_by_idx() == {0: "car", 1: "truck", 5: "van"}
+
+
 @pytest.mark.parametrize("bad", [5, True, ["car", None]])
 def test_merge_class_stops_when_the_config_classes_is_not_a_name_list(tmp_path, monkeypatch, bad):
     """merge_class 는 config.yaml 의 classes 에서 합칠 클래스를 먼저 뺐는지 본다 — 그대로 list() 해 숫자·참이면 TypeError 로 죽었다
@@ -636,7 +680,52 @@ TOOL_RUNS = {
     "work_batch": lambda c, i, o: ["work_batch.py", "--config", c, "--ids", str(i)],
     "work_batch --apply": lambda c, i, o: ["work_batch.py", "--config", c, "--ids", str(i), "--apply"],
     "build_vehicle_crops": lambda c, i, o: ["build_vehicle_crops.py", "--config", c],
+    # class_names 가 build_split 보다 먼저 DB 를 읽는다 — 그 읽기도 open_readonly 로(2026-12-09 Gemini 묶음 15 P2-11)
+    "test_baseline": lambda c, i, o: ["test_baseline.py", "--config", c, "--weights", "none.pt", "--out", str(o / "tb")],
 }
+
+
+def test_track_eval_refuses_a_db_made_by_a_newer_program(tmp_path):
+    """track_eval 의 프로젝트 클래스 읽기도 `integrity.open_readonly` 로 연다 (2026-12-09 Gemini 묶음 15 P2-11) — 전에는 sqlite3 로 바로
+    열어 더 새 프로그램이 만든 DB 를 지금 꼴로 읽었다. 이제 `[중단]` 으로 멈춘다(가중치·영상 확인 뒤, 모델을 올리기 전)."""
+    import track_eval
+
+    from autolabel.config import Config
+    from autolabel.store import SCHEMA_VERSION
+
+    db = tmp_path / "labeling.db"
+    s = Store(db)
+    s.set_classes(["car", "bus"])
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    assert track_eval.project_classes(cfg) == ["car", "bus"]
+    with s.connect() as con:
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(SystemExit) as caught:
+        track_eval.project_classes(cfg)
+    assert str(caught.value.code).startswith("[중단]") and "더 새 프로그램" in str(caught.value.code)
+
+
+def test_test_baseline_class_names_refuses_a_missing_or_newer_db(tmp_path):
+    """test_baseline·test_tiles 는 무결성을 보는 build_split 보다 **먼저** 클래스 이름을 읽는다(P2-11) — 그 읽기가 sqlite3 로 바로
+    열어, 없는 DB 는 sqlite3 traceback 이었고 더 새 프로그램이 만든 DB 는 지금 꼴로 읽었다. 이제 둘 다 `[중단]` 으로 멈춘다."""
+    import test_baseline as tb
+
+    from autolabel.config import Config
+    from autolabel.store import SCHEMA_VERSION
+
+    db = tmp_path / "labeling.db"
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    with pytest.raises(SystemExit) as caught:
+        tb.class_names(cfg)
+    assert str(caught.value.code).startswith("[중단]") and not db.exists()
+    s = Store(db)
+    s.set_classes(["car", "bus"])
+    assert tb.class_names(cfg) == ["car", "bus"]
+    with s.connect() as con:
+        con.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(SystemExit) as caught:
+        tb.class_names(cfg)
+    assert str(caught.value.code).startswith("[중단]") and "더 새 프로그램" in str(caught.value.code)
 
 
 @pytest.mark.parametrize("tool", sorted(TOOL_RUNS))
@@ -736,6 +825,67 @@ def test_tools_refuse_a_db_made_by_a_newer_program(tmp_path, monkeypatch, tool):
         module.main()
     said = str(caught.value.code)
     assert "더 새 프로그램이 만든 것입니다" in said and f"스키마 {SCHEMA_VERSION + 1}" in said and str(db) in said, said
+    assert state() == before
+
+
+PREVIEW_RUNS = {      # 보기만(--apply 없이) — DB 를 만들거나 스키마를 올리지 않는다(store.preview_problem)
+    "crop_images": lambda c, i, o: ["crop_images.py", "--config", c, "--camera", "x", "--ids", str(i), "--box", "0,0,10,10"],
+    "mask_images": lambda c, i, o: ["mask_images.py", "--config", c, "--ids", str(i), "--rect", "0,0,10,10"],
+    "import_proposals apply": lambda c, i, o: ["import_proposals.py", "--config", c, "apply", str(o / "owl.jsonl")],
+    "import_proposals list": lambda c, i, o: ["import_proposals.py", "--config", c, "list", str(o / "list.tsv")],
+    "import_proposals restore": lambda c, i, o: ["import_proposals.py", "--config", c, "restore", str(o / "log.tsv")],
+}
+
+
+@pytest.mark.parametrize("old", [False, True], ids=["missing", "old-schema"])
+@pytest.mark.parametrize("tool", sorted(PREVIEW_RUNS))
+def test_preview_runs_do_not_create_or_upgrade_the_db(tmp_path, monkeypatch, tool, old):
+    """보기만 하는 도구는 DB 를 만들거나 스키마를 올리지 않는다 (2026-12-09 Gemini 묶음 15 P2-10) — 전에는 `Store` 로 열어 설정의 data.db
+    가 틀렸으면 빈 DB 를 만들고(다음에 켠 서버가 빈 프로젝트를 띄운다), 옛 스키마 DB 는 사본을 뜬 뒤 올렸다. 이제 아무것도 쓰기 전에
+    `[중단]` 으로 멈춘다(고친 뒤 서버를 한 번 켜면 올라간다)."""
+    import importlib
+
+    import yaml
+
+    from helpers import CLASSES, as_old_db
+
+    db = tmp_path / "data" / "labeling.db"
+    i = 1
+    if old:
+        s = Store(db)
+        s.set_classes(CLASSES)
+        s.ingest_batch([{"path": str(tmp_path / "img" / "a.jpg"), "source": "legacy", "width": 100, "height": 60,
+                         "status": "approved", "boxes": [box(0)], "camera": None}])
+        with s.connect() as con:
+            i = int(con.execute("SELECT id FROM images").fetchone()[0])
+            as_old_db(con)                                    # 무결성 트리거 전(스키마 3)의 DB
+            con.execute("PRAGMA user_version = 3")
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"data": {"db": str(db)}, "classes": CLASSES}), encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "owl.jsonl").write_text("", encoding="utf-8")
+    (out / "log.tsv").write_text("", encoding="utf-8")
+
+    def state():
+        # WAL 옆 파일은 빼고 센다 — 이 함수의 읽기 전용 연결이 남긴다(옆 테스트들도 뺀다). DB 파일 자체와 사본(backups/)은 센다
+        files = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")
+                       if not p.name.endswith(("-wal", "-shm")))
+        if not db.exists():
+            return files, None
+        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            return files, list(con.iterdump())
+        finally:
+            con.close()
+
+    before = state()
+    module = importlib.import_module(tool.split()[0])
+    monkeypatch.setattr(sys, "argv", PREVIEW_RUNS[tool](str(cfg), i, out))
+    with pytest.raises(SystemExit) as caught:
+        module.main()
+    said = str(caught.value.code)
+    assert said.startswith("[중단]") and ("옛 스키마" if old else "DB 가 없습니다") in said and str(db) in said, said
     assert state() == before
 
 

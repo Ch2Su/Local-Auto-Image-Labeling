@@ -179,6 +179,12 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return inter / np.maximum(area_a[:, None] + area_b[None, :] - inter, 1e-9)
 
 
+def cname(classes: list[str], c: int) -> str:
+    """CSV·시트에 적을 클래스 이름 — 목록 밖 번호(음수 포함 — 무결성 검사는 정수인지만 본다)는 `cls_<번호>`. 전에는 목록으로 바로 집어
+    음수는 맨 끝 클래스 이름이 되고 큰 번호는 IndexError 로 멈췄다(2026-12-09 Gemini 묶음 15 P2-8 — 데이터 점검·merge_class 의 cls_N 과 같다)."""
+    return classes[c] if 0 <= c < len(classes) else f"cls_{c}"
+
+
 def analyze_image(gt_rows, rec, high, min_side, known=None):
     """한 이미지의 후보 목록. 좌표는 원본 픽셀 xyxy.
 
@@ -278,7 +284,7 @@ def duplicate_rows(images: list[dict], gt, classes) -> list[dict]:
             a, b = px(gt[im["id"]][j]), px(gt[im["id"]][k])
             rows.append({
                 "kind": "duplicate", "image_id": im["id"], "split": im["split"] or "미배정", "name": im["name"],
-                "gt_cls": classes[gt[im["id"]][j][0]], "pred_cls": classes[gt[im["id"]][k][0]],
+                "gt_cls": cname(classes, gt[im["id"]][j][0]), "pred_cls": cname(classes, gt[im["id"]][k][0]),
                 "conf": 0.0, "iou": round(v, 3),
                 "side_px": round(float(min(a[2] - a[0], a[3] - a[1])), 1),
                 "gt_box": " ".join(f"{x:.1f}" for x in a), "pred_box": " ".join(f"{x:.1f}" for x in b),
@@ -386,7 +392,9 @@ def main():
             ref = pbox if pbox is not None else gbox
             rows.append({
                 "kind": kind, "image_id": im["id"], "split": im["split"] or "미배정", "name": im["name"],
-                "gt_cls": classes[gcls] if gcls >= 0 else "", "pred_cls": classes[pcls] if pcls >= 0 else "",
+                # 없는 쪽은 번호가 아니라 박스로 가른다 — -1 은 analyze_image 의 '없음' 표시이기도 하고 라벨의 음수 번호이기도 하다
+                "gt_cls": cname(classes, gcls) if gbox is not None else "",
+                "pred_cls": cname(classes, pcls) if pbox is not None else "",
                 "conf": round(conf, 3), "iou": round(iou, 3),
                 "side_px": round(float(min(ref[2] - ref[0], ref[3] - ref[1])), 1),
                 "gt_box": " ".join(f"{v:.1f}" for v in gbox) if gbox is not None else "",

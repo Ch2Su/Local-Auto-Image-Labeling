@@ -593,6 +593,28 @@ def test_bulk_requests_refuse_an_endless_id_list(client, url, body):
     assert client.post(url, json={**body, "ids": [999999]}).status_code != 422       # 상한 안이면 꼴은 받는다
 
 
+def test_numbers_past_the_sqlite_range_are_a_400_not_a_500(client, add_image):
+    """주소·쿼리·본문의 정수가 SQLite 정수의 범위(±2^63)를 넘으면 400 (2026-12-09 Gemini 묶음 15 P2-7) — 전에는 sqlite3 가 값을 넘길 때
+    낸 OverflowError 가 500 이었다(TestClient 는 그것을 예외로 던진다). 범위 안의 없는 번호는 그대로 404."""
+    big = 2 ** 63
+    for r in (client.get(f"/api/images/{big}"), client.get(f"/api/images/{-big - 1}"),
+              client.put(f"/api/images/{big}/boxes", json={"boxes": []}),
+              client.get("/api/images", params={"status": "all", "offset": big})):
+        assert r.status_code == 400 and "너무 큽니다" in r.json()["detail"], (r.request.url, r.text)
+    assert client.get(f"/api/images/{big - 1}").status_code == 404
+
+
+def test_list_limits_must_be_positive(client, add_image):
+    """목록의 limit 은 1 이상·offset 은 0 이상 (P2-7) — SQLite 는 LIMIT -1 을 '끝까지' 로 읽어 음수 limit 이 한도 없이 전부를 줬다."""
+    for i in range(3):
+        add_image(f"l{i}.jpg", status="pending")
+    assert len(client.get("/api/images", params={"status": "pending", "limit": 1}).json()["images"]) == 1
+    for params in ({"limit": -1}, {"limit": 0}, {"offset": -1}, {"ids": "1,2", "offset": -1}):
+        r = client.get("/api/images", params={"status": "pending", **params})
+        assert r.status_code == 422, (params, r.text)
+    assert client.get("/api/history", params={"limit": -1}).status_code == 422
+
+
 def test_capture_frame_lists_are_capped_at_one_extraction(client):
     """영상 캡처의 번호 목록(뺄 것·넣을 것)은 한 번에 뽑는 장수까지 — 세션을 찾기 전에 422."""
     from autolabel.capture import MAX_FRAMES

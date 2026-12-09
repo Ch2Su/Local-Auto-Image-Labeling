@@ -121,6 +121,7 @@ from autolabel.config import Config, resolve  # noqa: E402
 from autolabel.dupcheck import DupIndex  # noqa: E402
 from autolabel.grouping import base_name  # noqa: E402
 from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
+from autolabel.classmap import mapped_names  # noqa: E402
 from autolabel.predictor import build_class_map  # noqa: E402
 from autolabel.provenance import add_camera, load_cameras, remove_cameras, set_splits  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
@@ -373,14 +374,18 @@ class Labeler:
         self.model = model
         self.cmap = build_class_map(model.names, classes, cfg.class_map)   # 모델 클래스 번호 → 프로젝트 클래스 번호
         if not self.cmap:
-            raise SystemExit(f"모델 클래스({list(model.names.values())[:10]})와 프로젝트 클래스가 하나도 겹치지 않습니다")
+            # names 가 list 인 모델(dict 가 아닌 것)도 받는다 — 전에는 .values() 의 AttributeError 로 이 알림 대신 traceback 이었다
+            shown = list(model.names.values()) if hasattr(model.names, "values") else list(model.names)
+            raise SystemExit(f"모델 클래스({shown[:10]})와 프로젝트 클래스가 하나도 겹치지 않습니다")
         self.kw = dict(conf=float(cfg.get("predict.conf", 0.25)), iou=float(cfg.get("predict.iou", 0.6)),
                        max_det=cfg.max_det,
                        imgsz=int(cfg.get("predict.imgsz") or cfg.imgsz), device=device, verbose=False)
         # 통째 자동 라벨링과 같은 차량 겹침 정리(predictor.AutoLabeler.run)
         self.class_iou = tiling.plain_class_iou(cfg)
-        self.group = (frozenset(i for i in tiling.vehicle_ids(model.names) if i in self.cmap)
-                      if self.class_iou > 0 else frozenset())
+        # 차량 묶음은 **이어 받은 프로젝트 클래스 이름**으로 본다(predictor.AutoLabeler 와 같다 — classmap.mapped_names). 전에는 모델의
+        # 이름으로 봐서, class_map 으로 'pickup truck' 을 pickup 으로 받는 모델은 그 클래스를 차량 겹침 정리에서 빠뜨렸다
+        # (2026-12-09 Gemini 묶음 15 P2-13)
+        self.group = (tiling.vehicle_ids(mapped_names(self.cmap, classes)) if self.class_iou > 0 else frozenset())
         self.bands = (float(cfg.get("review.low_band", 0.30)), float(cfg.get("review.high_band", 0.80)),
                       float(cfg.get("review.empty_score", 0.60)))
         self.version = f"{Path(self.weights).name}+aihub"

@@ -929,6 +929,30 @@ def needs_integrity_migration(db_path: Path) -> bool:
         return look(sqlite3.connect(db_path, timeout=30.0))
 
 
+def preview_problem(db_path: Path) -> str | None:
+    """보기만 하는 도구(`--apply` 없이 돈 것)가 `Store` 로 열기 **전에** 부른다 — 여는 것만으로 DB 를 만들거나 스키마를 올릴 일이면 그 까닭
+    (글), 아니면 None (2026-12-09 Gemini 묶음 15 P2-10). `Store` 는 없는 DB 를 빈 DB 로 만들고 옛 스키마를 사본을 뜬 뒤 올린다 — 보기만이
+    그러면 설정의 `data.db` 를 잘못 적었을 때 빈 DB 가 생기고(다음에 켠 서버가 빈 프로젝트를 띄운다), 옛 DB 사본에서 보기만 해도 사본이
+    바뀐다. 더 새 프로그램이 만든 DB·손상은 `Store` 와 같은 예외(`integrity.RefusedDB`)를 낸다(같은 순서 — 도구는 이미 그것을 잡는다).
+    폴더를 옮긴 DB 의 경로 다시 찾기(`_relocate`·`_refresh_rel`)는 보지 않는다 — 그 쓰기는 서버가 켤 때도 하는 같은 값이다."""
+    db_path = Path(db_path)
+    try:
+        empty = not db_path.is_file() or db_path.stat().st_size == 0
+    except OSError:
+        empty = True
+    if empty:
+        return f"DB 가 없습니다 — 보기만 할 때는 새로 만들지 않습니다(설정의 data.db 를 볼 것): {db_path}"
+    found = schema_version(db_path)
+    if found > SCHEMA_VERSION:
+        raise integrity.NewerSchema(found, SCHEMA_VERSION, db_path, "open")
+    refuse_damaged_db(db_path)
+    if (needs_work_batch_migration(db_path) or needs_rel_migration(db_path) or needs_rev_migration(db_path)
+            or needs_integrity_migration(db_path)):
+        return ("이 DB 는 옛 스키마라 열면 사본을 뜬 뒤 올립니다 — 보기만 할 때는 열지 않습니다. 검수 서버를 한 번 켜서(사본을 뜨고 "
+                f"올린다) 올린 뒤 다시 보세요: {db_path}")
+    return None
+
+
 def refuse_damaged_db(db_path: Path) -> None:
     """DB 파일에 D1·D3·D5 손상(`integrity.check`)이 있으면 `integrity.DamagedDB` — 읽기만 한다. 파일이 없거나 비었으면 지나간다."""
     db_path = Path(db_path)
@@ -1332,6 +1356,12 @@ class Store:
                 raise ClassNameClash(f"더하려는 클래스 '{name}' 이 DB 에는 번호 {int(other['idx'])} 의 '{other['name']}' 로 있습니다 — "
                                      "대소문자·앞뒤 빈칸만 달라도 같은 이름으로 읽힙니다(모델 예측·시드는 이름을 그렇게 견주어 잇는다). "
                                      "클래스 이름은 하나씩이어야 합니다 — 그 클래스를 그대로 쓰세요")
+            # 번호에 빈 자리가 있으면 더하지 않는다 — MAX(idx)+1 은 빈 자리 뒤에 붙어 목록의 자리와 번호가 더 어긋난다. 서버는 더하기 전에
+            # 따로 보지만(class_numbering_problem) 그 뒤 다른 프로세스가 지운 것·서버를 거치지 않는 도구(import_proposals)까지 이
+            # 트랜잭션 안에서 막는다(2026-12-09 Gemini 묶음 15 P2-6). 이미 있는 이름은 위에서 그 번호를 돌려준다(아무것도 안 쓴다)
+            problem = _numbering_problem(con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall())
+            if problem:
+                raise ClassNumbering(problem)
             nxt = con.execute(
                 "SELECT COALESCE(MAX(idx)+1, 0) AS n FROM classes"
             ).fetchone()["n"]
@@ -2077,11 +2107,13 @@ class Store:
         return out
 
     def set_masks(self, image_id: int, masks: list, *, expect: tuple[str, str] | None = None,
-                  source: str = "mask") -> bool:
+                  source: str = "mask", score: Callable[[list[Box]], float] | None = None) -> bool:
         """가릴 영역만 바꾼다 — 박스·상태·파일은 그대로 (tools/mask_images.py). 영역 전후는 변경 이력에 남는다.
 
         expect(status, updated_at)를 주면 지금 값이 다를 때 아무것도 쓰지 않고 False(도는 사이 검수 화면에서 바뀐 장).
-        학습 라벨이 달라지는 손이라 updated_at 은 새로 찍는다(검수 화면의 저장과 같다).
+        학습 라벨이 달라지는 손이라 updated_at 은 새로 찍는다(검수 화면의 저장과 같다). score 를 주면 **쓴 뒤의** 영역으로 검수 우선순위를
+        다시 매긴다(`_score_now` — 템플릿 적용 `apply_mask_template` 과 같다. 2026-12-09 Gemini 묶음 15 P2-6 — 전에는 덮여 학습에서 빠지는
+        애매한 예측 박스가 목록의 색을 그대로 붉게 두었다).
         """
         rects = clean_masks(masks)
         with _write_lock, self.connect() as con:
@@ -2092,7 +2124,11 @@ class Store:
             boxes = [Box(**dict(r)) for r in con.execute(
                 "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id", (image_id,))]
             self._replace_boxes(con, image_id, boxes, source=source, batch=None, masks=rects)
-            con.execute("UPDATE images SET updated_at=? WHERE id=?", (_now(), image_id))
+            if score is not None:
+                con.execute("UPDATE images SET updated_at=?, uncertainty=? WHERE id=?",
+                            (_now(), _score_now(con, image_id, boxes, score), image_id))
+            else:
+                con.execute("UPDATE images SET updated_at=? WHERE id=?", (_now(), image_id))
         return True
 
     # ------------------------------------------------- 가릴 영역 템플릿

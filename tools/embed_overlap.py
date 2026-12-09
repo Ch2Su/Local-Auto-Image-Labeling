@@ -77,12 +77,17 @@ def ro(path) -> sqlite3.Connection:
     모든 커밋이 본 파일에 있으니 전처럼 `immutable=1`(파일을 아예 건드리지 않는다 — 보관 폴더의 옛 DB)."""
     p = Path(path).resolve()
     if p.with_name(p.name + "-wal").exists():
+        con = None
         try:
             con = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=30.0)
             con.execute("SELECT count(*) FROM sqlite_master").fetchone()
             con.row_factory = sqlite3.Row
             return con
         except sqlite3.OperationalError as exc:
+            # 연 연결은 닫고 넘어간다 — 전에는 읽기에서 실패한 연결을 쥔 채 두어, Windows 에서 그 DB 를 옮기거나 지울 수 없었다
+            # (2026-12-09 Gemini 묶음 15 P2-11)
+            if con is not None:
+                con.close()
             print(f"  [알림] {p.name} 의 WAL 까지 읽지 못해({exc}) 본 파일만 읽습니다 — 최근 커밋이 빠질 수 있다", file=sys.stderr)
     con = sqlite3.connect(p.as_uri() + "?mode=ro&immutable=1", uri=True)
     con.row_factory = sqlite3.Row

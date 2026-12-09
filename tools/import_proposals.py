@@ -57,7 +57,8 @@ from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.scoring import image_uncertainty  # noqa: E402
 from autolabel.store import (  # noqa: E402
-    ClassAdopts, ClassNameClash, EditConflict, Store, UnknownClass, copy_db, free_backup_path,
+    ClassAdopts, ClassNameClash, ClassNumbering, EditConflict, Store, UnknownClass, copy_db, free_backup_path,
+    preview_problem,
 )
 from autolabel.yolo_io import Box  # noqa: E402
 
@@ -186,6 +187,12 @@ def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | 
     if want is None:
         print(f"[멈춤] {classes_problem(cfg)} — config.yaml 과 DB 의 번호를 견줄 수 없다")
         return None
+    # 번호에 빈 자리가 있으면 멈춘다 — 아래의 이름 → 번호는 목록의 자리(get_classes)로 셈하는데, 빈 자리 뒤에서는 자리와 DB 번호가
+    # 어긋나 후보 박스가 다른 클래스 번호로 저장됐다(2026-12-09 Gemini 묶음 15 P2-13 — 서버의 클래스 더하기와 같은 확인)
+    numbering = store.class_numbering_problem()
+    if numbering:
+        print(f"[멈춤] {numbering}")
+        return None
     names = store.get_classes()
     missing = [c for c in NEW_CLASSES if c not in names]
     near = [(c, i, n) for c in missing for i, n in enumerate(names) if norm(n) == norm(c)]
@@ -237,6 +244,10 @@ def class_index(cfg: Config, store: Store, write: bool, adopt: dict[int, int] | 
             except ClassNameClash as exc:     # 위의 확인 뒤 다른 프로세스가 대소문자만 다른 이름을 더했다
                 done = f" — 붙인 것: {', '.join(added)}" if added else " — 아무것도 붙이지 않았다"
                 print(f"[멈춤] 붙이는 사이 같은 이름으로 읽히는 클래스가 생겼다({exc.problem}){done}. 보기만으로 다시 볼 것")
+                return None
+            except ClassNumbering as exc:     # 위의 확인 뒤 다른 프로세스가 번호에 빈 자리를 냈다(store.add_class 가 막았다)
+                done = f" — 붙인 것: {', '.join(added)}" if added else " — 아무것도 붙이지 않았다"
+                print(f"[멈춤] 붙이는 사이 클래스 번호에 빈 자리가 생겼다({exc}){done}. 보기만으로 다시 볼 것")
                 return None
             names = store.get_classes()
             print(f"DB 클래스에 붙였다: {', '.join(missing)}")
@@ -388,6 +399,10 @@ def main() -> int:
     sys.stdout.reconfigure(errors="replace")
     cfg = Config.load(a.config)
     try:
+        # 보기만(list·--apply 없는 apply·restore)은 DB 를 만들거나 스키마를 올리지 않는다(store.preview_problem)
+        why = None if getattr(a, "apply", False) else preview_problem(cfg.db)
+        if why:
+            raise SystemExit(f"[중단] {why}")
         store = Store(cfg.db)
     except RefusedDB as exc:
         raise SystemExit(str(exc))

@@ -176,6 +176,21 @@ def test_detect_maps_names_and_drops_the_overlapping_vehicle_class(cfg):
     assert lab.version.endswith("+aihub")
 
 
+def test_a_class_taken_in_through_class_map_joins_the_vehicle_group(cfg):
+    """차량 겹침 정리의 묶음은 이어 받은 **프로젝트 클래스 이름**으로 본다 (2026-12-09 Gemini 묶음 15 P2-13 — 자동 라벨링과 같다). 전에는
+    모델의 이름으로 봐서 class_map 으로 'pickup truck' 을 pickup 으로 받는 모델은 그 박스를 같은 자리의 car 와 함께 남겼다. 이름 목록이
+    list 인 모델도 받는다."""
+    class Renamed(FakeModel):
+        names = [("pickup truck" if n == "pickup" else n) for n in CLASSES]       # list — dict 가 아니다
+
+    pickup = CLASSES.index("pickup")
+    cfg.raw["class_map"] = {"pickup truck": "pickup"}
+    dets = [[10, 10, 110, 90, 0.8, CAR], [12, 11, 108, 91, 0.5, pickup]]
+    lab = ah.Labeler(cfg, list(CLASSES), None, "cpu", model=Renamed(lambda img: dets))
+    assert pickup in lab.group and CAR in lab.group
+    assert [(p[0], round(p[1], 2)) for p in lab.detect(np.zeros((H, W, 3), np.uint8))] == [("car", 0.8)]
+
+
 def test_boxes_mark_what_came_from_aihub(cfg):
     lab = labeler(cfg, lambda img: [])
     preds = [RIDER, ("bicycle", 0.6, *SCOOT[2:]), ("car", 0.9, 200.0, 100.0, 300.0, 160.0)]

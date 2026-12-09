@@ -164,6 +164,9 @@ async function captureShow() {
     capRenderAll();
     return;
   }
+  // 목록을 받는 사이 다른 보기로 갔다 — 영상을 열거나 비우지 않는다(돌아오면 captureShow 가 다시 부른다). 전에는 숨은 채
+  // 영상을 열어 C.cur 를 바꾸거나 capReset 으로 비웠다(2026-12-09 Gemini 묶음 15 P2-14)
+  if (!C.shown) return;
   let sid = C.cur ? C.cur.sid : null;
   if (!sid) { try { sid = localStorage.getItem(CAP_CUR_KEY); } catch { /* 없으면 그만 */ } }
   if (sid && C.sessions.some((s) => s.sid === sid)) await capOpen(sid);
@@ -421,8 +424,12 @@ async function capRun() {
 
 async function capStop() {
   if (!C.cur) return;
+  const sid = C.cur.sid;           // 답을 기다리는 사이 다른 영상을 열거나 비울 수 있다
   try {
-    const d = await api(`/api/capture/${C.cur.sid}/stop`, { method: "POST" });
+    const d = await api(`/api/capture/${sid}/stop`, { method: "POST" });
+    // 그 영상을 아직 보고 있을 때만 — 전에는 그새 연 다른 영상의 상태를 이 답으로 덮었고, 비웠으면(C.cur null) TypeError 였다
+    // (2026-12-09 Gemini 묶음 15 P2-14)
+    if (!C.cur || C.cur.sid !== sid) return;
     C.cur.state = d.state;
     capRenderExtract();
   } catch (err) {
@@ -1153,6 +1160,9 @@ async function capCamEditSave() {
         await loadImageList();
         if (S.cur && !S.dirty && S.cur.camera === target) await loadImage(S.cur.id);
       } catch { /* 라벨링으로 가면 다시 받는다 */ }
+    } else {
+      // 키는 그대로여도 장소·종류·분할이 라벨링 쪽 카메라 필터와 이미지 보기 '카메라 옮기기' 의 글에 보인다(S.camReg — P2-14)
+      loadState().catch(() => { /* 라벨링으로 가면 다시 받는다 */ });
     }
   } catch (err) {
     toast(err.message, true);
@@ -1200,6 +1210,9 @@ async function capCamSave() {
     $("#cc-mount").value = "unknown";
     $("#cc-tz").value = "+09:00";
     toast(`카메라 ${r.key} 를 등록했습니다 (cameras.yaml${r.tz ? `, 시간대 ${r.tz}` : ""})`);
+    // 라벨링 쪽의 등록 카메라(S.camReg — 이미지 보기 '카메라 옮기기' 의 칸)도 다시 받는다. 전에는 페이지를 새로 고치기 전까지
+    // 새 카메라로 옮길 수 없었다(2026-12-09 Gemini 묶음 15 P2-14 — 카메라를 바꾸는 길은 loadState(), web/CLAUDE.md)
+    loadState().catch(() => { /* 라벨링으로 가면 다시 받는다 */ });
   } catch (err) {
     toast(err.message, true);
   } finally {
@@ -1276,6 +1289,8 @@ async function capCamDelSave() {
     capCamDelRender();
     capCamDelClose();
     toast(`카메라 ${gone.size}대의 등록을 지웠습니다 (cameras.yaml)`);
+    // 라벨링 쪽 등록 카메라도 — 전에는 지운 카메라가 '카메라 옮기기' 칸에 남아 고르면 서버가 거절했다(P2-14)
+    loadState().catch(() => { /* 라벨링으로 가면 다시 받는다 */ });
   } catch (err) {
     toast(err.message, true);
     capLoadList().then(capCamDelRender).catch(() => {});          // 그새 이미지가 생겼을 수 있다 — 다시 받아 막는다
@@ -1306,11 +1321,14 @@ function captureKey(e) {
     case "ArrowUp": e.preventDefault(); capMoveFocus(-capGridCols()); break;
     case "Home": e.preventDefault(); capMoveFocus(-C.frames.length); break;
     case "End": e.preventDefault(); capMoveFocus(C.frames.length); break;
+    // Tab 으로 온 단추·링크면 그 단추에 맡긴다(라벨링의 keydown 과 같다 — keyForControl). 전에는 Tab 으로 '캡처 시작'·'넣기'
+    // 에 가서 Enter 를 눌러도 그 단추 대신 프레임을 크게 봤다(2026-12-09 Gemini 묶음 15 P2-14)
     case " ":
+      if (keyForControl(e)) break;
       e.preventDefault();
       if (!e.repeat && C.focus >= 0) { capSetKeep([C.focus], !C.frames[C.focus].k); C.anchor = C.focus; }
       break;
-    case "Enter": e.preventDefault(); if (C.focus >= 0) capPreview(C.focus); break;
+    case "Enter": if (keyForControl(e)) break; e.preventDefault(); if (C.focus >= 0) capPreview(C.focus); break;
     default: break;
   }
 }

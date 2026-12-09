@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -123,6 +124,24 @@ def test_a_video_upload_stops_as_soon_as_more_arrives_than_was_announced(cfg, st
         asyncio.run(fn(body, name="clip.mp4", size=100))
     assert err.value.status_code == 400 and "많이 옵니다" in err.value.detail
     assert body.taken == 2                                   # 둘째 조각에서 넘었다 — 나머지 48조각은 받지 않았다
+    root = cfg.db.parent / "capture"
+    assert not root.exists() or not list(root.iterdir())     # 받던 세션 폴더는 지웠다
+
+
+@pytest.mark.parametrize("fail", [asyncio.CancelledError(), RuntimeError("뜻밖")], ids=["cancelled", "error"])
+def test_a_video_upload_that_dies_midway_clears_its_session(cfg, store, fail):
+    """영상 올리기가 도중에 취소되거나(서버를 끄는 중) 뜻밖의 오류로 끝나도 세션을 지운다 (2026-12-09 Gemini 묶음 15 P2-7) — 전에는
+    끊김(ClientDisconnect)·쓰기 오류(OSError)만 치워서 그 밖의 끝은 세션이 '올리는 중' 으로 남았고(화면의 비우기도 거절),
+    반쯤 쓴 영상이 디스크에 남았다. 이미지 올리기(upload_file)는 이미 그렇게 한다."""
+    from autolabel.server import create_app
+    from helpers import StreamBody, post_endpoint
+
+    cfg.cameras.write_text(CAMERAS, encoding="utf-8")
+    app = create_app(cfg, label="시험", bind_host="127.0.0.1")
+    fn = post_endpoint(app, "/api/capture/upload")
+    body = StreamBody([b"x" * 60] * 3, fail=fail)
+    with pytest.raises(type(fail)):
+        asyncio.run(fn(body, name="clip.mp4", size=1000))
     root = cfg.db.parent / "capture"
     assert not root.exists() or not list(root.iterdir())     # 받던 세션 폴더는 지웠다
 

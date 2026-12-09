@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from autolabel.config import resolve  # noqa: E402
 from track_eval import (DEFAULT_OUT, Det, find_videos, fmt, group_tracks, iou, read_tracks, short_side, size_bin,  # noqa: E402
-                        size_bins, tag_problem)
+                        size_bins, tag_problem, write_jpg)
 
 
 def match_frames(base: list[Det], other: list[Det], thr: float = 0.5) -> dict[tuple[int, int], int]:
@@ -198,7 +198,7 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
         return 0
     width = max(r.shape[1] for r in imgs)
     imgs = [np.hstack([r, np.zeros((height, width - r.shape[1], 3), np.uint8)]) for r in imgs]
-    cv2.imwrite(str(out), np.vstack([np.vstack([r, np.full((4, width, 3), 64, np.uint8)]) for r in imgs]))
+    write_jpg(out, np.vstack([np.vstack([r, np.full((4, width, 3), 64, np.uint8)]) for r in imgs]))   # 한글 경로에도(P2-12)
     with out.with_suffix(".csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["row", "video", "kind", "other_tid", "base_A", "base_B", "a_f", "b_f", "gap_s", "a_cls", "b_cls",

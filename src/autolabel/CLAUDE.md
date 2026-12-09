@@ -67,7 +67,8 @@
 - **원본·썸네일·휴지통 비우기·정리는 그림 폴더(`Config.image_roots()`) 밖 파일을 내주거나 지우거나 옮기지 않는다** — 받은 DB 의
   `images.path` 는 아무 절대경로나 가리킬 수 있다. **그런 새 길도 `inside(path, cfg.image_roots())` 를 거칠 것**(서버는 403 — 있는지도
   안 알림). '같은 폴더인가' 를 새로 견주는 곳도 글자만 보지 말 것(`inside` 는 `samefile` 로 한 번 더 본다 — macOS 는 대소문자를 안 가린다).
-- 서버가 내주거나 휴지통 비우기가 지우는 파일은 `Config.image_file_ok`(그림 폴더 안 + `IMG_EXTS` + DB 폴더의 메타 폴더 밖)로 본다.
+- 서버가 내주거나 휴지통 비우기가 지우거나 정리가 옮기는 파일은 `Config.image_file_ok`(그림 폴더 안 + `IMG_EXTS` + DB 폴더의 메타 폴더 밖)로
+  본다 — 폴더를 가리키는 행도 옮기지 않는다(`tidy_approved`).
   **학습 세트 만들기(`build_dataset`)·템플릿 비율(`_display_ratio`)은 일부러 이 검사를 하지 않는다**(DB 사본 실험이 원래 그림을
   가리킨다). 그림 자리 검사를 새로 만들면 **링크를 푼 자리**의 확장자·메타 폴더로 볼 것.
 - **이 패키지에서 그림을 여는 곳은 전부 `yolo_io.plain_image_open`(PIL 의 원래 `Image.open`)으로** — Ultralytics(8.4.212·8.4.228 에서
@@ -78,6 +79,8 @@
 - **오류 응답(4xx·5xx)은 `Cache-Control: no-store` 로 나간다**(`no_cache_web`) — 파일이 없을 때의 응답 코드를 바꾸거나 캐시 헤더를
   직접 다는 길을 만들면 `tests/test_server.py` 의 두 테스트를 볼 것.
 - 여러 장 바꾸기는 `/api/bulk/…` 에 두고 **`/api/images/...` 밑에 두지 말 것**(`{image_id}` 경로와 겹쳐 422).
+- SQLite 정수 범위(2^63) 밖의 번호(이미지 id·offset 등)는 앱의 `OverflowError` 처리기(`server._sqlite_overflow`)가 500 대신 400 으로 —
+  새 엔드포인트도 정수를 그대로 SQL 에 넘겨도 된다. 개수·자리(`limit`·`offset`)는 `Query(ge=)` 로 음수를 422 로 막는다.
 
 ## 작업·잠금
 
@@ -85,7 +88,8 @@
   클래스 더하기·목록 바꾸기·시작 모델 바꾸기는 `class_lock` 도. 영상 캡처·이미지 넣기의 스캔도 `class_lock` 을 쥔다(작업 큐 밖이라
   `jobs.idle` 이 못 막는다 — '폴더 스캔' 작업은 작업 큐에서 돌아 스캔 본체에서는 `class_lock` 을 쥐지 않고, 스캔 뒤 목록 쓰기(`discover_classes`)만 쥔다). **잠금 순서는 `capman.commit_lock` →
   `ingest_lock` → `class_lock`** — `class_lock` 을 쥔 길은 앞의 둘을 쥐지 않는다. **스캔(`ingest`)을 부르는 새 길은
-  `server.ingest_lock` 을 쥘 것**(`job_scan`·영상 캡처 넣기가 쥔다).
+  `server.ingest_lock` 을 쥘 것**(`job_scan`·영상 캡처 넣기가 쥔다). **파일을 옮기거나 지우는 작업(정리·휴지통 비우기)은 넣기가 도는
+  동안 시작하지 않는다**(`server._start_moving_files` — `commit_lock` 을 기다리지 않고 잡아 보고 못 잡으면 409, 작업을 큐에 올린 뒤 놓는다).
 - **작업 대기열(`JobManager.submit` — 흐름은 jobs.py 머리말)** 은 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`, key
   `predict:<배치>`)만 쓴다. 다음 항목은 끝나는 작업 스레드가 **상태를 적기 전에, 그 관리자의 잠금 안에서** 꺼낸다(`_drain_locked` —
   떼어 놓지 말 것). 대기열은 메모리에만 둔다. 다른 종류를 더하면 그 작업 함수가 '시작할 때' 설정·대상을 읽는지 볼 것(선 사이 클래스·
@@ -106,7 +110,8 @@
   (공식 자산 이름이면 인터넷에서 받는다), 체크포인트는 `classmap.read_model_info` 로만 읽는다.
 - **서버에 클래스 번호를 쓰는 새 길은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 볼 것**(`set_boxes_rev(check_classes=True)`
   등). **새 번호를 이미 쓰는 박스는 묻지 않고 새 클래스에 넘기지 않는다**(adopt — 409 로 묻고 센 수를 실어 다시). 클래스 지우기는 맨 끝·
-  박스가 하나도 없는 것만, classes 표의 번호에 빈 자리가 있으면 더하기·지우기·시작 모델 바꾸기는 아무것도 안 바꾼다.
+  박스가 하나도 없는 것만, classes 표의 번호에 빈 자리가 있으면 더하기·지우기·시작 모델 바꾸기는 아무것도 안 바꾼다(더하기는 쓰는
+  트랜잭션 안에서도 — `store.add_class` 의 `ClassNumbering`, 서버 409). 지우기를 막는 `class_map` 의 대상 이름은 `classmap.norm` 으로 견준다.
 - 클래스 칸의 수(`store.class_box_counts`)는 이미지별 (rev, updated_at, 줄 수)로 캐시한다 — **rev 를 올리지 않고 박스·영역을 바꾸는 길을
   만들지 말 것.**
 
@@ -146,7 +151,7 @@
 **다른 곳에 따로 적지 말 것**(trainer·export·health 가 함께 쓴다, `tests/test_health_dataset.py`).
 - **검수 우선순위(uncertainty — 목록의 색)는 가려져 학습에서 빠지는 박스를 세지 않는다**(`store.scored_boxes`). 다시 매기는 store 의
   길은 `score=` 를 받아 쓰는 트랜잭션 안에서 **쓴 뒤의** 영역으로 센다(`_score_now`), 자동 라벨링은 `scored_boxes(최종 박스, get_masks)`.
-  우선순위를 새로 매기는 길도(`tests/test_uncertainty_masks.py`).
+  우선순위를 새로 매기는 길도(`tests/test_uncertainty_masks.py`). 영역만 쓰는 `set_masks` 도 `score=` 를 받는다(`tools/mask_images`).
 - 덮는 몫·같은 자리·한도·다각형 넓이는 화면과 **고치면 둘 다**(아래 표, `tests/test_js_parity.py`). 화면은 그릴 때마다 박스마다 부른다 —
   '칸마다 모든 영역 견주기'(영역 수의 세제곱)를 되살리지 말 것.
 - 다각형은 DB `masks.poly` 열(꼭짓점 JSON)이고 x1·y1·x2·y2 는 바깥 사각형이다. **`masks` 를 SQL 로 바로 읽는 새 코드는 poly 도 읽을
@@ -197,7 +202,7 @@
 - 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`)은 **빈 목록이면 빈 목록 그대로** 넘긴다(None 이면 `AutoLabeler.run` 이 미라벨
   전부를 돈다). `/api/images/{id}` 의 `work` 는 `store.work_batch_brief`(장수를 세지 않는다 — 이미지를 열 때마다 부른다).
 - **웹 이미지 넣기(`upload.py` — 흐름·약속은 그 머리말)**: 넣기는 `capman.commit_lock` → `ingest_lock` 순서·`_capture_blocker` 를
-  따른다. 자리를 잡은(`reserve`) 쪽은 **어떻게 끝나든 `accept` 나 `reject` 를 부른다**(안 부르면 그 묶음을 넣을 수 없다). 넣기를
+  따른다. 묶음 열기(`begin`)도 `commit_lock` 안에서 카메라가 등록돼 있는지 본다(카메라 지우기와 겹치지 않게). 자리를 잡은(`reserve`) 쪽은 **어떻게 끝나든 `accept` 나 `reject` 를 부른다**(안 부르면 그 묶음을 넣을 수 없다). 넣기를
   기다리는 묶음의 새 키(`UploadManager.waiting_keys()`)는 자동 카메라 번호가 피한다 — `vid-NN` 을 새로 잡는 길도 그것을 넘길 것
   (`tests/test_upload.py`).
 

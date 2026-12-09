@@ -25,6 +25,30 @@ def test_two_rows_without_files_that_would_get_the_same_new_path_block(cfg, stor
     assert f"id {a}" in str(e.value) and f"id {b}" in str(e.value)
 
 
+def test_a_link_in_the_camera_folder_that_leads_outside_blocks_the_rename(cfg, store, tmp_path):
+    """카메라 폴더 안의 링크가 밖을 가리키면 키 바꾸기를 막는다 (2026-12-09 Gemini 묶음 15 P2-4) — `rglob` 은 Windows 정션 안으로
+    들어가서, 전에는 바깥 파일까지 옮길 목록에 넣었고(새 이름을 만든 뒤 옛 이름을 지운다) 바깥 자리에서 그 파일이 없어졌다. 파일
+    링크도 같다(푼 자리가 밖). 파일 링크를 못 만드는 Windows 에서는 정션으로 — 건너뛰지 않게."""
+    import os
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "secret.jpg").write_bytes(b"not ours")
+    cam = cfg.unlabeled / "cam-01"
+    cam.mkdir(parents=True)
+    (cam / "cam-01_120000_000.jpg").write_bytes(b"ours")
+    try:
+        os.symlink(outside / "secret.jpg", cam / "cam-01_120001_000.jpg")
+    except OSError:
+        if os.name != "nt":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(cam / "linked"))
+    with pytest.raises(RenameBlocked, match="링크"):
+        plan_rename(cfg, store, "cam-01", "cam-09")
+    assert (outside / "secret.jpg").read_bytes() == b"not ours"
+
+
 def test_rows_without_files_still_get_new_paths(cfg, store):
     day = cfg.unlabeled.resolve() / "cam-01" / "20261129"
     i = put(store, day / "cam-01_120000_000.jpg")

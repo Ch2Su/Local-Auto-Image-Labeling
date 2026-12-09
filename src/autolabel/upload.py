@@ -209,23 +209,33 @@ class UploadManager:
         """묶음 하나를 시작한다. camera 는 등록된 키이거나 None(자동 카메라 — 등록은 넣을 때 한다: 버린 묶음이 빈 등록을
         남기지 않게). new_camera({key, place, kind, …} — 영상 캡처의 '＋ 새로' 와 같은 칸)를 주면 넣을 때 그 키로 새 카메라를
         등록한다(camera 와 함께 줄 수 없다). 넣을 수 없는 때(정리 중·없는 카메라·쓸 수 없는 새 키)는 파일을 받기
-        전에 여기서 알린다."""
+        전에 여기서 알린다.
+
+        카메라 확인부터 묶음 등록까지 **넣기 잠금(commit_lock) 안에서** 한다 (2026-12-09 Gemini 묶음 15 P2-3) — 카메라 지우기·키 바꾸기는
+        그 잠금을 쥔 채 '이 카메라를 골라 둔 묶음' 을 보고(`using`·`rename_camera`) 영상 캡처의 자동 카메라는 '적어 둔 새 키'
+        (`waiting_keys`)를 피한다. 전에는 확인과 등록 사이에 그 일이 끼면 지워진·옛 키·남이 먼저 등록한 키를 든 묶음이 생겨, 파일을 다
+        올린 뒤 넣기에서야 400·409 로 깨졌다. 넣기가 도는 동안에는 그 넣기가 끝날 때까지 기다린다(스캔까지 몇십 초)."""
         from .store import clean_work_name
 
-        why = self.blocker()
-        if why:
-            raise UploadError(409, why)
         camera = (camera or "").strip() or None
         if camera is not None and new_camera is not None:
             raise UploadError(400, "등록된 카메라와 새 카메라를 함께 줄 수 없습니다 — 하나만 고르세요.")
-        if camera is not None and camera not in self._cameras():
-            raise UploadError(400, f"카메라 '{camera}' 가 {self.cfg.cameras.name} 에 없습니다 — 먼저 등록하세요"
-                                   " (영상 캡처 탭의 '＋ 새로' 나 이 칸의 '새 카메라').")
-        spec = self._check_new(new_camera) if new_camera is not None else None
         try:
             name = clean_work_name(name)
         except ValueError as exc:
             raise UploadError(400, str(exc)) from None
+        with self.commit_lock:
+            return self._begin_locked(camera, name, new_camera)
+
+    def _begin_locked(self, camera: str | None, name: str | None, new_camera: dict | None) -> dict:
+        """`begin` 의 나머지 — 넣기 잠금을 쥔 채 부른다."""
+        why = self.blocker()
+        if why:
+            raise UploadError(409, why)
+        if camera is not None and camera not in self._cameras():
+            raise UploadError(400, f"카메라 '{camera}' 가 {self.cfg.cameras.name} 에 없습니다 — 먼저 등록하세요"
+                                   " (영상 캡처 탭의 '＋ 새로' 나 이 칸의 '새 카메라').")
+        spec = self._check_new(new_camera) if new_camera is not None else None
         self.root.mkdir(parents=True, exist_ok=True)
         self._drop_stale()
         for _ in range(20):

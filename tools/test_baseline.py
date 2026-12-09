@@ -254,7 +254,12 @@ def build_split(cfg: Config, split: str, out: Path,
 
 
 def class_names(cfg: Config) -> list[str]:
-    con = sqlite3.connect(f"{Path(cfg.db).resolve().as_uri()}?mode=ro", uri=True)
+    """DB 의 클래스 이름(번호 순). `integrity.open_readonly` 로 연다 (2026-12-09 Gemini 묶음 15 P2-11) — build_split 보다 먼저 불려서, 전에는
+    더 새 프로그램이 만든 DB 를 지금 꼴로 읽었고 없는 DB 는 sqlite3 traceback 이었다. 그런 DB 는 `[중단]` 하고 멈춘다."""
+    try:
+        con = open_readonly(cfg.db)
+    except (RefusedDB, FileNotFoundError) as exc:
+        raise SystemExit(f"[중단] {exc}") from exc
     try:
         return [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")]
     finally:

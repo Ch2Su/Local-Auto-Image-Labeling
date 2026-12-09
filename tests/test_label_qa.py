@@ -188,6 +188,17 @@ SAME_PLACE_LABELS = [(CLASSES.index("car"), 0.30, 0.50, 0.20, 0.20), (RESPONDER,
 SAME_PLACE_PREDS = [[CLASSES.index("car"), 0.95, 0.22, 0.40, 0.42, 0.60], [CLASSES.index("truck"), 0.90, 0.20, 0.40, 0.40, 0.60]]
 
 
+def test_class_numbers_outside_the_list_are_named_cls_n(tmp_path):
+    """목록 밖 번호(음수 포함 — 무결성 검사는 정수인지만 본다)의 라벨은 CSV 에 `cls_<번호>` 로 적는다 (2026-12-09 Gemini 묶음 15 P2-8) —
+    전에는 목록으로 바로 집어 -1 은 맨 끝 클래스 이름이 되고, 목록보다 큰 번호는 겹친 라벨 찾기(duplicate_rows)를 IndexError 로 멈췄다."""
+    classes = ["person", "car"]
+    assert [label_qa.cname(classes, c) for c in (0, 1, 2, -1)] == ["person", "car", "cls_2", "cls_-1"]
+    im = {"id": 1, "path": str(tmp_path / "none.jpg"), "width": 100, "height": 100, "split": None, "name": "x.jpg"}
+    gt = {1: [(-1, 0.5, 0.5, 0.2, 0.2), (5, 0.5, 0.5, 0.2, 0.2)]}     # 같은 자리의 두 라벨 — 겹침 후보
+    (row,) = label_qa.duplicate_rows([im], gt, classes)
+    assert (row["gt_cls"], row["pred_cls"]) == ("cls_-1", "cls_5")
+
+
 def test_a_same_class_label_is_matched_before_an_unknown_class_one():
     """짝짓기는 같은 클래스 라벨을 먼저 찾고, 없을 때만 모르는 클래스 라벨과 짝짓는다 (2026-11-29, Gemini 리뷰) — 더 많이 겹친 모르는
     클래스 라벨이 car 예측을 가로채, car 라벨 위의 truck 예측이 거짓 'car → truck' 후보로 떴다."""

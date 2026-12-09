@@ -283,11 +283,14 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
     if report.test:
         # 학습은 train/val 만 본다. test 는 `YOLO(w).val(split="test")` 로 따로 잰다.
         spec["test"] = "images/test"
+    # width — 빈칸이 든 긴 경로(80자 넘게)를 yaml 이 두 줄로 접지 않게. 접힌 path 는 YAML 로는 같게 읽히지만 WSL 로 옮길 때
+    # `path:` 한 줄만 바꾸는 wsl/sync_dataset.sh 가 다음 줄의 나머지를 남겨 깨진 YAML 을 만들었다(2026-12-09 Gemini 묶음 15 P2-9)
     (root / "data.yaml").write_text(
         yaml.safe_dump(
             {**spec, "names": {i: n for i, n in enumerate(classes)}},
             allow_unicode=True,
             sort_keys=False,
+            width=10_000,
         ),
         encoding="utf-8",
     )

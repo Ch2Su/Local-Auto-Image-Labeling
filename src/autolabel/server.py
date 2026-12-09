@@ -22,7 +22,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import yaml
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
@@ -571,6 +571,15 @@ async def _validation_error(request, exc: RequestValidationError) -> JSONRespons
     return JSONResponse(status_code=422, content={"detail": _json_finite(jsonable_encoder(exc.errors()))})
 
 
+async def _sqlite_overflow(request, exc: OverflowError) -> JSONResponse:
+    """요청에 실린 정수(주소의 이미지 번호·쿼리·본문)가 SQLite 정수의 범위(±2^63)를 넘으면 sqlite3 가 값을 넘길 때 OverflowError 를
+    낸다 — 500 대신 400 (2026-12-09 Gemini 묶음 15 P2-7; 끝점마다 `int` 의 범위를 적지 않고 한 곳에서). sqlite3 의 그 글이 아닌
+    OverflowError 는 그대로 500 이다(우리 코드의 셈이 넘친 것 — 400 으로 가리지 않는다)."""
+    if "SQLite INTEGER" not in str(exc):
+        raise exc
+    return JSONResponse(status_code=400, content={"detail": "번호가 너무 큽니다 — SQLite 정수의 범위(2^63 미만) 안의 수를 주세요."})
+
+
 def _tag_filter(tag: str | None, xtag: str | None, tagmode: str) -> TagFilter | None:
     """목록 API 의 태그 조건(store.TagFilter). `tag=__none__` 이면 태그 없는 것 — xtag·tagmode 는 보지 않는다."""
     if tag == NO_TAG:
@@ -654,6 +663,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     live = LiveDetector(cfg)          # '예측 비교'(P). 처음 쓸 때 올린다
     app = FastAPI(title="Local Auto Labeling", docs_url="/api/docs")
     app.add_exception_handler(RequestValidationError, _validation_error)
+    app.add_exception_handler(OverflowError, _sqlite_overflow)
 
     def free_gpu() -> None:
         """학습·자동 라벨링을 시작하기 전에 검수용 모델(SAM·예측 비교)을 내린다.
@@ -773,7 +783,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     @app.get("/api/images")
     def list_images(
-        status: str = "pending", limit: int = 300, offset: int = 0, order: str = "uncertainty",
+        # limit 은 1 이상·offset 은 0 이상 (2026-12-09 Gemini 묶음 15 P2-7) — SQLite 는 LIMIT -1 을 '끝까지' 로 읽어 음수 limit 이 한도 없이
+        # 전부를 돌려줬고, 음수 offset 은 id 목록의 잘라 내기(found[offset:…])를 뒤에서부터로 바꿨다
+        status: str = "pending", limit: int = Query(300, ge=1), offset: int = Query(0, ge=0), order: str = "uncertainty",
         ids: str | None = None, cls: str | None = None, empty: bool = False,
         camera: str | None = None, domain: str | None = None, split: str | None = None,
         tag: str | None = None, xtag: str | None = None, tagmode: str = "all", wb: str | None = None,
@@ -940,8 +952,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return masked == "drop"
 
     def _health_cls(cls: int | None) -> int | None:
-        if cls is not None and cls < 0:
-            raise HTTPException(400, f"없는 클래스 번호입니다: {cls}")
+        """히트맵을 거를 클래스 번호 — 목록 밖 번호(음수 포함)도 받는다: 데이터 점검의 클래스 표가 그런 박스를 cls_N 줄로 보이고, 그 줄을
+        누르면 화면이 이 번호로 박스 위치를 연다(health.js hcOpenClass). 전에는 음수를 400 으로 막아, 음수 박스가 맨 끝 클래스로 세이던
+        것을 고친 뒤(2026-12-09 Gemini 묶음 15 P2-8) 그 줄을 눌러도 열리지 않았다. 번호는 박스와 견주기만 한다(DB 에 넘기지 않는다)."""
         return cls
 
     @app.get("/api/health")
@@ -1471,7 +1484,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return {"reverted": reverted, "skipped": skipped}
 
     @app.get("/api/history")
-    def recent_history(limit: int = 200, shrunk: bool = False, source: str | None = None) -> dict:
+    def recent_history(limit: int = Query(200, ge=1), shrunk: bool = False, source: str | None = None) -> dict:
         """최근 박스 변경. shrunk=1 이면 박스 수가 줄어든 저장만 (일괄 검수 뒤 점검용)."""
         return {
             "entries": store.recent_history(limit=min(limit, 2000), shrunk=shrunk, source=source),
@@ -1619,6 +1632,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 return adopt_reply({k: name for k in exc.held}, exc.held, confirmed=payload.adopt)
             except ClassNameClash as exc:       # 위의 확인 뒤 다른 프로세스(폴더 스캔·도구)가 대소문자만 다른 이름을 더했다 — 안 더했다
                 raise HTTPException(409, exc.problem) from exc
+            except ClassNumbering as exc:       # 위의 확인 뒤 다른 프로세스가 번호에 빈 자리를 냈다 — 안 더했다(store 가 트랜잭션 안에서 본다)
+                raise HTTPException(409, str(exc)) from exc
             classes = store.get_classes()
             warn = write_classes_txt(classes)
         return {"index": idx, "classes": classes, **({"warning": warn} if warn else {})}
@@ -1645,9 +1660,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             aliases = check_class_map(raw.get("class_map"))         # = cfg.class_map (raw 가 cfg.raw 일 때)
         except ValueError as exc:
             return {**{i: f"설정의 class_map 이 틀린 모양이라 지울 수 없습니다: {exc}" for i in range(len(classes))}, **out}
+        # 대상 이름은 모델 예측을 이을 때처럼(build_class_map — classmap.norm) 대소문자·앞뒤 빈칸을 가리지 않고 견준다 — 글자 그대로
+        # 견주던 때는 class_map 이 'Cone' 으로 받아 오는 'cone' 클래스를 지울 수 있어 그 별칭이 갈 곳을 잃었다(2026-12-09 Gemini 묶음 15 P2-5)
+        at = {}
+        for i, c in enumerate(classes):
+            at.setdefault(norm_class(c), i)
         for key, target in aliases.items():
-            if target in classes and classes.index(target) not in out:
-                out[classes.index(target)] = (f"설정의 class_map 이 모델의 '{key}' 를 이 클래스로 받아 와서 지울 수 없습니다")
+            i = at.get(norm_class(target))
+            if i is not None and i not in out:
+                out[i] = f"설정의 class_map 이 모델의 '{key}' 를 이 클래스로 받아 와서 지울 수 없습니다"
         return out
 
     def disk_config() -> dict | None:
@@ -2128,7 +2149,20 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 "prune_aborted": pruned.aborted,
             }
 
-        return _start(jobs, "tidy", work)
+        return _start_moving_files("tidy", work)
+
+    def _start_moving_files(kind: str, work) -> dict:
+        """정리·휴지통 비우기를 시작한다 — 영상 캡처·이미지 넣기가 넣는 중(넣기 잠금 commit_lock 을 쥐었다)이면 시작하지 않는다(409).
+        넣기는 그 잠금을 쥔 채 처음에 `_capture_blocker` 로 이 작업이 도는지 보고 막히는데, 반대쪽(넣는 중에 정리 시작)은 막지
+        않아 넣기의 중복 검사·스캔이 정리가 옮기는 파일을 읽었다(2026-12-09 Gemini 묶음 15 P2-2). **잠금을 쥔 채 작업을 시작해**
+        (작업은 시작하는 그 자리에서 '도는 중' 이 된다) 확인과 시작 사이에 넣기가 끼지 못하게 한다 — 그 뒤의 넣기는 blocker 가
+        막는다. 잠금을 기다리지 않는다: 넣기는 스캔까지 몇십 초 쥔다."""
+        if not capman.commit_lock.acquire(blocking=False):
+            raise HTTPException(409, "영상 캡처·이미지 넣기(또는 카메라 고치기)가 도는 중입니다 — 끝난 뒤 다시 누르세요.")
+        try:
+            return _start(jobs, kind, work)
+        finally:
+            capman.commit_lock.release()
 
     @app.post("/api/jobs/purge")
     def job_purge() -> dict:
@@ -2142,7 +2176,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             print(report.summary())
             return {"deleted": report.rows_deleted, "files": report.files_deleted}
 
-        return _start(jobs, "purge", work)
+        return _start_moving_files("purge", work)
 
     @app.post("/api/jobs/export")
     def job_export(payload: ExportIn) -> dict:
@@ -2545,6 +2579,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except OSError as exc:
             await run_in_threadpool(capman.discard, sess.sid, force=True)
             raise HTTPException(500, f"영상을 쓰지 못했습니다: {exc}") from exc
+        except BaseException:
+            # 요청이 취소됐거나(서버를 끄는 중) 뜻밖의 오류 — 세션을 치우지 않으면 '올리는 중' 으로 남아 화면의 비우기(force 없이)도
+            # 거절하고 반쯤 쓴 영상이 디스크에 남았다(2026-12-09 Gemini 묶음 15 P2-7 — 이미지 올리기 upload_file 과 같은 길). 취소
+            # 중에는 await 할 수 없으니 바로 부른다(세션 폴더 지우기뿐이다)
+            capman.discard(sess.sid, force=True)
+            raise
         if over is not None:
             await run_in_threadpool(capman.discard, sess.sid, force=True)
             raise HTTPException(507 if size is None else 400, over)

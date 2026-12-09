@@ -19,13 +19,15 @@
   `body:not(.view-<이름>) #<이름> { display: none }` 뿐이다(`tests/test_js_views.py`).
 - 태그 필터 상태는 `S.tagF` 하나다(코드로 바꾸면 `tagFilter.render()`·`applyTagFilter()`). 이미지 보기(`gallery.js`)의 키는 `galleryKey`
   로만 간다(라벨링 단축키가 숨은 이미지에 먹으면 안 된다). 여러 장 바꾼 뒤에는 `G.items`·`S.images`·`S.cur` 를 함께 고친다(`applyToRows`).
+  **이미지 보기의 여러 장 바꾸기는 첫 await 앞에서 `G.busy` 를 쥐고 `finally` 에서 놓는다**(기다리는 사이 또 누른 것이 확인창을 거쳐 한
+  번 더 보낸다 — `tests/test_js_ui_races.py`). 이미지 보기·영상 캡처의 Space·Enter 도 Tab 으로 온 단추면 그 단추에 맡긴다(`keyForControl`).
 - **왼쪽 필터를 통째로 읽고 쓰는 것은 app.js 의 `noFilters`·`filterState`·`setFilters` 다** — 필터 풀기(`clearFilters`)와 데이터 점검의
   눌러 넘기기·되돌리기(`hcOpenFiltered`)가 함께 쓴다. **목록 필터를 새로 만들면 이 세 함수와 `renderFilterSummary`(요약), 빈 화면 안내의
   '다른 필터' 조건(`emptyHint`)에 넣을 것.** 목록 주소는 `listUrl`.
 - **저장은 한 번에 하나만 돈다**(`S.saving`·`S.rev`). 저장이 실패하면 이미지를 넘기거나 승인하지 않는다(`saveBeforeLeaving`).
   응답을 기다리는 곳(SAM·예측·이미지 로드·변경 내역)은 **요청한 이미지 id 를 붙잡아 두고 바뀌었으면 결과를 버린다** — 새 비동기
-  호출도. 화면의 비동기 응답은 마지막 것만 쓴다(목록 `S.listSeq`, 상태 받기 `S.stateSeq` — 클래스 목록을 서버 응답으로 바꾸는 길도
-  올린다, 상태·태그·도메인으로 넘기기는 지금 이미지가 그대로일 때만, 영상 캡처 폴링은 보일 때만·비우기는 `C.seq` —
+  호출도. 화면의 비동기 응답은 마지막 것만 쓴다(목록 `S.listSeq` — 밀린 요청의 실패도 버린다, 상태 받기 `S.stateSeq` — 클래스 목록을 서버 응답으로 바꾸는 길도
+  올린다, 상태·태그·도메인으로 넘기기는 지금 이미지가 그대로일 때만, 영상 캡처 폴링은 보일 때만·목록을 받는 사이 숨으면 영상을 열지 않고(`captureShow`)·멈추기의 답은 그 영상에만(`capStop`)·비우기는 `C.seq` —
   `tests/test_js_ui_races.py`·`tests/test_js_classes.py`).
 - **목록을 바꾸는 길도 저장이 먼저다** — `reloadList`(필터·정렬·묶음 크기 칸)·`openIds`·데이터 점검의 `hcOpenFiltered`. 못 하면 목록을
   그대로 두고 칸을 **목록을 받았을 때의 조건**(`S.listAt`)으로 되돌린다(`setListControls`). **목록을 다시 받는 새 길은 `reloadList` 를

@@ -103,6 +103,39 @@ def test_mask_template_and_its_revert_rescore(store, add_image):
     assert (reverted, skipped) == (1, 0) and store.get_masks(i) == [] and unc(store, i) == before
 
 
+def test_set_masks_rescores_with_the_masks_it_wrote(store, add_image):
+    """`set_masks`(tools/mask_images.py 가 부른다)도 score 를 주면 쓴 뒤의 영역으로 다시 매긴다 (2026-12-09 Gemini 묶음 15 P2-6) — 전에는
+    updated_at 만 바꿔, 애매한 예측 박스를 덮어 학습에서 뺀 장이 목록에서 계속 붉었다. score 를 안 주면 전처럼 그대로 둔다."""
+    i = add_image("u7.jpg", status="pending", boxes=[as_box(SURE), as_box(VAGUE)])
+    store.set_boxes(i, [as_box(SURE), as_box(VAGUE)], uncertainty=score([as_box(SURE), as_box(VAGUE)]))
+    both = unc(store, i)
+    assert store.set_masks(i, [(0.6, 0.35, 0.9, 0.65)], score=score)
+    assert unc(store, i) == score([as_box(SURE)]) < both
+    assert store.set_masks(i, [], score=score) and unc(store, i) == both
+    assert store.set_masks(i, [(0.6, 0.35, 0.9, 0.65)]) and unc(store, i) == both      # score 없이 — 그대로
+
+
+def test_mask_images_tool_rescores_the_images_it_masks(cfg, store, add_image, monkeypatch, tmp_path):
+    """tools/mask_images.py --apply 가 넣은 장의 우선순위를 다시 매긴다(P2-6) — 검수 서버의 score_of 와 같은 설정 띠."""
+    import sys
+
+    import cv2
+    import numpy as np
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import mask_images
+
+    i = add_image("u8.jpg", status="pending", boxes=[as_box(SURE), as_box(VAGUE)], folder=cfg.db.parent)
+    path = Path(store.get_image(i)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imencode(".jpg", np.full((100, 100, 3), 90, np.uint8))[1].tofile(str(path))     # 100×100 진짜 그림(영역 픽셀을 잰다)
+    store.set_boxes(i, [as_box(SURE), as_box(VAGUE)], uncertainty=score([as_box(SURE), as_box(VAGUE)]))
+    monkeypatch.setattr(mask_images.Config, "load", staticmethod(lambda _path=None: cfg))
+    monkeypatch.setattr(sys, "argv", ["mask_images.py", "--mask", f"{i}:60,35,90,65", "--apply"])
+    assert mask_images.main() == 0
+    assert len(store.get_masks(i)) == 1 and unc(store, i) == score([as_box(SURE)])
+
+
 def test_bulk_class_change_rescores_without_masked_boxes(store, add_image):
     i = add_image("u5.jpg", status="pending", boxes=[as_box(SURE), as_box(VAGUE)])
     store.set_masks(i, [(0.6, 0.35, 0.9, 0.65)])

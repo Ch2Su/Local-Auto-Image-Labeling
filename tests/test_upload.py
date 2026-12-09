@@ -335,6 +335,64 @@ def test_nothing_is_added_while_files_are_being_tidied(client, cfg, store, monke
     assert client.post(f"/api/upload/{sid}/commit").json()["moved"] == 1              # 끝난 뒤에는 들어간다
 
 
+def test_tidying_does_not_start_while_a_bundle_is_being_added(client, cfg, store, monkeypatch):
+    """반대 방향도 막는다 (2026-12-09 Gemini 묶음 15 P2-2) — 넣는 중(넣기 잠금을 쥔 동안)에는 정리·휴지통 비우기를 시작하지 않는다(409).
+    전에는 넣기만 정리를 보고 막혀서, 넣는 중에 누른 정리는 그대로 돌아 넣기의 중복 검사·스캔이 정리가 옮기는 파일을 읽었다."""
+    import threading
+
+    reached, release = threading.Event(), threading.Event()
+    real = UploadManager._duplicates
+
+    def slow(self, *args, **kwargs):                           # 넣기가 잠금을 쥔 채 중복을 보는 자리에서 멈춘다
+        reached.set()
+        release.wait(10)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(UploadManager, "_duplicates", slow)    # 서버는 제 관리자를 만든다 — 클래스에 건다
+    sid = begin(client)
+    send(client, sid, "a.jpg", jpeg(10))
+    got: dict = {}
+    t = threading.Thread(target=lambda: got.update(r=client.post(f"/api/upload/{sid}/commit")), daemon=True)
+    t.start()
+    try:
+        assert reached.wait(5)
+        for kind in ("tidy", "purge"):
+            r = client.post(f"/api/jobs/{kind}")
+            assert r.status_code == 409 and "넣기" in r.json()["detail"], r.text
+    finally:
+        release.set()
+        t.join(10)
+    assert got["r"].status_code == 200 and got["r"].json()["moved"] == 1
+    assert client.post("/api/jobs/tidy").status_code == 200                           # 넣기가 끝난 뒤에는 시작한다
+
+
+def test_a_camera_removed_while_a_bundle_starts_does_not_leave_the_bundle_without_one(client, cfg, monkeypatch):
+    """묶음 시작의 카메라 확인과 등록은 넣기 잠금 안에서 한다 (2026-12-09 Gemini 묶음 15 P2-3) — 카메라 지우기도 그 잠금을 쥐고
+    '골라 둔 묶음' 을 보므로, 확인과 등록 사이에 끼지 못하고 등록된 묶음을 보고 막힌다(409). 전에는 그 사이에 지우기가 끝나
+    지워진 카메라를 든 묶음이 생겼고, 파일을 다 올린 뒤 넣기에서야 '그사이 지워졌습니다' 로 깨졌다."""
+    import threading
+
+    real = UploadManager._cameras
+    fired: dict = {}
+
+    def checking(self):
+        if not fired:                                          # 묶음 시작의 카메라 확인 — 그 사이에 지우기를 보낸다
+            t = threading.Thread(target=lambda: fired.update(r=client.post("/api/cameras/remove",
+                                                                             json={"keys": ["cam-01"]})), daemon=True)
+            fired["t"] = t
+            t.start()
+            t.join(0.5)                                        # 고친 뒤에는 넣기 잠금에서 기다린다 — 끝나지 않는다
+        return real(self)
+
+    monkeypatch.setattr(UploadManager, "_cameras", checking)
+    sid = begin(client)
+    fired["t"].join(10)
+    assert fired["r"].status_code == 409 and "묶음" in fired["r"].json()["detail"], fired["r"].text
+    assert "cam-01" in load_cameras(cfg.cameras)
+    send(client, sid, "a.jpg", jpeg(10))
+    assert client.post(f"/api/upload/{sid}/commit").json()["moved"] == 1
+
+
 # ================================================================= 관리자 (서버 없이)
 
 def manager(cfg, asked: list | None = None, **kw) -> UploadManager:

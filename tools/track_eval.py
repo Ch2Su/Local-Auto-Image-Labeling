@@ -35,7 +35,6 @@ import json
 import math
 import random
 import re
-import sqlite3
 import statistics
 import sys
 import time
@@ -48,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, resolve  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
+from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
 from autolabel.tiling import VEHICLES, cross_class_keep, plain_class_iou, vehicle_ids  # noqa: E402
 
 VIDEO_EXTS = (".mp4", ".mkv", ".avi", ".mov")
@@ -420,7 +420,12 @@ def project_classes(cfg: Config) -> list[str]:
     """프로젝트 클래스 — DB 를 읽기 전용으로(검수 UI 에서 더한 클래스까지), 없으면 설정(이름 목록이 아니면 멈춘다 — 전에는 'abc' 를 ['a','b','c'] 로 읽어 모델 클래스를 하나도 잇지 못했다)."""
     db = Path(cfg.db)
     if db.is_file():
-        con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+        # integrity.open_readonly — 더 새 프로그램이 만든 DB·앱 밖에서 쓴 꼴의 줄이 있는 DB 는 읽지 않고 멈춘다(2026-12-09 Gemini
+        # 묶음 15 P2-11 — 전에는 그대로 읽었다)
+        try:
+            con = open_readonly(db)
+        except RefusedDB as exc:
+            raise SystemExit(f"[중단] {exc}") from exc
         try:
             names = [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")]
         finally:
@@ -556,6 +561,18 @@ def read_tracks(path: Path) -> list[Det]:
                     float(r["x1"]), float(r["y1"]), float(r["x2"]), float(r["y2"])) for r in csv.DictReader(f)]
 
 
+def write_jpg(path: Path, img) -> None:
+    """그림을 파일로 쓴다(확장자대로 인코딩 — 없으면 JPEG). `cv2.imwrite` 는 Windows 에서 ASCII 가 아닌 경로(한글 폴더)면 아무 말 없이
+    False 만 돌려줘 시트가 생기지 않았다(2026-12-09 Gemini 묶음 15 P2-12 — 옆의 CSV 만 남았다). 인코딩한 바이트를 파이썬으로 쓰고,
+    인코딩을 못 하면 멈춘다(mask_images 의 `imencode(...).tofile` 과 같은 길)."""
+    import cv2
+
+    ok, buf = cv2.imencode(path.suffix or ".jpg", img)
+    if not ok:
+        raise SystemExit(f"[중단] 시트를 인코딩하지 못했습니다: {path}")
+    path.write_bytes(buf.tobytes())
+
+
 def make_sheet(items: list[tuple[Path, dict, dict[int, list[Det]], int]], out: Path, n: int, seed: int = 0) -> int:
     """끊김 후보 `n` 개를 골라(씨앗 고정) 끝난 트랙의 마지막 프레임 | 새 트랙의 첫 프레임을 한 줄씩 붙인 대조 시트.
 
@@ -600,7 +617,7 @@ def make_sheet(items: list[tuple[Path, dict, dict[int, list[Det]], int]], out: P
     width = max(r.shape[1] for r in rows)
     rows = [np.hstack([r, np.zeros((180, width - r.shape[1], 3), np.uint8)]) for r in rows]
     sheet = np.vstack([np.vstack([r, np.full((4, width, 3), 64, np.uint8)]) for r in rows])
-    cv2.imwrite(str(out), sheet)
+    write_jpg(out, sheet)
     with out.with_suffix(".csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["row", "video", "end_tid", "start_tid", "gap_s", "dist"])

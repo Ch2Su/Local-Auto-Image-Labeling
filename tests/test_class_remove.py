@@ -332,6 +332,18 @@ def test_class_map_targets_are_locked(client, cfg, store):
     assert store.get_classes() == CLASSES
 
 
+def test_class_map_targets_are_locked_whatever_their_case(client, cfg, store):
+    """class_map 의 대상 이름은 모델 예측을 이을 때처럼(classmap.norm) 대소문자·앞뒤 빈칸을 가리지 않고 견준다 (2026-12-09 Gemini
+    묶음 15 P2-5) — 전에는 글자 그대로 견줘서 'OOPS ' 로 받아 오는 'oops' 클래스를 지울 수 있었다(예측은 그 클래스로 이어진다)."""
+    last = len(CLASSES)
+    store.set_classes([*CLASSES, "oops"])
+    cfg.raw["class_map"] = {"Traffic Light": "OOPS "}
+    assert last in client.get("/api/state").json()["class_locked"]
+    r = client.post("/api/classes/remove", json={"index": last, "name": "oops"})
+    assert r.status_code == 409 and "class_map" in r.json()["detail"]
+    assert store.get_classes() == [*CLASSES, "oops"]
+
+
 def test_shorter_config_list_leaves_the_rest_removable(client, cfg, store):
     """설정 파일보다 DB 의 목록이 길면(화면에서 더한 것) 그 뒤만 지울 수 있다 — 설정 파일이 짧아진 경우도."""
     cfg.raw["classes"] = CLASSES[:8]
@@ -695,6 +707,38 @@ def test_add_class_refuses_a_name_that_differs_only_in_case(client, store, monke
     r = client.post("/api/classes", json={"name": "vest"})
     assert r.status_code == 409 and f"번호 {n} 의 'Vest'" in r.json()["detail"], r.text
     assert store.get_classes() == [*CLASSES, "Vest"]
+
+
+def test_add_class_refuses_a_gap_in_the_numbers_inside_its_write(client, store, monkeypatch):
+    """번호에 빈 자리가 있으면 add_class 가 같은 쓰기 트랜잭션 안에서 `ClassNumbering` 으로 막는다 (2026-12-09 Gemini 묶음 15 P2-6) —
+    전에는 서버만 더하기 전에 따로 봐서, 그 확인 뒤 다른 프로세스가 빈 자리를 내거나 서버를 거치지 않는 도구(import_proposals)가
+    더하면 MAX(idx)+1 이 빈 자리 뒤에 붙었다. 서버는 그때 500 이 아니라 409 다. 이미 있는 이름은 그 번호를 돌려준다(쓰지 않는다)."""
+    from autolabel.store import ClassNumbering, Store
+
+    store.set_classes([*CLASSES, "oops"])
+    last = len(CLASSES)
+
+    def rows():
+        with store.connect() as c:
+            return [int(r[0]) for r in c.execute("SELECT idx FROM classes ORDER BY idx")]
+
+    outside_sql(store.db_path, "UPDATE classes SET idx = ? WHERE idx = ?", (last + 1, last))   # 0…last-1, last+1
+    before = rows()
+    with pytest.raises(ClassNumbering):
+        store.add_class("vest")
+    assert rows() == before
+    assert store.add_class(CLASSES[CAR]) == CAR                                                # 이미 있는 이름은 그대로
+    outside_sql(store.db_path, "UPDATE classes SET idx = ? WHERE idx = ?", (last, last + 1))   # 빈 자리를 메운다
+    real = Store.add_class
+
+    def raced(self, name, **kw):                                            # 서버가 번호를 확인한 뒤 다른 프로세스가 빈 자리를 냈다
+        outside_sql(self.db_path, "UPDATE classes SET idx = ? WHERE idx = ?", (last + 1, last))
+        return real(self, name, **kw)
+
+    monkeypatch.setattr(Store, "add_class", raced)
+    r = client.post("/api/classes", json={"name": "vest"})
+    assert r.status_code == 409, r.text
+    assert "vest" not in store.get_classes()
 
 
 # ----------------------------------------------------------------- 독립 검증의 옛 결함 (2026-12-04 — V1[2]·V5[3]·V6[2]·V6[3])
