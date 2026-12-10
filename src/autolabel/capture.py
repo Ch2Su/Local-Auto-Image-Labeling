@@ -109,6 +109,8 @@ def open_video(path, cv2=None):
     `sws_scale` 로 실패한다 — 길이·fps 는 제대로 나와서 열린 것처럼 보이고 프레임만 하나도 안 나온다. MSMF 는 같은
     파일을 끝까지 푼다. MSMF 도 첫 프레임을 못 풀거나 다른 OS 면 기본으로 연 것을 그대로 준다(동작은 전과 같다).
     첫 프레임을 읽어 본 뒤에는 처음부터 다시 열어서 돌려준다(되감기 `set` 은 백엔드마다 정확하지 않다).
+    **`opencv-python-headless` 판은 MSMF 로 이 영상을 열지 못한다**(2026-12-10 다른 세션이 확인) — 잠금(`locks/`)은 일반판
+    `opencv-python` 이다. headless 로 바꾸면 이 대체 길이 조용히 사라진다.
     Ultralytics 의 영상 읽기는 기본 백엔드만 쓰니, 다른 길이 나오면 그쪽(`model.track(source=…)`)으로는 프레임이 0개다."""
     import sys
 
