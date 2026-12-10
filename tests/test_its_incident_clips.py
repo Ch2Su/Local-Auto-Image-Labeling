@@ -91,15 +91,16 @@ def test_default_radius_is_200m():
     assert len(T.choose([ev(36.0), ev(37.0)], cams, radius=500)) == 2
 
 
-def test_lane_events_before_shoulder_within_a_type():
+def test_lane_words_do_not_reorder_within_a_type():
+    """'차로 먼저' 는 12-10 의 새 20개(차로 0/6·갓길 4/11)로 근거가 없어져 뺐다 — 같은 유형 안은 최근 것부터만."""
     cams = [cam(i, 36 + i) for i in range(4)]
     events = [dict(ev(36.0, "공사", start="20261124120000"), message="(갓길)청소작업중"),
               dict(ev(37.0, "공사", start="20261124080000"), message="(2,3차로)교면재포장 작업중"),
               dict(ev(38.0, "기타돌발", start="20261124070000"), message="(갓길)고장차 처리중"),
               dict(ev(39.0, "공사", start="20261124110000"), message="(진출입로 갓길 1차로) 시설물 점검")]
     got = [p["cam"]["id"] for p in T.choose(events, cams)]
-    assert got == ["2", "1", "0", "3"]           # 드문 유형 → 차로 → 갓길(최근 것부터). 갓길과 함께 적힌 차로는 갓길로
-    assert [p["cam"]["id"] for p in T.choose(events, cams, limit=2)] == ["2", "1"]
+    assert got == ["2", "0", "3", "1"]           # 드문 유형 → 같은 유형은 최근 것부터(차로·갓길 글은 보지 않는다)
+    assert [p["cam"]["id"] for p in T.choose(events, cams, limit=2)] == ["2", "0"]
 
 
 def test_skips_unwanted_types_ended_events_and_respects_limit():
