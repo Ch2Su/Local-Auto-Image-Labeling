@@ -230,7 +230,9 @@ def test_build_items_leaves_local_only_images_out(cfg, data, qa, capsys):
     assert Counter(it["group"] for it in items) == {"candidate": 2, "control_pos": 2, "control_neg": 2}
     # 번호는 candidates.csv 의 missing 줄 순서 그대로다 — 빼는 그림 때문에 다른 후보의 키가 밀리지 않는다
     assert sorted(it["key"] for it in items if it["group"] == "candidate") == ["cand0000", "cand0003"]
-    assert "3장의 후보 3건" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "3장의 후보 3건" in said
+    assert "AI Hub" in said and "ITS" in said           # 빼는 그림 전부를 말한다(ITS 를 빼게 된 뒤에도 AI Hub 만 적었다, 12-10)
 
 
 def test_nothing_from_a_local_only_image_is_sent(cfg, monkeypatch, data, qa, api, capsys):
@@ -274,6 +276,7 @@ def test_items_saved_before_the_rule_are_dropped_too(cfg, monkeypatch, data, qa,
     assert [p.name for p in (out / "crops").iterdir()] == ["cand0000.jpg"]
     said = capsys.readouterr().out
     assert "항목 2건을 뺍니다: {'candidate': 1, 'control_neg': 1}" in said
+    assert "AI Hub `ah-*`·ITS 영상)의 항목" in said
     assert "승인 이미지(또는 그 파일)가 없는" not in said                      # '지운 이미지' 로 잘못 알리지 않는다
 
 

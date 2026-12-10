@@ -89,6 +89,8 @@ _Norm = namedtuple("_Norm", "cx cy w h")    # masks.covered 가 읽는 박스 �
 LOCAL_ONLY_SOURCES = frozenset({"aihub_pm", "aihub_mv"})
 LOCAL_ONLY_CAMERA = re.compile(r"^(ah|its)-")
 ITS_VIDEO = re.compile(r"(?<![A-Za-z0-9])its-\d+_\d{8}_\d{6}")     # tools/its_incident_clips.py 의 파일 이름
+# 알림에 쓰는 이름 — 위 규칙이 빼는 그림 전부를 말한다(전에는 ITS 를 빼게 된 뒤에도 'AI Hub' 만 적었다, 2026-12-10 Gemini 검증 메모)
+HELD_WHAT = "밖으로 보내지 않는 그림(AI Hub `ah-*`·ITS 영상)"
 
 
 def local_only(source: str | None, camera: str | None) -> bool:
@@ -272,7 +274,7 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     cands = [r for r in listed if int(r["image_id"]) not in held]
     if len(cands) < len(listed):
         kept = {r["image_id"] for r in listed} - {r["image_id"] for r in cands}
-        print(f"  [알림] 밖으로 보내지 않는 그림(AI Hub `ah-*`) {len(kept)}장의 후보 {len(listed) - len(cands)}건은 "
+        print(f"  [알림] {HELD_WHAT} {len(kept)}장의 후보 {len(listed) - len(cands)}건은 "
               "뺍니다 — 이 후보는 사람이 직접 봅니다.")
     if not cands and n_controls:    # 대조군 크기·신뢰도를 후보에서 빌리므로 만들 수 없다 (11-05 — rng.choice 가 IndexError)
         print(f"  [알림] {qa_dir / 'candidates.csv'} 에 보낼 missing 후보가 없습니다(--dup-only 결과?) — 대조군도 만들지 않습니다.")
@@ -501,7 +503,7 @@ def main():
     kept = Counter(it["group"] for it in items if it["image_id"] in held)
     if kept:
         items = [it for it in items if it["image_id"] not in held]
-        print(f"[알림] 밖으로 보내지 않는 그림(AI Hub `ah-*`)의 항목 {sum(kept.values())}건을 뺍니다: {dict(kept)}")
+        print(f"[알림] {HELD_WHAT}의 항목 {sum(kept.values())}건을 뺍니다: {dict(kept)}")
     # 지금 DB 에 승인 이미지가 없거나 파일이 없는 항목은 그릴 수 없다 — 그 뒤 지우거나 내린 이미지다 (11-05: 09-18 items.json
     # 446건 중 123건이 그래서 render 가 KeyError 로 죽었다). items.json 은 그대로 두고 이번 실행에서만 뺀다.
     def drawable(it) -> bool:
