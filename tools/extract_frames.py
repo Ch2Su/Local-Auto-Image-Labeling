@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
-from autolabel.capture import changed_pct, frame_name, small_gray  # noqa: E402
+from autolabel.capture import changed_pct, frame_name, open_video, small_gray  # noqa: E402
 from autolabel.capture import parse_start as _parse_start  # noqa: E402
 from autolabel.config import Config  # noqa: E402
 from autolabel.provenance import _from_name, load_cameras  # noqa: E402
@@ -83,7 +83,9 @@ def main() -> int:
 
     if not args.video.exists():
         raise SystemExit(f"영상이 없습니다: {args.video}")
-    cap = cv2.VideoCapture(str(args.video))
+    cap, alt = open_video(args.video, cv2)
+    if alt:
+        print(f"[알림] 기본 디코더가 첫 프레임을 못 풀어 {alt} 로 읽습니다")
     if not cap.isOpened():
         raise SystemExit(f"영상을 열지 못했습니다: {args.video} (경로에 한글이 있으면 OpenCV 가 못 여는 경우가 있다)")
     fps = cap.get(cv2.CAP_PROP_FPS) or 0.0

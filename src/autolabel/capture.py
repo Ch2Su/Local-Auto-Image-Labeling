@@ -101,6 +101,33 @@ def fmt_start(t: datetime) -> str:
     return f"{t:%Y-%m-%d %H:%M:%S}" + (f".{t.microsecond // 1000:03d}" if t.microsecond else "")
 
 
+def open_video(path, cv2=None):
+    """영상을 연다 → (cap, 다른 길 이름 — 기본으로 읽었으면 "").
+
+    기본(FFmpeg) 백엔드가 열기는 해도 **첫 프레임을 풀지 못하면** Windows 에서는 MSMF 로 다시 열어 본다. ITS CCTV 의
+    mp4 가운데 색공간 표시가 `ycgco` 인 것(2026-12-10, 20개 중 1개)은 OpenCV 5.1.0 의 FFmpeg 가 grab 은 하고 retrieve 에서
+    `sws_scale` 로 실패한다 — 길이·fps 는 제대로 나와서 열린 것처럼 보이고 프레임만 하나도 안 나온다. MSMF 는 같은
+    파일을 끝까지 푼다. MSMF 도 첫 프레임을 못 풀거나 다른 OS 면 기본으로 연 것을 그대로 준다(동작은 전과 같다).
+    첫 프레임을 읽어 본 뒤에는 처음부터 다시 열어서 돌려준다(되감기 `set` 은 백엔드마다 정확하지 않다).
+    Ultralytics 의 영상 읽기는 기본 백엔드만 쓰니, 다른 길이 나오면 그쪽(`model.track(source=…)`)으로는 프레임이 0개다."""
+    import sys
+
+    if cv2 is None:
+        import cv2
+    p = str(path)
+
+    def first_ok(api=None) -> bool:
+        cap = cv2.VideoCapture(p) if api is None else cv2.VideoCapture(p, api)
+        try:
+            return bool(cap.isOpened() and cap.read()[0])
+        finally:
+            cap.release()
+
+    if sys.platform == "win32" and hasattr(cv2, "CAP_MSMF") and not first_ok() and first_ok(cv2.CAP_MSMF):
+        return cv2.VideoCapture(p, cv2.CAP_MSMF), "MSMF"
+    return cv2.VideoCapture(p), ""
+
+
 def small_gray(frame):
     """비교용 축소 흑백 (가로 320px)."""
     import cv2
@@ -400,7 +427,7 @@ class CaptureManager:
         """올린 사본을 OpenCV 로 열어 본다. 못 열면 지운다. sha1 은 올리면서 센 내용 지문(시각 없는 이름에 쓴다)."""
         import cv2
 
-        cap = cv2.VideoCapture(str(s.video_path))
+        cap, _ = open_video(s.video_path, cv2)
         try:
             ok = cap.isOpened()
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0) if ok else 0.0
@@ -541,7 +568,7 @@ class CaptureManager:
         st = s.settings
         every, t_from, t_to = st["every"], st["t_from"], st["t_to"]
         fps = s.video.get("fps") or 0.0
-        cap = cv2.VideoCapture(str(s.video_path))
+        cap, _ = open_video(s.video_path, cv2)
         if not cap.isOpened():
             raise RuntimeError("영상을 열지 못했습니다")
         seen: dict[str, int] = {}

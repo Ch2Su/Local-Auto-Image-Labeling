@@ -45,6 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
+from autolabel.capture import open_video  # noqa: E402
 from autolabel.config import Config, resolve  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.integrity import RefusedDB, open_readonly  # noqa: E402
@@ -504,13 +505,20 @@ def before_tracker(predictor, raw: list[int], group: frozenset[int], class_iou: 
         raw.append(int((r.boxes.conf >= RAW_CONF).sum()))
 
 
+class Undecodable(Exception):
+    """기본 백엔드가 프레임을 못 푸는 영상(`capture.open_video`)."""
+
+
 def run_video(model, name_of: dict[int, str], video: Path, args, out_dir: Path, hook: dict) -> tuple[list[Det], dict]:
     import cv2
 
-    cap = cv2.VideoCapture(str(video))
+    cap, alt = open_video(video, cv2)
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     width, height = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
+    if alt:
+        # Ultralytics 는 기본 백엔드로만 읽어서 프레임이 0개인 채 '추적 없음' 으로 끝난다 — 그 수치를 남기지 않는다
+        raise Undecodable(f"기본 디코더(FFmpeg)가 프레임을 풀지 못합니다({alt} 로만 읽힘) — Ultralytics 로는 프레임이 0개라 뺍니다")
     stride = plan_stride(src_fps, args.fps)
     fps_proc = src_fps / stride
     buf = buffer_frames(args.buffer_sec, fps_proc)
@@ -719,7 +727,11 @@ def main() -> None:
     t0 = time.perf_counter()
     with (out_dir / "summary.jsonl").open("w", encoding="utf-8") as fj:
         for k, video in enumerate(videos, 1):
-            dets, meta = run_video(model, name_of, video, args, out_dir, hook)
+            try:
+                dets, meta = run_video(model, name_of, video, args, out_dir, hook)
+            except Undecodable as exc:
+                print(f"[건너뜀] {video.name}: {exc}")
+                continue
             n_frames = meta["frames"]
             s = summarize(dets, n_frames, 1 / meta["fps_proc"], meta["width"], meta["height"], args.imgsz,
                           gap_s=args.gap, still_s=args.still, raw25=meta["raw25"])
@@ -731,7 +743,9 @@ def main() -> None:
             items.append((video, s, group_tracks(dets), meta["stride"]))
             print(f"  [{k}/{len(videos)}] {video.name} ({group}) 프레임 {n_frames}·트랙 {s['tracks']}·끊김 {s['breaks']}·"
                   f"{meta['ms_per_frame']}ms/장")
-    groups = {g: aggregate(v) for g, v in sorted(summaries.items())}
+    if not summaries:
+        raise SystemExit("[중단] 잴 수 있는 영상이 없습니다 — 모두 위에서 건너뛰었습니다")
+    groups ={g: aggregate(v) for g, v in sorted(summaries.items())}
     groups["all"] = aggregate([s for v in summaries.values() for s in v])
     (out_dir / "groups.json").write_text(json.dumps({"config": config, "groups": groups}, ensure_ascii=False, indent=1),
                                          encoding="utf-8")
