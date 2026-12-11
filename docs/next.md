@@ -103,5 +103,5 @@ docs/experiments.md '통째 1280 + 작은 박스만 타일'.
 ## 8. 추적(tracking) — 1단계 끝남 (12-02)
 
 계획·결과 요약은 [docs/tracking.md](tracking.md), 수치는 docs/experiments.md '추적 1단계', 도구는 `tools/track_eval.py`·`track_compare.py`.
-- **남은 것:** ID 바뀜 대조 시트 두 장(`data/visible/its/track/compare_*/swaps_sheet.jpg`)을 사용자가 판정할 차례다(Claude 는 열지 않는다).
-  유고 감지 세션에 넘기기와 3단계는 tracking.md '정할 것'.
+- **ID 바뀜 대조 시트 판정은 미뤘다**(12-11 사용자: 박스 자체가 애매해 판정이 어렵다, 실험은 나중에 — 다시 할 때의 길은 tracking.md
+  '정할 것' 2). 유고 감지 세션에 넘기기와 3단계도 같은 곳.
