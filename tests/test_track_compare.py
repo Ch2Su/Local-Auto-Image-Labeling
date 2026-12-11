@@ -186,3 +186,86 @@ def test_runs_that_processed_different_lengths_stop(tmp_path, monkeypatch):
                                       "--out", str(tmp_path), "--sheet-cross", "0", "--sheet-repair", "0"])
     with pytest.raises(SystemExit, match="처리한 프레임 수가 다릅니다.*a 1800 · b 18000"):
         tc.main()
+
+
+def test_context_takes_the_nearest_detection_on_its_own_side_only():
+    track = [box(f, 5, 300) for f in (0, 3, 9, 10, 20, 26)]
+    assert tc.context_det(track, 10, 5).f == 3                    # 10 보다 앞에서 5 에 가장 가까운 것
+    assert tc.context_det(track, 10, 15).f == 20                  # 뒤쪽에서만 — 10 자신은 아니다
+    assert tc.context_det(track, 26, 40) is None                  # 트랙이 그 뒤로 이어지지 않으면 없음
+    assert tc.context_det(track, 0, -15) is None
+
+
+def test_extra_boxes_fit_in_the_crop_without_widening_its_padding():
+    main = [box(0, 1, 300, w=40, h=40)]                           # 280–320, 둘레 40 → 240–360
+    assert tc.crop_region(main, 1000, 600)[0] == 240
+    far = box(0, 1, 500, w=40, h=40)                              # 480–520 — 제 긴 변의 반(20)만 둘레로
+    x1, _, x2, _ = tc.crop_region(main, 1000, 600, extra=(far,))
+    assert (x1, x2) == (240, 540)                                 # 함께 넣어 넓혔다면 둘레가 240 이 되어 x1 이 40 이 된다
+
+
+class FakeCap:
+    """프레임 번호를 회색 밝기로 담은 그림을 돌려주는 VideoCapture 대역 — 어느 프레임을 읽었는지 시트에서 수로 본다."""
+    seen: list[int] = []
+
+    def __init__(self, _path):
+        self.pos = 0
+
+    def set(self, _prop, pos):
+        self.pos = int(pos)
+        FakeCap.seen.append(self.pos)
+
+    def read(self):
+        import numpy as np
+        return True, np.full((360, 640, 3), min(250, self.pos), np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_sheet_with_context_reads_the_frames_before_a_and_after_b(tmp_path, monkeypatch):
+    import cv2
+    import numpy as np
+    monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    FakeCap.seen = []
+    other = [box(f, 5, 300 + f) for f in range(0, 60)]
+    a, b = other[29], other[30]
+    j = {"a": a, "b": b, "A": 1, "B": 2, "kind": "repair", "other_tid": 5, "gap_s": DT, "together": 0,
+         "a_after": False, "b_before": False, "a_run_s": 1.0, "b_run_s": 1.0, "side": 40.0}
+    common = ([("v.mp4", j)], {"v.mp4": tmp_path / "v.mp4"}, {"v.mp4": 2}, {"v.mp4": {}})
+    assert tc.make_sheet(*common, tmp_path / "two.jpg") == 1
+    assert FakeCap.seen == [29 * 2, 30 * 2]                       # 처리 간격 2 — 원본 프레임 번호로 찾는다
+    FakeCap.seen = []
+    assert tc.make_sheet(*common, tmp_path / "four.jpg", other_tracks={"v.mp4": {5: other}}, context={"v.mp4": 15}) == 1
+    assert FakeCap.seen == [14 * 2, 29 * 2, 30 * 2, 45 * 2]
+    two, four = (cv2.imdecode(np.fromfile(str(tmp_path / n), np.uint8), cv2.IMREAD_COLOR) for n in ("two.jpg", "four.jpg"))
+    assert two.shape[0] == four.shape[0] and four.shape[1] > 1.8 * two.shape[1]
+    rows = (tmp_path / "four.csv").read_text(encoding="utf-8").splitlines()
+    assert rows[0].endswith(",side,before_f,after_f") and rows[1].endswith(",40.0,14,45")
+
+
+def test_sheet_keeps_only_joins_big_enough_to_judge_and_leaves_the_old_sheet(tmp_path, monkeypatch, capsys):
+    """12-02 시트는 50줄 중 32줄이 짧은 변 16px 미만이라 사람이 같은 차인지 못 갈랐다(12-11) — 이제 작은 이은 곳은 시트에 안 싣는다."""
+    import cv2
+    monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    big = dict(w=60, h=40)                                        # 640×360 · 입력 640 이면 짧은 변 40px
+    small = dict(w=20, h=12)
+    base = [box(f, 1, 100, **big) for f in range(0, 30)] + [box(f, 2, 100, **big) for f in range(30, 60)] + \
+        [box(f, 3, 500, **small) for f in range(0, 30)] + [box(f, 4, 500, **small) for f in range(30, 60)]
+    other = [box(f, 7, 100, **big) for f in range(0, 60)] + [box(f, 8, 500, **small) for f in range(0, 60)]
+    for tag, dets in (("a", base), ("b", other)):
+        run_dir(tmp_path, tag, seconds=2.0, frames=60)
+        te.write_tracks(tmp_path / tag / "v.csv", dets)
+    (tmp_path / "v.mp4").write_bytes(b"")
+    old = tmp_path / "compare_a_vs_b" / "swaps_sheet.jpg"
+    old.parent.mkdir()
+    old.write_bytes(b"12-02")
+    monkeypatch.setattr(sys, "argv", ["track_compare", str(tmp_path / "v.mp4"), "--base", "a", "--other", "b",
+                                      "--out", str(tmp_path)])
+    tc.main()
+    assert "cross 0 · repair 1" in capsys.readouterr().out
+    rows = (tmp_path / "compare_a_vs_b" / "swaps_sheet_min32.csv").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == 2 and ",7,1,2," in rows[1]                # 큰 차의 이은 곳 하나만
+    assert old.read_bytes() == b"12-02"
+    joins = (tmp_path / "compare_a_vs_b" / "joins.csv").read_text(encoding="utf-8").splitlines()
+    assert joins[0].endswith(",lasting,side") and sorted(r.rsplit(",", 1)[1] for r in joins[1:]) == ["12.0", "40.0"]

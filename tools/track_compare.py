@@ -16,10 +16,15 @@ ITS·ROAD PLUS 그림이라 **Claude 는 시트를 열지 않는다**(경로만 
   - 기준 쪽 자체가 틀렸을 수도 있다 — 그래서 '후보' 이고, 맞고 틀림은 시트로 사람이 본다.
 - **기준과 견줄 쪽을 바꿔서도 돌릴 것.** 12-02 실측으로 cross 는 거의 서로 같은 수였다(기본 → `fuse_score=false` 1,540 · 거꾸로 1,378)
   — cross 는 '둘이 다르게 이었다' 일 뿐 어느 쪽이 틀렸는지는 모른다. 양쪽 시트를 사람이 보고 틀린 몫을 견준다.
-- **시트(`--sheet-cross`·`--sheet-repair`):** `lasting`(넘어가기 전·뒤 구간이 둘 다 `--min-run` 초 이상)인 것만, 두 종류를 정한 수만큼
-  뽑아(씨앗 고정) **섞어** 한 줄씩 — 왼쪽 a 의 프레임(빨강 = 견줄 쪽
-  트랙, 노랑 = 그때 이미 있던 기준 B), 오른쪽 b 의 프레임(초록 = 같은 트랙, 노랑 = 그때도 있던 기준 A). 두 칸은 같은 영역이다.
-  **빨강과 초록이 다른 차면 잘못 이은 것**이다. 줄의 종류·번호는 옆의 CSV 에만 적는다(보는 사람이 종류를 보고 판단하지 않게).
+- **시트(`--sheet-cross`·`--sheet-repair`):** `lasting`(넘어가기 전·뒤 구간이 둘 다 `--min-run` 초 이상)이고 두 박스 중 작은 쪽의
+  짧은 변(입력 크기 기준, `join_side`)이 `--sheet-min-side` 이상인 것만, 두 종류를 정한 수만큼 뽑아(씨앗 고정) **섞어** 한 줄씩 —
+  a 의 프레임(빨강 = 견줄 쪽 트랙, 노랑 = 그때 이미 있던 기준 B), b 의 프레임(초록 = 같은 트랙, 노랑 = 그때도 있던 기준 A). 모든 칸은
+  같은 영역이다. **빨강과 초록이 다른 차면 잘못 이은 것**이다. 줄의 종류·번호는 옆의 CSV 에만 적는다(보는 사람이 종류를 보고 판단하지 않게).
+  - **크기로 거르는 까닭(12-11):** 거르지 않고 뽑은 12-02 시트는 50줄 중 32줄이 짧은 변 16px 미만이라 사람이 같은 차인지부터 가르지
+    못했다(사용자 '객체 박스 자체가 애매'). 그 시트(`swaps_sheet.jpg`)는 `--sheet-min-side 0 --context 0` 이고, 거른 시트는 이름에
+    `_min<px>` 가 붙어 옛 시트를 덮지 않는다. 큰 박스만 남기면 ROAD PLUS(1080 폭) 쪽 줄이 대부분이 된다 — 틀린 몫은 큰 물체의 것이다.
+  - **앞뒤 칸(`--context` 초, 0 이면 없음):** a 의 앞(빨강 트랙의 그 초 전 박스)과 b 의 뒤(초록 트랙의 그 초 뒤 박스)를 한 칸씩 더해
+    `[a 앞 | a ‖ b | b 뒤]` 로 그린다 — 두 프레임만으로는 비슷한 차 둘을 못 가르니 움직임의 방향을 보게.
 
 예:
     python tools/track_compare.py data/visible/its/clips/20261124 <ROAD PLUS 폴더> --base dd --other dd_nofuse --other dd_m09
@@ -99,13 +104,17 @@ def find_joins(base: list[Det], other: list[Det], mapping: dict[tuple[int, int],
     return sorted(joins, key=lambda j: (j["b"].f, j["other_tid"]))
 
 
+def join_side(j: dict, width: int, height: int, imgsz: int) -> float:
+    """이은 곳의 크기 — 두 검출(a·b)의 짧은 변 중 작은 쪽(입력 크기 기준 px, `track_eval.short_side`)."""
+    return min(short_side(j["a"], width, height, imgsz), short_side(j["b"], width, height, imgsz))
+
+
 def summarize_joins(joins: list[dict], minutes: float, width: int, height: int, imgsz: int) -> dict:
-    """종류별 수·분당 수·크기 칸(두 검출의 짧은 변 중 작은 쪽, 입력 크기 기준)·클래스 쌍."""
+    """종류별 수·분당 수·크기 칸(`join_side`)·클래스 쌍."""
     kinds = Counter(j["kind"] for j in joins)
     by_size = {b: Counter() for b in size_bins()}
     for j in joins:
-        px = min(short_side(j["a"], width, height, imgsz), short_side(j["b"], width, height, imgsz))
-        by_size[size_bin(px)][j["kind"]] += 1
+        by_size[size_bin(join_side(j, width, height, imgsz))][j["kind"]] += 1
     lasting = Counter(j["kind"] for j in joins if j["lasting"])
     return {"joins": len(joins), "cross": kinds["cross"], "repair": kinds["repair"],
             "cross_lasting": lasting["cross"], "repair_lasting": lasting["repair"],
@@ -141,20 +150,35 @@ def pick_rows(joins: list[tuple[str, dict]], n_cross: int, n_repair: int, seed: 
     return out
 
 
-def crop_region(boxes: list[Det], width: int, height: int, pad: float = 1.0) -> tuple[int, int, int, int]:
-    """박스들을 다 담고 긴 변의 `pad` 배만큼 넓힌 영역(그림 안으로 자름)."""
+def crop_region(boxes: list[Det], width: int, height: int, pad: float = 1.0,
+                extra: tuple[Det, ...] = ()) -> tuple[int, int, int, int]:
+    """박스들을 다 담고 긴 변의 `pad` 배만큼 넓힌 영역(그림 안으로 자름). `extra`(앞뒤 칸의 박스)는 제 긴 변의 반만큼 둘레를 두고
+    담기만 한다 — 움직인 거리까지 `pad` 배로 넓히면 빠른 차가 시트에서 작아진다."""
     x1, y1 = min(b.x1 for b in boxes), min(b.y1 for b in boxes)
     x2, y2 = max(b.x2 for b in boxes), max(b.y2 for b in boxes)
     p = max(x2 - x1, y2 - y1) * pad
-    return (max(0, int(x1 - p)), max(0, int(y1 - p)), min(width, int(x2 + p)), min(height, int(y2 + p)))
+    x1, y1, x2, y2 = x1 - p, y1 - p, x2 + p, y2 + p
+    for e in extra:
+        m = max(e.x2 - e.x1, e.y2 - e.y1) / 2
+        x1, y1, x2, y2 = min(x1, e.x1 - m), min(y1, e.y1 - m), max(x2, e.x2 + m), max(y2, e.y2 + m)
+    return (max(0, int(x1)), max(0, int(y1)), min(width, int(x2)), min(height, int(y2)))
 
 
 def at_frame(track: list[Det], f: int) -> Det | None:
     return next((d for d in track if d.f == f), None)
 
 
+def context_det(track: list[Det], edge: int, target: int) -> Det | None:
+    """앞뒤 칸에 그릴 검출 — `target` 에 가장 가까운 것을 `edge` 의 그쪽 편(target < edge 면 앞, 아니면 뒤)에서만 고른다.
+    트랙이 그 프레임에 검출을 놓쳤거나 거기까지 가지 않았으면 가장 가까운 것으로, 그쪽 편에 하나도 없으면 None."""
+    side = [d for d in track if (d.f < edge if target < edge else d.f > edge)]
+    return min(side, key=lambda d: (abs(d.f - target), d.f)) if side else None
+
+
 def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: dict[str, int],
-               base_tracks: dict[str, dict[int, list[Det]]], out: Path, height: int = 200) -> int:
+               base_tracks: dict[str, dict[int, list[Det]]], out: Path, height: int = 200,
+               other_tracks: dict[str, dict[int, list[Det]]] | None = None, context: dict[str, int] | None = None) -> int:
+    """한 줄에 `[a | b]`, `context`(영상마다 처리 프레임 수, 0 이면 없음)와 견줄 쪽 트랙이 있으면 `[a 앞 | a ‖ b | b 뒤]`."""
     import cv2
     import numpy as np
 
@@ -164,9 +188,18 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
         a, b = j["a"], j["b"]
         ya = at_frame(base_tracks[vname].get(j["B"], []), a.f)      # 그때 이미 있던 B
         yb = at_frame(base_tracks[vname].get(j["A"], []), b.f)      # 그때도 있던 A
+        n = (context or {}).get(vname, 0) if other_tracks is not None else 0
+        ca = cb = None
+        if n:
+            mine = other_tracks[vname].get(j["other_tid"], [])
+            ca, cb = context_det(mine, a.f, a.f - n), context_det(mine, b.f, b.f + n)
+        panels = [(ca, red, None), (a, red, ya), (b, green, yb), (cb, green, None)] if n else [(a, red, ya), (b, green, yb)]
         cap = cv2.VideoCapture(str(videos[vname]))
         frames = []
-        for d in (a, b):
+        for d, _, _ in panels:
+            if d is None:               # 앞뒤 칸에 그릴 검출이 없다(트랙이 그쪽으로 이어지지 않음)
+                frames.append(None)
+                continue
             cap.set(cv2.CAP_PROP_POS_FRAMES, d.f * strides[vname])
             ok, img = cap.read()
             frames.append(img if ok else None)
@@ -175,9 +208,10 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
         if not ok_frames:
             continue
         hh, ww = ok_frames[0].shape[:2]
-        x1, y1, x2, y2 = crop_region([x for x in (a, b, ya, yb) if x is not None], ww, hh)
+        x1, y1, x2, y2 = crop_region([x for x in (a, b, ya, yb) if x is not None], ww, hh,
+                                     extra=tuple(x for x in (ca, cb) if x is not None))
         crops = []
-        for img, main, color, other in ((frames[0], a, red, ya), (frames[1], b, green, yb)):
+        for img, (main, color, other) in zip(frames, panels):
             if img is None:
                 crops.append(np.zeros((height, height, 3), np.uint8))
                 continue
@@ -189,11 +223,14 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
                 crops.append(np.zeros((height, height, 3), np.uint8))
                 continue
             crops.append(cv2.resize(crop, (max(1, int(crop.shape[1] * height / max(1, crop.shape[0]))), height)))
-        row = np.hstack([crops[0], np.full((height, 6, 3), 255, np.uint8), crops[1]])
+        white, grey = np.full((height, 6, 3), 255, np.uint8), np.full((height, 2, 3), 128, np.uint8)
+        parts = [crops[0], grey, crops[1], white, crops[2], grey, crops[3]] if n else [crops[0], white, crops[1]]
+        row = np.hstack(parts)
         cv2.putText(row, str(k), (4, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         imgs.append(row)
         listing.append([k, vname, j["kind"], j["other_tid"], j["A"], j["B"], a.f, b.f, j["gap_s"], a.cls, b.cls,
-                        j["together"], int(j["a_after"]), int(j["b_before"]), j["a_run_s"], j["b_run_s"]])
+                        j["together"], int(j["a_after"]), int(j["b_before"]), j["a_run_s"], j["b_run_s"], j.get("side", ""),
+                        ca.f if ca else "", cb.f if cb else ""])
     if not imgs:
         return 0
     width = max(r.shape[1] for r in imgs)
@@ -202,7 +239,7 @@ def make_sheet(rows: list[tuple[str, dict]], videos: dict[str, Path], strides: d
     with out.with_suffix(".csv").open("w", encoding="utf-8", newline="") as f:
         w = csv.writer(f)
         w.writerow(["row", "video", "kind", "other_tid", "base_A", "base_B", "a_f", "b_f", "gap_s", "a_cls", "b_cls",
-                    "together", "a_after", "b_before", "a_run_s", "b_run_s"])
+                    "together", "a_after", "b_before", "a_run_s", "b_run_s", "side", "before_f", "after_f"])
         w.writerows(listing)
     return len(imgs)
 
@@ -232,8 +269,14 @@ def main() -> None:
     ap.add_argument("--sheet-repair", type=int, default=10, help="시트에 넣을 repair 수")
     ap.add_argument("--min-run", type=float, default=0.5,
                     help="넘어가기 전·뒤 구간이 둘 다 이 초 이상이어야 '오래 간' 이은 곳(시트는 이것만)")
+    ap.add_argument("--sheet-min-side", type=float, default=32.0,
+                    help="시트에는 두 박스 중 작은 쪽의 짧은 변(입력 크기 기준 px)이 이 이상인 것만(0 이면 거르지 않음 — 12-02 시트)")
+    ap.add_argument("--context", type=float, default=0.5,
+                    help="a 의 이 초 앞·b 의 이 초 뒤 칸을 더한다(0 이면 두 칸만 — 12-02 시트)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    if args.sheet_min_side < 0 or args.context < 0:
+        raise SystemExit("[중단] --sheet-min-side·--context 는 0 이상")
 
     root = resolve(args.out)
     base_cfg, base_rows = load_run(root, args.base)
@@ -247,11 +290,13 @@ def main() -> None:
         per_group: dict[str, list[dict]] = defaultdict(list)
         all_joins: list[tuple[str, dict]] = []
         base_tracks: dict[str, dict[int, list[Det]]] = {}
+        other_tracks: dict[str, dict[int, list[Det]]] = {}
         strides: dict[str, int] = {}
+        context: dict[str, int] = {}
         with (out_dir / "joins.csv").open("w", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             w.writerow(["video", "group", "kind", "other_tid", "base_A", "base_B", "a_f", "b_f", "gap_s", "a_cls", "b_cls",
-                        "together", "a_after", "b_before", "a_run_s", "b_run_s", "lasting"])
+                        "together", "a_after", "b_before", "a_run_s", "b_run_s", "lasting", "side"])
             for vname, r in sorted(rows.items()):
                 br = base_rows.get(vname)
                 if br is None:
@@ -271,12 +316,15 @@ def main() -> None:
                 part["minutes"] = r["seconds"] / 60
                 per_group[r["group"]].append(part)
                 base_tracks[vname] = group_tracks(base)
+                other_tracks[vname] = group_tracks(other)
                 strides[vname] = r["stride"]
+                context[vname] = round(args.context * r["fps_proc"])
                 for j in joins:
+                    j["side"] = round(join_side(j, r["width"], r["height"], cfg["imgsz"]), 1)
                     all_joins.append((vname, j))
                     w.writerow([vname, r["group"], j["kind"], j["other_tid"], j["A"], j["B"], j["a"].f, j["b"].f,
                                 j["gap_s"], j["a"].cls, j["b"].cls, j["together"], int(j["a_after"]), int(j["b_before"]),
-                                j["a_run_s"], j["b_run_s"], int(j["lasting"])])
+                                j["a_run_s"], j["b_run_s"], int(j["lasting"]), j["side"]])
         groups = {g: add_up(v) for g, v in sorted(per_group.items())}
         groups["all"] = add_up([p for v in per_group.values() for p in v])
         (out_dir / "summary.json").write_text(json.dumps({"base": args.base, "other": tag, "iou": args.iou, "min_run_s": args.min_run,
@@ -296,9 +344,15 @@ def main() -> None:
             missing = sorted({v for v, _ in all_joins} - set(paths))
             if missing:
                 raise SystemExit(f"[중단] 영상을 못 찾았습니다(위치 인자에 폴더를 줄 것): {', '.join(missing[:5])}")
-            picked = pick_rows([x for x in all_joins if x[1]["lasting"]], args.sheet_cross, args.sheet_repair, args.seed)
-            n = make_sheet(picked, paths, strides, base_tracks, out_dir / "swaps_sheet.jpg")
-            print(f"시트 {n}줄: {out_dir / 'swaps_sheet.jpg'} (목록 swaps_sheet.csv — 빨강 a · 초록 b · 노랑 기준의 다른 트랙)")
+            pool = [x for x in all_joins if x[1]["lasting"] and x[1]["side"] >= args.sheet_min_side]
+            have = Counter(x[1]["kind"] for x in pool)
+            print(f"시트 후보(오래 간 · 짧은 변 {args.sheet_min_side:g}px 이상): cross {have['cross']} · repair {have['repair']}")
+            picked = pick_rows(pool, args.sheet_cross, args.sheet_repair, args.seed)
+            name = f"swaps_sheet_min{args.sheet_min_side:g}.jpg" if args.sheet_min_side else "swaps_sheet.jpg"
+            n = make_sheet(picked, paths, strides, base_tracks, out_dir / name, other_tracks=other_tracks,
+                           context=context if args.context else None)
+            print(f"시트 {n}줄: {out_dir / name} (목록 같은 이름 .csv — 빨강 a · 초록 b · 노랑 기준의 다른 트랙"
+                  + (f", 바깥 두 칸은 a 의 {args.context:g}초 앞·b 의 {args.context:g}초 뒤)" if args.context else ")"))
 
 
 if __name__ == "__main__":
