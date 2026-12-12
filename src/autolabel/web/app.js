@@ -3921,7 +3921,9 @@ async function openSamePlace() {
     $("#sp-apply").disabled = true;
     try {
       const r = await api(`/api/images/${st.imageId}/same-place/apply`,
-        { method: "POST", body: { ...body(), expected: st.preview.to_change, ...(st.toName != null ? { to_name: st.toName } : {}) } });
+        // token — 미리 본 박스 그대로인지 서버가 견준다(수만 보면 다른 탭이 옮긴 박스로 미리 보지 않은 장을 바꿨다, 2026-12-12 리뷰 03)
+        { method: "POST", body: { ...body(), expected: st.preview.to_change, ...(st.preview.token ? { token: st.preview.token } : {}),
+                                  ...(st.toName != null ? { to_name: st.toName } : {}) } });
       if (modalIs(dlg)) closeModal();
       toast(`${r.changed.toLocaleString()}장을 바꿨습니다 — 되돌리려면 '변경 기록' → 일괄 수정 묶음`);
       loadState().catch(() => {});

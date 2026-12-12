@@ -632,9 +632,9 @@ async function spTwice() {
 }
 
 const SP_A = { grp: "g1", group_size: 300, matched: 120, to_change: 120, already: 0, by_class: { car: 120 },
-               by_split: { train: 120 }, by_status: { approved: 120 }, ids: [1, 2] };
+               by_split: { train: 120 }, by_status: { approved: 120 }, ids: [1, 2], token: "tok-A" };
 const SP_B = { grp: "g2", group_size: 3, matched: 3, to_change: 3, already: 0, by_class: { car: 3 },
-               by_split: { train: 1, val: 2 }, by_status: { approved: 3 }, ids: [5, 6, 8] };
+               by_split: { train: 1, val: 2 }, by_status: { approved: 3 }, ids: [5, 6, 8], token: "tok-B" };
 async function spStale(lateA = SP_A) {     // lateA — 앞 창의 늦은 답(글이면 오류)
   // 박스 A(car→truck)로 연 창을 미리 보기를 받기 전에 닫고 박스 B(car→bus)로 다시 연다 — B 의 미리 보기가 먼저, A 의 것이 늦게 온다
   reset();
@@ -1708,8 +1708,9 @@ def test_same_place_preview_of_a_closed_dialog_is_not_drawn(got):
         assert "val·test 이미지 2장" in s["shown"], name
         assert s["ready"] is True, name
         # to_name — 창을 연 때 본 받는 클래스 이름(서버가 그 번호의 지금 이름과 견준다 — tests/test_class_reuse.py)
+        # token — 그 창이 그린 미리 보기(B)의 박스 지문. 늦게 온 앞 창(A)의 것이 아니다(서버가 다시 찾은 박스와 견준다 — 2026-12-12 리뷰 03)
         assert s["applyBody"] == {"box": [0.7, 0.7, 0.1, 0.1], "to_cls": 2, "iou": 0.85, "from_cls": [0], "expected": 3,
-                                  "to_name": "car"}, name
+                                  "token": "tok-B", "to_name": "car"}, name
 
 
 def test_bulk_revert_reopens_only_its_own_audit_dialog(got):

@@ -92,7 +92,7 @@ LOCAL_ONLY_CAMERA = re.compile(r"^(ah|its)-")
 # 전에는 숫자만 잡아 영문이 든 번호의 영상을 자동 등록한 카메라가 빠졌다(2026-12-12 리뷰, tests/test_label_qa_claude.py 가 견준다)
 ITS_VIDEO = re.compile(r"(?<![A-Za-z0-9])its-[A-Za-z0-9_-]{1,40}_\d{8}_\d{6}")
 # 알림에 쓰는 이름 — 위 규칙이 빼는 그림 전부를 말한다(전에는 ITS 를 빼게 된 뒤에도 'AI Hub' 만 적었다, 2026-12-10 Gemini 검증 메모)
-HELD_WHAT = "밖으로 보내지 않는 그림(AI Hub `ah-*`·ITS 영상)"
+HELD_WHAT = "밖으로 보내지 않는 그림(AI Hub `ah-*`·ITS 영상·등록 파일에 없는 카메라)"
 
 
 def local_only(source: str | None, camera: str | None) -> bool:
@@ -100,14 +100,25 @@ def local_only(source: str | None, camera: str | None) -> bool:
     return (source or "") in LOCAL_ONLY_SOURCES or bool(LOCAL_ONLY_CAMERA.match(camera or ""))
 
 
+def registered_cameras(cfg: Config) -> dict:
+    """등록 파일의 카메라 {키: Camera}. 못 읽으면 가를 수 없으니 멈춘다."""
+    try:
+        return load_cameras(cfg.cameras)
+    except ValueError as exc:
+        raise SystemExit(f"[중단] 카메라 등록 파일을 읽지 못해 밖으로 보내면 안 되는 카메라를 가를 수 없다: {exc}") from None
+
+
 def its_cameras(cfg: Config) -> set[str]:
     """등록 파일에서 ITS 영상으로 넣은 카메라 — 영상 캡처의 자동 등록은 장소를 '모름 — 영상 <파일 이름>' 으로 적는다
     (`capture._auto_camera`). 등록 파일을 못 읽으면 가를 수 없으니 멈춘다."""
-    try:
-        cams = load_cameras(cfg.cameras)
-    except ValueError as exc:
-        raise SystemExit(f"[중단] 카메라 등록 파일을 읽지 못해 밖으로 보내면 안 되는 카메라를 가를 수 없다: {exc}") from None
-    return {k for k, c in cams.items() if ITS_VIDEO.search(c.place or "")}
+    return {k for k, c in registered_cameras(cfg).items() if ITS_VIDEO.search(c.place or "")}
+
+
+def unverified(camera: str | None, registered) -> bool:
+    """카메라 키가 있는데 등록 파일에 없다 — 어디서 온 그림인지(ITS 영상인지) 가를 수 없으니 밖으로 보내지 않는다(2026-12-12 리뷰 02:
+    등록 파일이 없거나 비면 `load_cameras` 가 빈 목록을 돌려줘, 자동 등록한 ITS 카메라의 그림이 후보에 들었다). 카메라 열이 없거나
+    비어 있는 옛 그림(시드·카메라를 쓰기 전)은 이 규칙 밖이다 — 그때는 ITS 를 넣는 길이 없었다."""
+    return bool(camera) and camera not in registered
 
 SYSTEM_TMPL = """You audit bounding-box labels of an object-detection dataset. Most images are CCTV or street scenes; some are photos and video frames.
 Label classes: {classes}.
@@ -234,13 +245,17 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     set_classes([names[i] for i in sorted(names)])
     images = {}
     held = set()
-    its = its_cameras(cfg)
+    cams = registered_cameras(cfg)
+    its = {k for k, c in cams.items() if ITS_VIDEO.search(c.place or "")}
+    unknown = set()                 # 등록 파일에 없는 카메라 — 출처를 가를 수 없어 보내지 않는다(`unverified`)
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     camera_col = "camera" if "camera" in cols else "NULL"     # 카메라 열이 생기기(11-03) 전의 DB — 출처로만 가른다
     for iid, path, w, h, split, source, camera in con.execute(
             f"SELECT id, path, width, height, split, source, {camera_col} FROM images WHERE status='approved'"):
-        if local_only(source, camera) or (camera or "") in its:
+        if local_only(source, camera) or (camera or "") in its or unverified(camera, cams):
             held.add(iid)
+            if unverified(camera, cams) and not local_only(source, camera):
+                unknown.add(camera)
             continue
         # 픽셀 좌표는 EXIF 회전을 적용한 화면 기준이다 — label_qa 의 후보 박스가 그렇다.
         # DB 의 width/height 는 회전 전 크기라 회전 사진(정사각 아닌 4장)에서 어긋난다.
@@ -250,6 +265,9 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
             except UNREADABLE:
                 pass                    # 못 여는 그림 — DB 크기로 두고, 크롭을 그릴 때 그 항목을 뺀다(main — 묶음 15 P3)
         images[iid] = {"path": path, "W": w, "H": h, "split": split}
+    if unknown:
+        print(f"  [알림] 카메라 등록 파일({cfg.cameras})에 없는 카메라 {len(unknown)}대의 그림은 어디서 왔는지(ITS 영상인지) 가를 수 없어 "
+              "밖으로 보내지 않습니다 — 등록 파일을 제자리에 두면 함께 봅니다.", flush=True)
     gt = defaultdict(list)
     for iid, c, cx, cy, w, h in con.execute(
             "SELECT b.image_id, b.cls, b.cx, b.cy, b.w, b.h FROM boxes b "

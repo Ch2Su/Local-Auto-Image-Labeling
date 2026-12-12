@@ -297,6 +297,7 @@ class SamePlaceIn(BaseModel):
     iou: float = Field(0.85, ge=0.3, le=1.0)
     expected: int | None = None             # 적용 때: 미리 보기에서 본 '바꿀 이미지 수'
     to_name: str | None = None              # 적용 때: 화면이 받는 클래스를 고를 때 본 이름 — 다르면 409 (BoxesIn.class_names)
+    token: str | None = Field(None, max_length=64)   # 적용 때: 미리 보기가 돌려준 '바꿀 박스' 지문 — 다르면 409 (`_change_token`)
 
 
 class BatchIn(BaseModel):
@@ -1421,6 +1422,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         change = [m for m in found["matches"] if m["cls"] != p.to_cls]
         return found, change
 
+    def _change_token(change: list[dict]) -> str:
+        """바꿀 박스들(행 id·이미지·클래스·좌표)의 지문 — 미리 보기가 돌려주고 적용이 다시 찾은 것과 견준다. 수만 견주면 미리 본 뒤
+        다른 탭에서 박스를 옮겨 한 장이 빠지고 다른 장이 들어와도 수가 같아 미리 보지 않은 장을 바꿨다(2026-12-12 리뷰 03)."""
+        rows = sorted((int(m["id"]), int(m["image_id"]), int(m["cls"]), repr(m["cx"]), repr(m["cy"]), repr(m["w"]), repr(m["h"]))
+                      for m in change)
+        return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()[:32]
+
     @app.post("/api/images/{image_id}/same-place")
     def same_place_preview(image_id: int, payload: SamePlaceIn) -> dict:
         """같은 묶음·같은 자리 박스를 찾아 **무엇이 바뀔지만** 알려준다 (DB 는 그대로)."""
@@ -1437,6 +1445,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "by_split": count(lambda m: m["split"] or "미배정"),
             "by_status": count(lambda m: m["status"]),
             "ids": [m["image_id"] for m in change],
+            "token": _change_token(change),
         }
 
     @app.post("/api/images/{image_id}/same-place/apply")
@@ -1447,6 +1456,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(
                 409, f"미리 본 뒤로 대상이 바뀌었습니다 ({payload.expected} -> {len(change)}장). "
                      "다시 확인하고 적용하세요.")
+        if payload.token is not None and payload.token != _change_token(change):
+            raise HTTPException(
+                409, f"미리 본 뒤로 대상 박스가 바뀌었습니다(수는 {len(change)}개로 같지만 다른 박스) — 다시 확인하고 적용하세요.")
         if not change:
             return {"changed": 0, "batch": None}
         classes = store.get_classes()

@@ -288,6 +288,14 @@
   `mask_images` 가 그림을 들지 않는 것·문서 고침은 테스트가 없다. 예열이 늘린 predict 호출에 맞춰 `test_predictor` 의 두 단언
   (`max_dets`·`sizes`)과 `test_project_classes` 의 `classes=` 기록 하나를 고쳤다. 전체 1,996 passed · 건너뜀 0.
 
+- **붙여 넣은 리뷰 7건 중 01–06 (2026-12-12, main@d52cb86 — 07 은 포터블 0.3 단계의 계획이라 고치지 않음)** — 새 테스트 19개(세트 자리
+  지키기 8 · val 빌리기 2 · 세트 지문 3 · 등록 파일 없는 ITS 3 · 같은 자리 token 1 · 묶음 셈 2)와 고친 기존 테스트 2개(화면 `spStale` 의 apply
+  본문에 `token` · 알림 문구)를 고치기 전 코드(따로 만든 worktree 에 테스트만 옮겨)로 돌려 21개가 모두 실패하는 것을 봤다. 실패 가운데
+  `test_an_old_set_without_the_marker_is_still_rebuilt` 는 옛 코드에 표식 이름이 없어서다(옛 코드도 표식 없는 세트를 다시 만든다 — 지킴
+  테스트). 실제 DB 의 학습 세트 폴더(표식 없음)가 새 검사를 지나는 것을 읽기만으로 봤다. 묶음 셈은 저장한 예측으로 `--reuse` 해
+  리뷰가 바로 센 수(640 찾음 486 · 삼켜짐 12, 1280 544 · 11, 닿은 라벨 찾음 70.1% · 87.9%)와 같게 나왔다. 학습 콜백이 지문을 남기는 것은
+  가짜 YOLO 로만 봤다(진짜 학습은 돌리지 않았다). 전체 2,016 passed · 건너뜀 0.
+
 ## 세 OS 의 CI (2026-11-28)
 
 WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 깨졌다: `test_promote` 의 WSL 학습 두 개(`wsl_train.to_linux` 가

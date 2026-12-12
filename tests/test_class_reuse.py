@@ -191,3 +191,33 @@ def test_autolabel_skips_an_image_when_the_class_number_is_reused_mid_run(cfg, s
     assert swapped and report.skipped_changed == 1 and report.processed == 0
     assert store.get_boxes(i) == [] and store.get_image(i)["status"] == "unlabeled"
     assert store.get_classes()[cone] == "barrier"
+
+
+def test_same_place_apply_refused_when_other_boxes_now_match_at_the_same_count(client, store, add_image, monkeypatch):
+    """미리 본 뒤 다른 탭이 박스를 옮겨 한 장이 빠지고 다른 장이 들어오면 — 바꿀 수는 같아 전에는 미리 보지 않은 장을 바꿨다
+    (2026-12-12 리뷰 03). 적용은 미리 보기가 돌려준 박스 지문(token)과 다시 찾은 박스를 견준다."""
+    from autolabel.store import Store
+
+    i = add_image("a.jpg", boxes=[box(CAR, cx=0.3)])
+    j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
+    k = add_image("c.jpg", boxes=[box(CAR, cx=0.3)])
+
+    def rows(image_id):
+        with store.connect() as con:
+            return [{**dict(r), "split": None, "status": "approved", "iou": 1.0}
+                    for r in con.execute("SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id=?", (image_id,))]
+
+    now = {"matches": rows(j)}
+    monkeypatch.setattr(Store, "same_place",
+                        lambda self, image_id, ref, *, from_cls, iou_min: {"grp": "g1", "group_size": 3, **now})
+    req = {"box": [0.3, 0.5, 0.25, 0.25], "to_cls": CLASSES.index("truck")}
+    seen = client.post(f"/api/images/{i}/same-place", json=req).json()
+    assert seen["ids"] == [j] and seen["token"]
+    now["matches"] = rows(k)                                    # 그사이 j 의 박스는 옮겨져 빠지고 k 가 들어왔다 — 수는 1 그대로
+    r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": seen["token"]})
+    assert r.status_code == 409 and "다른 박스" in r.json()["detail"], r.text
+    assert [b.cls for b in store.get_boxes(k)] == [CAR] and store.history_count(k) == 0
+    again = client.post(f"/api/images/{i}/same-place", json=req).json()
+    r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": again["token"]})
+    assert r.status_code == 200 and [b.cls for b in store.get_boxes(k)] == [CLASSES.index("truck")], r.text
+    assert [b.cls for b in store.get_boxes(j)] == [CAR]

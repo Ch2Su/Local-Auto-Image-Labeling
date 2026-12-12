@@ -17,6 +17,14 @@
   장치는 CUDA 가 없어도 바꾸지 않고, `auto` 는 MPS 를 고르지 않는다(사용자 결정 — devices.py 머리말).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
+  - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`, 2026-12-12 리뷰 01): 그림 폴더(`Config.image_roots()`)와 같거나
+    그 위·안이면, 또는 이 프로그램이 만든 세트가 아니면(표식 `.autolabel_dataset.json` 이 없고 맨 위에 세트 말고 다른 것이 있거나
+    `data.yaml` 의 `path` 끝 이름이 다르면) 아무것도 지우지 않고 멈춘다. 표식 전의 세트·다른 드라이브로 옮긴 프로젝트의 세트는 모양과
+    폴더 이름으로 알아본다. **세트에 파일을 새로 넣는 길을 만들면 `_DATASET_ENTRIES` 에 넣을 것.**
+  - **val 로 배정된 승인 이미지가 있는데 원본이 다 없어 val 이 비면 멈춘다**(`BuildReport.val_missing`). train 한 장을 val 로 빌리는 것은
+    val 배정이 아예 없을 때(첫 학습)뿐이고, 그때는 요약에 `[알림]` 으로 말한다.
+  - 학습이 시작되면 학습 폴더에 세트 지문(`dataset_fingerprint.json` — 라벨 바이트·그림 크기·클래스 이름)을 남기고, 이어 학습
+    (`ensure_resume_dataset`)이 지금 세트와 견줘 다르면 `[경고]` 한다(막지는 않는다). WSL 학습(`wsl/train_wsl.py`)은 아직 남기지 않는다.
 - 학습 요약의 '분할마다 박스가 없는 클래스'(`trainer.BuildReport.class_gaps`)는 알리기만 한다(막지 않고 최소 박스 수 문턱도 없다).
 - **프로젝트마다 앱을 따로 만든다**(`server.create_multi_app`) — '현재 프로젝트' 를 서버에 하나 두고 바꾸는 방식은 쓰지 말 것(자동
   저장 때문에 탭 두 개가 엉뚱한 프로젝트에 저장한다). **GPU 작업(predict·train·resume·train_wsl·resume_wsl)은 프로젝트를 가로질러
@@ -54,7 +62,9 @@
 - **DB 를 뜨는 새 길은 `copy_db` 로**, 도구가 바꾸기 전에 뜨는 사본의 이름은 `store.free_backup_path(db, tag)` 로(같은 초에 두 번 돌려도
   안 덮는다). 하루 사본은 `store.backup_daily`(`server._DailyBackup`) — **서버를 켤 때 DB 에 쓰는 일은 그날 사본을 뜬 뒤에** 둘 것.
   시험 서버는 `backup.keep: 0`.
-- 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다.
+- 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다. 적용은 미리 보기가
+  돌려준 바꿀 박스의 지문(`token` — 행 id·이미지·클래스·좌표, `server._change_token`)과 다시 찾은 것을 견주고 다르면 409(수만 견주면 한
+  장이 빠지고 다른 장이 들어와도 지나갔다 — 2026-12-12 리뷰 03). token 을 안 싣는 옛 화면은 수만 견준다.
 - **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel`)는 **검수 대기만** 박스를 모두 지우고 미라벨로 돌린다(다른 상태는
   skipped, 가릴 영역·태그는 그대로 — 사용자 결정). `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
   돌리고(박스가 든 미라벨은 다음 자동 라벨링이 덮는다), 되돌리기(revert·restore)는 비어 있던 장에도 이력을 남긴다(`tests/test_unlabel.py`).

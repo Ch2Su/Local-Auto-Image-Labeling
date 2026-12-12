@@ -50,7 +50,7 @@ def is_gray(c) -> bool:
 
 
 @pytest.fixture
-def data(store, tmp_path):
+def data(cfg, store, tmp_path):
     """승인 이미지 16장. 보내도 되는 7장(후보 2 + 대조군 감 5), 보내면 안 되는 9장(후보 3 + 대조군으로 뽑힐 수 있는 6)."""
 
     def put(name, source, camera, color) -> int:
@@ -62,6 +62,9 @@ def data(store, tmp_path):
         with store.connect() as con:
             return int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
 
+    # 등록 파일에 있는 카메라만 보낼 수 있다(2026-12-12 리뷰 02 — 없는 카메라의 그림은 출처를 가를 수 없어 보내지 않는다)
+    cfg.cameras.write_text("cameras:\n" + "".join(f"  {k}:\n    kind: cctv\n    place: 시험 장소 {k}\n"
+                                                   for k in ("cam-01", "cam-02", "cam-09")), encoding="utf-8")
     d = SimpleNamespace()
     d.n1 = put("n1.jpg", "collected", "cam-01", GRAY)
     d.n2 = put("n2.jpg", "collected", "cam-01", GRAY)
@@ -276,7 +279,7 @@ def test_items_saved_before_the_rule_are_dropped_too(cfg, monkeypatch, data, qa,
     assert [p.name for p in (out / "crops").iterdir()] == ["cand0000.jpg"]
     said = capsys.readouterr().out
     assert "항목 2건을 뺍니다: {'candidate': 1, 'control_neg': 1}" in said
-    assert "AI Hub `ah-*`·ITS 영상)의 항목" in said
+    assert "AI Hub `ah-*`·ITS 영상·등록 파일에 없는 카메라)의 항목" in said
     assert "승인 이미지(또는 그 파일)가 없는" not in said                      # '지운 이미지' 로 잘못 알리지 않는다
 
 
@@ -352,3 +355,28 @@ def test_the_its_rule_catches_every_name_the_download_tool_writes():
         assert lqc.ITS_VIDEO.search(f"모름 — 영상 {name}"), name
     assert not lqc.ITS_VIDEO.search("모름 — 영상 clip-its.mp4")
     assert not lqc.ITS_VIDEO.search("모름 — 영상 xits-L933_20261212_093005.mp4")
+
+
+@pytest.mark.parametrize("registry", ["missing", "empty", "partial"])
+def test_an_its_camera_is_held_even_without_the_registry(cfg, store, tmp_path, registry):
+    """등록 파일이 없거나 비었거나 그 카메라가 빠졌으면(DB·그림만 옮긴 PC) — 전에는 `load_cameras` 가 빈 목록을 돌려줘 자동 등록한
+    ITS 카메라(`vid-NN`, 장소에 ITS 영상 이름)의 그림이 후보로 들었다(2026-12-12 리뷰 02). 이제는 등록 파일에 없는 카메라의 그림은
+    출처를 가를 수 없어 보내지 않는다. 카메라가 없는 옛 그림(시드)은 그대로다."""
+    if registry == "empty":
+        cfg.cameras.write_text("cameras: {}\n", encoding="utf-8")
+    elif registry == "partial":
+        cfg.cameras.write_text("cameras:\n  cam-01:\n    kind: cctv\n    place: 시험 장소 A\n", encoding="utf-8")
+    ids = {}
+    for name, camera, source in (("its", "vid-05", "collected"), ("seed", None, "seed")):
+        path = tmp_path / "img" / f"{name}.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", SIZE, GRAY).save(path, "JPEG", quality=95)
+        store.ingest_batch([{"path": str(path), "source": source, "width": SIZE[0], "height": SIZE[1],
+                             "status": "approved", "boxes": labels(), "camera": camera}])
+        with store.connect() as con:
+            ids[name] = int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+    qa = tmp_path / "qa"
+    write_candidates(qa, [("missing", i) for i in ids.values()])
+    items, images, _gt, held = lqc.build_items(cfg, qa, 0, 0)
+    assert held == {ids["its"]} and set(images) == {ids["seed"]}
+    assert {it["image_id"] for it in items} == {ids["seed"]}

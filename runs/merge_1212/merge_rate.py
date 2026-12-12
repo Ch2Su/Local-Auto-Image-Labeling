@@ -10,7 +10,11 @@ docs/tracking.md '정할 것' 2 — 추적 ID 바뀜 판정을 '검출기가 물
 - **묶음 예측**: 신뢰도 `--conf`(0.25 — 자동 라벨링·추적의 첫 짝짓기 문턱) 이상인 차량 예측이 차량 라벨을 둘 이상 품고, 품은 라벨을
   다 담는 상자(무리 상자)와의 IoU 가 그 라벨 하나하나와의 IoU 보다 크다 — 한 대보다 무리에 더 맞는 박스다. 버스 박스 안에 든 승용차처럼
   큰 차가 작은 차를 품기만 한 것은 무리 상자가 큰 차 박스와 같아져 들지 않는다.
-- **삼켜진 라벨**: 묶음 예측이 품은 라벨 가운데 IoU 0.5 이상인 차량 예측이 하나도 없는 것 — 묶음 때문에 제 박스를 잃은 차.
+- **찾은 라벨**(`found50`): 묶음 예측을 뺀 차량 예측과 IoU 0.5 이상으로 **한 예측에 한 라벨씩** 짝지어진 라벨(IoU 큰 짝부터 —
+  `one_to_one`). 처음 판(12-12 낮)은 묶음 예측 자신과 IoU 0.5 를 넘거나 한 예측이 여러 라벨에 0.5 를 넘어도 '찾음' 으로 쳐서 찾음을
+  부풀리고 삼켜짐을 줄였다(같은 날 리뷰 05 — 640 에서 찾음 490 → 486, 삼켜짐 8 → 12).
+- **삼켜진 라벨**: 묶음 예측이 품은 라벨 가운데 찾지 못한 것 — 묶음 때문에 제 박스를 잃은 차.
+- **닿은 라벨**(`touching`): 다른 차량 라벨과 조금이라도 겹치는 라벨 — 묶음이 생길 수 있는 자리. 그 가운데 찾은 것·삼켜진 것도 센다.
 - 좌표는 정규화 그대로 센다 — IoU·품는 몫은 가로·세로를 따로 늘려도 같다.
 - 출처는 카메라 키로 가른다(`ah-` = AI Hub, 나머지 = 직접 모은 것). **AI Hub 그림이 든 시트는 Claude 가 열지 않는다**(루트 CLAUDE.md).
 
@@ -67,9 +71,23 @@ def xyxy(cx, cy, w, h):
     return (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
 
 
+def one_to_one(gts: list[tuple], preds: list[tuple]) -> set[int]:
+    """IoU 0.5 이상인 짝을 IoU 큰 것부터 한 예측에 한 라벨씩 — 짝지어진 라벨 번호들."""
+    pairs = sorted(((iou(p, g), pi, gi) for pi, p in enumerate(preds) for gi, g in enumerate(gts)), reverse=True)
+    used_p, used_g = set(), set()
+    for v, pi, gi in pairs:
+        if v < MATCH_IOU:
+            break
+        if pi in used_p or gi in used_g:
+            continue
+        used_p.add(pi)
+        used_g.add(gi)
+    return used_g
+
+
 def analyze(gts: list[tuple], preds: list[tuple]) -> dict:
-    """한 장. gts·preds 는 차량만의 정규화 xyxy. 묶음 예측(번호, 품은 라벨 번호들, 무리 IoU, 한 대 IoU 최대)·삼켜진 라벨·IoU 0.5 로 잡힌 라벨."""
-    found = {gi for gi, g in enumerate(gts) if any(iou(p, g) >= MATCH_IOU for p in preds)}
+    """한 장. gts·preds 는 차량만의 정규화 xyxy. 묶음 예측(번호, 품은 라벨 번호들, 무리 IoU, 한 대 IoU 최대)·삼켜진 라벨·찾은 라벨
+    (묶음 예측을 뺀 예측과 한 예측에 한 라벨씩 — 머리말)·다른 라벨과 닿은 라벨."""
     merged = []
     for pi, p in enumerate(preds):
         inside = [gi for gi, g in enumerate(gts) if held(p, g) >= HOLD]
@@ -79,8 +97,11 @@ def analyze(gts: list[tuple], preds: list[tuple]) -> dict:
         best = max(iou(p, gts[gi]) for gi in inside)
         if g_iou > best:
             merged.append((pi, inside, g_iou, best))
+    in_merge = {pi for pi, _, _, _ in merged}
+    found = one_to_one(gts, [p for pi, p in enumerate(preds) if pi not in in_merge])
     absorbed = {gi for _, inside, _, _ in merged for gi in inside if gi not in found}
-    return {"merged": merged, "absorbed": absorbed, "found": found}
+    touching = {gi for gi, g in enumerate(gts) if any(inter(g, h) > 0 for hj, h in enumerate(gts) if hj != gi)}
+    return {"merged": merged, "absorbed": absorbed, "found": found, "touching": touching}
 
 
 def measure(images, gt, masks, recs, classes, conf: float) -> tuple[dict, list[dict]]:
@@ -107,6 +128,9 @@ def measure(images, gt, masks, recs, classes, conf: float) -> tuple[dict, list[d
         c["merged_preds"] += len(res["merged"])
         c["absorbed"] += len(res["absorbed"])
         c["images_with_merge"] += bool(res["merged"])
+        c["touching"] += len(res["touching"])
+        c["touching_found50"] += len(res["touching"] & res["found"])
+        c["touching_absorbed"] += len(res["touching"] & res["absorbed"])
         for pi, inside, g_iou, best in res["merged"]:
             p = pv[pi][0]
             listing.append({"image_id": im["id"], "split": im["split"] or "none", "source": src, "cls": classes[p[0]],
@@ -116,7 +140,8 @@ def measure(images, gt, masks, recs, classes, conf: float) -> tuple[dict, list[d
     return tot, listing
 
 
-KEYS = ("images", "gt_vehicles", "pred_vehicles", "found50", "merged_preds", "absorbed", "images_with_merge")
+KEYS = ("images", "gt_vehicles", "pred_vehicles", "found50", "merged_preds", "absorbed", "images_with_merge",
+        "touching", "touching_found50", "touching_absorbed")
 
 
 def rates(c: Counter) -> dict:
@@ -124,6 +149,8 @@ def rates(c: Counter) -> dict:
     out["merged_per_100_preds"] = round(100 * c["merged_preds"] / c["pred_vehicles"], 2) if c["pred_vehicles"] else None
     out["absorbed_per_100_gt"] = round(100 * c["absorbed"] / c["gt_vehicles"], 2) if c["gt_vehicles"] else None
     out["recall50"] = round(c["found50"] / c["gt_vehicles"], 3) if c["gt_vehicles"] else None
+    out["touching_recall50"] = round(c["touching_found50"] / c["touching"], 3) if c["touching"] else None
+    out["touching_absorbed_pct"] = round(100 * c["touching_absorbed"] / c["touching"], 1) if c["touching"] else None
     return out
 
 
@@ -222,6 +249,9 @@ def main() -> None:
             print(f"{k:<16} {v['images']:>4} {v['gt_vehicles']:>6} {v['pred_vehicles']:>6} {v['recall50']!s:>9} "
                   f"{v['merged_preds']:>8} {v['merged_per_100_preds']!s:>8} {v['absorbed']:>6} {v['absorbed_per_100_gt']!s:>8} "
                   f"{v['images_with_merge']:>10}")
+        v = summary["groups"]["val+test/all"]
+        print(f"val+test 다른 차와 닿은 라벨 {v['touching']} — 찾음 {v['touching_found50']} ({v['touching_recall50']}) · "
+              f"삼켜짐 {v['touching_absorbed']} ({v['touching_absorbed_pct']}%)")
         if args.sheet:
             pick = sorted((it for it in listing if it["split"] in ("val", "test")), key=lambda it: (it["split"], it["image_id"]))
             drawn = make_sheet(pick, by_id, out / "merged_sheet.jpg", args.sheet)

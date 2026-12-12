@@ -150,3 +150,143 @@ def test_an_image_unapproved_while_the_set_is_being_built_is_left_out(cfg, store
     rows = label.read_text(encoding="utf-8").split("\n")
     assert len([r for r in rows if r.strip()]) == 1 and rows[0].split()[1].startswith("0.2")   # 새 박스, 덮인 것은 빠짐
     assert rep.masked == 1
+
+
+# ---- 지우는 자리 지키기 (2026-12-12 리뷰 01) -------------------------------------------------------------------------------------------
+# 만들기는 세트 자리·`.building`·`.old` 를 통째로 지운다. 설정에서 그 자리를 그림 폴더로 적거나 남의 폴더가 그 이름에 있으면 원본이
+# 지워졌다 — 이제는 아무것도 지우기 전에 멈춘다(내보내기의 export_info.json·project_overlap 과 같은 규칙).
+
+
+def originals(store, photos) -> list[bytes]:
+    return [Path(store.get_image(i)["path"]).read_bytes() for i in photos.values()]
+
+
+@pytest.mark.parametrize("where", ["image_root", "unlabeled", "above_unlabeled"])
+def test_a_dataset_path_on_a_picture_folder_is_refused(cfg, store, photos, tmp_path, where):
+    before = originals(store, photos)
+    waiting = cfg.unlabeled / "cam-9" / "w.jpg"                      # 미라벨 폴더의 검수 대기 그림(원본)
+    waiting.parent.mkdir(parents=True)
+    waiting.write_bytes(b"jpeg")
+    target = {"image_root": tmp_path / "img", "unlabeled": cfg.unlabeled, "above_unlabeled": cfg.unlabeled.parent.parent}[where]
+    cfg.raw["data"]["dataset"] = str(target)
+    with pytest.raises(RuntimeError, match="원본이 지워질 수 있습니다"):
+        build_dataset(cfg, store)
+    assert originals(store, photos) == before and waiting.read_bytes() == b"jpeg"
+
+
+@pytest.mark.parametrize("tag", ["", ".building", ".old"])
+def test_someone_elses_folder_at_a_dataset_place_is_left_alone(cfg, store, photos, tag):
+    root = cfg.dataset
+    mine = root.with_name(root.name + tag) / "notes.txt"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("내 메모", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="이 프로그램이 만든 학습 세트가 아닌 것"):
+        build_dataset(cfg, store)
+    assert mine.read_text(encoding="utf-8") == "내 메모"
+
+
+def test_a_downloaded_yolo_set_named_as_the_dataset_is_left_alone(cfg, store, photos):
+    """images·labels·data.yaml 만 든 받은 세트 — 모양은 같지만 data.yaml 의 path 가 다른 폴더다."""
+    root = cfg.dataset
+    (root / "images" / "train").mkdir(parents=True)
+    (root / "images" / "train" / "a.jpg").write_bytes(b"x")
+    (root / "data.yaml").write_text("path: ../datasets/coco8\ntrain: images/train\nval: images/val\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="이 프로그램이 만든 학습 세트가 아닌 것"):
+        build_dataset(cfg, store)
+    assert (root / "images" / "train" / "a.jpg").read_bytes() == b"x"
+
+
+def test_an_old_set_without_the_marker_is_still_rebuilt(cfg, store, photos):
+    """표식이 생기기 전에 만든 세트(그리고 다른 드라이브로 옮긴 프로젝트의 그 세트)는 모양과 data.yaml 의 폴더 이름으로 알아본다."""
+    from autolabel.trainer import DATASET_MARKER
+
+    build_dataset(cfg, store)
+    root = cfg.dataset
+    assert (root / DATASET_MARKER).is_file()
+    (root / DATASET_MARKER).unlink()
+    spec = root / "data.yaml"
+    spec.write_text(spec.read_text(encoding="utf-8").replace(f"path: {root}", r"path: E:\old_place\data\x\dataset"),
+                    encoding="utf-8")
+    build_dataset(cfg, store)
+    assert (root / DATASET_MARKER).is_file() and leftovers(root) == []
+
+
+# ---- val 을 빌리는 때 (2026-12-12 리뷰 06) -------------------------------------------------------------------------------------------
+
+
+def test_a_val_that_lost_its_originals_is_not_borrowed_from_train(cfg, store, photos):
+    """val 로 배정된 이미지의 원본이 다 사라지면 — 전에는 train 한 장을 val 로 빌려 아무 말 없이 학습했다(best.pt 를 학습 그림으로
+    고르고, 끝까지 가면 운영 가중치까지 바뀐다). 처음 학습(val 배정이 없음)과 갈라 멈춘다. 옛 세트는 그대로다."""
+    build_dataset(cfg, store)
+    before = files(cfg.dataset)
+    Path(store.get_image(photos["val"])["path"]).unlink()
+    with pytest.raises(RuntimeError, match="val 로 배정된 승인 이미지 1장의 원본이 모두 없어"):
+        build_dataset(cfg, store)
+    assert files(cfg.dataset) == before and leftovers(cfg.dataset) == []
+
+
+def test_a_borrowed_val_is_said_in_the_summary(cfg, store, add_image):
+    i = add_image("one.jpg", camera="cam-0", boxes=[box(CAR)], dhash=far_hashes(1)[0], split="train")
+    path = Path(store.get_image(i)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 36), (90, 120, 150)).save(path, quality=90)
+    rep = build_dataset(cfg, store)
+    assert rep.val_borrowed and "train 1장을 검증셋으로 빌려 썼습니다" in rep.summary()
+
+
+# ---- 이어 학습이 세트가 바뀐 것을 안다 (2026-12-12 리뷰 04) -------------------------------------------------------------------------
+
+
+def test_the_fingerprint_sees_a_label_change_at_the_same_count(cfg, store, photos):
+    from autolabel.trainer import dataset_fingerprint
+
+    build_dataset(cfg, store)
+    first = dataset_fingerprint(cfg.dataset)
+    build_dataset(cfg, store)
+    assert dataset_fingerprint(cfg.dataset) == first                              # 같은 DB 로 다시 만들면 같다
+    (cfg.dataset / "labels" / "train" / "x.cache").write_bytes(b"cache")          # 학습 캐시는 보지 않는다
+    assert dataset_fingerprint(cfg.dataset) == first
+    store.set_boxes(photos["val"], [box(CLASSES.index("truck"))])                 # 장수는 같고 val 의 클래스만 바뀜
+    build_dataset(cfg, store)
+    assert dataset_fingerprint(cfg.dataset) != first
+
+
+def test_resume_warns_when_the_set_was_rebuilt_with_other_labels(cfg, store, photos, tmp_path, capsys):
+    from autolabel.trainer import dataset_fingerprint, ensure_resume_dataset, record_run_dataset
+
+    build_dataset(cfg, store)
+    run = tmp_path / "runs" / "train"
+    record_run_dataset(run, dataset_fingerprint(cfg.dataset))
+    ensure_resume_dataset(cfg, store, run)
+    assert "[경고]" not in capsys.readouterr().out                                  # 그대로면 말이 없다
+    store.set_boxes(photos["val"], [box(CLASSES.index("truck"))])
+    build_dataset(cfg, store)                                                     # 그 사이 세트를 다시 만들었다(WSL 학습 버튼 등)
+    ensure_resume_dataset(cfg, store, run)
+    assert "이 학습을 시작할 때의 세트와 다릅니다" in capsys.readouterr().out
+
+
+def test_training_records_the_set_it_used(cfg, store, photos, tmp_path, monkeypatch):
+    """학습이 시작될 때(Ultralytics 가 학습 폴더를 정한 뒤) 그 폴더에 세트 지문을 남긴다 — 가짜 YOLO 로 콜백만 돌린다."""
+    import sys
+    import types
+
+    from autolabel import trainer
+
+    run = tmp_path / "runs" / "train7"
+
+    class FakeYOLO:
+        def __init__(self, *_a, **_k):
+            self.cbs = {}
+
+        def add_callback(self, name, fn):
+            self.cbs.setdefault(name, []).append(fn)
+
+        def train(self, **_kw):
+            for fn in self.cbs.get("on_pretrain_routine_start", []):
+                fn(types.SimpleNamespace(save_dir=str(run)))
+            raise KeyboardInterrupt("여기까지만")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train(cfg, store)
+    assert trainer._run_fingerprint(run) == trainer.dataset_fingerprint(cfg.dataset)
