@@ -103,6 +103,6 @@ docs/experiments.md '통째 1280 + 작은 박스만 타일'.
 ## 8. 추적(tracking) — 1단계 끝남 (12-02)
 
 계획·결과 요약은 [docs/tracking.md](tracking.md), 수치는 docs/experiments.md '추적 1단계', 도구는 `tools/track_eval.py`·`track_compare.py`.
-- **ID 바뀜 대조 시트:** 12-02 시트는 박스가 너무 작아 판정하지 못했고(12-11 사용자), 같은 날 짧은 변 32px 이상만·앞뒤 칸을 더해 다시
-  뽑았다(`data/visible/its/track/compare_*/swaps_sheet_min32.jpg`) — 사용자가 판정할 차례다(Claude 는 열지 않는다). 경위는 tracking.md
-  '정할 것' 2, 유고 감지 세션에 넘기기와 3단계도 같은 곳.
+- **ID 바뀜 대조 시트 판정은 검출기가 물체를 하나씩 잘 잡게 된 뒤로 미뤘다**(12-12 사용자) — 12-02 시트는 박스가 너무 작았고, 큰
+  박스만 다시 뽑은 시트(`compare_*/swaps_sheet_min32.jpg`)는 대부분이 여러 차를 한 박스로 묶은 것이었다. 경위·판정 기준(O·X·P·F·?)은
+  tracking.md '정할 것' 2, 유고 감지 세션에 넘기기와 3단계도 같은 곳.
