@@ -52,7 +52,8 @@ class PredictReport:
             lines.append(f"타일 추론     : 통째 + {t['grid']}×{t['grid']} 조각{small}(조각 입력 {t.get('tile_imgsz') or t.get('imgsz')},"
                          f" 겹침 {t['overlap']}) — 긴 변이 {t['min_side']}px 넘는 {self.tiled}장에 더했고 나머지는 통째만")
             if t.get("verify_px"):
-                lines.append(f"  확대 확인   : 조각이 낸 박스 {self.tile_checked}개를 원본에서 확대({t['verify_px']:g}px)해 다시 보고"
+                where = f"긴 변 {t['verify_min_side']}px 이상 이미지에서 " if t.get("verify_min_side") else ""
+                lines.append(f"  확대 확인   : {where}조각이 낸 박스 {self.tile_checked}개를 원본에서 확대({t['verify_px']:g}px)해 다시 보고"
                              f" {self.tile_rejected}개를 뺐습니다(같은 자리 신뢰도 {t['verify_conf']:g} 미만 — predict.tiles.verify_px)")
         if self.merged:
             lines.append(
@@ -192,6 +193,7 @@ class AutoLabeler:
         조각에서는 작은 박스(긴 변 predict.tiles.small_px 32 미만)만 받는다 — 놓침이 줄고 큰 물체는 통째 그대로지만 헛 박스가 조금
         늘고 GPU 시간이 약 2.7배라 기본은 통째다(tiling 머리말·docs/experiments.md '통째 1280 + 작은 박스만 타일'). 같은 날부터
         조각이 낸 박스는 원본에서 확대해 다시 보고 거기서 안 보이면 버린다(predict.tiles.verify_px — 뺀 수는 report.tile_rejected).
+        12-12 부터 그 확인은 긴 변이 predict.tiles.verify_min_side(3000) 이상인 이미지에만 건다(tiling 머리말).
 
         통째에서도 차량 클래스끼리는 클래스가 달라도 `predict.class_iou`(0.6) 이상 겹치면 신뢰도 높은 박스만 남긴다
         (2026-11-20 사용자 결정 — `tiling.cross_class_keep`, 뺀 수는 report.merged). 타일 모드는 detect 안에서
@@ -263,12 +265,14 @@ class AutoLabeler:
                   f" {t['cross_iou']})" + (f" — 조각에서는 긴 변 {t['small_px']:g}px(통째 입력 기준) 미만 박스만" if t["small_px"] > 0
                                            else " — 조각 박스 전부")
                   + (f" · 조각이 낸 박스는 원본에서 확대({t['verify_px']:g}px)해 다시 보고 신뢰도 {t['verify_conf']:g} 미만이면 버린다"
+                     + (f"(긴 변 {t['verify_min_side']}px 이상 이미지만)" if t["verify_min_side"] > 0 else "")
                      if t["verify_px"] > 0 else "")
                   + f" · 긴 변이 {t['min_side']}px 넘는 이미지에만 조각을 더한다"
                   + (f" · 차량끼리는 클래스가 달라도 IoU {t['class_iou']} 이상이면 하나만" if t["class_iou"] > 0 else ""),
                   flush=True)
             version += (f"+tiles{t['grid']}" + (f"s{t['small_px']:g}" if t["small_px"] > 0 else "")
-                        + (f"v{t['verify_px']:g}" if t["verify_px"] > 0 else ""))
+                        + (f"v{t['verify_px']:g}" + (f"m{t['verify_min_side']}" if t["verify_min_side"] > 0 else "")
+                           if t["verify_px"] > 0 else ""))
         # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
         # tiling.VEHICLES 에 드는 것. 옮겨지지 않는 번호는 넣지 않는다: 아래에서 버려질(dropped_unknown_class) 박스가 남을 박스를
         # 지우지 않게. 이름을 바꿔 가져온 클래스(class_map — 예: pickup truck → pickup)도 프로젝트 이름으로 본다

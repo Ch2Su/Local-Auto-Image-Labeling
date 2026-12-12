@@ -29,7 +29,7 @@ GATE = 32                      # 조각 박스의 긴 변(통째 입력 기준) 
 FINE_SIDE = 1422               # 조각 한 변의 상한(px) — 1280 입력에서 0.9배 이상
 ZOOMS = (32, 64, 128)          # 확대 확인에서 박스 긴 변이 640 입력에 차지할 px
 CONF, IOU, MAXDET = 0.25, 0.6, 300
-S = dict(tiling.DEFAULTS)
+S = dict(tiling.DEFAULTS, verify_min_side=0)   # 12-12 부터 운영은 긴 변 3000 이상만 확인한다 — 여기서 잰 T2+V 는 모든 이미지에 건다
 SIZE_EDGES, SIZE_NAMES = (16, 32, 64), ("<16", "16-32", "32-64", "64+")
 DEV = 0
 

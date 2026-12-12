@@ -4,14 +4,16 @@
 확대 확인', `predict.tiles`)는 거기에 없다. 여기서는 자동 라벨링(`predictor.AutoLabeler.run`)이 실제로 부르는 두 길을 그대로 부른다:
   W   통째: `model.predict(conf, iou, max_det, imgsz=predict.imgsz, classes=keep_ids)` + 차량 겹침 정리(`tiling.cross_class_keep`,
       `predict.class_iou`)
-  T   타일: `tiling.detect(..., **tiling.settings(cfg))`, 조각 입력 `tiling.tile_imgsz`
+  T   타일: `tiling.detect(..., **tiling.settings(cfg))`, 조각 입력 `tiling.tile_imgsz` — 지금 설정 그대로(12-12 부터 확대 확인은 긴 변
+      `verify_min_side` 3000px 이상 이미지만. 그 전에 잰 수치의 T 는 아래 TV 다)
+  TV  타일인데 확대 확인을 모든 이미지에 건 것(verify_min_side 0 — 12-02 ~ 12-12 의 운영)
   T0  타일인데 확대 확인을 끈 것(verify_px 0) — 확인이 무엇을 버리는지 보려고
   TA  타일인데 작은 박스 문턱(small_px)도 확인도 끈 것 — 조각의 큰 박스까지 받되 차량 겹침 정리(tiles.class_iou)는 그대로.
       test_tiles 의 g2+full 은 클래스마다 NMS 라 같은 물체에 다른 클래스 박스가 둘 남을 수 있다(그만큼 클래스까지 맞힌 수·mAP 가
       오른다) — 운영 합치기로는 얼마나 남는지 보려고
 짝짓기는 runs/tile_size_1202/photos_eval.py 와 같다(conf 순 탐욕 1:1, IoU 0.5, 클래스 무관 — 클래스는 따로). 가릴 영역이 반 이상 덮은
 정답·예측은 뺀다(test 에서는 채점에서 빼는 자리, train·val 에서는 학습에서 빠지는 박스 — `masks.drops`). 묶음은 분할·AI Hub/직접 모은 것·
-그림 크기(긴 변 3000px 이상 = 카메라 사진). **train 은 모델이 배운 그림이라 헛 박스·놓침이 적게 나온다** — 방식끼리 견주는 데만 쓸 것. 크기는 정답 박스 넓이의
+그림 크기(긴 변 1920 이하 · 2304–2999 · 3000 이상 = 카메라 사진 — 2304 는 2×2·겹침 0.2 의 조각이 1280 입력보다 커지기 시작하는 긴 변). **train 은 모델이 배운 그림이라 헛 박스·놓침이 적게 나온다** — 방식끼리 견주는 데만 쓸 것. 크기는 정답 박스 넓이의
 제곱근을 이미지 긴 변을 predict.imgsz 로 줄였을 때의 px 로(test_tiles 의 SIZE_BINS 와 같은 정의).
 DB 는 읽기 전용(`integrity.open_readonly`). 출력은 숫자만 — 카메라 키·파일 이름을 찍지 않는다(AI Hub 는 카메라 키 `ah-` 로 가른다).
 
@@ -37,6 +39,12 @@ from autolabel.store import _read_masks  # noqa: E402
 SIZE_BINS = [(0, 16, "<16"), (16, 32, "16-32"), (32, 64, "32-64"), (64, 1e9, "64+")]
 MATCH_IOU = 0.5
 PHOTO_SIDE = 3000   # 긴 변이 이 이상이면 카메라 사진(PowerShot·폰) 묶음 — 12-02 에 확대 확인을 넣은 까닭이 이 사진들이다
+SHRINK_SIDE = 2304  # 긴 변이 이보다 크면 2×2(겹침 0.2) 조각 한 변이 1280 을 넘어 조각 입력에서 줄어든다
+
+
+def size_group(w: int, h: int) -> str:
+    side = max(w, h)
+    return "side3000+" if side >= PHOTO_SIDE else "side2304-2999" if side > SHRINK_SIDE else "side-2304"
 
 
 def size_bin(px):
@@ -94,7 +102,7 @@ def main():
 
     model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=device, verbose=False)   # 예열 (predictor 와 같다)
 
-    modes = ["W", "T", "T0", "TA"]
+    modes = ["W", "T", "TV", "T0", "TA"]
     tot = {m: defaultdict(Counter) for m in modes}          # tot[m][묶음]["found"] …
     per_cls = {m: Counter() for m in modes}                  # (클래스, found/total/false)
     secs = Counter()
@@ -125,6 +133,11 @@ def main():
         secs["T"] += time.perf_counter() - t0
         tiled += int(used)
         t0 = time.perf_counter()
+        detv, _ = tiling.detect(model, img, imgsz=imgsz, device=device, conf=conf, iou=iou, max_det=max_det,
+                                names=mapped_names, tile_imgsz=tile_sz, classes=keep_ids, **{**tcfg, "verify_min_side": 0})
+        out["TV"] = detv[:, :6]
+        secs["TV"] += time.perf_counter() - t0
+        t0 = time.perf_counter()
         det0, _ = tiling.detect(model, img, imgsz=imgsz, device=device, conf=conf, iou=iou, max_det=max_det,
                                 names=mapped_names, tile_imgsz=tile_sz, classes=keep_ids, **{**tcfg, "verify_px": 0})
         out["T0"] = det0[:, :6]
@@ -140,7 +153,7 @@ def main():
         gt_xy = np.array([g[1:] for g in gts], float).reshape(-1, 4)
         bins = [size_bin(((g[3] - g[1]) * (g[4] - g[2])) ** 0.5 * scale) for g in gts]
         grp_keys = ("all", split, "aihub" if (cam or "").startswith("ah-") else "collected",
-                    "photo3000" if max(w, h) >= PHOTO_SIDE else "cctv-size")
+                    size_group(w, h))
         for m in modes:
             keep = []
             for x1, y1, x2, y2, cf, c in out[m].tolist():
@@ -183,7 +196,7 @@ def main():
     names = ("<16", "16-32", "32-64", "64+")
     print(f"\n이미지 {len(rows)}장 — 조각을 쓴 장(긴 변 > min_side) {tiled}")
     print("ms/장: " + " · ".join(f"{m} {1000 * secs[m] / max(1, len(rows)):.0f}" for m in modes))
-    for key in ["all"] + splits + ["collected", "aihub", "cctv-size", "photo3000"]:
+    for key in ["all"] + splits + ["collected", "aihub", "side-2304", "side2304-2999", "side3000+"]:
         t = tot["W"][key]
         if not t["images"]:
             continue

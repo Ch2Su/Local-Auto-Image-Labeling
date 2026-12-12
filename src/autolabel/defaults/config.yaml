@@ -75,6 +75,7 @@ predict:
     small_px: 32
     verify_px: 64
     verify_conf: 0.25
+    verify_min_side: 3000
     grid: 2
     overlap: 0.2
     edge_px: 3

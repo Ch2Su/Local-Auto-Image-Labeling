@@ -59,6 +59,14 @@ person 으로 냈다(승인 사진 35장: 통째 1280 보다 찾음 +4 에 헛 �
 - 확대 크기 128px 은 1280 학습 모델에서 진짜를 많이 버리고(265 중 172 만 남음) 32px 은 가짜를 덜 거른다. 조각 conf 문턱·통째
   원검출의 같은 자리 신뢰도로는 못 갈랐고, 조각을 더 잘게(5×5) 나누면 찾음 +3 에 헛 박스가 더 붙고 6배 느렸다.
 - `verify_px: 0` 이면 끈다.
+
+**2026-12-12 부터 확대 확인은 긴 변이 `verify_min_side`(3000px) 이상인 이미지에만 건다 (사용자 결정 '큰 사진에만 남기기').** 승인
+508장(정답 3,668)을 12-07b 운영 가중치로 다시 재니(`runs/tile_test_1212/tile_test_eval.py`, docs/experiments.md '통째와 타일 — 지금 DB
+의 test·val 로') 긴 변 3000 미만 463장에서 확인이 찾음 15(cone 5 · person 4 …)를 버리고 헛 박스는 3개만 줄였다 — 지금 모델은 확인 없는
+타일 모드도 통째보다 헛 박스를 거의 늘리지 않는다. 그중 긴 변 1920 이하 294장은 찾음 −11 · 헛 박스 −5, 2,555–2,560px 169장(2×2·겹침
+0.2 의 조각 한 변 1,422px — 1280 입력에서 0.9배로 조금 줄어든다)은 찾음 −4 · 헛 박스 +2 라, 경계를 조각이 줄어들기 시작하는 긴 변
+2,304px 가 아니라 3000 으로 둔다. 확인을 넣은 까닭인 큰 사진(긴 변 4000–5760px 45장)에서는 찾음을 잃지 않고 헛 박스 1개를 줄였다
+(41장이 train 이라 낙관적이고, 확인을 넣게 한 야간 사진은 승인 전이라 못 쟀다). `verify_min_side: 0` 이면 12-02 처럼 모든 이미지에 건다.
 """
 
 from __future__ import annotations
@@ -71,9 +79,10 @@ RAW_CONF, RAW_IOU, RAW_MAXDET = 0.001, 0.7, 300   # 성분마다 받는 원검�
 MIN_SIDE = 800       # 긴 변이 이 값 이하인 이미지에는 타일을 쓰지 않는다 (측정의 `big` 옵션)
 
 # config.yaml 의 predict.tiles 가 없을 때의 값 — 측정에서 고른 조합. small_px 는 2026-12-02(조각 박스는 긴 변이 이 px 미만인 것만 — 0 이면 전부)
-# verify_px·verify_conf 는 조각 박스의 확대 확인(같은 날 — zoom_conf. verify_px 0 이면 끔)
+# verify_px·verify_conf 는 조각 박스의 확대 확인(같은 날 — zoom_conf. verify_px 0 이면 끔), verify_min_side 는 확인을 거는 이미지의
+# 긴 변 하한(2026-12-12 — 0 이면 모든 이미지)
 DEFAULTS = {"grid": 2, "overlap": 0.2, "edge_px": 3, "min_side": MIN_SIDE, "cross_iou": 0.3, "class_iou": 0.6, "small_px": 32,
-            "verify_px": 64, "verify_conf": 0.25}
+            "verify_px": 64, "verify_conf": 0.25, "verify_min_side": 3000}
 VERIFY_IMGSZ = 640   # 확대 확인의 입력 크기 — 잰 그대로(640 학습·1280 학습 모델 둘 다 이 크기로 쟀다)
 VERIFY_IOU = 0.3     # 확대해서 본 검출이 조각 박스와 이만큼 겹치면 같은 자리
 VERIFY_BATCH = 16    # 한 번에 넣는 크롭 수
@@ -252,6 +261,9 @@ def settings(cfg) -> dict:
     if isinstance(vconf, bool) or not isinstance(vconf, (int, float)) or not 0 < vconf <= 1:
         raise ValueError(f"predict.tiles.verify_conf 는 0 보다 크고 1 이하여야 합니다: {vconf!r}")
     out["verify_px"], out["verify_conf"] = float(vpx), float(vconf)
+    vside = out["verify_min_side"]
+    if isinstance(vside, bool) or not isinstance(vside, int) or not 0 <= vside < 1_000_000:
+        raise ValueError(f"predict.tiles.verify_min_side 는 0(모든 이미지) 이상의 정수(px)여야 합니다: {vside!r}")
     if not 0 <= out["class_iou"] <= 1:
         raise ValueError(f"predict.tiles.class_iou 는 0(끔)~1 이어야 합니다: {out['class_iou']}")
     if out["grid"] < 2:
@@ -327,7 +339,7 @@ def zoom_conf(model, img: np.ndarray, boxes, *, zoom: float, device, classes: li
 def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: float, max_det: int,
            grid: int, overlap: float, edge_px: int, min_side: int, cross_iou: float,
            class_iou: float = 0.0, names=None, tile_imgsz: int | None = None,
-           small_px: float = 0.0, verify_px: float = 0.0, verify_conf: float = 0.25,
+           small_px: float = 0.0, verify_px: float = 0.0, verify_conf: float = 0.25, verify_min_side: int = 0,
            stats: dict | None = None, classes: list[int] | None = None) -> tuple[np.ndarray, bool]:
     """운영용 타일 추론 한 장 — (검출, 타일을 썼나). 검출의 열: x1 y1 x2 y2 conf cls touch comp (이미지 픽셀 좌표).
 
@@ -337,7 +349,8 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
     통째 성분은 `imgsz`, 조각은 `tile_imgsz`(없으면 imgsz)로 돈다. `small_px` 가 0 보다 크면 조각 박스는 긴 변(이미지 긴 변을 imgsz 로
     줄였을 때의 px)이 그 미만인 것만 받는다(모듈 머리말, runs/tile_size_1202 의 G 와 같은 길).
     `verify_px` 가 0 보다 크면 그렇게 남은 조각 박스 가운데 conf 이상인 것을 확대해 다시 보고(`zoom_conf`) 같은 자리 신뢰도가
-    `verify_conf` 미만인 것을 버린다 — 통째 박스는 건드리지 않는다. `stats` 사전을 주면 'checked'(다시 본 조각 박스)·'rejected'
+    `verify_conf` 미만인 것을 버린다 — 통째 박스는 건드리지 않는다. 이미지 긴 변이 `verify_min_side` 미만이면 확인하지 않는다(0 이면
+    모든 이미지 — 운영값은 settings 가 준다). `stats` 사전을 주면 'checked'(다시 본 조각 박스)·'rejected'
     (그중 버린 것)를 더해 준다.
     `classes`(프로젝트로 옮겨지는 모델 클래스 번호 — 자동 라벨링의 keep_ids)를 주면 성분마다 그 클래스만 원검출 한도(RAW_MAXDET)·
     NMS 전에 남긴다 — 버릴 클래스가 많은 모델(COCO·O365)에서 그 검출이 한도를 먼저 채워 정작 고른 클래스가 잘렸다(통째 자동
@@ -356,7 +369,7 @@ def detect(model, img: np.ndarray, *, imgsz: int, device, conf: float, iou: floa
                 longs = np.maximum(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1]) * (imgsz / max(w, h))
                 d = d[longs < small_px]     # 큰 물체는 통째에 맡긴다
             live = d[:, 4] >= conf          # 운영 기준 미만은 어차피 merge_cross 가 버린다 — 다시 보지 않는다
-            if verify_px > 0 and live.any():
+            if verify_px > 0 and max(w, h) >= verify_min_side and live.any():
                 again = np.asarray(zoom_conf(model, img, d[live, :4], zoom=verify_px, device=device, classes=classes))
                 ok = np.ones(len(d), bool)
                 ok[np.flatnonzero(live)] = again >= verify_conf

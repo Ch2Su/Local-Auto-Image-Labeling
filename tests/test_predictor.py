@@ -307,24 +307,33 @@ def test_tile_mode_small_px_zero_takes_every_tile_box(cfg, store, add_image, mon
 
 
 def test_tile_mode_defaults_are_threshold_32_and_zoom_check_64(cfg, store, add_image, monkeypatch):
-    """small_px·verify_px 를 안 적은 설정도 문턱 32 · 확대 확인 64 다(tiling.DEFAULTS — 다른 프로젝트의 설정에는 이 줄이 없다).
-    확인에 묻는 것은 문턱을 지난·잘리지 않은 조각 박스 하나뿐이다 — 통째의 차·문턱에 걸린 60px·잘린 박스는 묻지 않는다."""
+    """small_px·verify_px·verify_min_side 를 안 적은 설정도 문턱 32 · 확대 확인 64 · 긴 변 3000 이상만이다(tiling.DEFAULTS — 다른
+    프로젝트의 설정에는 이 줄이 없다). 이 장은 2000px 이라 확인하지 않는다(2026-12-12 사용자 결정 '큰 사진에만 남기기').
+    확인을 거는 크기로 낮추면 묻는 것은 문턱을 지난·잘리지 않은 조각 박스 하나뿐이다 — 통째의 차·60px·잘린 박스는 묻지 않는다."""
     asked = []
     boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "d.jpg", {}, asked=asked)
-    assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32v64")
-    assert asked == [(64.0, [[1500, 600, 1520, 640]])]
-    assert (report.tile_checked, report.tile_rejected) == (1, 0)
-    assert "조각이 낸 박스 1개를 원본에서 확대(64px)해 다시 보고 0개를 뺐습니다" in report.summary()
+    assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32v64m3000")
+    assert asked == [] and (report.tile_checked, report.tile_rejected) == (0, 0)
+    assert "긴 변 3000px 이상 이미지에서 조각이 낸 박스 0개를" in report.summary()
+    for side, tag, where in ((2000, "v64m2000", "긴 변 2000px 이상 이미지에서 "), (0, "v64", "")):
+        asked = []
+        boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, f"d{side}.jpg",
+                                                {"verify_min_side": side}, asked=asked)
+        assert boxes == [("car", 300), ("person", 40)] and version.endswith("+tiles2s32" + tag)
+        assert asked == [(64.0, [[1500, 600, 1520, 640]])]
+        assert (report.tile_checked, report.tile_rejected) == (1, 0)
+        assert f"확대 확인   : {where}조각이 낸 박스 1개를 원본에서 확대(64px)해 다시 보고 0개를 뺐습니다" in report.summary()
 
 
 def test_tile_box_the_zoomed_look_does_not_confirm_is_not_saved(cfg, store, add_image, monkeypatch):
     """2026-12-02 사용자 화면(야간 사진의 벽 얼룩이 person 으로) — 확대해 다시 봤을 때 같은 자리 신뢰도가 verify_conf(0.25) 미만인
     조각 박스는 저장하지 않는다. 통째가 낸 박스는 그대로다. 문턱은 설정을 따른다(0.05 로 낮추면 0.1 도 통과)."""
-    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "r.jpg", {}, again=0.1)
+    boxes, version, report = small_tile_run(cfg, store, add_image, monkeypatch, "r.jpg", {"verify_min_side": 0}, again=0.1)
     assert boxes == [("car", 300)] and version.endswith("+tiles2s32v64")
     assert (report.tile_checked, report.tile_rejected) == (1, 1)
     assert "1개를 뺐습니다" in report.summary()
-    boxes, _, report = small_tile_run(cfg, store, add_image, monkeypatch, "r2.jpg", {"verify_conf": 0.05}, again=0.1)
+    boxes, _, report = small_tile_run(cfg, store, add_image, monkeypatch, "r2.jpg", {"verify_conf": 0.05, "verify_min_side": 0},
+                                         again=0.1)
     assert boxes == [("car", 300), ("person", 40)] and report.tile_rejected == 0
 
 

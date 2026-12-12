@@ -275,6 +275,28 @@ def test_settings_zoom_check_defaults_off_and_bad_values(cfg):
             tiling.settings(cfg)
 
 
+def test_zoom_check_runs_only_on_images_at_least_verify_min_side(monkeypatch):
+    """2026-12-12 사용자 결정 '큰 사진에만 남기기' — 확대 확인은 이미지 긴 변이 verify_min_side 이상일 때만 건다(이 장은 2560px).
+    그보다 작은 이미지에서는 아무것도 묻지 않고 조각 박스를 확인 없이 둔다(문턱·잘림·conf 거르기는 그대로). 0 은 모든 이미지."""
+    asked, kept, stats = verify_detect(monkeypatch, again={750: 0.0}, verify_px=64, verify_min_side=2561)
+    assert asked == [] and stats == {} and kept == [(10, 0.9), (700, 0.9), (750, 0.5), (800, 0.3), (2000, 0.3)]
+    for side in (2560, 0):                                  # 같으면 건다(이상) · 0 은 전부
+        asked, kept, stats = verify_detect(monkeypatch, again={750: 0.0}, verify_px=64, verify_min_side=side)
+        assert asked == [(64, [700, 750, 800])] and stats == {"checked": 3, "rejected": 1}
+        assert kept == [(10, 0.9), (700, 0.9), (800, 0.3), (2000, 0.3)]
+
+
+def test_settings_verify_min_side_default_3000_and_bad_values(cfg):
+    """운영값은 3000(tiling.DEFAULTS — 설정에 줄이 없는 프로젝트도), 0 은 '모든 이미지' 로 그대로 둔다. 정수(px)만 받는다."""
+    assert tiling.settings(cfg)["verify_min_side"] == tiling.DEFAULTS["verify_min_side"] == 3000
+    cfg.raw.setdefault("predict", {})["tiles"] = {"verify_min_side": 0}
+    assert tiling.settings(cfg)["verify_min_side"] == 0
+    for bad in (-1, 2500.5, "3000", True, False, 10**7):
+        cfg.raw["predict"]["tiles"] = {"verify_min_side": bad}
+        with pytest.raises(ValueError, match="verify_min_side"):
+            tiling.settings(cfg)
+
+
 def test_settings_small_px_default_off_and_bad_values(cfg):
     assert tiling.settings(cfg)["small_px"] == tiling.DEFAULTS["small_px"] == 32
     cfg.raw.setdefault("predict", {})["tiles"] = {"small_px": 0}

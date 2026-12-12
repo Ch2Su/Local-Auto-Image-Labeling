@@ -191,10 +191,11 @@
 - **타일 추론(`tiling.py` — 운영 조합·문턱·측정은 그 머리말과 docs/experiments-old.md '타일 추론'·docs/experiments.md '통째 1280 + 작은
   박스만 타일')** 은 자동 라벨링의 선택지다. 예측 비교(P)는 통째 그대로다.
   - 조각 박스의 확대 확인(`zoom_conf`, `predict.tiles.verify_px`)은 **통째가 낸 박스에는 걸지 않는다**(통째의 진짜 작은 박스를 버렸다 —
-    넓히자고 권하지 말 것).
+    넓히자고 권하지 말 것). **긴 변이 `verify_min_side`(3000) 이상인 이미지에만 건다**(2026-12-12 사용자 결정 '큰 사진에만 남기기' —
+    CCTV 크기에서는 진짜를 더 버렸다, tiling 머리말).
   - **`detect` 에 설정을 `**` 로 넘기는 측정 스크립트는 새 키를 받으면 뜻이 바뀐다** — 옛 측정(`runs/tile_size_1202/`·
-    `runs/compare_1118_pretrain/tile_eval.py`)은 `verify_px: 0` 으로 묶어 두었다. 제품과 측정이 같은 박스를 내는지는
-    `runs/tile_size_1202/photos_variants.py --check`.
+    `runs/compare_1118_pretrain/tile_eval.py`)은 `verify_px: 0` 으로, 모든 이미지에 확인을 걸고 잰 `photos_variants.py` 는
+    `verify_min_side: 0` 으로 묶어 두었다. 제품과 측정이 같은 박스를 내는지는 `runs/tile_size_1202/photos_variants.py --check`.
   - 차량 클래스끼리는 클래스가 달라도 `class_iou` 이상 겹치면 하나만 남긴다(타일 `merge_cross`, 통째 `tiling.cross_class_keep`).
     **차량 클래스를 더하면 `VEHICLES` 에 넣을 것**(사람·탈것·라바콘은 묶지 않는다). 예측 비교(P)·label_qa 에는 걸지 않는다. 통째
     정리에는 `model_version` 표시가 없다 — 11-20 이후 통째로 라벨링한 이미지는 정리된 것이다(`tests/test_tiling.py`·`tests/test_predictor.py`).
