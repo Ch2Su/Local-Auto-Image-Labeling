@@ -62,10 +62,15 @@ def main() -> None:
     _, xr = load_run(root, args.x)
     _, yr = load_run(root, args.y)
     tot: dict[str, Counter] = defaultdict(Counter)
+    only = sorted(set(xr) ^ set(yr))
+    if only:        # 12-10 부터 기본 디코더가 못 푸는 ITS 클립 하나를 track_eval 이 건너뛴다 — 그 전 실행에는 있다
+        print(f"[알림] 한쪽 실행에만 있는 영상 {len(only)}개는 뺀다: {', '.join(only)}")
     for v, r in sorted(xr.items()):
         o = yr.get(v)
-        if o is None or o["stride"] != r["stride"] or o["frames"] != r["frames"]:
-            raise SystemExit(f"[중단] {v}: 두 실행의 처리 간격·프레임 수가 다르거나 한쪽에 없다")
+        if o is None:
+            continue
+        if o["stride"] != r["stride"] or o["frames"] != r["frames"]:
+            raise SystemExit(f"[중단] {v}: 두 실행의 처리 간격·프레임 수가 다르다")
         stem = Path(v).stem
         xs, ys = frames_of(root / args.x / f"{stem}.csv", args.conf), frames_of(root / args.y / f"{stem}.csv", args.conf)
         mx, hx = merges(xs, ys)
