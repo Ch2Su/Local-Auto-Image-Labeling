@@ -16,11 +16,12 @@ sqlite `backup()` 으로 뜬 DB(integrity ok, 표 10개의 행 수가 원본과 
 PowerShell 에서 `$src` = 저장소, `$dst` = 새 날짜 폴더. **이전 날짜 폴더를 지울지 먼저 물을 것.**
 
 ```powershell
-robocopy $src $dst /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /XD "$src\.venv" "$src\graft" "$src\data\visible\dataset" "$src\data\visible\thumbs" "$src\data\visible\capture" "$src\.claude\worktrees" __pycache__ /XF labeling.db labeling.db-wal labeling.db-shm labeling.db-journal *.tar
+robocopy $src $dst /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /XD "$src\.venv" "$src\graft" "$src\data\visible\dataset" "$src\data\visible\thumbs" "$src\data\visible\capture" "$src\data\visible\upload" "$src\.claude\worktrees" __pycache__ /XF labeling.db labeling.db-wal labeling.db-shm labeling.db-journal *.tar
 ```
 
-종료 코드 0–7 이 성공이다(1 은 '복사함'). 빼는 것은 다시 만들 수 있는 것(`.venv`·`graft`·학습 세트·썸네일·캡처 임시 파일)과 살아 있는
-DB 파일이다 — **DB 는 파일 복사가 아니라 sqlite `backup()` 으로** `$dst\data\visible\labeling.db` 에 뜬다(저장소 폴더에서, `<dst>` 를 바꿔):
+종료 코드 0–7 이 성공이다(1 은 '복사함'). 빼는 것은 다시 만들 수 있는 것(`.venv`·`graft`·학습 세트·썸네일·캡처 임시 파일·이미지
+넣기의 임시 묶음 — 넣기 전 사본이고 서버를 다시 켜면 지운다, `upload.py` 머리말)과 살아 있는 DB 파일이다 — **DB 는 파일 복사가
+아니라 sqlite `backup()` 으로** `$dst\data\visible\labeling.db` 에 뜬다(저장소 폴더에서, `<dst>` 를 바꿔):
 
 ```powershell
 .venv\Scripts\python.exe -c "import sqlite3; s=sqlite3.connect('data/visible/labeling.db'); d=sqlite3.connect(r'<dst>\data\visible\labeling.db'); s.backup(d); d.close(); s.close()"

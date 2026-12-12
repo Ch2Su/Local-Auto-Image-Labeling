@@ -27,7 +27,7 @@ import os
 import sys
 from pathlib import Path
 
-os.environ.setdefault("YOLO_AUTOINSTALL", "false")       # Ultralytics 를 import 하기 전에 (train_wsl.py 와 같은 까닭)
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")       # Ultralytics 를 import 하기 전에 (autolabel·train_wsl.py 와 같은 기본)
 
 TESTED_ULTRALYTICS = "8.4.228"
 IGNORE_CLS = -1.0
@@ -221,6 +221,12 @@ def parse_hyp(tokens: list[str]) -> dict:
     return out
 
 
+def cache_value(text: str):
+    """`--cache` 글자를 Ultralytics 값으로 — "false" 는 False(train_wsl.py 와 같다). 전에는 글자 "false" 를 그대로 넘겼다 — 8.4.228 은
+    "ram"·"disk" 만 보니 해는 없었지만 판이 바뀌면 참으로 읽을 수 있다(2026-12-12 리뷰)."""
+    return False if text == "false" else text
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", required=True)
@@ -228,7 +234,7 @@ def main() -> int:
     ap.add_argument("--project", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--cache", default="ram")
+    ap.add_argument("--cache", default="ram", choices=["ram", "disk", "false"])     # train_wsl.py 와 같은 셋
     ap.add_argument("--device", default="0")
     ap.add_argument("--hyp", nargs="*", default=[])
     args = ap.parse_args()
@@ -239,7 +245,7 @@ def main() -> int:
         print(f"[알림] Ultralytics {ultralytics.__version__} — 이 스크립트는 {TESTED_ULTRALYTICS} 로만 확인했다(머리말)", flush=True)
     _, _, _, IgnoreTrainer = build_classes()
     overrides = {"model": args.model, "data": args.data, "project": args.project, "name": args.name,
-                 "workers": args.workers, "cache": args.cache, "device": args.device, "exist_ok": False,
+                 "workers": args.workers, "cache": cache_value(args.cache), "device": args.device, "exist_ok": False,
                  **parse_hyp(args.hyp)}
     print("KWARGS=" + str(overrides), flush=True)
     trainer = IgnoreTrainer(overrides=overrides)

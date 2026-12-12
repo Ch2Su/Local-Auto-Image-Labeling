@@ -61,6 +61,23 @@ def run_on_new_image(cfg, store, add_image, name: str):
     return report, saved, store.get_image(image_id)
 
 
+def test_whole_image_labeling_warms_up_before_the_first_image(cfg, store, add_image):
+    """통째 자동 라벨링도 첫 장 전에 빈 그림으로 한 번 예열한다 (2026-12-12 리뷰 — 전에는 타일 모드만). 첫 추론은 CUDA 초기화로
+    길어지는데 그 안에서 NMS 가 시간 제한을 넘기면 Ultralytics 가 검출을 도중에 자르고 경고만 낸다. 할 장이 없으면 올리지 않는다."""
+    image_id = add_image("w.jpg", status="unlabeled", size=(W, H))
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    labeler = labeler_for(cfg, store)
+    sources = []
+    fake = labeler._model.predict
+    labeler._model.predict = lambda source=None, **kw: sources.append(type(source).__name__) or fake(source, **kw)
+    labeler.run([])
+    assert sources == []
+    labeler.run([image_id])
+    assert sources == ["ndarray", "str"]
+
+
 def test_plain_autolabel_keeps_one_box_per_vehicle(cfg, store, add_image):
     report, saved, row = run_on_new_image(cfg, store, add_image, "a.jpg")
     assert saved == sorted([(CAR, 0.8), (CAR, 0.3), (PERSON, 0.7), (TRUCK, 0.6)])
@@ -89,7 +106,7 @@ def test_max_det_default_matches_config_yaml(cfg, store, add_image):
         path.write_bytes(b"x")
         labeler = labeler_for(cfg, store)
         labeler.run([image_id])
-        assert labeler._model.max_dets == [want], name
+        assert labeler._model.max_dets == [None, want], name          # 예열(max_det 없음) + 그 장
 
 
 def test_max_det_default_is_read_in_one_place():
@@ -323,7 +340,7 @@ def test_bad_tile_imgsz_stops_before_the_model_runs(cfg, store, add_image, bad):
         labeler.run([image_id], tiles=True)
     assert labeler._model.calls == 0 and store.get_boxes(image_id) == []
     labeler.run([image_id])                                        # 통째 모드는 타일 설정을 보지 않는다
-    assert labeler._model.sizes == [1280]
+    assert labeler._model.sizes == [1280, 1280]                    # 예열 + 그 장 — 통째 모드도 예열한다
 
 
 # ── 사람이 그려 둔 박스를 남긴다 (2026-12-07 사용자 결정 '1: keep + add') ──────────────────────────────────────────────

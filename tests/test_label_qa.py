@@ -206,8 +206,9 @@ def test_a_same_class_label_is_matched_before_an_unknown_class_one():
     assert found(SAME_PLACE_LABELS, SAME_PLACE_PREDS, known) == []
 
 
-def test_the_screen_matches_labels_the_same_way(tmp_path):
-    """검수 화면의 예측 비교(app.js computeFindings)도 같은 규칙이다 — 둘이 같아야 한다(analyze_image 머리말)."""
+def screen_findings(tmp_path, gt_rows, preds, known, cover="() => 0", masks="[]") -> list:
+    """검수 화면의 computeFindings 를 node 로 돌린다 — 입력은 analyze_image 와 같은 꼴(라벨 행·정규화 xyxy 예측).
+    cover 는 화면 maskCover 의 대역(JS 식), masks 는 S.masks(비어 있지 않아야 가려짐을 본다)."""
     from helpers import WEB, run_node
     from test_js_parity import find_node, js_const, js_const_lines, js_function
 
@@ -215,16 +216,39 @@ def test_the_screen_matches_labels_the_same_way(tmp_path):
     if node is None:
         pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
     app = (WEB / "app.js").read_text(encoding="utf-8")
-    labels = [{"cls": c, "cx": cx, "cy": cy, "w": w, "h": h} for c, cx, cy, w, h in SAME_PLACE_LABELS]
-    preds = [{"cls": c, "conf": cf, "cx": (x1 + x2) / 2, "cy": (y1 + y2) / 2, "w": x2 - x1, "h": y2 - y1}
-             for c, cf, x1, y1, x2, y2 in SAME_PLACE_PREDS]
-    known = sorted(set(range(len(CLASSES))) - {RESPONDER, CONE})
+    labels = [{"cls": c, "cx": cx, "cy": cy, "w": w, "h": h} for c, cx, cy, w, h in gt_rows]
+    boxes = [{"cls": c, "conf": cf, "cx": (x1 + x2) / 2, "cy": (y1 + y2) / 2, "w": x2 - x1, "h": y2 - y1}
+             for c, cf, x1, y1, x2, y2 in preds]
     script = "\n".join([
         js_const(app, "MASK_DROP"), js_const_lines(app, "FIND"), js_function(app, "iouN"), js_function(app, "findKey"),
         js_function(app, "computeFindings"),
-        f"const S = {{ pred: {{ preds: {json.dumps(preds)}, model_classes: {json.dumps(known)} }},",
-        "  cur: { width: 1280, height: 720 }, boxes: " + json.dumps(labels) + ", masks: [], predIgnore: new Set() };",
-        "const maskCover = () => 0;",
+        f"const S = {{ pred: {{ preds: {json.dumps(boxes)}, model_classes: {json.dumps(sorted(known))} }},",
+        f"  cur: {{ width: 1280, height: 720 }}, boxes: {json.dumps(labels)}, masks: {masks}, predIgnore: new Set() }};",
+        f"const maskCover = {cover};",
         "console.log(JSON.stringify(computeFindings()));",
     ])
-    assert run_node(node, script, tmp_path) == []
+    out = run_node(node, script, tmp_path)
+    return sorted((f["kind"], CLASSES[labels[f["label"]]["cls"]] if f["label"] >= 0 else "",
+                   CLASSES[boxes[f["pred"]]["cls"]] if f["pred"] >= 0 else "") for f in out)
+
+
+def test_the_screen_matches_labels_the_same_way(tmp_path):
+    """검수 화면의 예측 비교(app.js computeFindings)도 같은 규칙이다 — 둘이 같아야 한다(analyze_image 머리말)."""
+    known = set(range(len(CLASSES))) - {RESPONDER, CONE}
+    assert screen_findings(tmp_path, SAME_PLACE_LABELS, SAME_PLACE_PREDS, known) == []
+
+
+def test_the_screen_leaves_out_masked_boxes_before_matching_too(tmp_path):
+    """가릴 영역이 반 이상 덮은 라벨·예측은 label_qa 처럼 짝짓기 **전에** 뺀다 (2026-12-12 리뷰). label_qa 는 analyze_image 앞에서
+    둘 다 빼는데(unmasked_labels·unmasked_preds) 화면은 2·3단계에서만 빼서, 가려진 car 라벨이 1단계에서 보이는 car 예측을 짝으로
+    가로채 '빠짐' 이 안 떴고, 가려진 예측이 보이는 사람 라벨의 '못 봄' 을 지웠다."""
+    labels = [(CAR, 0.48, 0.20, 0.2, 0.2),          # 왼쪽 반에 60% 가려짐
+              (PERSON, 0.55, 0.75, 0.2, 0.2)]       # 25% — 보인다
+    preds = [[CAR, 0.9, 0.43, 0.10, 0.63, 0.30],      # 35% — 보인다(가려진 car 라벨과 IoU 0.6)
+             [PERSON, 0.8, 0.37, 0.65, 0.57, 0.85]]   # 65% 가려짐(보이는 사람 라벨과 IoU 0.43)
+    want = [("missing", "", "car"), ("unseen", "person", "")]
+    assert found(label_qa.unmasked_labels(labels, [MASK]), label_qa.unmasked_preds(preds, [MASK])) == want
+    x1, y1, x2, y2 = MASK
+    cover = (f"(b) => Math.max(0, Math.min(b.cx + b.w / 2, {x2}) - Math.max(b.cx - b.w / 2, {x1}))"
+             f" * Math.max(0, Math.min(b.cy + b.h / 2, {y2}) - Math.max(b.cy - b.h / 2, {y1})) / (b.w * b.h)")
+    assert screen_findings(tmp_path, labels, preds, set(range(len(CLASSES))), cover, "[1]") == want

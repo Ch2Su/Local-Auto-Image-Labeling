@@ -11,6 +11,7 @@ train/val/test 배정은 DB(`images.split`)에 고정돼 있다(`split.py`). 검
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import re
 import sys
@@ -178,8 +179,9 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
     if not classes:
         raise RuntimeError("클래스 목록이 비어 있습니다. 먼저 'scan'을 실행하세요.")
 
-    records = store.approved_with_boxes()
-    if not records:
+    # 승인이 있는지만 센다 — 행·박스는 분할을 마친 뒤 _write_dataset 이 한 시점으로 읽는다(전에는 여기서도 승인 이미지·박스를
+    # 통째로 읽어 두고 비었는지만 본 뒤 버렸다, 2026-12-12 리뷰)
+    if not store.counts().get("approved"):
         raise RuntimeError(
             "승인된 라벨이 하나도 없습니다. 시드 데이터를 넣고 'scan'을 실행하거나 "
             "검수 UI에서 이미지를 승인하세요."
@@ -190,7 +192,7 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
         shutil.rmtree(work)                 # 지난번에 멈춘 만들기의 잔재
     _drop_caches(root)
     try:
-        report = _write_dataset(cfg, store, work, root, classes, records)
+        report = _write_dataset(cfg, store, work, root, classes)
         _swap_in(work, root)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)       # 바꿔 끼우기 전에 멈췄으면 옛 세트는 그대로다(_swap_in 이 되돌린다)
@@ -198,7 +200,7 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
     return report
 
 
-def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: list[str], records) -> BuildReport:
+def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: list[str]) -> BuildReport:
     """`root`(옆 작업 폴더)에 세트를 쓴다. `final` 은 바꿔 끼운 뒤의 자리 — `data.yaml` 과 보고의 경로에 쓴다."""
     hardlink = bool(cfg.get("train.hardlink_images", False))
     report = BuildReport(classes=list(classes))
@@ -505,8 +507,9 @@ def resume_point_in(run_dir: Path) -> ResumePoint | None:
 
 
 def find_resume_point(cfg: Config) -> ResumePoint | None:
-    """이 설정의 데이터셋으로 돈 학습 중 가장 최근 것에서 이어 학습할 체크포인트를 찾는다."""
-    runs = resolve("runs")
+    """이 설정의 데이터셋으로 돈 학습 중 가장 최근 것에서 이어 학습할 체크포인트를 찾는다. 찾는 곳은 학습이 쓰는 폴더
+    (`train_project` — train.overrides.project 를 따른다)."""
+    runs = train_project(cfg)
     if not runs.exists():
         return None
 
@@ -740,11 +743,21 @@ def _finish(cfg: Config, results, state: dict, extra: dict) -> dict:
 
 
 def _same_file(a: Path, b: Path) -> bool:
-    """내용이 같은가. 크기부터 보고 같을 때만 해시한다 (가중치는 20MB 안팎)."""
+    """내용이 같은가. 크기부터 보고 같을 때만 조각씩 견주고 처음 다른 곳에서 멈춘다(`filecmp`) — 전에는 두 파일을 통째로 메모리에
+    읽어 해시했다(m 가중치는 40MB 안팎, 2026-12-12 리뷰). 캐시를 비우고 견준다(같은 이름·크기·시각이면 옛 답을 돌려줄 수 있다)."""
     if a.stat().st_size != b.stat().st_size:
         return False
-    h = lambda p: hashlib.md5(p.read_bytes()).hexdigest()
-    return h(a) == h(b)
+    filecmp.clear_cache()
+    return filecmp.cmp(a, b, shallow=False)
+
+
+def train_project(cfg: Config) -> Path:
+    """학습 결과 폴더(Ultralytics `project`) — train.overrides.project 가 있으면 그것을 프로젝트 폴더 기준으로, 없으면 runs/.
+    train_args 와 find_resume_point 가 함께 쓴다 — 전에는 이어하기가 overrides 를 보지 않고 늘 runs/ 를 뒤져, project 를 바꾸면
+    이어할 학습을 못 찾았다(2026-12-12 리뷰)."""
+    overrides = cfg.get("train.overrides") or {}
+    project = overrides.get("project") if isinstance(overrides, dict) else None
+    return resolve(str(project) if project else "runs")
 
 
 def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None) -> dict:
@@ -773,15 +786,20 @@ def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None)
     overrides = cfg.get("train.overrides") or {}
     if not isinstance(overrides, dict):
         raise RuntimeError("config.yaml 의 train.overrides 는 키:값 형태여야 합니다.")
-    args.update(overrides)
+    # resume 은 새 학습에 넘기지 않는다 — 참이면 Ultralytics 가 실행 폴더에서 가장 최근 last.pt 를 찾아 엉뚱한 학습을 잇는다(학습은
+    # 매번 사전학습 가중치에서 새로 하고, 이어하기는 resume() 이 체크포인트 경로를 넘긴다). WSL 쪽도 넘기지 않는다(2026-12-12 리뷰)
+    if overrides.get("resume"):
+        raise RuntimeError("config.yaml 의 train.overrides 에 resume 을 두지 마세요 — 학습은 매번 새로 하고, 이어하기는 "
+                           "'이어하기'(labeler.py resume)로 합니다.")
+    args.update({k: v for k, v in overrides.items() if k != "resume"})
     # 데이터셋과 명시한 epoch 는 overrides 보다 앞선다 — overrides 에 data·epochs 가 적혀 있으면 이 학습의 세트·[학습] 칸의 epoch 를
     # 조용히 덮었다
     args["data"] = str(data_yaml)
     if epochs:
         args["epochs"] = int(epochs)
     # config.yaml 처럼 `project: runs` 를 적으면 Ultralytics 는 **실행한 폴더**
-    # 기준으로 푼다. 이어하기(find_resume_point)는 프로젝트의 runs/ 를 보므로 맞춘다.
-    args["project"] = str(resolve(args["project"]))
+    # 기준으로 푼다. 프로젝트 폴더 기준으로 풀고, 이어하기(find_resume_point)도 같은 곳을 본다(train_project).
+    args["project"] = str(train_project(cfg))
     return args
 
 

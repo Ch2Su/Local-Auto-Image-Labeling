@@ -377,7 +377,9 @@ def print_history(path: Path) -> None:
               + "".join(f"{short(n):>8}" for n in names) + "  메모")
         for r in rows:
             label = f"{r['weights_name']}·{r['sha256'][:6]}"
-            print(f"{r['at'][:16]:<17}{label[:21]:<22}{r['imgsz']:>6}{r['images']:>6}{r['boxes']:>7}"
+            # `--data` 로 잰 기록은 장·박스 수를 모른다(None) — 전에는 그 기록이 하나라도 있으면 표를 그리다 TypeError 로 멈췄다(2026-12-12 리뷰)
+            n_img, n_box = ("-" if r.get(k) is None else r[k] for k in ("images", "boxes"))
+            print(f"{r['at'][:16]:<17}{label[:21]:<22}{r['imgsz']:>6}{n_img:>6}{n_box:>7}"
                   f"{r['map']:>8.4f}"
                   + "".join(f"{r['classes'][n]['map']:>8.4f}" if n in r["classes"] else f"{'-':>8}"
                             for n in names)

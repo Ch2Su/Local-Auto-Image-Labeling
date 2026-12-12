@@ -35,6 +35,9 @@ import sys
 import time
 from pathlib import Path
 
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")       # Ultralytics 를 import 하기 전에 — 모자란 패키지를 이 환경에 스스로
+# 깔지 않게(autolabel·eval_test.py·train_ignore.py 와 같은 기본, 이미 정한 값은 그대로). 2026-12-12 리뷰 전에는 없었다
+
 HERE = Path(__file__).resolve()
 PROJECT = HERE.parents[1]                      # <저장소> — 이 파일의 두 단계 위(드라이브는 PC 마다 다르다)
 WORKDIR = Path("/tmp/vram_probe")

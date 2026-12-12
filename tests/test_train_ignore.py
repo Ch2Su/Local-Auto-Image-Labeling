@@ -163,3 +163,8 @@ def test_parse_hyp(ti):
         "epochs": 100, "lr0": 0.01, "amp": True, "optimizer": "auto"}
     with pytest.raises(SystemExit):
         ti.parse_hyp(["epochs"])
+
+
+def test_cache_false_is_false(ti):
+    """`--cache false` 는 글자가 아니라 False 로 넘긴다(train_wsl.py 와 같다 — 2026-12-12 리뷰)."""
+    assert [ti.cache_value(v) for v in ("ram", "disk", "false")] == ["ram", "disk", False]

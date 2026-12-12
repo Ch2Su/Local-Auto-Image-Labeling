@@ -4,11 +4,15 @@
 - 강제 종료로 반쯤 쓴 results.csv 줄이 있어도 이어하기가 자르기에서 죽지 않는다 — trainer·train_wsl.py(WSL 쪽은 Windows 코드를
   import 하지 않아 따로 있다) 둘 다.
 - 주기 체크포인트를 고를 때 숫자가 없는 epoch*.pt(epoch_best.pt)가 있어도 죽지 않는다.
+- (2026-12-12 리뷰) 이어하기는 학습이 쓰는 폴더(train.overrides.project)에서 찾고, overrides 의 resume 은 새 학습에 넘기지 않으며,
+  train_wsl.py 는 '무시했습니다' 라고 알린 키(resume)를 정말로 뺀다.
 """
 
 from __future__ import annotations
 
 import sys
+
+import pytest
 
 from autolabel import trainer
 from helpers import ROOT
@@ -41,3 +45,54 @@ def test_periodic_checkpoints_without_a_number_are_ignored(tmp_path, monkeypatch
     monkeypatch.setattr(trainer, "_read_ckpt_meta", lambda p: (int(p.stem[5:]), 100, None) if p.stem[5:].isdigit() else None)
     point = trainer.resume_point_in(tmp_path / "run")
     assert point is not None and point.ckpt.name == "epoch10.pt"
+
+
+def test_resume_looks_where_training_writes(cfg, tmp_path, monkeypatch):
+    """train.overrides.project 를 바꾸면 학습은 그 폴더에 쓰는데 이어하기는 늘 runs/ 를 뒤져 못 찾았다."""
+    from autolabel import config as _config
+
+    monkeypatch.setattr(_config, "ROOT", tmp_path)
+    cfg.raw["train"]["overrides"] = {"project": "runs_cmp"}
+    run = tmp_path / "runs_cmp" / "train"
+    (run / "weights").mkdir(parents=True)
+    (tmp_path / "runs" / "other" / "weights").mkdir(parents=True)
+    monkeypatch.setattr(trainer, "resume_point_in", lambda d: ("point", d))
+    monkeypatch.setattr(trainer, "uses_dataset", lambda point, want: True)
+    assert trainer.train_args(cfg, "this.yaml")["project"] == str(tmp_path / "runs_cmp")
+    assert trainer.find_resume_point(cfg) == ("point", run)
+    cfg.raw["train"]["overrides"] = {}
+    assert trainer.find_resume_point(cfg) == ("point", tmp_path / "runs" / "other")      # 적지 않으면 예전처럼 runs/
+
+
+def test_resume_in_overrides_never_reaches_a_new_training(cfg):
+    """참이면 Ultralytics 가 실행 폴더의 가장 최근 last.pt 를 찾아 엉뚱한 학습을 잇는다 — 멈추고 알린다. 거짓은 조용히 뺀다."""
+    from autolabel.wsl_train import hyp_tokens
+
+    cfg.raw["train"]["overrides"] = {"resume": True}
+    with pytest.raises(RuntimeError, match="resume"):
+        trainer.train_args(cfg, "this.yaml")
+    cfg.raw["train"]["overrides"] = {"resume": False, "dfl": 1.5}
+    assert "resume" not in trainer.train_args(cfg, "this.yaml")
+    assert not any(t.startswith("resume=") for t in hyp_tokens(cfg))
+
+
+def test_train_wsl_really_drops_the_keys_it_says_it_ignores(monkeypatch):
+    """`--hyp resume=…` 는 '무시했습니다' 라고 알리고도 model.train 에 그대로 갔다(아래에서 덮는 다른 고정 키와 달리)."""
+    from pathlib import Path
+
+    monkeypatch.setattr(sys, "argv", ["train_wsl.py", "--bare", "--cache", "false",
+                                      "--hyp", "resume=True", "cache=disk", "lr0=0.01"])
+    kw, ignored = train_wsl.build_kwargs(train_wsl.parse_args(), Path("d.yaml"), Path("p"))
+    assert ignored == ["cache", "resume"]
+    assert "resume" not in kw and kw["cache"] is False and kw["lr0"] == 0.01
+
+
+def test_same_file_compares_contents(tmp_path):
+    """운영 가중치를 바꿀지 볼 때의 '같은 파일' — 통째로 읽어 해시하던 것을 조각 비교로 바꿨다(2026-12-12 리뷰). 같은 크기의 다른
+    내용, 다른 크기, 같은 내용."""
+    a, b, c, d = (tmp_path / n for n in "abcd")
+    a.write_bytes(b"x" * 100_000)
+    b.write_bytes(b"x" * 99_999 + b"y")
+    c.write_bytes(b"x" * 10)
+    d.write_bytes(b"x" * 100_000)
+    assert trainer._same_file(a, d) and not trainer._same_file(a, b) and not trainer._same_file(a, c)

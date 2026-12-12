@@ -189,7 +189,8 @@ def main() -> int:
         tally["out"] += sum(out.values())
         tally["part"] += len(part)
         plan.append((r, new))
-        shown.append((r["id"], img, new, boxes, fracs))
+        if a.preview:                         # 풀어 둔 그림은 대조 그림을 그릴 때만 들고 있는다 — 전에는 --preview 가 없어도 장마다
+            shown.append((r["id"], img, new, boxes, fracs))     # 원본 배열을 끝까지 쥐었다(수백 장이면 GB 단위, 2026-12-12 리뷰)
         print(f"  {r['id']} {r['status']:8s} 영역 {len(old)} → {len(new)}: 박스 {len(boxes)}"
               + (f" · 학습에서 빠짐 {dict(out)}" if out else "")
               + (f" · 일부 가림(클래스:몫) {part}" if part else ""))

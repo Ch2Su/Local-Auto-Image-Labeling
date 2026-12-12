@@ -335,3 +335,20 @@ def test_a_database_from_before_the_camera_column_still_loads(cfg, tmp_path):
     items, images, gt, held = lqc.build_items(cfg, folder, 0, 0)
     assert (held, set(images), set(gt)) == ({2}, {1}, {1})
     assert [(it["key"], it["image_id"]) for it in items] == [("cand0000", 1)]
+
+
+def test_the_its_rule_catches_every_name_the_download_tool_writes():
+    """ITS 받기 도구가 받는 카메라 번호(`_CAM_ID` — 영문·숫자·`_`·`-`, 40자까지)로 지은 영상 이름은 전부 잡는다 (2026-12-12 리뷰).
+    전에는 `its-<숫자>_…` 만 잡아, 영문이 든 번호의 영상을 영상 캡처가 자동 등록한 카메라(장소 '모름 — 영상 <이름>')의 크롭이
+    Claude API 로 나갈 수 있었다."""
+    from datetime import datetime
+
+    import its_incident_clips as its
+
+    when = datetime(2026, 12, 12, 9, 30, 5)
+    for cam in ("1234", "L933", "E-12_a", "cctv_0412", "x" * 40):
+        assert its._CAM_ID.fullmatch(cam), cam
+        name = its.clip_name(cam, when)
+        assert lqc.ITS_VIDEO.search(f"모름 — 영상 {name}"), name
+    assert not lqc.ITS_VIDEO.search("모름 — 영상 clip-its.mp4")
+    assert not lqc.ITS_VIDEO.search("모름 — 영상 xits-L933_20261212_093005.mp4")

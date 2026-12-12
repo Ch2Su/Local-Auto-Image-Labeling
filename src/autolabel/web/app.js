@@ -3968,8 +3968,12 @@ function computeFindings() {
   const W = S.cur.width, H = S.cur.height;
   const gHit = labels.map(() => false);
   const pHit = preds.map(() => false);
-  // 가릴 영역에 반 이상 가려진 곳은 학습에서 빠지는 자리라 견주지 않는다 — 칠한 무리 속 사람을 '빠짐' 으로 띄우지 않게
+  // 가릴 영역에 반 이상 가려진 곳은 학습에서 빠지는 자리라 견주지 않는다 — 칠한 무리 속 사람을 '빠짐' 으로 띄우지 않게.
+  // label_qa 처럼 **짝짓기 전부터** 없는 것으로 본다(번호는 S.boxes·preds 의 자리라 배열은 그대로 두고 건너뛴다) — 전에는 2·3단계에서만
+  // 빼서, 가려진 라벨이 1단계에서 보이는 예측을 짝으로 가로채고 가려진 예측이 '못 봄' 을 지웠다(2026-12-12 리뷰)
   const hidden = (b) => S.masks.length > 0 && maskCover(b) >= MASK_DROP;
+  const gOff = labels.map(hidden);
+  const pOff = preds.map(hidden);
 
   // 1) 짝짓기: 같은 클래스끼리, 신뢰도 높은 예측부터. 모델이 모르는 클래스의 라벨은
   //    어느 클래스 예측과도 짝이 될 수 있다 (그 자리를 '빠짐' 으로 띄우지 않게) — 단 **같은 클래스 짝을 먼저** 찾고 없을 때만
@@ -3977,13 +3981,14 @@ function computeFindings() {
   const pick = (p, ok) => {
     let best = -1, bestV = FIND.MATCH;
     labels.forEach((g, j) => {
-      if (gHit[j] || !ok(g)) return;
+      if (gHit[j] || gOff[j] || !ok(g)) return;
       const v = iouN(p, g);
       if (v >= bestV) { best = j; bestV = v; }
     });
     return best;
   };
   preds.forEach((p, i) => {
+    if (pOff[i]) return;
     let best = pick(p, (g) => g.cls === p.cls);
     if (best < 0) best = pick(p, (g) => !known.has(g.cls));
     if (best >= 0) { gHit[best] = true; pHit[i] = true; }
@@ -3993,9 +3998,10 @@ function computeFindings() {
   const used = new Set();
   // 2) 짝 없는 확신 예측
   preds.forEach((p, i) => {
-    if (pHit[i] || p.conf < FIND.HIGH || hidden(p)) return;
+    if (pHit[i] || p.conf < FIND.HIGH || pOff[i]) return;
     let jo = -1, io = 0, js = -1, is = 0;
     labels.forEach((g, j) => {
+      if (gOff[j]) return;
       const v = iouN(p, g);
       if (g.cls === p.cls) { if (v > is) { is = v; js = j; } }
       else if (v > io) { io = v; jo = j; }
@@ -4018,9 +4024,9 @@ function computeFindings() {
   });
   // 3) 모델이 아무것도 못 보는 라벨
   labels.forEach((g, j) => {
-    if (gHit[j] || used.has(j) || !known.has(g.cls) || hidden(g)) return;
+    if (gHit[j] || used.has(j) || !known.has(g.cls) || gOff[j]) return;
     if (Math.min(g.w * W, g.h * H) < FIND.MIN_SIDE) return;
-    const best = preds.reduce((m, p) => Math.max(m, iouN(p, g)), 0);
+    const best = preds.reduce((m, p, i) => (pOff[i] ? m : Math.max(m, iouN(p, g))), 0);
     if (best < FIND.NEAR) out.push({ kind: "unseen", pred: -1, label: j, iou: best });
   });
   return out.filter((f) => !S.predIgnore.has(findKey(f)));

@@ -267,9 +267,6 @@ class AutoLabeler:
                   + f" · 긴 변이 {t['min_side']}px 넘는 이미지에만 조각을 더한다"
                   + (f" · 차량끼리는 클래스가 달라도 IoU {t['class_iou']} 이상이면 하나만" if t["class_iou"] > 0 else ""),
                   flush=True)
-            # 빈 이미지로 예열한다 — 성분마다 낮은 기준(RAW_*)으로 원검출을 받아 첫 추론이 CUDA 초기화로 길어지면
-            # NMS 시간 제한에 걸려 검출이 잘릴 수 있다(LiveDetector·test_tiles 와 같은 이유)
-            model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=self.cfg.device, verbose=False)
             version += (f"+tiles{t['grid']}" + (f"s{t['small_px']:g}" if t["small_px"] > 0 else "")
                         + (f"v{t['verify_px']:g}" if t["verify_px"] > 0 else ""))
         # 통째의 차량 겹침 정리에 쓸 묶음 — 프로젝트 클래스로 옮겨지는 모델 번호 가운데, 옮겨 갈 **프로젝트 클래스 이름**이
@@ -284,6 +281,13 @@ class AutoLabeler:
                   " (predict.class_iou)", flush=True)
 
         total = len(targets)
+        if total:
+            import numpy as np
+
+            # 빈 이미지로 예열한다 — 첫 추론은 CUDA 초기화로 길어지는데 그 안에서 NMS 가 시간 제한을 넘기면 Ultralytics 가 검출을
+            # 도중에 자르고 경고만 낸다(LiveDetector·test_tiles 와 같은 이유 — 타일은 성분마다 낮은 기준 RAW_* 로 원검출을 받아 더
+            # 걸린다). 전에는 타일 모드만 예열해 통째 자동 라벨링의 첫 장이 잘릴 수 있었다(2026-12-12 리뷰)
+            model.predict(np.zeros((64, 64, 3), np.uint8), imgsz=imgsz, device=self.cfg.device, verbose=False)
 
         def changed(path: Path) -> None:
             report.skipped_changed += 1

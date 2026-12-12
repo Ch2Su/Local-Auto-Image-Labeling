@@ -1041,3 +1041,22 @@ def test_domain_review_keeps_the_old_embedding_cache_when_saving_fails(tmp_path,
         dr.embeddings(rows, tmp_path / "w.pt", 64, cache)
     with np.load(cache, allow_pickle=False) as z:
         assert z["ids"].tolist() == [1]
+
+
+def test_baseline_history_prints_a_record_measured_with_data(tmp_path, capsys):
+    """`test_baseline --data <yaml>` 의 기록은 장·박스 수가 None 이다 — 그런 기록이 하나라도 있으면 `--history` 가 표를 그리다
+    TypeError 로 멈췄다 (2026-12-12 리뷰). 모르는 수는 '-' 로 적는다."""
+    import json
+
+    import test_baseline
+
+    base = {"weights_name": "best.pt", "sha256": "abcdef0123", "imgsz": 1280, "split": "test", "domain": "all",
+            "domain_label": "전체", "map": 0.5, "classes": {"car": {"map": 0.6}}, "note": ""}
+    hist = tmp_path / "history.jsonl"
+    hist.write_text("\n".join(json.dumps({**base, "at": at, "images": n, "boxes": b})
+                              for at, n, b in (("2026-12-01T10:00:00", 77, 900), ("2026-12-12T10:00:00", None, None)))
+                    + "\n", encoding="utf-8")
+    test_baseline.print_history(hist)
+    rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("2026-12-")]
+    assert len(rows) == 2 and "77" in rows[0] and "900" in rows[0]
+    assert rows[1].split()[3:5] == ["-", "-"]

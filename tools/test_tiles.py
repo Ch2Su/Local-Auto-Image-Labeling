@@ -17,8 +17,9 @@
 - mAP: conf 0.001·NMS 0.7·max_det 300 (Ultralytics `val` 과 같은 조건, 매칭 함수도 같다). 모델이 아는
   클래스(0–6)의 평균을 먼저 보인다 — 운영 가중치 visible-3 은 pickup 을 몰라 평균에 0 이 끼기 때문이다.
 - 운영 조건: conf 0.25·NMS 0.6·max_det 100 (`predict:` 설정) 에서 IoU 0.5 로 맞춘 P·R·F1·FP 수와, 객체
-  크기별(640 입력으로 줄였을 때의 변 길이) 재현율. 자동 라벨링이 실제로 내는 것은 이쪽이다. 단 max_det 은 이 도구에 100 으로
-  박혀 있다 — 2026-12-03 에 predict.max_det 을 300 으로 올린 뒤에도 그대로라(옛 측정과 같은 조건), 한 장에 100개 넘게 내는
+  크기별(평가 입력 크기 `--imgsz` — 기본은 설정의 model.imgsz — 로 줄였을 때의 변 길이, 넓이의 제곱근) 재현율. 2026-12-12
+  리뷰 전에는 표에 늘 '640 입력 환산' 이라 적었다(계산은 처음부터 imgsz 기준 — 1280 으로 잰 결과의 칸은 1280 기준이다).
+  자동 라벨링이 실제로 내는 것은 이쪽이다. 단 max_det 은 이 도구에 100 으로 박혀 있다 — 2026-12-03 에 predict.max_det 을 300 으로 올린 뒤에도 그대로라(옛 측정과 같은 조건), 한 장에 100개 넘게 내는
   군중 장면이면 자동 라벨링보다 적게 센다.
 
 `full` 을 `model.val` 과 견준다(`--no-check-val` 로 끈다). **model.val 은 NMS 를 `multi_label=True` 로 돌려**
@@ -201,7 +202,8 @@ def aggregate(recs: list[dict], known: int) -> dict:
 
 
 # ---------------------------------------------------------------- 출력
-def print_domain(title: str, rows: list[tuple[str, dict, float]], names: list[str], known: int, op_conf: float) -> None:
+def print_domain(title: str, rows: list[tuple[str, dict, float]], names: list[str], known: int, op_conf: float,
+                 imgsz: int) -> None:
     base = rows[0][1]
     print(f"\n[{title}] {base['images']}장 / 박스 {base['boxes']}개   (맨 위 {rows[0][0]} 대비)")
     print(f"  {'변형':<18}{'mAP50-95':>9}{'(차)':>8}{'mAP50':>8}{'mAP8':>8}   {'P':>6}{'R':>6}{'F1':>6}{'FP':>7}{'(차)':>7}  {'초/장':>6}")
@@ -214,7 +216,7 @@ def print_domain(title: str, rows: list[tuple[str, dict, float]], names: list[st
     print(f"  {'변형':<18}" + "".join(f"{names[c][:7]:>9}" for c in range(known)))
     for name, a, _ in rows:
         print(f"  {name:<18}" + "".join(f"{a['per_class'].get(c, float('nan')):>9.4f}" for c in range(known)))
-    print(f"\n  객체 크기별 재현율 (운영 조건, 640 입력 환산 변 길이) ({title})")
+    print(f"\n  객체 크기별 재현율 (운영 조건, {imgsz} 입력 환산 변 길이) ({title})")
     print(f"  {'변형':<18}" + "".join(f"{lab + ' (' + str(base['recall_by_size'][lab][0]) + ')':>14}" for _, _, lab in SIZE_BINS))
     for name, a, _ in rows:
         print(f"  {name:<18}" + "".join(
@@ -297,7 +299,7 @@ def main():
             rows.append((v["name"], aggregate(sub, known), secs[v["name"]] / max(len(items), 1)))
         if not rows:
             continue
-        print_domain(label, rows, names, known, args.op_conf)
+        print_domain(label, rows, names, known, args.op_conf, imgsz)
         result["domains"][key] = {n: {k: a[k] for k in ("images", "boxes", "map_known", "map50_known", "map_all",
                                                          "per_class", "op", "recall_by_size")} | {"sec_per_img": s}
                                   for n, a, s in rows}

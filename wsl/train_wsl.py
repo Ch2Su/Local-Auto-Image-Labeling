@@ -65,9 +65,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import time
 from pathlib import Path
+
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")       # Ultralytics 를 import 하기 전에 — 모자란 패키지를 이 환경에 스스로
+# 깔지 않게(autolabel·eval_test.py·train_ignore.py 와 같은 기본, 이미 정한 값은 그대로). 2026-12-12 리뷰 전에는 없었다
 
 HOME = Path.home()
 DEFAULT_DATA = HOME / "datasets" / "visible" / "data.yaml"
@@ -151,6 +155,8 @@ def build_kwargs(args, data: Path, project: Path) -> tuple[dict, list[str]]:
         if v is not None:
             kw[key] = v
     ignored = sorted(k for k in kw if k in FIXED)
+    for k in ignored:            # 아래에서 덮지 않는 것(resume)도 빼야 '무시했습니다' 가 참이다 — 전에는 --hyp resume=… 가
+        del kw[k]                # 그대로 model.train 에 갔다(2026-12-12 리뷰. 이어하기는 --resume 으로)
     kw.update(
         data=str(data),
         device=0,

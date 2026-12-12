@@ -154,3 +154,32 @@ def test_the_priority_after_cropping_skips_a_box_the_masks_drop(cfg, store, run)
     assert code == 0 and "잘라 바꿈 1장" in out, out
     assert len(store.get_boxes(i)) == 2 and len(store.get_masks(i)) == 1
     assert store.get_image(i)["uncertainty"] == image_uncertainty([0.95]) != image_uncertainty([0.95, 0.5])
+
+
+def test_two_images_with_the_same_name_keep_both_originals(cfg, store, run):
+    """다른 폴더의 같은 이름 그림을 한 번에 자르면 보관 폴더에서 둘째가 첫째의 자르기 전 원본을 덮었다 (2026-12-12 리뷰 — POSIX 의
+    rename 은 조용히 바꾸고 Windows 에서는 shutil.move 가 copy2 로 덮는다). 둘째는 `<이름>__id<번호>` 로 옮기고, 정리된 그림의 라벨
+    파일도 같은 줄기로 짝을 맞추며, 목록의 kept_as 에 적는다."""
+    a = cfg.unlabeled / "cam-1" / "day1" / "f.jpg"
+    b = cfg.labeled / "images" / "cam-1" / "f.jpg"
+    i = put(store, a, (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    j = put(store, b, (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    Image.new("RGB", (100, 60), (200, 30, 30)).save(b, "JPEG", quality=90)      # 둘째는 다른 그림 — 덮이면 바이트가 같아진다
+    labels = cfg.labeled / "labels" / "cam-1"
+    labels.mkdir(parents=True)
+    (labels / "f.txt").write_text("2 0.250000 0.500000 0.200000 0.500000\n", encoding="utf-8")
+    want = {i: a.read_bytes(), j: b.read_bytes()}
+
+    code, out = run("--ids", f"{i},{j}", "--box", "0,0,50,60", "--apply")
+    assert code == 0 and "잘라 바꿈 2장" in out and "경고" not in out, out
+    kept = next((cfg.db.parent / "backups").glob("crop_*"))
+    assert sorted(p.read_bytes() for p in kept.glob("*.jpg")) == sorted(want.values())   # 두 원본이 다 남았다
+    rows = [ln.split("\t") for ln in (kept / "manifest.tsv").read_text(encoding="utf-8").splitlines()]
+    assert rows[0][-1] == "kept_as"
+    got = {int(r[0]): r[-1] for r in rows[1:]}
+    later = next(k for k, name in got.items() if name != "f.jpg")             # 먼저 옮긴 쪽은 옛 이름 그대로
+    assert sorted(got.values()) == ["f.jpg", f"f__id{later}.jpg"]
+    for image_id, name in got.items():
+        assert (kept / name).read_bytes() == want[image_id], name
+    label = Path(got[j]).stem + ".txt"                                       # 정리된 그림의 옛 라벨은 그 그림과 같은 줄기로
+    assert sorted(p.name for p in kept.iterdir()) == sorted(["manifest.tsv", *got.values(), label])

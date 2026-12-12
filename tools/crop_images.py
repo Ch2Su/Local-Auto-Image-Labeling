@@ -20,7 +20,8 @@
   같은 영역 좌표로 옮기고(다각형은 남길 영역으로 잘라서), 영역 밖으로 다 나간 것은 버린다.
 - 새 파일은 같은 폴더에 이름 끝 `_c<x1>-<y1>-<x2>-<y2>`(처음 통째 화면 기준 — 이미 잘린 이미지를 또 자르면 꼬리표를
   합친다), JPEG 95. 옛 파일은 지우지 않고 `<DB 폴더>/backups/crop_<시각>/` 로 옮긴다(목록 `manifest.tsv` 도 거기 —
-  이미지 이름이 든 목록이라 git 밖에 둔다).
+  이미지 이름이 든 목록이라 git 밖에 둔다). 그 폴더에 같은 이름이 이미 있으면(다른 폴더의 같은 이름 그림) `<이름>__id<번호>` 로
+  옮기고 목록의 `kept_as` 에 적는다(`keep_stem`).
 - DB 는 `store.replace_file(..., keep_status=True, source='crop')`: id·태그·도메인·카메라·상태 그대로, 이전 박스는 변경
   이력('자르기')에 남고, dhash 는 비운다(다음 분할 때 다시 잰다). 불확실도는 남은 박스로 다시 매긴다.
 - 자르기 전 이력으로는 되돌릴 수 없다 — 박스가 통째 화면 좌표라 서버가 막는다(409). 일괄 수정 묶음 되돌리기도 이
@@ -162,6 +163,19 @@ def backup_db(db: Path) -> tuple[Path, Path]:
     return bak, keep_dir
 
 
+def keep_stem(keep_dir: Path, old: Path, image_id: int, suffixes: tuple[str, ...]) -> str:
+    """보관 폴더에서 옛 그림(과 그 라벨 파일)이 쓸 이름 줄기 — 붙일 확장자 어느 것도 이미 있지 않은 것. 처음은 옛 이름 그대로,
+    겹치면 `<줄기>__id<번호>`(그래도 겹치면 `_2`·`_3`). 한 번에 자르는 그림 가운데 다른 폴더의 같은 이름이 있으면 전에는 둘째가 첫째의
+    **자르기 전 원본**을 덮었다(POSIX 의 rename 은 조용히 바꾸고, Windows 에서는 shutil.move 가 rename 실패 뒤 copy2 로 덮는다 — 2026-12-12
+    리뷰). 대소문자만 다른 이름은 그 디스크가 가리는 대로 따른다(`exists`)."""
+    n = 0
+    while True:
+        stem = old.stem if n == 0 else f"{old.stem}__id{image_id}" + (f"_{n}" if n > 1 else "")
+        if not any((keep_dir / (stem + s)).exists() for s in suffixes):
+            return stem
+        n += 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--config", default=None)
@@ -249,7 +263,7 @@ def main() -> int:
     bak, keep_dir = backup_db(cfg.db)
     print(f"\nDB 를 떠 두었다: {bak}")
     done, changed, stuck = 0, [], []
-    lines = ["id\tstatus\told_name\tnew_name\tsize\tn_before\tn_after"]
+    lines = ["id\tstatus\told_name\tnew_name\tsize\tn_before\tn_after\tkept_as"]   # kept_as = 보관 폴더의 이름(못 옮겼으면 빈칸)
     for r, before, after, new_masks in plan:
         old = Path(r["path"])
         img = cv2.imdecode(np.fromfile(str(old), np.uint8), cv2.IMREAD_COLOR)
@@ -275,19 +289,23 @@ def main() -> int:
             new.unlink(missing_ok=True)      # 도는 사이 검수 화면에서 바뀌었다 — 옛 파일·행 그대로
             changed.append(r["id"])
             continue
+        old_lbl = tidied_label(cfg, old)     # 정리된 이미지면 라벨 파일도 짝을 맞춘다(옛 것은 보관, 새 이름으로 새 박스)
+        has_lbl = old_lbl is not None and old_lbl.exists()
+        stem = keep_stem(keep_dir, old, r["id"], (old.suffix, old_lbl.suffix) if has_lbl else (old.suffix,))
+        kept = ""
         try:
-            shutil.move(str(old), str(keep_dir / old.name))
+            shutil.move(str(old), str(keep_dir / (stem + old.suffix)))
+            kept = stem + old.suffix
         except OSError as exc:               # DB 는 이미 새 파일 — 옛 파일은 그 자리에 남는다
             stuck.append(f"{r['id']}(옛 파일 옮기기: {exc})")
-        old_lbl = tidied_label(cfg, old)     # 정리된 이미지면 라벨 파일도 짝을 맞춘다(옛 것은 보관, 새 이름으로 새 박스)
-        if old_lbl is not None and old_lbl.exists():
+        if has_lbl:
             try:
-                shutil.move(str(old_lbl), str(keep_dir / old_lbl.name))
+                shutil.move(str(old_lbl), str(keep_dir / (stem + old_lbl.suffix)))
                 write_yolo_txt(old_lbl.with_name(new.stem + ".txt"), after)
             except (OSError, ValueError) as exc:   # 라벨 파일을 못 쓰면 그 장의 라벨만 건너뛰고 다음 장으로
                 stuck.append(f"{r['id']}(라벨 파일: {exc})")
         lines.append(f"{r['id']}\t{r['status']}\t{old.name}\t{new.name}\t{part.shape[1]}x{part.shape[0]}\t"
-                     f"{len(before)}\t{len(after)}")
+                     f"{len(before)}\t{len(after)}\t{kept}")
         done += 1
     (keep_dir / "manifest.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"잘라 바꿈 {done}장 · 옛 파일 {keep_dir}"

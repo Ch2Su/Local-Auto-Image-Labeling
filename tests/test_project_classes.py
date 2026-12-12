@@ -1661,7 +1661,7 @@ def test_merged_model_classes_are_deduplicated_and_unused_classes_are_filtered_f
     same_car = [[100, 100, 300, 260, 0.9, 0], [104, 102, 298, 262, 0.7, 1]]
     report, saved = label_with(cfg, store, Recording(names, [*same_car, [*far(4), 0.8, 2]]), i)
     assert saved == [(0, 0.9), (1, 0.8)] and report.merged == 1
-    assert asked == [[0, 1, 2]]
+    assert asked == [None, [0, 1, 2]]                 # 예열(거르지 않는 빈 그림) + 그 장
 
 
 # ───────────────────── 시작 모델 바꾸기 — 독립 검증(B1) 뒤 (2026-12-04) ─────────────────────

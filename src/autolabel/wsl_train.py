@@ -315,7 +315,8 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
 #   data·project·name : WSL 안의 경로 (config 의 wsl: 설정)
 #   workers·cache     : Linux 는 fork 라 워커가 싸고 cache: ram 을 쓸 수 있다 (wsl: 설정)
 #   device            : WSL 은 GPU 0.   exist_ok·plots : train_wsl.py 가 고정한다
-_WSL_OWN = frozenset({"data", "project", "name", "workers", "cache", "device", "exist_ok", "plots"})
+#   resume            : 이어하기는 train_wsl.py --resume 으로만(그 스크립트의 FIXED 와 같다 — 넘겨도 버린다)
+_WSL_OWN = frozenset({"data", "project", "name", "workers", "cache", "device", "exist_ok", "plots", "resume"})
 # 영숫자와 `_ . + - =` 만 쓰는 조각만 넘긴다. 처음 이유는 wsl.exe `--` 가 명령줄을 bash 로 넘겨 `$HOME` 이 풀리고 `a;b` 가 명령
 # 두 개가 되던 것이었다(2026-09-11 확인). 2026-11-29 부터 셸 없이(`--exec`, WslSettings.cmd) 부르지만, 받는 쪽(train_wsl.py
 # `--hyp KEY=VALUE`)이 값을 그대로 Ultralytics 인자로 넘기니 단순한 값만 받는 규칙은 그대로 둔다.

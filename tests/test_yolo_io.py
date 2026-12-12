@@ -242,3 +242,24 @@ def test_importing_the_package_turns_off_ultralytics_auto_install_unless_told_ot
 
     assert run({}) == "false"
     assert run({"YOLO_AUTOINSTALL": "true"}) == "true"
+
+
+def test_wsl_scripts_turn_off_autoinstall_before_ultralytics():
+    """wsl/ 의 스크립트는 autolabel 을 import 하지 않는다 — Ultralytics 를 부르는 것은 제가 `YOLO_AUTOINSTALL=false` 를 기본으로
+    둔다(첫 ultralytics import 보다 앞에서). train_wsl.py·probe_vram.py 에는 없었다(2026-12-12 리뷰 — 그 사이 train_ignore.py 의
+    주석은 'train_wsl.py 와 같은 까닭' 이라고 적고 있었다)."""
+    import re
+
+    from helpers import ROOT
+
+    line = 'os.environ.setdefault("YOLO_AUTOINSTALL", "false")'
+    found = []
+    for p in sorted((ROOT / "wsl").glob("*.py")):
+        text = p.read_text(encoding="utf-8")
+        first = re.search(r"^\s*(from|import) ultralytics", text, re.M)
+        if first is None:
+            continue
+        found.append(p.name)
+        assert re.search(rf"^{re.escape(line)}", text, re.M), p.name               # 맨 왼쪽 — 함수 안이 아니라 불러올 때
+        assert text.index(line) < first.start(), p.name
+    assert {"train_wsl.py", "probe_vram.py", "eval_test.py", "train_ignore.py"} <= set(found)
