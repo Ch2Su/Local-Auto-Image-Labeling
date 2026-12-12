@@ -37,7 +37,12 @@
      데이터셋으로 돈 학습만** 고른다(`trainer.uses_dataset`).
    - **사람이 멈춘 학습은 운영 가중치를 바꾸지 않는다(사용자 결정).** 끝까지 간 학습(조기 종료 포함)만 올리고 이전 것을 `best.prev.pt` 로
      남긴다. 멈춘 학습은 로그 끝에 그 학습의 best.pt 경로를 찍는다 — 쓰려면 손으로 복사한다. 규칙은 `trainer.promote_if_finished` 한
-     곳이고, 예외 둘(운영 가중치가 없을 때·마지막 epoch 에서 멈춘 때)은 그 머리말에 있다(`tests/test_promote.py`).
+     곳이고, 예외 둘(운영 가중치가 없을 때·마지막 epoch 에서 멈춘 때)은 그 머리말에 있다(`tests/test_promote.py`). **val 을 train 에서
+     빌린 학습도 같다**(2026-12-13 사용자 결정 — 운영 가중치가 있으면 올리지 않는다. Windows·WSL 의 새 학습·이어 학습 모두, 이어 학습은
+     학습을 시작할 때의 기록을 따른다 — `tests/test_resume_dataset.py`).
+   - **이어 학습은 학습을 시작할 때의 세트 기록(학습 폴더의 `dataset_fingerprint.json`)과 지금 세트를 견준다** — 클래스 이름·순서·개수가
+     다르면 막고, 그림·라벨만 다르면 경고한다(`trainer.check_resume_record`, 2026-12-13 사용자 결정). WSL 은 기록을 사본 옆에
+     남겨(`wsl/dataset_fingerprint.py --save`) `train_wsl.py` 가 학습이 시작될 때 학습 폴더로 옮기고, 이어 학습은 **WSL 사본을 다시 잰다**.
    - 끝난 학습의 `epochN.pt` 는 지워도 되지만(`best.pt`·`last.pt`·그래프·`results.csv` 만 남긴다) **지우기 전에 물을 것.** WSL 안에서
      지워도 WSL 의 `ext4.vhdx`(이 PC 의 위치는 `CLAUDE.local.md`)는 저절로 줄지 않는다.
 9. **Windows 는 VRAM 이 모자라도 OOM 을 내지 않고 공유 메모리로 넘겨 조용히 느려진다**(배치당 1.3초 → 45초, 사람이 PC 를 쓸 때만). 판별은

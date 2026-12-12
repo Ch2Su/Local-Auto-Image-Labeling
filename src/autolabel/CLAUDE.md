@@ -21,14 +21,22 @@
   장치는 CUDA 가 없어도 바꾸지 않고, `auto` 는 MPS 를 고르지 않는다(사용자 결정 — devices.py 머리말).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
-  - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`, 2026-12-12 리뷰 01): 그림 폴더(`Config.image_roots()`)와 같거나
-    그 위·안이면, 또는 이 프로그램이 만든 세트가 아니면(표식 `.autolabel_dataset.json` 이 없고 맨 위에 세트 말고 다른 것이 있거나
-    `data.yaml` 의 `path` 끝 이름이 다르면) 아무것도 지우지 않고 멈춘다. 표식 전의 세트·다른 드라이브로 옮긴 프로젝트의 세트는 모양과
-    폴더 이름으로 알아본다. **세트에 파일을 새로 넣는 길을 만들면 `_DATASET_ENTRIES` 에 넣을 것.**
+  - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`·`_folder_problem`, 2026-12-12 리뷰 01·12-13 후속 리뷰 P1): 그림
+    폴더(`Config.image_roots()`)와 같거나 그 위·안이면, 또는 이 DB 가 만든 세트로 알아볼 수 없으면 아무것도 지우지 않고 멈춘다(사용자
+    결정 — **소유가 불분명하면 지우기보다 멈춘다**). 표식 `.autolabel_dataset.json` 은 이 DB 를 가리켜야 한다(절대경로나 세트 기준
+    `db_rel` — 프로젝트를 통째로 옮겨도 맞는다). **적힌 다른 DB 가 지금 없다고 지우지 말 것**(외장 드라이브를 뺀 것과 가를 수 없다).
+    표식이 없거나 깨진 폴더(표식 전의 세트·쓰다 멈춘 표식)는 맨 위가 세트의 이름뿐이고 images·labels·ignore 의 파일 이름이 모두
+    `dataset_stem` 꼴(`__<8자리>`)이고 `data.yaml` 의 `path` 끝 이름이 같을 때만 지운다. **세트에 파일을 새로 넣는 길을 만들면
+    `_DATASET_ENTRIES` 에 넣고, 그 이름이 `dataset_stem` 꼴이 아니면 `_folder_problem` 도 볼 것.**
   - **val 로 배정된 승인 이미지가 있는데 원본이 다 없어 val 이 비면 멈춘다**(`BuildReport.val_missing`). train 한 장을 val 로 빌리는 것은
     val 배정이 아예 없을 때(첫 학습)뿐이고, 그때는 요약에 `[알림]` 으로 말한다.
-  - 학습이 시작되면 학습 폴더에 세트 지문(`dataset_fingerprint.json` — 라벨 바이트·그림 크기·클래스 이름)을 남기고, 이어 학습
-    (`ensure_resume_dataset`)이 지금 세트와 견줘 다르면 `[경고]` 한다(막지는 않는다). WSL 학습(`wsl/train_wsl.py`)은 아직 남기지 않는다.
+  - **학습이 시작되면**(학습 폴더가 정해지는 시작 콜백 — 강제로 끊겨도 남게) 학습 폴더에 세트 기록(`dataset_fingerprint.json` —
+    `trainer.dataset_record`: 그림·라벨·ignore 의 내용 전부의 SHA-256 지문·클래스 이름·val 을 빌렸는가)을 남긴다. 이어 학습
+    (`check_resume_record`)은 **클래스 이름·순서·개수가 다르면 막고**, 그림·라벨만 다르면 `[경고]` 한다(사용자 결정, 2026-12-13). 기록이
+    없는 옛 학습은 체크포인트의 클래스와 견준다. **WSL**: 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save`) 사본 옆에
+    두고 `train_wsl.py` 가 새 학습이 시작될 때 학습 폴더로 옮긴다. 이어 학습은 기록끼리가 아니라 **지금 WSL 사본을 다시 잰다**.
+  - **val 을 빌린 학습은 운영 가중치가 있으면 올리지 않는다**(`promote_if_finished(borrowed=)` — Windows·WSL 의 새 학습·이어 학습 모두,
+    이어 학습은 기록의 `val_borrowed` 를 따른다. 사용자 결정 2026-12-13).
 - 학습 요약의 '분할마다 박스가 없는 클래스'(`trainer.BuildReport.class_gaps`)는 알리기만 한다(막지 않고 최소 박스 수 문턱도 없다).
 - **프로젝트마다 앱을 따로 만든다**(`server.create_multi_app`) — '현재 프로젝트' 를 서버에 하나 두고 바꾸는 방식은 쓰지 말 것(자동
   저장 때문에 탭 두 개가 엉뚱한 프로젝트에 저장한다). **GPU 작업(predict·train·resume·train_wsl·resume_wsl)은 프로젝트를 가로질러
@@ -255,6 +263,7 @@
 | 영상 캡처 API(`capture/…`·`state`·`jobs/predict`) | `tools/auto_capture.py` |
 | `trainer.py` 의 resume.pt 남기기·이어하기·`trim_results_csv`·`attach_callbacks` | `wsl/train_wsl.py` 의 같은 일·`trim_results_csv`·`attach`(Windows 코드를 import 하지 않는다 — 루트 함정 8) |
 | `eta.parse_mark`(`EPOCH_DONE=k/N`) | `wsl/train_wsl.py` 의 `mark_epochs` |
+| `trainer.dataset_record`·`_class_names`·`RECORD_VERSION`·`RUN_DATASET` | `wsl/dataset_fingerprint.py`(WSL 사본을 잰다 — 프로젝트 코드를 import 하지 않는다)·`wsl/train_wsl.py` 의 `RUN_RECORD` (`test_resume_dataset`) |
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |

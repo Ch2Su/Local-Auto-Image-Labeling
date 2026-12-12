@@ -62,7 +62,7 @@ def cmd_scan(args) -> int:
 
 
 def _weights_line(info: dict) -> str:
-    """학습 요약의 가중치 줄 — 운영 가중치로 올렸으면 그 경로, 안 올렸으면(멈춘 학습 — trainer.promote_if_finished) 이
+    """학습 요약의 가중치 줄 — 운영 가중치로 올렸으면 그 경로, 안 올렸으면(멈춘 학습·val 을 빌린 학습 — trainer.promote_if_finished) 이
     학습의 best.pt 다. 올리지 않았는데 운영 가중치 경로를 찍으면 그 파일이 이번 학습의 결과로 읽힌다."""
     if info.get("promoted", True):
         return f"  가중치    : {info['weights']}"

@@ -1,0 +1,350 @@
+"""이어 학습이 세트가 바뀐 것을 알고, 클래스가 바뀌었으면 막는가 — Windows(`trainer.ensure_resume_dataset`)·WSL(`wsl_train.train(resume=True)`)
+(2026-12-13 후속 리뷰 P2, 사용자 결정). 학습은 돌리지 않는다 — 가짜 YOLO 와 흉내 낸 WSL 출력만.
+
+- 세트 지문은 그림·라벨·ignore 의 **내용 전부**(SHA-256)와 data.yaml 의 클래스 이름이다. 전에는 그림을 크기만 봐서 크기가 같은 채
+  바뀐 그림을 못 갈랐다(승인 508장·747MB 를 통째로 해시하는 데 Windows 2.0초·WSL 1.9초 — 2026-12-13 실측).
+- 학습 폴더의 기록(`dataset_fingerprint.json`)에는 지문·클래스 이름·val 을 train 에서 빌렸는지를 **학습이 시작될 때** 남긴다(강제로
+  끊겨도 남는다). WSL 은 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save`) 사본 옆에 두고, `train_wsl.py` 가 학습 폴더가
+  정해지면 그것을 옮겨 둔다(`keep_dataset_record` — 새 학습만, 인자·정지 파일은 그대로).
+- 이어 학습은 클래스 이름·순서·개수가 다르면 **막고**, 그림·라벨만 다르면 **경고**한다. WSL 은 기록끼리가 아니라 **지금 WSL 사본**을
+  다시 재어 견준다. 기록이 없는 옛 학습은 클래스를 체크포인트의 이름과 견준다.
+- val 을 빌린 학습은 이어 학습에서도 빌린 학습이다(운영 가중치를 바꾸지 않는다 — 규칙은 `test_promote.py`).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from PIL import Image
+
+from autolabel import trainer, wsl_train
+from autolabel.trainer import RUN_DATASET, build_dataset
+from helpers import CLASSES, ROOT, box, far_hashes
+
+CAR = CLASSES.index("car")
+
+
+def picture(store, image_id: int, k: int) -> None:
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 36), (40 * k, 90, 150)).save(path, quality=90)
+
+
+@pytest.fixture
+def photos(store, add_image):
+    """카메라 셋(train·val·test 고정 분할)에 한 장씩 — 진짜 작은 JPEG."""
+    hashes = far_hashes(3)
+    ids = {}
+    for k, sp in enumerate(("train", "val", "test")):
+        ids[sp] = add_image(f"{sp}.jpg", camera=f"cam-{k}", boxes=[box(CAR)], dhash=hashes[k], split=sp)
+        picture(store, ids[sp], k)
+    return ids
+
+
+@pytest.fixture
+def lone(store, add_image):
+    """train 한 장뿐 — val 배정이 없어 train 을 빌린다(첫 학습)."""
+    i = add_image("one.jpg", camera="cam-0", boxes=[box(CAR)], dhash=far_hashes(1)[0], split="train")
+    picture(store, i, 1)
+    return i
+
+
+@pytest.fixture
+def run(cfg, tmp_path) -> Path:
+    """운영 가중치가 이미 있고, 학습 폴더에 best.pt·resume.pt 가 있다."""
+    cfg.weights.parent.mkdir(parents=True, exist_ok=True)
+    cfg.weights.write_bytes(b"operating")
+    d = tmp_path / "runs" / "visible"
+    (d / "weights").mkdir(parents=True)
+    (d / "weights" / "best.pt").write_bytes(b"this run")
+    (d / "weights" / "resume.pt").write_bytes(b"snapshot")
+    return d
+
+
+def fake_yolo(monkeypatch, run: Path, *, crash: bool):
+    """가짜 YOLO — `train()` 은 학습 폴더를 정한 뒤 시작 콜백만 부른다. crash 면 강제로 끊긴 것처럼 거기서 예외를 낸다."""
+
+    class FakeYOLO:
+        def __init__(self, *_a, **_k):
+            self.cbs = {}
+
+        def add_callback(self, name, fn):
+            self.cbs.setdefault(name, []).append(fn)
+
+        def train(self, **_kw):
+            for fn in self.cbs.get("on_pretrain_routine_start", []):
+                fn(SimpleNamespace(save_dir=str(run)))
+            if crash:
+                raise KeyboardInterrupt("강제 종료")
+            return SimpleNamespace(save_dir=str(run), results_dict={})
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FakeYOLO))
+
+
+def record_of(run: Path) -> dict:
+    return json.loads((run / RUN_DATASET).read_text(encoding="utf-8"))
+
+
+def flip_a_byte(pic: Path) -> None:
+    """크기는 그대로 두고 내용만 바꾼다."""
+    data = bytearray(pic.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    pic.write_bytes(bytes(data))
+
+
+def set_names(root: Path, names: list[str]) -> None:
+    spec = root / "data.yaml"
+    d = yaml.safe_load(spec.read_text(encoding="utf-8"))
+    d["names"] = {i: n for i, n in enumerate(names)}
+    spec.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False, width=10_000), encoding="utf-8")
+
+
+CHANGED = {
+    "renamed": ["persons", *CLASSES[1:]],
+    "reordered": [CLASSES[1], CLASSES[0], *CLASSES[2:]],
+    "added": [*CLASSES, "barrier"],
+    "dropped": CLASSES[:-1],
+}
+
+
+# ---- 지문 ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_fingerprint_sees_a_picture_changed_at_the_same_size(cfg, store, photos):
+    build_dataset(cfg, store)
+    before = trainer.dataset_fingerprint(cfg.dataset)
+    flip_a_byte(next((cfg.dataset / "images" / "train").iterdir()))
+    assert trainer.dataset_fingerprint(cfg.dataset) != before
+
+
+@pytest.mark.parametrize("which", ["photos", "lone"])
+def test_training_records_classes_and_borrowed_val_when_it_starts(cfg, store, request, tmp_path, monkeypatch, which):
+    """기록은 학습 폴더가 정해질 때 남는다 — 학습이 곧바로 끊겨도 있다."""
+    request.getfixturevalue(which)
+    run = tmp_path / "runs" / "train7"
+    fake_yolo(monkeypatch, run, crash=True)
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train(cfg, store)
+    rec = record_of(run)
+    assert rec["names"] == store.get_classes() == CLASSES
+    assert rec["val_borrowed"] is (which == "lone")
+    assert rec["fingerprint"] == trainer.dataset_fingerprint(cfg.dataset)
+
+
+# ---- Windows 이어 학습 ----------------------------------------------------------------------------------------------------------
+
+
+def started(cfg, store, tmp_path, monkeypatch) -> Path:
+    """학습을 시작했다가 강제로 끊긴 학습 폴더."""
+    run = tmp_path / "runs" / "train"
+    fake_yolo(monkeypatch, run, crash=True)
+    with pytest.raises(KeyboardInterrupt):
+        trainer.train(cfg, store)
+    return run
+
+
+@pytest.mark.parametrize("change", list(CHANGED))
+def test_resume_refuses_a_set_with_other_classes(cfg, store, photos, tmp_path, monkeypatch, change):
+    run = started(cfg, store, tmp_path, monkeypatch)
+    set_names(cfg.dataset, CHANGED[change])                        # 그 사이 다른 클래스로 세트를 다시 만들었다
+    with pytest.raises(RuntimeError, match="클래스"):
+        trainer.ensure_resume_dataset(cfg, store, run)
+
+
+def test_resume_refuses_a_set_rebuilt_from_a_db_with_another_class(cfg, store, photos, tmp_path, monkeypatch):
+    """세트가 없어 DB 로 다시 만드는 길 — 그 사이 클래스를 하나 더했다."""
+    run = started(cfg, store, tmp_path, monkeypatch)
+    shutil.rmtree(cfg.dataset)
+    store.add_class("barrier")
+    with pytest.raises(RuntimeError, match="클래스"):
+        trainer.ensure_resume_dataset(cfg, store, run)
+
+
+def test_resume_only_warns_when_a_picture_changed(cfg, store, photos, tmp_path, monkeypatch, capsys):
+    run = started(cfg, store, tmp_path, monkeypatch)
+    capsys.readouterr()
+    trainer.ensure_resume_dataset(cfg, store, run)
+    assert "[경고]" not in capsys.readouterr().out                    # 그대로면 말이 없다
+    flip_a_byte(next((cfg.dataset / "images" / "val").iterdir()))
+    trainer.ensure_resume_dataset(cfg, store, run)                   # 막지 않는다
+    assert "이 학습을 시작할 때의 세트와 다릅니다" in capsys.readouterr().out
+
+
+def test_an_old_record_without_classes_is_checked_against_the_checkpoint(cfg, store, photos, tmp_path, monkeypatch):
+    """클래스를 적지 않던 기록(또는 기록이 없는 학습) — 체크포인트의 클래스 이름과 견준다."""
+    build_dataset(cfg, store)
+    run = tmp_path / "runs" / "old"
+    run.mkdir(parents=True)
+    (run / RUN_DATASET).write_text(json.dumps({"fingerprint": "0" * 64}), encoding="utf-8")
+    monkeypatch.setattr(trainer, "_ckpt_names", lambda ckpt: CHANGED["reordered"], raising=False)
+    with pytest.raises(RuntimeError, match="클래스"):
+        trainer.ensure_resume_dataset(cfg, store, run, ckpt=run / "weights" / "resume.pt")
+    monkeypatch.setattr(trainer, "_ckpt_names", lambda ckpt: list(CLASSES))
+    trainer.ensure_resume_dataset(cfg, store, run, ckpt=run / "weights" / "resume.pt")     # 같으면 이어 간다
+
+
+def resume_windows(cfg, store, run: Path, monkeypatch) -> dict:
+    point = trainer.ResumePoint(ckpt=run / "weights" / "resume.pt", epoch=4, total_epochs=10, run_dir=run, kind="resume.pt")
+    monkeypatch.setattr(trainer, "find_resume_point", lambda cfg: point)
+    fake_yolo(monkeypatch, run, crash=False)
+    return trainer.resume_train(cfg, store)
+
+
+def test_a_borrowed_val_stays_borrowed_through_a_windows_resume(cfg, store, lone, run, monkeypatch, capsys):
+    """val 을 빌려 시작한 학습 — 이어서 끝까지 가도 운영 가중치를 바꾸지 않는다(그 사이 세트가 바뀌었어도 기록을 따른다)."""
+    build_dataset(cfg, store)
+    trainer.record_run_dataset(run, trainer.dataset_record(cfg.dataset))
+    assert record_of(run)["val_borrowed"] is True
+    # 그 사이 세트에 train 에 없는 val 그림이 생겼다 — 지금 세트만 보면 빌린 것이 아니다
+    shutil.copy2(next((cfg.dataset / "images" / "val").iterdir()), cfg.dataset / "images" / "val" / "other__0badcafe.jpg")
+    assert trainer.dataset_record(cfg.dataset)["val_borrowed"] is False
+    out = resume_windows(cfg, store, run, monkeypatch)
+    assert cfg.weights.read_bytes() == b"operating"
+    assert (out["promoted"], out["val_borrowed"]) == (False, True)
+    assert "빌린 학습" in capsys.readouterr().out
+
+
+# ---- WSL ----------------------------------------------------------------------------------------------------------------------
+
+
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "wsl" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("which", ["photos", "lone"])
+def test_the_wsl_script_measures_the_set_like_windows(cfg, store, request, tmp_path, which):
+    """`wsl/dataset_fingerprint.py` 는 프로젝트 코드를 import 하지 않는다 — Windows 쪽 `trainer.dataset_record` 와 같은 값을 내는가."""
+    request.getfixturevalue(which)
+    build_dataset(cfg, store)
+    copy = tmp_path / "wsl_copy"
+    shutil.copytree(cfg.dataset, copy)
+    want = trainer.dataset_record(cfg.dataset)
+    assert want["val_borrowed"] is (which == "lone")
+    assert load_script("dataset_fingerprint").dataset_record(copy) == want
+    r = subprocess.run([sys.executable, str(ROOT / "wsl" / "dataset_fingerprint.py"), str(copy), "--save"],
+                       capture_output=True, text=True, encoding="utf-8", timeout=120,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert r.returncode == 0, r.stderr
+    line = [s for s in r.stdout.splitlines() if s.startswith("DATASET_RECORD=")]
+    assert json.loads(line[-1].partition("=")[2]) == want
+    assert json.loads((copy / RUN_DATASET).read_text(encoding="utf-8")) == want
+
+
+class FakeModel:
+    def __init__(self) -> None:
+        self.cbs: dict[str, list] = {}
+
+    def add_callback(self, event: str, fn) -> None:
+        self.cbs.setdefault(event, []).append(fn)
+
+    def fire(self, event: str, trainer_) -> None:
+        for fn in self.cbs.get(event, []):
+            fn(trainer_)
+
+
+def test_train_wsl_keeps_the_copys_record_in_the_run_folder_when_it_starts(tmp_path):
+    """새 학습이 학습 폴더를 정하면(시작 콜백) 사본 옆의 기록을 그 폴더로 옮겨 둔다 — 강제로 끊겨도 남는다. 이미 있으면 덮지 않는다.
+    기록이 없는 세트(DetectView 등 다른 곳이 부르는 학습)는 아무 일도 하지 않는다."""
+    tw = load_script("train_wsl")
+    data = tmp_path / "ds" / "data.yaml"
+    data.parent.mkdir()
+    data.write_text("names: {0: car}\n", encoding="utf-8")
+    (data.parent / RUN_DATASET).write_text('{"fingerprint": "a"}', encoding="utf-8")
+    model = FakeModel()
+    tw.keep_dataset_record(model, data)
+    run = tmp_path / "runs" / "visible2"
+    model.fire("on_pretrain_routine_start", SimpleNamespace(save_dir=str(run)))
+    assert (run / RUN_DATASET).read_text(encoding="utf-8") == '{"fingerprint": "a"}'
+    (data.parent / RUN_DATASET).write_text('{"fingerprint": "b"}', encoding="utf-8")
+    model.fire("on_pretrain_routine_start", SimpleNamespace(save_dir=str(run)))
+    assert (run / RUN_DATASET).read_text(encoding="utf-8") == '{"fingerprint": "a"}'
+
+    other = tmp_path / "other" / "data.yaml"                         # 기록 없는 세트
+    other.parent.mkdir()
+    model = FakeModel()
+    tw.keep_dataset_record(model, other)
+    elsewhere = tmp_path / "runs" / "dv"
+    model.fire("on_pretrain_routine_start", SimpleNamespace(save_dir=str(elsewhere)))
+    assert not (elsewhere / RUN_DATASET).exists()
+
+
+def test_a_hand_sync_drops_the_last_record_beside_the_copy():
+    """손으로 `sync_dataset.sh` 를 돌리면 지난번 웹 UI 학습이 사본 옆에 남긴 기록이 낡는다 — 복사하기 전에 지우는가(남으면 손으로 띄운
+    새 학습이 그것을 학습 폴더로 옮겨, 이어 학습이 다른 세트의 기록과 견준다). .sh 는 돌리지 않고 글자로 본다(tests/CLAUDE.md)."""
+    lines = [s.strip() for s in (ROOT / "wsl" / "sync_dataset.sh").read_text(encoding="utf-8").splitlines()
+             if s.strip() and not s.strip().startswith("#")]
+    drop = lines.index(f'rm -f "$DST/{RUN_DATASET}"')
+    first_copy = next(k for k, s in enumerate(lines) if s.startswith(("rsync", "cp ")))
+    assert drop < first_copy
+    assert load_script("train_wsl").RUN_RECORD == load_script("dataset_fingerprint").RUN_RECORD == RUN_DATASET
+
+
+def test_train_wsl_keeps_the_record_only_for_a_new_training():
+    """이어 학습 갈래에서는 붙이지 않는다 — 붙이면 지금 사본의 기록이 학습을 시작할 때의 기록인 척한다."""
+    import inspect
+
+    src = inspect.getsource(load_script("train_wsl").main)
+    resume_part, _, new_part = src.partition("    else:\n        opt = ")
+    assert "keep_dataset_record" not in resume_part and "keep_dataset_record(model, data)" in new_part
+
+
+def wsl_resume(cfg, run: Path, monkeypatch, now: dict, *, stopped: bool = False) -> tuple[dict, list]:
+    settings = SimpleNamespace(distro="T", python="py", project="/runs", dataset="/data", name="visible", workers=1,
+                               cache="ram", stop_file=run.parent / "STOP", cmd=lambda *a: list(a),
+                               unc=lambda p: run if p == "/runs/visible" else Path(p))
+    monkeypatch.setattr(wsl_train, "check", lambda cfg: (True, ""))
+    monkeypatch.setattr(wsl_train, "to_linux", lambda p: Path(p).as_posix())
+    monkeypatch.setattr(wsl_train.WslSettings, "from_cfg", classmethod(lambda cls, cfg: settings))
+    point = trainer.ResumePoint(ckpt=run / "weights" / "resume.pt", epoch=4, total_epochs=10, run_dir=run, kind="resume.pt",
+                                data="/data/data.yaml")
+    monkeypatch.setattr(wsl_train, "find_resume", lambda cfg: point)
+    measured: list = []
+    monkeypatch.setattr(wsl_train, "wsl_dataset_record", lambda s, save=False: measured.append(save) or now, raising=False)
+    monkeypatch.setattr(wsl_train, "_read_metrics", lambda run_dir: {})
+    started: list = []
+
+    def stream(cmd, job, on_cancel=None, keep_cancel=None):
+        started.append(cmd)
+        return 0, f"RESULT_DIR=/runs/visible\nSTOPPED={int(stopped)}\n", False
+
+    monkeypatch.setattr(wsl_train, "_stream", stream)
+    out = wsl_train.train(cfg, None, SimpleNamespace(cancel_requested=False), resume=True)
+    return out, measured + [("started", len(started))]
+
+
+def then(**kw) -> dict:
+    return {"version": 2, "fingerprint": "a" * 64, "names": list(CLASSES), "val_borrowed": False, **kw}
+
+
+def test_wsl_resume_refuses_a_copy_with_other_classes(cfg, run, monkeypatch):
+    (run / RUN_DATASET).write_text(json.dumps(then()), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="클래스"):
+        wsl_resume(cfg, run, monkeypatch, then(names=CHANGED["reordered"]))
+
+
+def test_wsl_resume_measures_the_wsl_copy_itself(cfg, run, monkeypatch, capsys):
+    """기록 파일끼리가 아니라 지금 WSL 사본을 다시 잰다(저장은 하지 않는다) — 내용이 바뀌었으면 경고하고 이어 간다."""
+    (run / RUN_DATASET).write_text(json.dumps(then()), encoding="utf-8")
+    _, measured = wsl_resume(cfg, run, monkeypatch, then(fingerprint="b" * 64))
+    assert measured == [False, ("started", 1)]
+    assert "이 학습을 시작할 때의 세트와 다릅니다" in capsys.readouterr().out
+
+
+def test_wsl_resume_keeps_a_borrowed_val(cfg, run, monkeypatch, capsys):
+    (run / RUN_DATASET).write_text(json.dumps(then(val_borrowed=True)), encoding="utf-8")
+    out, _ = wsl_resume(cfg, run, monkeypatch, then(val_borrowed=False))
+    assert cfg.weights.read_bytes() == b"operating"
+    assert (out["promoted"], out["val_borrowed"]) == (False, True)
+    assert "빌린 학습" in capsys.readouterr().out

@@ -30,6 +30,10 @@
   (예: optimizer=auto — 지금 데이터에서는 MuSGD lr 0.01 을 고른다).
 - **직접 실행** — 아래 DEFAULTS 를 쓴다. `--hyp` 와 `--epochs` 등이 그 위를 덮는다.
 
+**세트 기록** — 웹 UI 버튼은 사본을 복사한 뒤 그 옆에 `dataset_fingerprint.json`(지문·클래스·val 빌림 — `wsl/dataset_fingerprint.py`)을
+남긴다. 새 학습은 학습 폴더가 정해질 때 그것을 학습 폴더로 옮겨 두고(`keep_dataset_record` — 없으면 아무 일도 안 한다), 웹 UI 의 이어
+학습이 지금 사본을 다시 재어 견준다. 인자·정지 파일·`RESULT_DIR` 줄은 그대로다(2026-12-13).
+
 WSL 쪽이 따로 정하는 것은 data·project·name(WSL 경로)과 workers·cache 뿐이다.
 WSL 은 Linux 라 **`cache: ram` 을 쓸 수 있다.** Windows 는 spawn 이라 RAM 캐시를
 워커마다 통째로 피클하다 죽지만(CLAUDE.md 함정 2), Linux 는 fork 라 공짜다. 원래
@@ -242,6 +246,31 @@ def mark_epochs(model) -> None:
     model.add_callback("on_fit_epoch_end", _mark)
 
 
+RUN_RECORD = "dataset_fingerprint.json"     # src/autolabel/trainer.py 의 RUN_DATASET·wsl/dataset_fingerprint.py 와 같은 이름
+
+
+def keep_dataset_record(model, data: Path) -> None:
+    """**새 학습**이 학습 폴더를 정하면(시작 콜백) 세트 사본 옆의 기록(`dataset_fingerprint.json`)을 그 폴더로 옮겨 둔다 (2026-12-13 후속
+    리뷰 P2). 웹 UI 의 WSL 학습이 사본을 복사한 직후 `wsl/dataset_fingerprint.py --save` 로 남긴 기록이고, 이어 학습이 지금 사본을 다시
+    재어 이것과 견준다(클래스가 다르면 막고 그림·라벨만 다르면 경고). 시작할 때 옮기니 학습이 강제로 끊겨도 남는다.
+
+    이미 있으면 덮지 않는다. 사본 옆에 기록이 없으면(직접 돌리거나 DetectView 가 부르는 학습) 아무 일도 하지 않는다 — 인자·정지
+    파일·`RESULT_DIR` 줄은 그대로다. **이어 학습에는 붙이지 않는다**(붙이면 지금 사본의 기록이 학습을 시작할 때의 기록인 척한다).
+    """
+    src = Path(data).parent / RUN_RECORD
+
+    def _keep(trainer) -> None:
+        dst = Path(trainer.save_dir) / RUN_RECORD
+        try:
+            if src.is_file() and not dst.exists():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+        except OSError as exc:          # 기록을 못 남겨도 학습은 한다 — 이어 학습이 체크포인트의 클래스로만 견주게 된다
+            print(f"[경고] 세트 기록을 학습 폴더에 남기지 못했습니다({exc}).", flush=True)
+
+    model.add_callback("on_pretrain_routine_start", _keep)
+
+
 # ------------------------------------------------------------------ 이어하기
 
 def ckpt_meta(path: Path) -> tuple[int, int] | None:
@@ -401,6 +430,7 @@ epoch       : {g['epochs']}  (patience {g['patience']}, close_mosaic {g['close_m
         model = YOLO(args.model)
         attach(model, stop_file, state, args.stop_at)
         mark_epochs(model)
+        keep_dataset_record(model, data)
         results = model.train(**kw)
 
     # 멈추는 데 쓴 STOP 은 지운다. 남겨 두면 '아직 멈추는 중인가' 헷갈린다.

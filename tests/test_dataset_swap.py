@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import pytest
@@ -101,9 +103,10 @@ def test_caches_of_the_old_set_go_before_building(cfg, store, photos):
 
 
 def test_leftovers_of_a_crash_are_cleared(cfg, store, photos):
+    """멈춘 만들기의 잔재(표식 없음) — 세트가 붙이는 이름(`이름__<8자리>`)이라 알아보고 치운다. 다른 이름이면 남의 것이다(아래 P1)."""
     root = cfg.dataset
     for tag in ("building", "old"):
-        stale = root.with_name(f"{root.name}.{tag}") / "images" / "x.jpg"
+        stale = root.with_name(f"{root.name}.{tag}") / "images" / "x__0123abcd.jpg"
         stale.parent.mkdir(parents=True)
         stale.write_bytes(b"x")
     build_dataset(cfg, store)
@@ -211,6 +214,104 @@ def test_an_old_set_without_the_marker_is_still_rebuilt(cfg, store, photos):
     assert (root / DATASET_MARKER).is_file() and leftovers(root) == []
 
 
+# ---- 표식과 모양을 어디까지 믿나 (2026-12-13 후속 리뷰 P1) ------------------------------------------------------------------------------
+# 전에는 표식 파일이 있기만 하면, 또는 맨 위 이름이 세트의 것(images·labels·…)뿐이면 우리 것으로 보고 통째로 지웠다 — 임시 폴더에서
+# 개인 사진·다른 프로젝트의 세트·깨진 표식이 든 폴더가 지워지는 것을 재현했다. 이제 표식은 **이 DB** 를 가리켜야 하고(적힌 다른 DB 가
+# 지금 안 보여도 — 외장 드라이브가 빠졌을 수 있다 — 지우지 않는다), 표식 없는 폴더는 그림·라벨 이름이 모두 세트가 붙이는
+# `이름__<8자리>` 꼴이어야 한다(사용자 결정 — 소유가 불분명하면 지우기보다 멈춘다).
+
+PLACES = ["", ".building", ".old"]
+
+
+def place(root: Path, tag: str) -> Path:
+    return root.with_name(root.name + tag)
+
+
+@pytest.mark.parametrize("tag", PLACES)
+def test_an_unmarked_folder_of_pictures_is_left_alone(cfg, store, photos, tag):
+    """맨 위가 `images/` 뿐이라 '멈춘 만들기의 잔재' 로 보던 폴더 — 그 안이 세트가 만든 이름이 아니면 남의 것이다."""
+    pic = place(cfg.dataset, tag) / "images" / "photo.jpg"
+    pic.parent.mkdir(parents=True)
+    pic.write_bytes(b"my photo")
+    with pytest.raises(RuntimeError, match="이 프로그램이 만든 학습 세트가 아닌 것"):
+        build_dataset(cfg, store)
+    assert pic.read_bytes() == b"my photo"
+
+
+@pytest.mark.parametrize("tag", PLACES)
+@pytest.mark.parametrize("other", ["gone", "present"])
+def test_a_set_marked_for_another_db_is_left_alone(cfg, store, photos, tmp_path, tag, other):
+    """다른 DB 가 적힌 표식 — 그 DB 가 지금 없어도(외장 드라이브를 뺐을 때와 가를 수 없다) 지우지 않는다. 안의 이름은 세트의 꼴이다."""
+    from autolabel.trainer import DATASET_MARKER
+
+    other_db = tmp_path / "elsewhere" / "labeling.db"
+    if other == "present":
+        other_db.parent.mkdir(parents=True)
+        other_db.write_bytes(b"another project")
+    folder = place(cfg.dataset, tag)
+    label = folder / "labels" / "train" / "a__0123abcd.txt"
+    label.parent.mkdir(parents=True)
+    label.write_text("0 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+    (folder / DATASET_MARKER).write_text(json.dumps({"made_by": "autolabel", "db": str(other_db)}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="다른 DB"):
+        build_dataset(cfg, store)
+    assert label.read_text(encoding="utf-8") == "0 0.5 0.5 0.1 0.1\n"
+
+
+@pytest.mark.parametrize("marker", ["{깨진 json", '{"made_by": "someone"}', '["autolabel"]'])
+def test_a_broken_marker_does_not_vouch_for_the_folder(cfg, store, photos, marker):
+    from autolabel.trainer import DATASET_MARKER
+
+    folder = place(cfg.dataset, ".old")
+    mine = folder / "images" / "photo.jpg"
+    mine.parent.mkdir(parents=True)
+    mine.write_bytes(b"my photo")
+    (folder / DATASET_MARKER).write_text(marker, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="이 프로그램이 만든 학습 세트가 아닌 것"):
+        build_dataset(cfg, store)
+    assert mine.read_bytes() == b"my photo"
+
+
+def test_a_leftover_with_a_half_written_marker_is_still_cleared(cfg, store, photos):
+    """표식을 쓰다 멈춘 `.building`(표식이 깨짐) — 안이 세트의 이름뿐이면 모양으로 알아보고 치운다."""
+    from autolabel.trainer import DATASET_MARKER
+
+    folder = place(cfg.dataset, ".building")
+    (folder / "images" / "train").mkdir(parents=True)
+    (folder / "images" / "train" / "x__0123abcd.jpg").write_bytes(b"x")
+    (folder / DATASET_MARKER).write_text('{"made_by": "auto', encoding="utf-8")
+    build_dataset(cfg, store)
+    assert leftovers(cfg.dataset) == [] and (cfg.dataset / "data.yaml").is_file()
+
+
+def test_an_old_set_holding_a_file_the_set_never_makes_is_left_alone(cfg, store, photos):
+    """표식 전의 세트 모양(data.yaml 의 path 이름도 맞다)이라도 세트가 만들지 않는 이름의 파일이 있으면 지우지 않는다."""
+    from autolabel.trainer import DATASET_MARKER
+
+    build_dataset(cfg, store)
+    root = cfg.dataset
+    (root / DATASET_MARKER).unlink()
+    stray = root / "images" / "train" / "holiday.jpg"
+    stray.write_bytes(b"not from the set")
+    with pytest.raises(RuntimeError, match="이 프로그램이 만든 학습 세트가 아닌 것"):
+        build_dataset(cfg, store)
+    assert stray.read_bytes() == b"not from the set"
+
+
+def test_a_moved_projects_set_is_still_ours(cfg, store, photos):
+    """프로젝트 폴더를 통째로 옮긴 세트 — 표식의 절대경로는 옛 자리지만 세트 기준 상대경로(`db_rel`)가 지금 DB 를 가리킨다."""
+    from autolabel.trainer import DATASET_MARKER
+
+    build_dataset(cfg, store)
+    marker = cfg.dataset / DATASET_MARKER
+    info = json.loads(marker.read_text(encoding="utf-8"))
+    assert info["db_rel"] == os.path.relpath(cfg.db, cfg.dataset).replace(os.sep, "/")
+    info["db"] = str(Path("/old_drive/project/data/visible/labeling.db"))
+    marker.write_text(json.dumps(info), encoding="utf-8")
+    build_dataset(cfg, store)
+    assert marker.is_file() and leftovers(cfg.dataset) == []
+
+
 # ---- val 을 빌리는 때 (2026-12-12 리뷰 06) -------------------------------------------------------------------------------------------
 
 
@@ -252,11 +353,11 @@ def test_the_fingerprint_sees_a_label_change_at_the_same_count(cfg, store, photo
 
 
 def test_resume_warns_when_the_set_was_rebuilt_with_other_labels(cfg, store, photos, tmp_path, capsys):
-    from autolabel.trainer import dataset_fingerprint, ensure_resume_dataset, record_run_dataset
+    from autolabel.trainer import dataset_record, ensure_resume_dataset, record_run_dataset
 
     build_dataset(cfg, store)
     run = tmp_path / "runs" / "train"
-    record_run_dataset(run, dataset_fingerprint(cfg.dataset))
+    record_run_dataset(run, dataset_record(cfg.dataset))
     ensure_resume_dataset(cfg, store, run)
     assert "[경고]" not in capsys.readouterr().out                                  # 그대로면 말이 없다
     store.set_boxes(photos["val"], [box(CLASSES.index("truck"))])
@@ -289,4 +390,4 @@ def test_training_records_the_set_it_used(cfg, store, photos, tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
     with pytest.raises(KeyboardInterrupt):
         trainer.train(cfg, store)
-    assert trainer._run_fingerprint(run) == trainer.dataset_fingerprint(cfg.dataset)
+    assert trainer._run_record(run)["fingerprint"] == trainer.dataset_fingerprint(cfg.dataset)

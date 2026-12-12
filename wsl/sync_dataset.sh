@@ -40,6 +40,10 @@ mkdir -p "$DST"
 # 원본 수정 시각을 보존해 복사되므로(shutil.copy2) 두 번째부터는 거의 안 옮긴다.
 # DST 자체에 --delete 를 걸지 않는 이유: 경로를 잘못 주면 엉뚱한 곳을 지운다.
 echo "복사 중: $SRC  ->  $DST"
+# 지난번 웹 UI 학습이 사본 옆에 남긴 세트 기록(wsl/dataset_fingerprint.py --save)은 이 복사로 낡는다 — 지운다. 웹 UI 는 복사한 뒤
+# 다시 남기고, 손으로 복사하고 학습하면 기록이 없는 학습이 된다(이어 학습이 체크포인트의 클래스로만 견준다). 낡은 기록이 남으면
+# train_wsl.py 가 그것을 새 학습 폴더로 옮겨, 이어 학습이 다른 세트의 기록과 견주게 된다(2026-12-13).
+rm -f "$DST/dataset_fingerprint.json"
 for sub in images labels; do
   mkdir -p "$DST/$sub"
   rsync -a --delete --info=progress2 --exclude='*.npy' --exclude='*.cache' \

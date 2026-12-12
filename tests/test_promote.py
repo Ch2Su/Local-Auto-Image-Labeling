@@ -62,7 +62,7 @@ def test_stopping_twice_never_loses_the_operating_weights(cfg, run):
     assert cfg.weights.with_name("best.prev.pt").read_bytes() == b"operating"
 
 
-def wsl(cfg, run, monkeypatch, stopped: bool) -> dict:
+def wsl(cfg, run, monkeypatch, stopped: bool, borrowed: bool = False) -> dict:
     settings = SimpleNamespace(distro="T", python="py", project="/runs", dataset="/data", name="visible", workers=1,
                                cache="ram", stop_file=run.parent / "STOP", cmd=lambda *a: list(a),
                                unc=lambda p: run if p == "/runs/visible" else Path(p))
@@ -71,7 +71,12 @@ def wsl(cfg, run, monkeypatch, stopped: bool) -> dict:
     monkeypatch.setattr(wsl_train, "to_linux", lambda p: Path(p).as_posix())
     monkeypatch.setattr(wsl_train.WslSettings, "from_cfg", classmethod(lambda cls, cfg: settings))
     monkeypatch.setattr(wsl_train, "train_cmd", lambda cfg, s: ["train"])
-    monkeypatch.setattr(wsl_train, "build_dataset", lambda cfg, store: SimpleNamespace(summary=lambda: "요약"))
+    monkeypatch.setattr(wsl_train, "build_dataset",
+                        lambda cfg, store: SimpleNamespace(summary=lambda: "요약", val_borrowed=borrowed))
+    # 복사한 사본을 WSL 안에서 재는 단계 — Windows 쪽 세트(여기서는 없음)와 같은 값을 돌려준다
+    monkeypatch.setattr(wsl_train, "wsl_dataset_record",
+                        lambda s, save=False: {**trainer.dataset_record(cfg.dataset), "val_borrowed": borrowed},
+                        raising=False)
     monkeypatch.setattr(wsl_train, "_read_metrics", lambda run_dir: {})
     tail = f"RESULT_DIR=/runs/visible\nSTOPPED={int(stopped)}\n"
     # 복사 단계(on_cancel 없이 부른다)는 그냥 끝나고, 학습 단계에서만 중단됐다
@@ -176,6 +181,54 @@ def test_a_stopped_first_training_becomes_the_operating_weights(cfg, run, monkey
     assert out["promoted"] is False
 
 
+# ---------------------------------------------------------------- 2026-12-13 후속 리뷰 P2: val 을 train 에서 빌린 학습
+
+def test_a_training_that_borrowed_val_keeps_the_operating_weights(cfg, store, add_image, run, monkeypatch, capsys):
+    """val 배정이 없어 train 한 장을 val 로 빌린 학습은 best.pt 를 학습한 그림의 점수로 고른다 — 끝까지 가도 운영 가중치가 이미
+    있으면 바꾸지 않고 결과 자리만 알린다(사용자 결정 — 멈춘 학습과 같은 꼴). 없으면 지킬 것이 없어 올린다. 이어 학습은
+    `test_resume_dataset.py`."""
+    import sys
+
+    from PIL import Image
+
+    from helpers import CLASSES, box, far_hashes
+
+    i = add_image("one.jpg", camera="cam-0", boxes=[box(CLASSES.index("car"))], dhash=far_hashes(1)[0], split="train")
+    path = Path(store.get_image(i)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 36), (90, 120, 150)).save(path, quality=90)
+
+    class FakeYOLO:
+        def __init__(self, *_a, **_k):
+            self.cbs = {}
+
+        def add_callback(self, name, fn):
+            self.cbs.setdefault(name, []).append(fn)
+
+        def train(self, **_kw):
+            for fn in self.cbs.get("on_pretrain_routine_start", []):
+                fn(SimpleNamespace(save_dir=str(run)))
+            return SimpleNamespace(save_dir=str(run), results_dict={})
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FakeYOLO))
+    out = trainer.train(cfg, store)
+    assert cfg.weights.read_bytes() == b"operating" and not cfg.weights.with_name("best.prev.pt").exists()
+    assert (out["promoted"], out["stopped_early"]) == (False, False)
+    assert "빌린 학습" in capsys.readouterr().out
+    cfg.weights.unlink()
+    out = trainer.train(cfg, store)
+    assert cfg.weights.read_bytes() == b"this run" and out["promoted"] is True
+
+
+def test_a_wsl_training_that_borrowed_val_follows_the_same_rule(cfg, run, monkeypatch, capsys):
+    out = wsl(cfg, run, monkeypatch, stopped=False, borrowed=True)
+    assert cfg.weights.read_bytes() == b"operating" and out["promoted"] is False
+    assert "빌린 학습" in capsys.readouterr().out
+    cfg.weights.unlink()
+    out = wsl(cfg, run, monkeypatch, stopped=False, borrowed=True)
+    assert cfg.weights.read_bytes() == b"this run" and out["promoted"] is True
+
+
 def test_the_cli_summary_does_not_show_the_operating_weights_as_a_stopped_runs_result(cfg, run):
     from autolabel.cli import _weights_line
 
@@ -227,7 +280,10 @@ def test_wsl_stop_request_survives_a_stop_file_it_cannot_write(cfg, run, monkeyp
     monkeypatch.setattr(wsl_train, "to_linux", lambda p: Path(p).as_posix())
     monkeypatch.setattr(wsl_train.WslSettings, "from_cfg", classmethod(lambda cls, cfg: settings))
     monkeypatch.setattr(wsl_train, "train_cmd", lambda cfg, s: ["train"])
-    monkeypatch.setattr(wsl_train, "build_dataset", lambda cfg, store: SimpleNamespace(summary=lambda: "요약"))
+    monkeypatch.setattr(wsl_train, "build_dataset",
+                        lambda cfg, store: SimpleNamespace(summary=lambda: "요약", val_borrowed=False))
+    monkeypatch.setattr(wsl_train, "wsl_dataset_record",
+                        lambda s, save=False: trainer.dataset_record(cfg.dataset), raising=False)
     monkeypatch.setattr(wsl_train, "_read_metrics", lambda run_dir: {})
     tail = "RESULT_DIR=/runs/visible\nSTOPPED=1\n"
 

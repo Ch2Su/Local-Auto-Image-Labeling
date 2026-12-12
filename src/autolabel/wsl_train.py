@@ -3,10 +3,14 @@
 흐름
 
 1. DB 로 데이터셋 폴더(config 의 data.dataset)를 만든다 (Windows, `trainer.build_dataset` 그대로)
-2. WSL 홈으로 복사한다 (`wsl/sync_dataset.sh` — 이미지·라벨·test 의 `ignore/` 그림만, `.npy`·DB 는 안 간다)
+2. WSL 홈으로 복사한다 (`wsl/sync_dataset.sh` — 이미지·라벨·test 의 `ignore/` 그림만, `.npy`·DB 는 안 간다). 복사한 사본을 WSL
+   안에서 재어(`wsl/dataset_fingerprint.py --save` — `wsl_dataset_record`) 사본 옆에 기록을 남긴다. `train_wsl.py` 가 학습 폴더가
+   정해질 때 그 기록을 옮겨 두어, 이어 학습이 **지금 사본을 다시 재어** 견준다(클래스가 다르면 막고 그림·라벨만 다르면 경고 —
+   `trainer.check_resume_record`, 2026-12-13)
 3. `wsl` 로 `wsl/train_wsl.py` 를 띄우고 출력을 작업 로그로 중계한다
 4. 끝까지 가면 best.pt 를 운영 가중치로 올린다 (`trainer.promote_if_finished` — 이전 것은
-   `best.prev.pt`. 중단한 학습은 올리지 않는다, 2026-11-16. Windows 학습 버튼과 같은 규칙이다)
+   `best.prev.pt`. 중단한 학습·val 을 train 에서 빌린 학습은 운영 가중치가 있으면 올리지 않는다, 2026-11-16·12-13. Windows 학습 버튼과
+   같은 규칙이다)
 
 왜 WSL 인가 (2026-09-12 실측, yolo26s / 640 / batch 20 / train 4,792장, 양쪽 모두
 Ultralytics 8.4.142·같은 인자): epoch 258초 → 62초 (중앙값). 288 epoch 을 5.0시간에
@@ -51,13 +55,15 @@ from .eta import EpochClock, parse_mark
 from .paths import APP
 from .store import Store
 from .trainer import (
-    ResumePoint, build_dataset, promote_if_finished, resume_point_in, train_args, uses_dataset,
+    ResumePoint, _run_record, build_dataset, check_resume_record, dataset_record, promote_if_finished, resume_point_in,
+    train_args, uses_dataset,
 )
 
 # WSL 스크립트 자리 — 개발 모드는 저장소의 wsl/, 배포판은 번들 리소스의 wsl/(넣게 되면 — 아직 정하지 않았다)
 SCRIPTS = (APP.source_dir / "wsl") if APP.source_dir is not None else (APP.resource_dir / "wsl")
 SCRIPT_TRAIN = SCRIPTS / "train_wsl.py"
 SCRIPT_SYNC = SCRIPTS / "sync_dataset.sh"
+SCRIPT_FINGERPRINT = SCRIPTS / "dataset_fingerprint.py"     # WSL 사본을 WSL 안에서 잰다(trainer.dataset_record 와 같은 값)
 WSL_EXE = shutil.which("wsl") or r"C:\Windows\System32\wsl.exe"
 
 # wsl.exe 가 직접 내는 메시지(배포판 없음 등)는 기본이 UTF-16 이라 그대로 읽으면 깨진다.
@@ -160,7 +166,8 @@ def supported(platform: str | None = None) -> tuple[bool, str]:
     if not plat.startswith("win"):
         return False, "WSL 학습은 Windows 에서만 됩니다."
     # 학습 스크립트와 데이터셋 동기화 스크립트 둘 다 — 학습 작업은 동기화(SCRIPT_SYNC)부터 돈다(전에는 학습 스크립트만 봐서, 동기화 스크립트가 없는 배포판이 버튼을 보이다가 작업에서야 실패했다)
-    for script in (SCRIPT_TRAIN, SCRIPT_SYNC):
+    # 사본을 재는 스크립트도 — 새 학습·이어 학습 모두 부른다(2026-12-13)
+    for script in (SCRIPT_TRAIN, SCRIPT_SYNC, SCRIPT_FINGERPRINT):
         if not script.is_file():
             return False, f"WSL 학습 스크립트가 없습니다: {script}"
     return True, ""
@@ -251,6 +258,24 @@ def find_resume(cfg: Config) -> ResumePoint | None:
 
 _RESULT = re.compile(r"^RESULT_DIR=(.+?)\s*$", re.M)
 _STOPPED = re.compile(r"^STOPPED=(\d)\s*$", re.M)
+_RECORD = re.compile(r"^DATASET_RECORD=(.+?)\s*$", re.M)
+
+
+def wsl_dataset_record(s: WslSettings, save: bool = False) -> dict:
+    """WSL 사본(`s.dataset`)을 WSL 안에서 잰다(`wsl/dataset_fingerprint.py`) — `trainer.dataset_record` 와 같은 꼴(지문·클래스·val 빌림).
+    `save` 면 사본 옆에도 남긴다(새 학습 — `train_wsl.py` 가 학습이 시작될 때 학습 폴더로 옮긴다). 이어 학습은 저장해 둔 기록끼리가
+    아니라 이것으로 **지금 사본**을 다시 잰다(2026-12-13 후속 리뷰 P2). 508장·747MB 에 WSL 에서 2초 안팎이었다."""
+    cmd = s.cmd(s.python, to_linux(SCRIPT_FINGERPRINT), s.dataset, *(["--save"] if save else []))
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=1800, env=_ENV, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"WSL 사본({s.dataset})을 재지 못했습니다: {exc}") from exc
+    out = r.stdout.decode("utf-8", "replace")
+    found = _RECORD.findall(out)
+    if r.returncode != 0 or not found:
+        why = (r.stderr.decode("utf-8", "replace") or out).strip()[-500:]
+        raise RuntimeError(f"WSL 사본({s.dataset})을 재지 못했습니다(종료 코드 {r.returncode}): {why}")
+    return json.loads(found[-1])
 
 
 def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int, str, bool]:
@@ -435,6 +460,10 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
                 f"WSL 쪽에 이어 학습할 체크포인트가 없습니다 ({s.project}).\n"
                 "  정상 종료된 학습의 last.pt 는 옵티마이저가 지워져 이어갈 수 없습니다.")
         print(point.summary().replace(str(s.unc(s.project)), s.project), flush=True)
+        # 학습 폴더의 기록(학습을 시작할 때 train_wsl.py 가 옮겨 둔 것)과 **지금 WSL 사본**을 다시 잰 값을 견준다 — 클래스가 다르면
+        # 막고, 그림·라벨만 다르면 경고한다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(2026-12-13 후속 리뷰 P2)
+        print(f"\nWSL 사본({s.dataset})을 다시 재어 이 학습을 시작할 때의 기록과 견줍니다 ...", flush=True)
+        borrowed = check_resume_record(_run_record(point.run_dir), wsl_dataset_record(s), ckpt=point.ckpt)
         args = [s.python, to_linux(SCRIPT_TRAIN), "--project", s.project,
                 "--name", point.run_dir.name, "--resume", "--workers", str(s.workers)]
     else:
@@ -452,6 +481,13 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
             return {"stopped_early": True, "note": "복사 중에 중단했습니다.", "where": "wsl"}
         if rc != 0:
             raise RuntimeError(f"WSL 로 복사하지 못했습니다 (종료 코드 {rc}).")
+        # 복사한 사본을 WSL 안에서 재어 사본 옆에 기록을 남긴다 — train_wsl.py 가 학습 폴더가 정해질 때 그것을 옮겨 둔다(강제로 끊겨도
+        # 남는다). 방금 만든 세트와 다르면 복사가 덜 된 것이다(2026-12-13 후속 리뷰 P2)
+        copy = wsl_dataset_record(s, save=True)
+        if copy.get("fingerprint") != dataset_record(cfg.dataset)["fingerprint"]:
+            print(f"[경고] WSL 사본({s.dataset})이 방금 만든 세트와 다릅니다 — 복사가 덜 됐을 수 있습니다. 이 학습은 사본 그대로 학습하고, "
+                  "이어 학습은 사본의 기록과 견줍니다.", flush=True)
+        borrowed = bool(report.val_borrowed or copy.get("val_borrowed"))
 
     def request_stop() -> None:
         print(f"\n[중단] WSL 쪽에 {s.stop_file} 를 만듭니다. "
@@ -498,8 +534,9 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
     stopped = bool(int(_STOPPED.findall(tail)[-1])) if _STOPPED.findall(tail) else False
     run_dir = s.unc(run_linux)
 
-    # 사람이 멈춘 학습은 운영 가중치로 올리지 않는다 (2026-11-16 사용자 결정) — 규칙은 trainer.promote_if_finished 한 곳
-    promotion = promote_if_finished(run_dir / "weights" / "best.pt", cfg, stopped)
+    # 사람이 멈춘 학습·val 을 train 에서 빌린 학습은 운영 가중치가 있으면 올리지 않는다 (2026-11-16·2026-12-13 사용자 결정) — 규칙은
+    # trainer.promote_if_finished 한 곳
+    promotion = promote_if_finished(run_dir / "weights" / "best.pt", cfg, stopped, borrowed=borrowed)
     snap = run_dir / "weights" / "resume.pt"
     _resume_cache.clear()        # 방금 체크포인트가 바뀌었다
     return {

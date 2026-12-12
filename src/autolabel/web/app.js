@@ -5240,9 +5240,11 @@ function watchJob(id) {
       ended = true;
       $("#job-stop").classList.add("hidden");
       const early = job.result && job.result.stopped_early;
+      // val 을 train 에서 빌린 학습은 끝까지 가도 운영 가중치가 있으면 올리지 않는다(trainer.promote_if_finished — 2026-12-13)
+      const borrowedKept = job.result && job.result.val_borrowed && job.result.promoted === false;
       toast(
         job.status === "done"
-          ? `${$("#job-kind").textContent} ${!early ? "완료"
+          ? `${$("#job-kind").textContent} ${!early ? (borrowedKept ? "완료 — val 을 train 에서 빌린 학습이라 운영 가중치는 그대로입니다" : "완료")
             : job.result.promoted ? "중단됨 — 운영 가중치가 없어 이 결과를 올렸습니다" : "중단됨 — 운영 가중치는 그대로입니다"}`
           : `실패: ${job.error}`,
         job.status === "error"

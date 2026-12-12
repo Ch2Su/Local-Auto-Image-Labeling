@@ -231,8 +231,9 @@
 6. **코드 파일은 Write / Edit 도구로 고칠 것** — heredoc + 패치 스크립트가 `\n`·`\r`·백슬래시를 깨뜨린다.
 7. **Windows 에서 Ultralytics `train()`/`val()` 을 부르는 스크립트는 `if __name__ == "__main__":` 가드 안에**(일회용이면 `workers=0`).
 8. **끝난 학습(정지 파일·중단 버튼 포함)의 `last.pt` 로는 이어 학습할 수 없다**(`strip_optimizer()`) — 이어하기는 `resume.pt`. 로직은
-   `trainer.py`·`train_wsl.py` 둘 다. **정상 중단은 정지 파일로**(`runs/STOP`, WSL `~/new_env/yolo/runs_wsl/STOP`). **사람이 멈춘 학습은 운영
-   가중치를 바꾸지 않는다**(`trainer.promote_if_finished`). **Ultralytics 를 올리면 `on_fit_epoch_end`·patience 의 `trainer.stop` 을 소스로
+   `trainer.py`·`train_wsl.py` 둘 다. **정상 중단은 정지 파일로**(`runs/STOP`, WSL `~/new_env/yolo/runs_wsl/STOP`). **사람이 멈춘 학습·val 을
+   train 에서 빌린 학습은 운영 가중치를 바꾸지 않는다**(`trainer.promote_if_finished` — 운영 가중치가 없을 때만 올린다). 이어 학습은
+   클래스가 바뀐 세트면 막는다. **Ultralytics 를 올리면 `on_fit_epoch_end`·patience 의 `trainer.stop` 을 소스로
    다시 볼 것.** 끝난 학습의 `epochN.pt` 를 지우기 전에 물을 것.
 9. **Windows 는 VRAM 이 모자라도 OOM 없이 조용히 느려진다**(WSL 도) — 판별은 **`results.csv` 의 epoch 소요시간**으로(진단 명령은 pitfalls.md).
    대처는 GPU 쓰는 앱을 닫거나 `labeler.py resume --batch <N>` 으로 `train.batch` 보다 작게.

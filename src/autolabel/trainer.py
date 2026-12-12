@@ -147,10 +147,12 @@ def _drop_caches(root: Path) -> None:
             p.unlink(missing_ok=True)
 
 
-# 학습 세트 폴더의 표식 — 이 프로그램이 만든 세트라는 뜻. 만들기는 옛 세트·옆 폴더를 통째로 지우니(`_swap_in`·`build_dataset`) 표식이
-# 없는 폴더는 지우지 않는다. 표식이 생기기 전의 옛 세트는 모양으로 알아본다(`_ours`). 내보내기의 `export_info.json` 과 같은 까닭이다.
+# 학습 세트 폴더의 표식 — 이 프로그램이 **이 DB 로** 만든 세트라는 뜻. 만들기는 옛 세트·옆 폴더를 통째로 지우니(`_swap_in`·
+# `build_dataset`) 우리 것으로 알아볼 수 없는 폴더는 지우지 않는다(`_folder_problem`). 내보내기의 `export_info.json` 과 같은 까닭이다.
 DATASET_MARKER = ".autolabel_dataset.json"
 _DATASET_ENTRIES = frozenset({"images", "labels", IGNORE_DIR, "data.yaml", DATASET_MARKER})
+_SET_DIRS = ("images", "labels", IGNORE_DIR)                 # 세트가 파일을 두는 폴더(그 안의 이름은 모두 `dataset_stem` 꼴)
+_SET_STEM = re.compile(r"__[0-9a-f]{8}$")                     # dataset_stem 이 붙이는 꼬리 — 표식 없는 옛 세트를 알아보는 데 쓴다
 
 
 def dataset_folder_problem(cfg: Config) -> str | None:
@@ -171,70 +173,215 @@ def dataset_folder_problem(cfg: Config) -> str | None:
     return None
 
 
-def _ours(folder: Path, final: Path) -> bool:
-    """이 프로그램이 만든 학습 세트 폴더(또는 그 잔재)로 보이는가 — 없거나, 표식이 있거나, 표식이 생기기 전의 옛 세트라 맨 위가
-    세트의 이름(images·labels·ignore·data.yaml)뿐이고 data.yaml 이 있으면 그 `path` 가 최종 자리(`final`)와 같은 이름의 폴더를 가리킨다
-    (전체 경로가 아니라 이름 — 프로젝트를 다른 드라이브로 옮긴 옛 세트도 알아보게). 받은 YOLO 세트를 그 자리로 적은 것(data.yaml 의
-    path 가 다른 폴더다)이나 다른 파일이 든 폴더는 아니다."""
+def _same_place(a: Path, b: Path) -> bool:
+    """같은 파일 자리인가 — 둘 다 있으면 `os.path.samefile`(대소문자·링크), 아니면 정규화한 절대경로 글자로."""
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _marker_for(cfg: Config, final: Path) -> dict:
+    """세트에 남길 표식 — DB 의 절대경로와 **세트 기준 상대경로**(`db_rel`). 프로젝트 폴더를 통째로 옮기면 절대경로는 옛 자리를 가리키지만
+    상대경로는 그대로 맞는다. 드라이브가 다르면(Windows) 상대경로가 없어 적지 않는다."""
+    info = {"made_by": "autolabel", "db": str(cfg.db)}
+    try:
+        info["db_rel"] = os.path.relpath(cfg.db, final).replace(os.sep, "/")
+    except ValueError:
+        pass
+    return info
+
+
+def _read_marker(folder: Path) -> dict | None:
+    """읽을 수 있는 표식(`made_by: autolabel` 인 JSON 사전)이면 그 사전, 없거나 깨졌으면 None."""
+    try:
+        info = json.loads((folder / DATASET_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("made_by") == "autolabel" else None
+
+
+def _folder_problem(folder: Path, final: Path, db: Path) -> str | None:
+    """`folder`(세트 자리·`.building`·`.old`)를 통째로 지우면 안 되는 까닭 — 지워도 되면 None (2026-12-13 후속 리뷰 P1, 사용자 결정:
+    **소유가 불분명하면 지우기보다 멈춘다**). 전에는 표식 파일이 있기만 하면, 또는 맨 위 이름이 세트의 것뿐이면 우리 것으로 봐서 개인
+    사진만 든 `images/`·다른 프로젝트의 세트·깨진 표식이 든 폴더가 지워졌다(임시 폴더에서 재현).
+
+    - **표식이 있으면** 그 표식이 이 DB(`db`)를 가리켜야 한다 — 적힌 절대경로나 세트 기준 상대경로(`db_rel`, `final` 기준 — 옆 폴더는
+      형제라 같다) 가운데 하나가 같은 자리. 적힌 다른 DB 가 **지금 없어도 지우지 않는다** — 외장 드라이브를 뺐거나 이름을 바꾼 것과
+      가를 수 없다.
+    - **표식이 없거나 깨졌으면**(표식 전의 옛 세트·표식을 쓰다 멈춘 `.building`) 모양으로 본다 — 맨 위가 세트의 이름뿐이고,
+      images·labels·ignore 안의 파일 이름이 모두 `dataset_stem` 꼴(`이름__<8자리>` — 학습 캐시 `.npy`·`.cache` 는 뺀다)이고, data.yaml 이
+      있으면 그 `path` 의 끝 이름이 최종 자리와 같다(전체 경로가 아니라 이름 — 다른 드라이브로 옮긴 옛 세트도 알아보게).
+    """
     if not folder.exists():
-        return True
+        return None
+    generic = f"{folder} 에 이 프로그램이 만든 학습 세트가 아닌 것이 있어 지우지 않습니다"
     if not folder.is_dir():
-        return False
-    if (folder / DATASET_MARKER).is_file():
-        return True
-    if not all(p.name in _DATASET_ENTRIES for p in folder.iterdir()):
-        return False
+        return generic
+    info = _read_marker(folder)
+    if info is not None:
+        recorded = info.get("db")
+        places = [Path(recorded)] if isinstance(recorded, str) and recorded else []
+        rel = info.get("db_rel")
+        if isinstance(rel, str) and rel:
+            places.append(final / rel)
+        if any(_same_place(p, db) for p in places):
+            return None
+        return (f"{folder} 는 다른 DB({recorded or '적히지 않음'})로 만든 학습 세트라고 표시돼 있어 지우지 않습니다 — 그 DB 가 지금 "
+                "안 보여도(외장 드라이브를 뺐거나 폴더 이름을 바꿨을 수 있다) 그 프로젝트의 세트일 수 있습니다")
+    for p in folder.iterdir():
+        if p.name not in _DATASET_ENTRIES or p.is_dir() != (p.name in _SET_DIRS):
+            return generic
+    for sub in _SET_DIRS:
+        for p in (folder / sub).rglob("*"):
+            if p.is_dir() or p.suffix in _CACHE_SUFFIXES:
+                continue
+            if not _SET_STEM.search(p.stem):
+                return generic
     spec = folder / "data.yaml"
     if not spec.is_file():
-        return True                                     # 멈춘 만들기의 잔재(images·labels 만)
+        return None                                     # 멈춘 만들기의 잔재(세트 이름의 그림·라벨만)
     try:
         path = (yaml.safe_load(spec.read_text(encoding="utf-8")) or {}).get("path")
     except (OSError, ValueError, yaml.YAMLError, AttributeError):
-        return False
+        return generic
     name = str(path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-    return bool(name) and name.casefold() == final.name.casefold()
+    return None if name and name.casefold() == final.name.casefold() else generic
 
 
-RUN_DATASET = "dataset_fingerprint.json"       # 학습 폴더에 남기는 '이 학습이 쓴 세트' 기록(이어 학습이 견준다)
+# 학습 폴더에 남기는 '이 학습이 쓴 세트' 기록(이어 학습이 견준다). WSL 은 복사한 사본 옆에 같은 이름으로 두고 `train_wsl.py` 가 학습
+# 폴더로 옮긴다(그 스크립트의 RUN_RECORD — 고치면 둘 다).
+RUN_DATASET = "dataset_fingerprint.json"
+RECORD_VERSION = 2          # 2: 그림·ignore 도 내용 전부(2026-12-13). 번호가 없는 기록(1)은 크기만 쟀다 — 지문은 견주지 않는다
 
 
-def dataset_fingerprint(root: Path) -> str:
-    """학습 세트의 내용 지문 — 라벨(.txt)은 바이트 전부, 그림·ignore 는 이름과 크기, data.yaml 의 클래스 이름. 학습 캐시(.npy·.cache)와
-    표식은 뺀다(학습이 만들고 지운다). 같은 경로·같은 장수인데 라벨이 바뀐 세트를 가른다(2026-12-12 리뷰 04 — 전에는 장수만 견줬다).
-    그림은 크기만 보니 크기가 같은 채 그림만 바뀐 것은 못 가른다(가릴 영역을 칠한 그림은 JPEG 크기가 바뀐다)."""
+def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
-    for sub in ("images", "labels", IGNORE_DIR):
-        base = root / sub
-        if not base.is_dir():
-            continue
-        for p in sorted(base.rglob("*")):
-            if not p.is_file() or p.suffix in _CACHE_SUFFIXES:
-                continue
-            h.update(p.relative_to(root).as_posix().encode("utf-8") + b"\0")
-            h.update(p.read_bytes() if sub == "labels" else str(p.stat().st_size).encode())
-            h.update(b"\n")
-    try:
-        names = (yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8")) or {}).get("names")
-    except (OSError, ValueError, yaml.YAMLError, AttributeError):
-        names = None
-    h.update(json.dumps(names, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
     return h.hexdigest()
 
 
-def record_run_dataset(run_dir: Path, fingerprint: str) -> None:
-    """이 학습이 쓴 세트의 지문을 학습 폴더에 남긴다 — 이어 학습이 지금 세트와 견준다(`ensure_resume_dataset`)."""
+def _class_names(root: Path) -> list[str] | None:
+    """data.yaml 의 클래스 이름을 번호 순서의 목록으로(사전·목록 둘 다 받는다). 못 읽으면 None."""
+    try:
+        names = (yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8")) or {}).get("names")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return None
+    if isinstance(names, dict):
+        try:
+            return [str(names[k]) for k in sorted(names, key=int)]
+        except (TypeError, ValueError):
+            return None
+    return [str(n) for n in names] if isinstance(names, list) else None
+
+
+def dataset_record(root: Path) -> dict:
+    """학습 세트의 기록 — 내용 지문·클래스 이름(번호 순서)·val 을 train 에서 빌렸는가. **`wsl/dataset_fingerprint.py` 와 같은 값을
+    낸다**(그 스크립트가 WSL 사본을 WSL 안에서 잰다 — 고치면 둘 다, `tests/test_resume_dataset.py`).
+
+    지문은 images·labels·ignore 의 파일마다 '세트 안 경로 + 내용의 SHA-256' 을 경로 **글자** 순서로 이은 것과 클래스 이름의 SHA-256 이다
+    (Windows 의 Path 비교는 대소문자를 안 가려 WSL 과 순서가 달라질 수 있다). 학습 캐시(.npy·.cache)와 표식은 뺀다(학습이 만들고
+    지운다). 2026-12-12 리뷰 04 에서 라벨 바이트를, 2026-12-13 후속 리뷰 P2 에서 그림·ignore 도 내용 전부를 넣었다 — 전에는 크기만 봐서
+    크기가 같은 채 바뀐 그림을 못 갈랐다. 승인 508장·747MB 를 통째로 해시하는 데 Windows 2.0초(캐시에 있으면 0.7초)·WSL 1.9초였다(같은 날
+    실측 — 사용자 결정 '비용이 크지 않으면 앞뒤 64KB 대신 전체').
+    val 을 빌렸는지는 폴더로 안다 — 빌린 세트만 val 의 그림이 train 에도 있다(`_write_dataset`).
+    """
+    files: dict[str, Path] = {}
+    for sub in _SET_DIRS:
+        base = root / sub
+        if base.is_dir():
+            for p in base.rglob("*"):
+                if p.is_file() and p.suffix not in _CACHE_SUFFIXES:
+                    files[p.relative_to(root).as_posix()] = p
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(rel.encode("utf-8") + b"\0" + _file_sha256(files[rel]).encode("ascii") + b"\n")
+    names = _class_names(root)
+    h.update(json.dumps(names, ensure_ascii=False).encode("utf-8"))
+
+    def pictures(split: str) -> set[str]:
+        return {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith(f"images/{split}/")}
+
+    val = pictures("val")
+    return {"version": RECORD_VERSION, "fingerprint": h.hexdigest(), "names": names,
+            "val_borrowed": bool(val) and val <= pictures("train")}
+
+
+def dataset_fingerprint(root: Path) -> str:
+    """학습 세트의 내용 지문(`dataset_record` 의 fingerprint)."""
+    return dataset_record(root)["fingerprint"]
+
+
+def record_run_dataset(run_dir: Path, record: dict) -> None:
+    """이 학습이 쓴 세트의 기록(`dataset_record`)을 학습 폴더에 남긴다 — **학습이 시작될 때**(학습 폴더가 정해지는 시작 콜백) 불러
+    강제로 끊겨도 남게 한다. 이어 학습이 지금 세트와 견준다(`check_resume_record`)."""
     try:
         Path(run_dir).mkdir(parents=True, exist_ok=True)
-        (Path(run_dir) / RUN_DATASET).write_text(json.dumps({"fingerprint": fingerprint}), encoding="utf-8")
-    except OSError as exc:              # 기록을 못 남겨도 학습은 한다 — 이어 학습이 장수로만 견주게 된다
-        print(f"[경고] 학습 세트 기록을 남기지 못했습니다({exc}) — 이어 학습 때 세트가 바뀌었는지 장수로만 봅니다.", flush=True)
+        (Path(run_dir) / RUN_DATASET).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:              # 기록을 못 남겨도 학습은 한다 — 이어 학습이 장수·체크포인트의 클래스로만 견주게 된다
+        print(f"[경고] 학습 세트 기록을 남기지 못했습니다({exc}) — 이어 학습 때 세트가 바뀌었는지는 장수로, 클래스는 체크포인트로만 "
+              "봅니다.", flush=True)
 
 
-def _run_fingerprint(run_dir: Path) -> str | None:
+def _run_record(run_dir: Path) -> dict | None:
     try:
-        return json.loads((Path(run_dir) / RUN_DATASET).read_text(encoding="utf-8")).get("fingerprint")
-    except (OSError, ValueError, AttributeError):
+        rec = json.loads((Path(run_dir) / RUN_DATASET).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _ckpt_names(ckpt: Path) -> list[str] | None:
+    """체크포인트에 든 클래스 이름(번호 순서) — 학습을 시작할 때의 data.yaml 이름이다. 못 읽으면 None."""
+    from .classmap import read_model_info
+
+    try:
+        names = read_model_info(ckpt)["names"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return [str(names[k]) for k in sorted(names)] if isinstance(names, dict) else None
+
+
+def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = None) -> bool:
+    """이어 학습 전에 — 학습을 시작할 때의 세트 기록(`then`, 학습 폴더의 `RUN_DATASET`)과 지금 쓸 세트(`now`, `dataset_record`)를
+    견준다. val 을 train 에서 빌린 학습인지 돌려준다. Windows(`ensure_resume_dataset`)와 WSL(`wsl_train.train` — `now` 는 **WSL 사본을
+    WSL 안에서 다시 잰 값**)이 함께 쓴다.
+
+    사용자 결정(2026-12-13 후속 리뷰 P2): **클래스 이름·순서·개수가 다르면 막는다**(RuntimeError — 이어 학습은 모델의 출력 번호를 그대로
+    쓰니 다른 클래스를 배운다). **그림·라벨만 다르면 경고**하고 이어 간다. 클래스를 적지 않던 기록·기록이 없는 학습은 체크포인트(`ckpt`)의
+    클래스 이름과 견준다. **val 을 빌린 학습은 이어서도 빌린 학습이다** — 기록이 빌렸거나 지금 세트가 빌렸으면 참(운영 가중치 승격 —
+    `promote_if_finished`).
+    """
+    names_then = then.get("names") if then else None
+    if names_then is None and ckpt is not None:
+        names_then = _ckpt_names(ckpt)
+    names_now = now.get("names")
+    if names_then is not None and list(names_then) != list(names_now or []):
+        raise RuntimeError(
+            f"세트의 클래스가 이 학습을 시작할 때와 달라 이어 학습하지 않습니다 — 그때 {list(names_then)}, 지금 {names_now}. 이어 학습은 "
+            "모델의 출력 번호를 그대로 쓰므로 클래스 이름·순서·개수가 바뀌면 다른 클래스를 배웁니다. 새로 학습하세요.")
+    if then and then.get("version") == RECORD_VERSION and then.get("fingerprint"):
+        if then["fingerprint"] == now.get("fingerprint"):
+            print("  세트가 이 학습을 시작할 때와 같습니다(지문 일치).", flush=True)
+        else:
+            print(
+                "\n[경고] 세트가 이 학습을 시작할 때의 세트와 다릅니다(그림·라벨 가운데 무엇이 바뀜 — 그 사이 세트를 다시 만들었거나 사본이 "
+                "바뀌었습니다). 이어 학습하면 앞 epoch 와 뒤 epoch 의 검증 점수를 같은 조건으로 견줄 수 없고, best.pt 고르기도 두 세트에 "
+                "걸칩니다. 새로 학습하는 편이 깔끔합니다.\n",
+                flush=True,
+            )
+    elif then:
+        print("  이 학습의 세트 기록은 옛 꼴이라(그림을 크기로만 쟀다) 내용은 견주지 않았습니다.", flush=True)
+    else:
+        print("  이 학습에는 세트 기록이 없어(기록을 남기기 전의 학습) 같은 세트인지 견주지 못했습니다.", flush=True)
+    borrowed = bool(then and then.get("val_borrowed")) or bool(now.get("val_borrowed"))
+    if borrowed:
+        print("  [알림] val 을 train 에서 빌린 학습입니다 — 끝까지 가도 운영 가중치가 이미 있으면 바꾸지 않습니다.", flush=True)
+    return borrowed
 
 
 def _check_dataset_folders(cfg: Config) -> None:
@@ -245,8 +392,9 @@ def _check_dataset_folders(cfg: Config) -> None:
                            "설정의 data.dataset 을 다른 폴더로 적으세요.")
     root = cfg.dataset
     for path in (root, _beside(root, "building"), _beside(root, "old")):
-        if not _ours(path, root):
-            raise RuntimeError(f"{path} 에 이 프로그램이 만든 학습 세트가 아닌 것이 있어 지우지 않습니다 — 그 폴더를 옮기거나 비우거나, "
+        problem = _folder_problem(path, root, cfg.db)
+        if problem:
+            raise RuntimeError(f"{problem} — 그 폴더를 옮기거나 비우거나(이 프로젝트의 세트가 맞으면 직접 지우고 다시 하세요), "
                                "설정의 data.dataset 을 다른 폴더로 적으세요.")
 
 
@@ -303,8 +451,7 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
     try:
         work.mkdir(parents=True)
         # 표식을 **먼저** 남긴다 — 도중에 멈춘 잔재도 다음 만들기가 제 것으로 알아보고 치운다(export._prepare 와 같은 까닭)
-        (work / DATASET_MARKER).write_text(json.dumps({"made_by": "autolabel", "db": str(cfg.db)}, ensure_ascii=False),
-                                           encoding="utf-8")
+        (work / DATASET_MARKER).write_text(json.dumps(_marker_for(cfg, root), ensure_ascii=False), encoding="utf-8")
         report = _write_dataset(cfg, store, work, root, classes)
         _swap_in(work, root)
     except BaseException:
@@ -797,23 +944,38 @@ def stopped_note(best: Path | str, cfg: Config, promoted: bool = False) -> str:
             f"이 학습의 결과를 쓰려면 직접 복사하세요: {best}\n")
 
 
-def promote_if_finished(best: Path, cfg: Config, stopped: bool) -> dict:
-    """학습이 끝났을 때 운영 가중치를 바꿀지 정하는 **한 곳** — Windows(`_finish`)와 WSL(`wsl_train.train`)이 함께 쓴다.
+def borrowed_note(best: Path | str, cfg: Config, promoted: bool = False) -> str:
+    """val 을 train 에서 빌린 학습의 로그 끝 안내 — best.pt 를 학습한 그림의 점수로 골랐다는 것과, 운영 가중치를 어떻게 했는지."""
+    if promoted:
+        return (f"\nval 을 train 에서 빌린 학습이지만 운영 가중치({cfg.weights})가 아직 없어 이 학습의 결과를 올렸습니다 — best.pt 는 학습한 "
+                f"그림의 점수로 골랐습니다(독립 검증 없음).\n원본: {best}\n")
+    return (f"\nval 을 train 에서 빌린 학습이라(독립 검증 없음 — best.pt 를 학습한 그림의 점수로 골랐다) 운영 가중치({cfg.weights})는 "
+            f"바꾸지 않았습니다.\n이 학습의 결과를 쓰려면 직접 복사하세요: {best}\n")
+
+
+def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: bool = False) -> dict:
+    """학습이 끝났을 때 운영 가중치를 바꿀지 정하는 **한 곳** — Windows(`_finish`)와 WSL(`wsl_train.train`)이 새 학습·이어 학습 모두
+    이것을 지난다.
 
     **사람이 멈춘 학습은 올리지 않는다 (2026-11-16 사용자 결정).** 전에는 멈출 때마다 그 시점의 best.pt 가 운영 가중치를
-    덮었다 — epoch 3 짜리(mAP 0.44)가 0.72 짜리를 덮은 적이 있고, 두 번 끊으면 best.prev.pt 까지 밀려났다. 올리는 때는
-    끝까지 간 학습(조기 종료 포함 — `stopped` 는 사람이 멈춘 때만 참이고, 마지막 epoch 에서 멈춘 것은 `attach_callbacks`
-    가 끝난 학습으로 친다)과, **운영 가중치가 아직 없을 때**다(멈춘 학습이어도 지킬 것이 없고, 안 올리면
-    자동 라벨링·예측 비교가 `Config.active_weights` 의 사전학습(COCO) 가중치로 돈다).
+    덮었다 — epoch 3 짜리(mAP 0.44)가 0.72 짜리를 덮은 적이 있고, 두 번 끊으면 best.prev.pt 까지 밀려났다. **val 을 train 에서 빌린
+    학습(`borrowed` — `BuildReport.val_borrowed`, 이어 학습은 학습을 시작할 때의 기록을 따른다)도 같다 (2026-12-13 사용자 결정)** —
+    best.pt 를 학습한 그림의 점수로 골라 독립 검증이 없다(`train.val_ratio: 0` 이면 학습할 때마다 그렇다). 올리는 때는 끝까지 간
+    학습(조기 종료 포함 — `stopped` 는 사람이 멈춘 때만 참이고, 마지막 epoch 에서 멈춘 것은 `attach_callbacks` 가 끝난 학습으로
+    친다)과, **운영 가중치가 아직 없을 때**다(멈춘·빌린 학습이어도 지킬 것이 없고, 안 올리면 자동 라벨링·예측 비교가
+    `Config.active_weights` 의 사전학습(COCO) 가중치로 돈다).
 
-    결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best` 를 돌려주고, 멈춘 학습이면 안내를 찍는다.
+    결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best`·`val_borrowed` 를 돌려주고, 멈춘·빌린 학습이면 안내를 찍는다.
     """
-    promote = not stopped or not cfg.weights.exists()
+    promote = (not stopped and not borrowed) or not cfg.weights.exists()
     prev = promote_weights(best, cfg) if promote else None
     promoted = promote and best.exists()
     if stopped:
         print(stopped_note(best, cfg, promoted), end="", flush=True)
-    return {"previous_weights": str(prev) if prev else None, "promoted": promoted, "run_best": str(best)}
+    elif borrowed:
+        print(borrowed_note(best, cfg, promoted), end="", flush=True)
+    return {"previous_weights": str(prev) if prev else None, "promoted": promoted, "run_best": str(best),
+            "val_borrowed": bool(borrowed)}
 
 
 def clear_stale_snapshot(run_dir: Path, stopped: bool) -> bool:
@@ -832,15 +994,15 @@ def clear_stale_snapshot(run_dir: Path, stopped: bool) -> bool:
     return False
 
 
-def _finish(cfg: Config, results, state: dict, extra: dict) -> dict:
+def _finish(cfg: Config, results, state: dict, extra: dict, *, borrowed: bool = False) -> dict:
     """끝까지 간 학습의 최고 가중치를 models/ 로 올리고 결과 dict 를 만든다.
 
-    올릴지는 `promote_if_finished` 가 정한다(사람이 멈춘 학습은 올리지 않는다 — 결과를 쓰고 싶으면 `run_best` 를
-    손으로 복사한다).
+    올릴지는 `promote_if_finished` 가 정한다(사람이 멈춘 학습·val 을 train 에서 빌린 학습은 운영 가중치가 있으면 올리지 않는다 —
+    결과를 쓰고 싶으면 `run_best` 를 손으로 복사한다).
     """
     out = cfg.weights
     best = Path(results.save_dir) / "weights" / "best.pt"
-    promotion = promote_if_finished(best, cfg, state["stopped"])
+    promotion = promote_if_finished(best, cfg, state["stopped"], borrowed=borrowed)
     clear_stale_snapshot(Path(results.save_dir), state["stopped"])
 
     metrics = {}
@@ -958,18 +1120,24 @@ def train(
 
     state = attach_callbacks(model, should_stop)
     attach_eta(model, on_eta)
-    # 이 학습이 쓴 세트의 지문을 학습 폴더에 — 그 폴더는 Ultralytics 가 정하니 학습이 시작될 때 남긴다(이어 학습이 견준다)
-    fingerprint = dataset_fingerprint(cfg.dataset)
-    model.add_callback("on_pretrain_routine_start", lambda t: record_run_dataset(Path(t.save_dir), fingerprint))
+    # 이 학습이 쓴 세트의 기록(지문·클래스·val 빌림)을 학습 폴더에 — 그 폴더는 Ultralytics 가 정하니 학습이 시작될 때 남긴다(강제로
+    # 끊겨도 남는다 — 이어 학습이 견준다)
+    record = dataset_record(cfg.dataset)
+    borrowed = bool(build.val_borrowed or record["val_borrowed"])
+    model.add_callback("on_pretrain_routine_start", lambda t: record_run_dataset(Path(t.save_dir), record))
     results = model.train(**args)
     return _finish(
         cfg, results, state,
         {"train_images": build.train, "val_images": build.val},
+        borrowed=borrowed,
     )
 
 
-def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path) -> None:
-    """이어 학습에 쓸 data/dataset 을 준비한다. 있으면 그대로 쓰고, 없으면 DB 로 다시 만든다.
+def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path, ckpt: Path | None = None) -> bool:
+    """이어 학습에 쓸 data/dataset 을 준비한다. 있으면 그대로 쓰고, 없으면 DB 로 다시 만든다. val 을 빌린 학습인지 돌려준다.
+
+    쓰기 전에 학습을 시작할 때의 세트 기록과 견준다(`check_resume_record` — 클래스가 다르면 막고, 그림·라벨만 다르면 경고).
+    기록이 없는 옛 학습은 체크포인트(`ckpt`)의 클래스와 견준다.
 
     이어 학습은 중단 당시의 데이터셋을 그대로 써야 분할과 val 이 맞는다. 다시 만들어도
     되는 근거는 분할이 DB(`images.split`)에 고정돼 있어 **DB 가 그대로면 결과가 똑같다**는
@@ -983,16 +1151,9 @@ def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path) -> None:
     """
     data_yaml = cfg.dataset / "data.yaml"
     if data_yaml.exists():
-        # 학습할 때 남긴 지문과 견준다 — 장수만 보면 그 사이 세트를 다시 만들어(WSL 학습 버튼 등) 라벨이 바뀐 것을 못 봤다(2026-12-12
-        # 리뷰 04). 막지는 않는다(아래 장수 경고와 같다) — 기록이 없는 옛 학습은 장수로만 본다.
-        was = _run_fingerprint(run_dir)
-        if was and was != dataset_fingerprint(cfg.dataset):
-            print(
-                f"\n[경고] {cfg.dataset} 가 이 학습을 시작할 때의 세트와 다릅니다(라벨·그림·클래스 중 무엇이 바뀜 — 그 사이 세트를 "
-                "다시 만들었습니다). 이어 학습하면 앞 epoch 와 뒤 epoch 의 검증 점수를 같은 조건으로 견줄 수 없고, best.pt 고르기도 "
-                "두 세트에 걸칩니다. 새로 학습하는 편이 깔끔합니다.\n",
-                flush=True,
-            )
+        # 학습할 때 남긴 기록과 견준다 — 장수만 보면 그 사이 세트를 다시 만들어(WSL 학습 버튼 등) 라벨이 바뀐 것을 못 봤다(2026-12-12
+        # 리뷰 04). 클래스가 다르면 막고, 그림·라벨만 다르면 경고한다(2026-12-13 후속 리뷰 P2).
+        borrowed = check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt)
         # 데이터셋이 그 사이에 바뀌었는지 알려준다 (막지는 않는다).
         # test 도 세야 한다 — 빼면 승인 수와 늘 test 장수만큼 어긋나 잘못 경고한다.
         built = sum(
@@ -1007,7 +1168,7 @@ def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path) -> None:
                 "다시 만들지 않으므로 그 사이에 검수한 라벨은 반영되지 않습니다.\n",
                 flush=True,
             )
-        return
+        return borrowed
 
     st = run_dir.stat()
     started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime), timezone.utc)
@@ -1031,12 +1192,7 @@ def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path) -> None:
         print(f"  (승인이 아닌 이미지 {others}장도 바뀌었습니다. 새로 들어온 것이면 무관하고, "
               "승인에서 내려온 것이면 데이터셋이 그만큼 줄어듭니다.)", flush=True)
     print(build_dataset(cfg, store).summary(), flush=True)
-    was = _run_fingerprint(run_dir)
-    if was:
-        same = was == dataset_fingerprint(cfg.dataset)
-        print("  다시 만든 세트가 이 학습을 시작할 때의 세트와 같습니다(지문 일치)." if same else
-              "[경고] 다시 만든 세트가 이 학습을 시작할 때의 세트와 다릅니다(지문 불일치) — 앞뒤 epoch 의 검증 점수를 견줄 수 "
-              "없습니다. 새로 학습하는 편이 깔끔합니다.", flush=True)
+    return check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt)
 
 
 def resume_train(
@@ -1076,7 +1232,8 @@ def resume_train(
         )
 
     print(point.summary(), flush=True)
-    ensure_resume_dataset(cfg, store, point.run_dir)
+    # 클래스가 바뀌었으면 여기서 막는다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(운영 가중치 — _finish)
+    borrowed = ensure_resume_dataset(cfg, store, point.run_dir, ckpt=point.ckpt)
 
     trimmed = trim_results_csv(point.run_dir, point.done)
     if trimmed:
@@ -1110,4 +1267,5 @@ def resume_train(
             "discarded_epochs": point.lost,
             "batch": batch,
         },
+        borrowed=borrowed,
     )

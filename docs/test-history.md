@@ -305,6 +305,19 @@
   테스트(기본 설정의 2000px 장은 확인하지 않고 `+tiles2s32v64m3000`, 2000·0 으로 낮추면 확인)는 고치기 전 코드(worktree)에서 실패했다
   (3 failed — `detect` 가 그 인자를 모르고, 꼬리가 `+tiles2s32v64`). 확인 거절 테스트는 0 으로 묶어 옛 동작 그대로라 지나간다. 실제 추론은 GPU 1 에서 승인 508장으로 봤다(`runs/tile_test_1212/tile_test_eval.py` — 지금
   설정의 T 가 3000 미만 묶음에서는 확인을 끈 T0 와, 3000 이상 묶음에서는 모든 이미지에 건 TV 와 같은 수).
+- **후속 리뷰 P1·P2 (2026-12-13, main@ac4f644 — 사용자 'P1·P2 모두 진행', P3 은 포터블 단계까지 보류)** — 새로 쓰거나 고친 테스트 네
+  파일(`test_dataset_swap`·`test_resume_dataset`(새)·`test_promote`·`test_wsl_optional`)을 고치기 전 코드(따로 만든 worktree 에 테스트만
+  옮겨)로 돌려 37 failed · 37 passed 를 봤다 — P1 은 DID NOT RAISE·`db_rel` 없음, P2 는 같은 크기 그림 바꿈에 지문이 같음·기록에 클래스
+  없음·클래스가 바뀌어도 이어 학습·`dataset_record` 없음·빌린 val 학습이 운영 가중치를 덮음(WSL 도)·`SCRIPT_FINGERPRINT` 없음.
+  `test_a_leftover_with_a_half_written_marker_is_still_cleared` 는 옛 코드도 지나는 지킴 테스트다. 고친 뒤 `test_leftovers_of_a_crash_are_cleared`
+  의 남은 파일을 세트 이름(`x__0123abcd.jpg`)으로 바꿨다(세트가 만들지 않는 이름이면 이제 멈추는 것이 맞다). 해시 비용은 실제 세트
+  (508장 · 파일 1,082개 · 747MB)를 읽기만 해 쟀다 — Windows 처음 1.97초·다시 0.67초, WSL 사본 처음 1.89초·다시 0.43초(크기만 보면
+  0.008초) — 그래서 앞뒤 64KB 대신 전체 SHA-256. **진짜 WSL 로 본 것**: 한글·대소문자 이름·val 빌림·ignore·학습 캐시가 든 합성
+  세트를 `sync_dataset.sh` 로 WSL 홈의 임시 폴더에 복사해 `yolo_final` 의 python 으로 잰 값이 Windows 의 `trainer.dataset_record` 와
+  같았고(`wsl_train.wsl_dataset_record` 로 wsl.exe 를 거쳐도), 운영 WSL 사본(`--save` 없이 읽기만, 2.1초)과 Windows 운영 세트의 지문·
+  클래스가 같았다. 낡은 기록이 든 임시 폴더로 동기화하면 기록이 지워지는 것도 봤다(임시 폴더는 지웠다). 실제 세트 폴더가 새 소유 검사를
+  지나는 것(표식 없음 → 옛 세트 규칙)은 읽기만으로 봤다. 진짜 학습(`train_wsl.py` 의 시작 콜백이 기록을 옮기는 것)은 돌리지 않았다 —
+  가짜 YOLO 로만 봤다. 화면 알림(빌린 학습의 완료 문구)은 node 로 문법만 봤다. 전체 2,066 passed · 건너뜀 0.
 
 ## 세 OS 의 CI (2026-11-28)
 

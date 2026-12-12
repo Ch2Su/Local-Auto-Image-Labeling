@@ -56,6 +56,11 @@ def test_supported_only_on_windows_with_the_scripts(monkeypatch, tmp_path):
     ok, why = wsl_train.supported("win32")
     assert not ok and "sync_dataset.sh" in why
     monkeypatch.undo()
+    # 사본을 재는 스크립트도 — 새 학습·이어 학습 모두 부른다(2026-12-13 후속 리뷰 P2)
+    monkeypatch.setattr(wsl_train, "SCRIPT_FINGERPRINT", tmp_path / "none" / "dataset_fingerprint.py")
+    ok, why = wsl_train.supported("win32")
+    assert not ok and "dataset_fingerprint.py" in why
+    monkeypatch.undo()
     assert wsl_train.SCRIPTS == ROOT / "wsl"                      # 개발 모드는 저장소의 wsl/
 
 
