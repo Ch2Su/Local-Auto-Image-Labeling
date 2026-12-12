@@ -1,0 +1,112 @@
+# 처음 실행할 때 사용자 데이터 폴더에 만드는 기본 설정 (firstrun.py — 포터블 0.3).
+#
+# 사용자 데이터 폴더에 config.yaml 이 없을 때만 이 파일을 그대로 옮겨 쓴다 — 고친 뒤에는 다시 쓰지 않는다. 상대경로는 사용자
+# 데이터 폴더(이 파일이 놓이는 곳) 기준이다. 값의 뜻·근거는 저장소의 config.yaml 주석과 README 에 있다.
+#
+# 학습·추론 값은 개발 설정(저장소의 config.yaml)과 같다(tests/test_firstrun.py 가 견준다). 다른 것은 이 PC 에 묶인 것뿐이다:
+# 데이터 자리(data/main/), 장치(auto — CUDA 가 있으면 GPU, 없으면 CPU), WSL 학습(끔 — Windows 의 선택 기능).
+#
+# 가중치: model.base·sam.model 의 파일이 weights/ 에 없으면 Ultralytics 가 처음 쓸 때 인터넷에서 받는다.
+
+data:
+  seed_images: data/main/seed
+  seed_labels: data/main/seed/labels
+  seed_coco: data/main/seed
+  unlabeled: data/main/unlabeled
+  cameras: data/main/cameras.yaml
+  labeled: data/main/labeled
+  dataset: data/main/dataset
+  db: data/main/labeling.db
+  allow_duplicates: false
+
+# 클래스 번호는 순서가 전부다 — 뒤에만 붙이고 중간에 끼우거나 빼지 말 것.
+classes:
+  - bicycle
+  - bus
+  - car
+  - motorcycle
+  - person
+  - scooter
+  - truck
+  - pickup
+  - responder
+  - cone
+
+model:
+  base: weights/yolo26m.pt
+  weights: models/best.pt
+  imgsz: 1280
+  device: auto         # auto = CUDA 가 있으면 0, 없으면 CPU. 0 = 첫 번째 GPU, "cpu" = CPU, "mps" = Apple GPU(확인 안 됨)
+
+train:
+  epochs: 100
+  batch: 5             # VRAM 16GB 에서 imgsz 1280 의 최대치 — 8GB 면 imgsz 640·batch 10
+  patience: 120
+  val_ratio: 0.15
+  test_ratio: 0.15
+  seed: 0
+  workers: 4
+  hardlink_images: false
+  overrides:
+    pretrained: true
+    amp: true
+    cos_lr: true
+    cache: disk
+    box: 7.5
+    cls: 1.5
+    dfl: 1.5           # 0 으로 두지 말 것(yolo26 의 박스 거리 손실 게인)
+    close_mosaic: 10
+    hsv_h: 0.015
+    hsv_s: 0.7
+    hsv_v: 0.4
+    fliplr: 0.5
+    flipud: 0.0
+    save_period: 20
+
+predict:
+  imgsz: 1280
+  conf: 0.25
+  iou: 0.6
+  max_det: 300
+  class_iou: 0.6
+  keep_iou: 0.5
+  tiles:
+    imgsz: 1280
+    small_px: 32
+    verify_px: 64
+    verify_conf: 0.25
+    grid: 2
+    overlap: 0.2
+    edge_px: 3
+    min_side: 800
+    cross_iou: 0.3
+    class_iou: 0.6
+  confident_at: 0.9
+
+sam:
+  enabled: true
+  model: weights/sam2.1_t.pt
+  crop_below: 64
+  crop_size: 512
+
+wsl:
+  enabled: false       # Windows 에서 WSL 학습 환경을 갖춘 사람만 켠다(README 'WSL 학습')
+  distro: Ubuntu
+  python: /usr/bin/python3   # WSL 안의 절대경로(/…)나 ~/… — ultralytics 가 깔린 파이썬
+  project: ~/runs_wsl
+  dataset: ~/datasets/main
+  name: main
+  workers: 8
+  cache: ram
+
+review:
+  low_band: 0.3
+  high_band: 0.8
+  empty_score: 0.6
+
+server:
+  host: 127.0.0.1      # 이 PC 에서만 열린다 — 바꾸지 말 것(검수 서버에는 로그인이 없다)
+  port: 7860
+
+backup:
+  keep: 14

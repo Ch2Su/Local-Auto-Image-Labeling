@@ -11,6 +11,10 @@
 
 - **자리(설정·데이터 기준·화면 파일·소스 저장소)는 `paths.py` 의 `APP` 한 곳에서 정한다** — 패키지에서 `__file__` 로 자리를 새로
   구하지 말 것(`tests/test_paths.py`).
+- **처음 실행**(`firstrun.py` — `cli.main` 이 `--config` 없는 명령에서만 부른다): 사용자 데이터 폴더에 config.yaml 이 없고 그 폴더가
+  비었으면(또는 없으면) `defaults/` 의 config.yaml·projects.yaml 을 옮겨 쓴다. 개발 모드의 저장소·비어 있지 않은 폴더에는 쓰지 않는다.
+  **`config.yaml` 에 키를 더하거나 학습·추론 값을 바꾸면 `defaults/config.yaml` 도**(`tests/test_firstrun.py` 가 견준다 — 다른 것은 데이터
+  자리·장치·WSL 뿐).
 - **`wsl_train` 을 맨 위에서 import 하지 말 것** — WSL 학습은 Windows 의 선택 기능이라 서버는 WSL 요청이 올 때만 불러 온다
   (`server._wsl`, `tests/test_wsl_optional.py`). 서버가 켜질 때 부르는 모듈(`projects` 등)도 — WSL 기본 이름은 `config.WSL_DEFAULT_*` 에 둔다.
 - **장치는 `cfg.device` 로 읽고 정하는 곳은 `devices.py` 하나다** — `torch.cuda.is_available()` 을 따로 부르지 말 것. 사람이 적은

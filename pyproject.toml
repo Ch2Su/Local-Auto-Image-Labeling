@@ -63,4 +63,4 @@ where = ["src"]
 include = ["autolabel*"]
 
 [tool.setuptools.package-data]
-autolabel = ["web/*"]
+autolabel = ["web/*", "defaults/*"]

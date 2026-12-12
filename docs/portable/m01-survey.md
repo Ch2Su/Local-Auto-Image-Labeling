@@ -245,6 +245,13 @@ Beta → 1.0 Stable Release.
 - **0.2**: 세 OS 에서 개발 모드 실행 · CPU 모드 · CUDA 모드(Windows·Linux) · MPS 모드(macOS arm64) · SAM 의 장치별 호환 조사 · WSL 선택
   기능이 Windows 에서만 도는지 · 경로·파일 잠금·프로세스 종료의 OS 차이 테스트. 7절에 한 기록이 있는 것은 세 OS 의 CPU 테스트(8단계)와
   WSL 을 Windows 의 선택 기능으로 둔 것(2단계)이다 — 다른 OS 에서 서버를 띄워 화면을 본 것은 아니고 MPS 는 확인할 Mac 이 없다.
+- **0.3 진행 (2026-12-12, 사용자 '포터블도 한 번')**: 처음 실행을 했다(리뷰 07) — `src/autolabel/firstrun.py`·`defaults/`(config.yaml·
+  projects.yaml). `--config` 없이 돌린 명령이 사용자 데이터 폴더에 config.yaml 이 없고 그 폴더가 비었거나 없으면(포터블의 `UserData/`
+  처음) 기본 설정을 옮겨 쓰고 계속한다 — 개발 모드의 저장소·비어 있지 않은 폴더에는 쓰지 않는다. 기본 설정은 개발 config.yaml 과
+  학습·추론 값이 같고 데이터 자리(`data/main/`)·장치(`auto`)·WSL(끔)만 다르다(`tests/test_firstrun.py`). 빈 폴더에서 `status` 와 검수
+  서버(TestClient)가 도는 것을 봤다. **남은 것**: 가중치가 없으면 Ultralytics 가 처음 쓸 때 인터넷에서 받는다(`model.base`·`sam.model` —
+  배포판에 넣을지·받기 전에 물을지 정할 것) · 번들 안에서 `defaults/` 를 찾는지는 PyInstaller 빌드로 볼 것(spec 에 `defaults/` 를
+  `web/` 처럼 넣을 것) · 기본 설정의 학습 값(1280·batch 5)은 16GB GPU 기준이라 CPU·작은 GPU 사용자에게는 무겁다(정할 것).
 - **0.3**: PyInstaller `onedir` 빌드 실험 · OS 별 spec · CPU/GPU 묶음별 의존성 고정 · ZIP 구성 · 런처 실행과 서버 준비 확인 · 브라우저
   자동 실행 · 로그·진단 정보 · 포터블 사용자 데이터가 남는지 · 깨끗한 PC 에서 설치·실행.
 - **0.4**: GitHub Actions 로 플랫폼별 빌드·테스트 · 세 OS 실제 실행 · CUDA·MPS 스모크 테스트 · macOS 서명·공증 · 릴리스 체크섬·

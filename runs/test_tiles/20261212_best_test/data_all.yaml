@@ -1,0 +1,15 @@
+path: C:\local_auto_labeling\runs\test_tiles\20261212_best_test
+train: test_all.txt
+val: test_all.txt
+test: test_all.txt
+names:
+  0: bicycle
+  1: bus
+  2: car
+  3: motorcycle
+  4: person
+  5: scooter
+  6: truck
+  7: pickup
+  8: responder
+  9: cone

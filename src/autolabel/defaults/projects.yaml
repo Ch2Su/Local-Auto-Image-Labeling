@@ -1,0 +1,10 @@
+# 검수 UI 상단 탭에 뜨는 프로젝트 목록 — 처음 실행할 때 만든 것(firstrun.py). 첫 항목이 기본이다.
+# 검수 UI '데이터 → 새 프로젝트…' 로 만든 프로젝트는 이 파일이 아니라 data/projects_added.yaml 에 붙는다.
+#   name   주소에 쓰는 이름 (영소문자·숫자·_-). 바꾸면 북마크가 깨진다.
+#   title  탭에 보이는 이름
+#   config 설정 파일 (이 폴더 기준)
+
+projects:
+  - name: main
+    title: 기본
+    config: config.yaml

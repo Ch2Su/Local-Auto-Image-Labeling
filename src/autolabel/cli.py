@@ -407,9 +407,28 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _first_run(args) -> None:
+    """`--config` 없이 돌렸는데 사용자 데이터 폴더에 설정이 없으면 기본 설정을 만든다(firstrun.py — 포터블 0.3). 개발 모드의 저장소나
+    비어 있지 않은 폴더면 FirstRunRefused(RuntimeError)로 멈춘다 — main 이 '오류:' 로 찍는다."""
+    if getattr(args, "config", None):
+        return
+    from . import firstrun
+
+    if not firstrun.needs_setup():
+        return
+    written = firstrun.setup_user_data()
+    if written:
+        folder = written[0].parent
+        print(f"[처음 실행] 기본 설정을 만들었습니다: {folder}")
+        for p in written:
+            print(f"  - {p.name}")
+        print("  클래스·장치 등은 config.yaml 을 고친 뒤 다시 실행하면 바뀝니다.")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        _first_run(args)
         return args.func(args)
     except (RuntimeError, FileNotFoundError, ValueError) as exc:
         print(f"\n오류: {exc}", file=sys.stderr)
