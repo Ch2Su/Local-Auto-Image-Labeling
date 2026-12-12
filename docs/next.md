@@ -51,7 +51,9 @@ docs/experiments.md '통째 1280 + 작은 박스만 타일'.
 자동 라벨에서 나와, 그 모델 쪽 수치가 후하게 나온다.
 
 **모자란 것:** responder·cone 박스(7번의 돌발 구간 영상이 그 재료다)와 직접 모은 scooter. 후보는 OWLv2(`tools/ovd_propose.py` →
-`tools/import_proposals.py`)나 손으로.
+`tools/import_proposals.py`)나 손으로. **responder 는 배운 적 없는 고속도로 CCTV 에서 대부분 오검출이다**(12-12 — 승인 train 의 responder
+박스 44개, ROAD PLUS 의 사고 현장이 아닌 카메라에서 차량 박스의 26% 가 responder 였고 사용자가 본 30개 중 진짜는 3개, conf 로는 안 갈린다 —
+docs/experiments.md '1280 으로 다시 돌린 추적'). 그런 화면의 '출동 차량이 아닌 차' 도 함께 있어야 한다.
 
 **AI Hub:** 시범으로 넣은 것이 전부다(개인형 이동장치 `ah-0001`–`ah-0200`, 다각도 CCTV 는 승인 22장만). 손으로 더 넣을 때는
 `import_aihub_pm.py --check <폴더>` → 키 `ah-NNNN`. **이 그림은 Runpod·Roboflow·git 으로 올리지 말 것**(약관 — 6번의 pod 묶음을 만들 때 볼
@@ -107,5 +109,5 @@ docs/experiments.md '통째 1280 + 작은 박스만 타일'.
   박스만 다시 뽑은 시트(`compare_*/swaps_sheet_min32.jpg`)는 대부분이 여러 차를 한 박스로 묶은 것이었다. 같은 날 승인 라벨로 재 보니
   지금 DB 에서는 묶음이 드물지만(`runs/merge_1212/merge_rate.py`), 시트의 영상 카메라는 DB 에 0장이라 val 로는 그 조건을 잴 수 없다.
   지금 운영 가중치로 추적을 640·1280 으로 다시 돌려 보니 1280 도 묶음을 줄이지 않았고, ROAD PLUS 의 사고 현장이 아닌 카메라에서 차량
-  박스의 26% 가 responder 였다 — 오검출인지 보는 시트(`data/visible/its/track/responder_y1207b_dd_rp_other/sheet.jpg`)를 사용자가 볼 차례.
+  박스의 26% 가 responder 였다 — 사용자가 시트 30줄을 보니 진짜 출동 차량은 3줄이었다(위 '모자란 것').
   경위·판정 기준(O·X·P·F·?)은 tracking.md '정할 것' 2, 유고 감지 세션에 넘기기와 3단계도 같은 곳.
