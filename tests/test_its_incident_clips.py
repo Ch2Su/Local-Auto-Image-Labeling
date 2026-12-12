@@ -142,15 +142,33 @@ def test_scrub_removes_key(monkeypatch):
     assert "abc123KEY" not in T.scrub("https://x?apiKey=abc123KEY&type=ex") and "***" in T.scrub("abc123KEY")
 
 
+class R:
+    """urlopen 의 대역 — 연결이 끊겨도 read(n) 가 오류 없이 b"" 를 주는 것까지 진짜와 같다."""
+    def __init__(self, data, length=None):
+        self.data, self.i = data, 0
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+    def read(self, n): b = self.data[self.i:self.i + n]; self.i += n; return b
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+MP4 = b"\x00\x00\x00\x20ftypisom" + b"x" * 100
+
+
 def test_download_rejects_non_mp4(tmp_path, monkeypatch):
-    class R:
-        def __init__(self, data): self.data, self.i = data, 0
-        def read(self, n): b = self.data[self.i:self.i + n]; self.i += n; return b
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
     monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(b"<html>not found</html>"))
     with pytest.raises(ValueError):
         T.download("https://h/1/t", tmp_path / "a.mp4")
     assert list(tmp_path.iterdir()) == []
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(b"\x00\x00\x00\x20ftypisom" + b"x" * 100))
+    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4))
     assert T.download("https://h/1/t", tmp_path / "b.mp4") == 112 and (tmp_path / "b.mp4").is_file()
+
+
+def test_download_rejects_cut_short_transfer(tmp_path, monkeypatch):
+    """12-12: 2 MB 영상이 32 KB 로 끊겨 받아졌는데 오류가 없었다(mp4 머리·길이는 멀쩡해 보였다) — 서버가 알린 길이와 견준다."""
+    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4, length=2030977))
+    with pytest.raises(ValueError, match="덜 받았습니다"):
+        T.download("https://h/1/t", tmp_path / "a.mp4")
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4, length=len(MP4)))
+    assert T.download("https://h/1/t", tmp_path / "b.mp4") == len(MP4)

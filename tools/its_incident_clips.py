@@ -244,6 +244,11 @@ def download(url: str, dst: Path) -> int:
                 if n > MAX_CLIP:
                     raise ValueError(f"{MAX_CLIP >> 20} MB 를 넘습니다")
                 f.write(chunk)
+            # read(amt) 는 연결이 중간에 끊겨도 오류 없이 b"" 를 준다(IncompleteRead 는 read() 통째일 때만) — 12-12 에
+            # 2 MB 짜리가 32 KB(3프레임)로 받아졌는데 mp4 머리는 30초라 적혀 있어 길이 재기로도 안 걸렸다
+            want = r.headers.get("Content-Length")
+            if want and want.strip().isdigit() and n != int(want):
+                raise ValueError(f"덜 받았습니다({n}/{int(want)} 바이트)")
         with open(tmp, "rb") as f:
             if f.read(12)[4:8] != b"ftyp":
                 raise ValueError("mp4 가 아닙니다")
