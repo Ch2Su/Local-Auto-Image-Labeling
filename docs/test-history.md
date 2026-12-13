@@ -325,6 +325,17 @@
     같고 지문·클래스 10개가 Windows 세트의 `dataset_record` 와 같았다(`val_borrowed` false, 복사 불일치 경고 없음). 끝까지 간 학습이라
     `STOPPED=0`, 임시 가중치 자리가 비어 있어 올렸다(`promoted` true). 운영 DB·`models/best.pt`·`data/visible/dataset`·WSL
     `~/datasets/visible` 의 시각은 그대로였고, 임시 폴더는 지웠다. 빌린 학습의 화면 알림은 여전히 브라우저로 보지 않았다.
+  - **빌린 학습의 화면 알림을 브라우저로 확인 (같은 날, main@22d5830 — 사용자 '빌린 val 학습 화면 알림도 확인해 주세요')**: 합성 그림
+    사본 서버(`LAL_USER_DATA` 임시 폴더 — 합성 JPEG 16장 전부 승인·분할 없음, `train.val_ratio`·`test_ratio` 0, 운영 `best.pt` 의 사본을
+    임시 가중치 자리에 두어 '운영 가중치가 있다', WSL 홈의 임시 폴더·1 epoch·320·`backup.keep: 0`, `.claude/launch.json` 은 잠깐
+    그 서버로 바꿨다 되돌림)에서 '모델 → WSL 학습' 을 눌렀다(확인창은 페이지에서 `confirm` 을 참으로 바꿔 넘김). 세트 요약에 `[알림] val
+    배정이 없어 train 1장을 검증셋으로 빌려 썼습니다` 가 찍히고 Ultralytics 는 `16 train, 1 val`, 로그 끝에 `borrowed_note` 의 '운영
+    가중치는 바꾸지 않았습니다'. 작업 결과는 `promoted` false · `val_borrowed` true · `stopped_early` false, 화면 알림(`#toast`, 오류 아님)은
+    'WSL 학습 완료 — val 을 train 에서 빌린 학습이라 운영 가중치는 그대로입니다' 한 번(MutationObserver 로 받고, 화면 캡처를 위해 숨기는
+    타이머만 멈춤). 임시 가중치의 md5 는 운영 것과 그대로 같았다. 세트 요약의 `[알림]` 은 서버 출력에는 있으나 화면의 작업 로그는 마지막
+    80줄(`Job.to_dict` 의 `log[-80:]`)이라 학습이 끝날 무렵에는 밀려나 보이지 않는다. Windows 학습(`train`)은 돌리지 않았다 — 같은 화면
+    알림 코드가 `_finish` 의 결과(`**promotion` — 같은 `promoted`·`val_borrowed`)를 읽는다. 운영 DB·`models/best.pt`·`best.prev.pt`·WSL
+    `~/datasets/visible`·`runs_wsl` 는 그대로였고, 임시 폴더(WSL 294MB 포함)는 지웠다.
 
 ## 세 OS 의 CI (2026-11-28)
 
