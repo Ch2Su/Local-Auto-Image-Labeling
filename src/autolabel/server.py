@@ -61,6 +61,7 @@ from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
+from .tiling import settings as tile_settings
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
                     ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, Store, TagFilter,
                     TemplateExists, UnknownClass)
@@ -759,7 +760,17 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "queue": jobs.queue(),          # 대기열(배치 자동 라벨링 — jobs.py 머리말)
             "dequeued": jobs.from_queue(),  # 대기열에서 시작한 최근 작업 — 화면이 보지 못한 사이 끝난 것을 알린다(app.js noteDequeued)
             "paths": ui_paths,
+            "tiles": _tile_settings(),      # 모델 메뉴 '자동 라벨링 (타일)' 의 설명(app.js tilesTitle)
         }
+
+    def _tile_settings() -> dict | None:
+        """지금 설정의 predict.tiles(`tiling.settings` — 없는 키는 기본값). 화면이 타일 메뉴의 설명을 이 값으로 만든다(2026-12-13 UI 리뷰
+        P2-5 — 12-12 에 확대 확인을 큰 사진에만 남긴 뒤에도 index.html 에 박아 둔 글은 '모든 박스를 확인' 이라고 적고 있었다). 설정이
+        틀렸으면 None — 상태 받기는 실패하지 않고, 타일 작업을 시작할 때 그 오류를 말한다."""
+        try:
+            return tile_settings(cfg)
+        except ValueError:
+            return None
 
     def _list_row(r: dict) -> dict:
         out = {

@@ -37,6 +37,21 @@ def test_state(client, add_image):
     assert got["trained"] is False
 
 
+def test_state_carries_the_tile_settings_the_menu_describes(client, cfg):
+    """모델 메뉴 '자동 라벨링 (타일)' 의 설명은 /api/state 의 tiles 로 만든다(app.js tilesTitle — 2026-12-13 UI 리뷰 P2-5). 없는 키는
+    기본값, 설정을 고치면 따라가고, 틀린 설정이면 None 이어도 상태 받기는 실패하지 않는다."""
+    from autolabel.tiling import DEFAULTS
+
+    got = client.get("/api/state").json()["tiles"]
+    for key in ("grid", "min_side", "small_px", "verify_px", "verify_min_side"):
+        assert got[key] == DEFAULTS[key], key
+    cfg.raw.setdefault("predict", {})["tiles"] = {"verify_min_side": 0}
+    assert client.get("/api/state").json()["tiles"]["verify_min_side"] == 0
+    cfg.raw["predict"]["tiles"] = {"verify_px": "many"}
+    r = client.get("/api/state")
+    assert r.status_code == 200 and r.json()["tiles"] is None
+
+
 def test_class_names_that_break_classes_txt_or_differ_only_in_case_are_refused(client, cfg, store):
     """클래스 더하기·목록 바꾸기는 '#' 로 시작하거나 줄바꿈이 든 이름, 대소문자·빈칸만 다른 이름을 400 으로 (2026-12-01, Gemini 리뷰
     묶음 10) — 전에는 200 으로 받아 classes.txt 를 되살릴 때 주석·두 줄로 읽혔고, 'Car' 와 'car' 가 둘 다 들었다(모델 이름은 대소문자를

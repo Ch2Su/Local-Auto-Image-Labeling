@@ -125,7 +125,7 @@ function workCard(b) {
     + ` title="이 배치를 라벨링에서 엽니다 — 할 일이 있는 상태부터(검수 대기 → 미라벨 → 검수 끝, 없으면 휴지통 빼고 전체). 다른 상태는 위의 칩을 누르세요">`
     + `${workOpenLabel(b)}</button>`
     + `<button class="btn btn-sm" data-act="predict" ${canPredict ? "" : "disabled"} title="${predictTip}">자동 라벨링${c.unlabeled ? ` (미라벨 ${c.unlabeled}장)` : ""}</button>`
-    + `<button class="btn btn-sm" data-act="predict-tiles" ${canPredict ? "" : "disabled"} title="같은 일을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡지만 오검출이 늘고 시간이 약 2배입니다">타일</button>`
+    + `<button class="btn btn-sm" data-act="predict-tiles" ${canPredict ? "" : "disabled"} title="같은 일을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡지만 헛 박스가 조금 늘고 시간이 더 걸립니다. 문턱은 위쪽 '모델' 메뉴의 '자동 라벨링 (타일)' 설명, 잰 수치는 README '타일 추론'">타일</button>`
     + (qi.running ? '<span class="wk-q run" title="이 배치의 자동 라벨링이 도는 중입니다 — 진행은 위쪽 작업 칸에 뜹니다">자동 라벨링 중</span>'
       : qi.item ? `<span class="wk-q" title="앞 작업이 끝나면 이어서 시작합니다(${qi.item.queued_at} 에 걸었습니다). 서버를 다시 켜면 대기열은 사라집니다">대기 중 (${qi.item.position}번째)</span>`
         + `<button class="linkbtn" data-act="unqueue" data-qid="${qi.item.id}" title="시작하기 전에 대기열에서 뺍니다">대기 취소</button>` : "")

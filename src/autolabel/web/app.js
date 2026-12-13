@@ -42,8 +42,10 @@ const S = {
   loadSeq: 0,         // loadImage 순번 — 겹치면 마지막 것만 반영한다
   loading: 0,         // 돌고 있는 loadImage 수 — 0 보다 크면 이미지 정보를 받는 중이다 (imageLoading)
   imgPending: null,   // 사진을 받는 중인 이미지의 메타(S.cur 와 같은 객체). 뜨거나 받지 못하면 null (imageLoading)
-  view: { scale: 1, ox: 0, oy: 0 },
-  mode: "box",        // "box" = 새 박스 / "pan" = 화면 끌기 / "sam" = SAM 클릭 / "mask" = 가릴 영역
+  view: { scale: 1, ox: 0, oy: 0 },   // fit = 마지막으로 맞춘 값(fitView — viewIsFit 가 견준다)
+  canvasSize: null,   // 마지막으로 보인 캔버스 크기 {w, h} (resizeCanvas — 확대한 화면의 가운데를 지킨다)
+  listDone: null,     // 끝 안내를 띄운 장의 id — 보던 목록의 마지막 장을 끝내 목록이 비었다 (renderListDone)
+  mode: "box",       // "box" = 새 박스 / "pan" = 화면 끌기 / "sam" = SAM 클릭 / "mask" = 가릴 영역
   ctrl: false,        // Ctrl 을 누르고 있는 동안 두 모드가 뒤바뀐다
   focusByPointer: false,  // 지금 포커스가 마우스로 눌러 온 것인가 — keyForControl 이 본다
   sam: null,          // SAM 사용 가능 여부 {enabled, model, error}
@@ -166,6 +168,15 @@ function shortName(name) {
   const s = name.replace(RF_TAIL, "");
   const dot = s.lastIndexOf(".");
   return (dot > 0 ? s.slice(0, dot) : s).replace(TIDY_TAIL, "") || name;
+}
+
+/** 목록의 이름을 [머리, 꼬리] 로 (2026-12-13 UI 리뷰 P2-3) — 좁으면 머리 끝을 말줄임하고 꼬리는 늘 보인다(style.css .bn.mid). 같은
+ *  카메라·영상의 줄은 앞이 같고 시각·프레임 번호 같은 끝이 다르다. 꼬리는 끝에서 4~12자 안의 마지막 구분자(_ - . 공백)부터, 없으면
+ *  끝 8자. 16자 이하는 나누지 않는다(대개 다 보인다). 넘치지 않으면 두 칸이 이어 붙어 원래 이름 그대로 보인다. */
+function splitTail(s) {
+  if (s.length <= 16) return [s, ""];
+  for (let i = s.length - 4; i >= s.length - 12; i--) if ("_-. ".includes(s[i])) return [s.slice(0, i), s.slice(i)];
+  return [s.slice(0, -8), s.slice(-8)];
 }
 
 function tagLabel(t) {
@@ -414,18 +425,47 @@ function fitView() {
   S.view.scale = scale;
   S.view.ox = (cw - S.cur.width * scale) / 2;
   S.view.oy = (ch - S.cur.height * scale) / 2;
+  S.view.fit = { scale, ox: S.view.ox, oy: S.view.oy };     // 맞춘 그대로인가(viewIsFit) — 창 크기가 바뀌면 다시 맞춘다
   draw();
+}
+
+/** 지금 화면이 맞춤(fitView) 그대로인가 — 그 뒤에 확대·이동했으면 아니다. 확대·이동하는 곳마다 표시를 달지 않고 값으로 견준다. */
+function viewIsFit() {
+  const f = S.view.fit;
+  return !!f && f.scale === S.view.scale && f.ox === S.view.ox && f.oy === S.view.oy;
+}
+
+/** 캔버스 오른쪽 아래의 배율(2026-12-13 UI 리뷰 P1-3) — 원본 1px 이 화면(CSS) 몇 px 인가. 맞춤 그대로면 '맞춤' 을 붙인다.
+ *  draw 가 그릴 때마다 부른다 — 글이 같으면 쓰지 않는다. */
+function renderZoom() {
+  const el = $("#zoom-pct");
+  if (!el) return;
+  const p = S.view.scale * 100;
+  const t = S.cur && S.img ? `${viewIsFit() ? "맞춤 " : ""}${p < 10 ? p.toFixed(1) : Math.round(p)}%` : "";
+  if (el.textContent !== t) el.textContent = t;
 }
 
 /* ───────────────────────────── 렌더링 ───────────────────────────── */
 
+/** 캔버스 크기를 창에 맞춘다(창 크기·칸 폭이 바뀔 때 — resize·ResizeObserver). 화면이 맞춤 그대로면 새 크기에 다시 맞추고, 사람이
+ *  확대·이동한 화면은 배율을 두고 가운데에 보던 자리를 가운데에 둔다(2026-12-13 UI 리뷰 P1-3 — 전에는 처음 맞출 때만 맞추고 배율·
+ *  위치를 그대로 둬, 창을 줄이면 이미지 오른쪽이 잘려 '맞춤' 을 다시 눌러야 했다). 숨어서 0 이 된 크기는 기억하지 않는다 — 다시
+ *  보일 때 숨기 전 크기와 견준다. */
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(canvas.clientWidth * dpr);
-  canvas.height = Math.round(canvas.clientHeight * dpr);
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  canvas.width = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  if (S.cur && (S.pendingFit || !S.view.scale)) fitView();
-  else draw();
+  const prev = S.canvasSize;
+  const shown = cw >= 2 && ch >= 2;
+  if (shown) S.canvasSize = { w: cw, h: ch };
+  if (S.cur && (S.pendingFit || !S.view.scale || viewIsFit())) { fitView(); return; }
+  if (S.cur && shown && prev && (prev.w !== cw || prev.h !== ch)) {
+    S.view.ox += (cw - prev.w) / 2;
+    S.view.oy += (ch - prev.h) / 2;
+  }
+  draw();
 }
 
 const HANDLE = 8;
@@ -447,6 +487,8 @@ function handlePositions(b) {
 
 function draw() {
   renderDrawState();      // 가릴 영역 사각형을 끄기 시작·놓기·잃기를 아래 단축키 줄이 따라가게 (renderDrawState)
+  renderZoom();           // 배율·숫자 키의 대상도 그릴 때마다 따라간다(글이 같으면 쓰지 않는다) — 확대·고르기·영역 고르기 어느 길로든
+  renderClassTarget();
   // 지금 이미지의 사진이 아직 안 떴으면(받는 중) 앞 장 그림을 그대로 둔다 — 앞 사진 위에 이 이미지의 박스를
   // 그리지 않게. 받지 못했으면 loadImage 의 onerror 가 S.img 를 비워 빈 화면이 된다.
   if (S.cur && S.img && S.imgId !== S.cur.id) return;
@@ -2070,7 +2112,8 @@ function itemRow(im, pos) {
     `<span class="unc" style="background:hsl(${hue} 70% 50%)" ` +
     `title="불확실도 ${im.uncertainty}"></span>` +
     `<span class="pos" title="지금 필터·정렬에서 ${pos}번째">${pos}</span>` +
-    `<span class="nm">${tags.length ? '<span class="tg"></span>' : ""}<span class="bn"><span></span></span></span>`
+    `<span class="nm">${tags.length ? '<span class="tg"></span><span class="bn"><span></span></span>'
+      : '<span class="bn mid"><span class="hd"></span><span class="tl"></span></span>'}</span>`
     + (im.rare_cls != null ? '<span class="rare"></span>' : "")
     + domainBadge(im.domain)
     + (im.split === "test" || im.split === "val" ? `<span class="spl spl-${im.split}">${im.split}</span>` : "")
@@ -2078,9 +2121,17 @@ function itemRow(im, pos) {
   // 가장 좁은 태그를 윗줄에, 꼬리를 뗀 이름을 아랫줄에. 예전에는 한 줄에 첫 태그 꼬리표와 이름이 붙어
   // 이름 칸이 0~54px 만 남았다. 태그가 있으면 이름은 끝부분이 보인다(style.css .tg + .bn). 원래 이름과 태그 전부는
   // 마우스를 올리면.
+  // 태그가 없으면 이름을 머리·꼬리로 나눠 좁을 때 머리 끝만 말줄임한다(splitTail — 2026-12-13 UI 리뷰 P2-3, 전에는 끝을 잘라
+  // 'camera_20261213_1830…' 처럼 같은 카메라의 줄이 다 같아 보였다)
   const nm = li.querySelector(".nm");
-  nm.querySelector(".bn > span").textContent = shortName(im.name);
-  if (tags.length) nm.querySelector(".tg").textContent = `#${tagLabel(tags[0])}`;
+  if (tags.length) {
+    nm.querySelector(".bn > span").textContent = shortName(im.name);
+    nm.querySelector(".tg").textContent = `#${tagLabel(tags[0])}`;
+  } else {
+    const [hd, tl] = splitTail(shortName(im.name));
+    nm.querySelector(".hd").textContent = hd;
+    nm.querySelector(".tl").textContent = tl;
+  }
   nm.title = im.name + (tags.length ? `\n${tags.map((t) => `#${tagLabel(t)}`).join(" ")}` : "");
   // '드문 클래스 먼저' 정렬: 이 이미지를 앞으로 끌어온 클래스를 붙인다
   if (im.rare_cls != null) {
@@ -4311,6 +4362,7 @@ async function loadState({ lists = true } = {}) {
   const pm = predictMenuText(c);
   $("#btn-predict").textContent = pm.plain;
   $("#btn-predict-tiles").textContent = pm.tiles;
+  $("#btn-predict-tiles").title = tilesTitle(st.tiles);
   // 없어진 클래스는 선택에서 뺀다(받아 둔 목록의 조건·지금 고른 클래스도) — 클래스 칸이 고른 줄을 맞게 그리도록 그리기 전에
   const gone = dropGoneClasses(old);
   renderClassList();
@@ -4586,6 +4638,7 @@ async function loadImageNow(id) {
   $("#save-state").textContent = "";
   $("#save-state").className = "save-state";
   $("#empty-hint").classList.add("hidden");
+  if (S.listDone != null && S.listDone !== id) closeListDone();     // 끝 안내는 그 장에만(renderListDone)
 
   const img = new Image();
   img.onload = () => {
@@ -4757,6 +4810,10 @@ async function advanceFrom(id, before = S.images.map((im) => im.id)) {
     await loadImage(next);
   } else if (S.images.length) {
     toast("이 묶음의 마지막입니다.");
+  } else if (before.includes(id)) {
+    // 보던 목록의 마지막 장을 끝내 목록이 비었다 — 토스트 대신 캔버스 위의 끝 안내(renderListDone, 2026-12-13 UI 리뷰 P1-2)
+    S.listDone = id;
+    renderEmptyHint();
   } else {
     toast("표시할 이미지가 없습니다.");
   }
@@ -4896,11 +4953,33 @@ function setClass(i) {
   // 옛 클래스의 신뢰도가 남아, 0.5 미만이면 점선으로 그려지고 검수 순서 점수에도 섞였다
   // (README 는 '수동' 이 된다고 적고 있었다, 2026-09-24). 같은 클래스를 다시 누르면 아무것도 안 한다.
   if (b && b.cls !== i) {
+    const was = b.cls;
     pushUndo();
     Object.assign(b, { cls: i, conf: null, origin: "human" });
     markDirty();
+    // 고른 박스가 바뀌었음을 알린다(2026-12-13 UI 리뷰 P1-1 — 트럭을 그린 뒤 다음 차의 클래스를 고르려고 3 을 누르면 방금 그린
+    // 트럭이 car 로 바뀌어 저장됐다. 동작은 그대로 두고, 대상은 클래스 칸 위(renderClassTarget)에도 적는다)
+    toast(`고른 박스: ${clsName(was)} → ${clsName(i)} · Ctrl+Z 로 되돌리기`);
   }
   refresh();
+}
+
+/** 클래스 칸 위의 한 줄 — 숫자 키(1–9)·클래스 줄 누르기가 무엇을 바꾸는가(2026-12-13 UI 리뷰 P1-1). 박스를 골랐으면 그 박스를
+ *  바꾼다(강조 + Esc 안내), 안 골랐으면 새로 그릴 박스의 클래스를 고른다. 이름은 사람이 적으니 글자로만. draw 가 그릴 때마다
+ *  부른다 — 같으면 쓰지 않는다. */
+function renderClassTarget() {
+  const el = $("#cls-target");
+  if (!el) return;
+  const b = S.sel >= 0 ? S.boxes[S.sel] : null;
+  const what = !S.classes.length ? "클래스가 없습니다"
+    : b ? `선택한 박스 수정 중 · ${clsName(b.cls)}` : `새 박스 클래스 · ${clsName(S.curClass)}`;
+  const label = el.querySelector(".ct-what");
+  if (label.textContent === what && el.classList.contains("editing") === !!b) return;
+  label.textContent = what;
+  el.classList.toggle("editing", !!b);
+  el.title = b
+    ? "박스를 고른 동안 숫자 키(1–9)나 클래스 줄을 누르면 그 박스의 클래스가 바뀌고 저장됩니다(Ctrl+Z 로 되돌리기). Esc 로 고르기를 풀면 새로 그릴 박스의 클래스를 고릅니다"
+    : "숫자 키(1–9)나 클래스 줄을 누르면 새로 그릴 박스의 클래스를 고릅니다. 박스를 고른 동안에는 그 박스의 클래스를 바꿉니다";
 }
 
 /* ───────────────────────── 작업(job) ───────────────────────── */
@@ -5042,6 +5121,7 @@ function renderEmptyHint() {
   const f = filterState();
   const work = f.work ? S.works.find((x) => String(x.id) === f.work) || null : null;
   const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, noneKey: S.workNoneKey });
+  renderListDone(h, work);
   if (!S.cur) $("#empty-hint").replaceChildren(...emptyHintNodes(h));
   const row = $("#image-list li.list-empty");
   if (!row) return;
@@ -5053,6 +5133,38 @@ function renderEmptyHint() {
     plain.textContent = "해당 상태의 이미지가 없습니다";
     row.replaceChildren(plain);
   }
+}
+
+/** 끝 안내 (2026-12-13 UI 리뷰 P1-2) — 보던 목록의 마지막 장을 끝내 목록이 비었을 때(advanceFrom 이 S.listDone 에 그 장을 적는다)
+ *  캔버스 위쪽에 띄운다. 전에는 왼쪽 목록은 '다 끝냄' 안내, 가운데는 방금 승인한 장, 아래는 '승인 후 다음', 토스트는 '표시할 이미지가
+ *  없습니다' 라 끝났는지 헷갈렸다. 마지막 장은 그대로 보이고, 그동안 승인 단추는 숨고(done-hide) Space·Enter 는 승인하지 않는다
+ *  (onKeydown — 모아서 한꺼번에 배치의 '검수 끝' 장을 한 번 더 누른 Space 가 데이터셋에 올리지 않게). 글과 단추는 빈 화면 안내 h
+ *  (emptyHint)와 같다 — 배치를 다 끝냈는지·필터에 맞는 장만 다 봤는지도 거기서 가른다. 목록이 다시 차거나 다른 장을 열면 닫는다.
+ *  renderEmptyHint 가 부른다(목록·배치 장수가 올 때마다 고쳐 그린다). 배치 이름은 사람이 적으니 글자로만. */
+function renderListDone(h, work) {
+  if (S.listDone == null) return;
+  if (S.total > 0 || !S.cur || S.cur.id !== S.listDone) { closeListDone(); return; }
+  const box = $("#list-done");
+  if (!box) return;
+  const c = (work && work.counts) || {};
+  const done = !!work && workTodo(work) === 0;
+  box.querySelector(".ld-title").textContent = done ? "✓ 이 작업 배치의 할 일을 다 끝냈습니다" : "✓ 이 목록의 이미지를 다 봤습니다";
+  const parts = [["approved", "승인"], ["reviewed", "검수 끝"], ["skipped", "건너뜀"], ["pending", "검수 대기"], ["unlabeled", "미라벨"],
+    ["trashed", "휴지통"]].filter(([k]) => c[k] > 0).map(([k, nm]) => `${nm} ${c[k].toLocaleString()}`);
+  const total = Object.values(c).reduce((n, v) => n + (Number(v) || 0), 0);
+  const left = c.reviewed > 0 && !c.pending && !c.unlabeled
+    ? ` — 검수 끝 ${c.reviewed.toLocaleString()}장은 작업 배치의 '데이터셋에 추가' 로 넣습니다` : "";
+  box.querySelector(".ld-sub").textContent = work ? `${workLabel(work)} · ${total.toLocaleString()}장 중 ${parts.join(" · ")}${left}` : "";
+  box.querySelector(".ld-body").replaceChildren(...emptyHintNodes(h));
+  box.classList.remove("hidden");
+  $("#btn-approve").classList.add("done-hide");
+}
+
+/** 끝 안내를 닫는다 — 목록이 다시 찼거나 다른 장을 열었거나(loadImageNow) 사람이 × 를 눌렀을 때. 승인 단추도 돌려놓는다. */
+function closeListDone() {
+  S.listDone = null;
+  $("#list-done")?.classList.add("hidden");
+  $("#btn-approve")?.classList.remove("done-hide");
 }
 
 /** emptyHint 의 글과 단추를 마디로 — 글은 글자로만 넣는다(배치 이름은 사람이 적는다). 단추는 emptyAction 으로. */
@@ -5175,6 +5287,21 @@ function predictMenuText(counts) {
   const n = counts && counts.unlabeled != null ? `${counts.unlabeled.toLocaleString()}장` : "";
   const scope = `전체 미라벨${n ? ` ${n}` : ""}`;
   return { plain: `자동 라벨링 — ${scope}`, tiles: `자동 라벨링 (타일) — ${scope}` };
+}
+
+/** '모델' 메뉴 '자동 라벨링 (타일)' 의 마우스 설명 — 문턱은 /api/state 의 tiles(지금 설정의 predict.tiles, server._tile_settings)로
+ *  만든다(2026-12-13 UI 리뷰 P2-5: index.html 에 박아 둔 글이 12-12 에 확대 확인을 큰 사진에만 남긴 뒤에도 '모든 박스를 확인' 과
+ *  옛 측정 수를 적고 있었다). 잰 수치(찾음·헛 박스·시간)는 README '타일 추론' 에만 둔다 — 데이터가 바뀌면 낡는다. 옛 서버·틀린
+ *  설정(t 없음)이면 짧은 글. */
+function tilesTitle(t) {
+  const tail = "설정은 config.yaml 의 predict.tiles";
+  if (!t) return `자동 라벨링을 타일 추론으로 — 멀리 있는 작은 물체를 더 잡습니다. ${tail}`;
+  const small = t.small_px > 0 ? `조각에서 나온 작은 박스(긴 변 ${t.small_px}px 미만)만 더합니다` : "조각에서 나온 박스를 모두 더합니다";
+  const zoom = "조각이 낸 박스를 저장 전에 원본 해상도로 확대해 다시 보고, 같은 자리에서 다시 나오지 않으면 버립니다";
+  const verify = !(t.verify_px > 0) ? ""
+    : t.verify_min_side > 0 ? ` 긴 변이 ${t.verify_min_side}px 이상인 큰 사진에서는 ${zoom}.` : ` ${zoom}.`;
+  return `자동 라벨링을 타일 추론으로 — 이미지 통째에 더해, 긴 변이 ${t.min_side}px 넘는 이미지는 ${t.grid}×${t.grid} 조각으로도 `
+    + `추론해 ${small}.${verify} 멀리 있는 작은 물체를 더 잡지만 헛 박스도 조금 늘고 시간이 더 걸립니다(잰 수치는 README '타일 추론'). ${tail}`;
 }
 
 /** 작업 칸 제목 옆의 학습 남은 시간 (사용자 요청) — 서버가 epoch 마다 어림한 글(eta.py 의 `text`)을 그대로 보인다.
@@ -5395,6 +5522,7 @@ document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {
 });
 $("#btn-prev").onclick = () => step(-1);
 $("#btn-fit").onclick = fitView;
+$("#list-done .ld-close").onclick = (e) => { e.currentTarget.blur(); closeListDone(); };    // blur — Space 가 이 단추를 다시 누르지 않게
 
 /* 목록을 마지막으로 받았을 때의 조건 — 상태·필터(filterState)에 정렬·묶음 크기를 더한 것. loadImageList 가 목록을
  * 받을 때마다 S.listAt 에 적어 둔다. 필터 칸은 바꿨는데 목록을 다시 받지 않게 됐을 때(reloadList — 고치던 박스를 저장하지 못했다)
@@ -5998,7 +6126,10 @@ function onKeydown(e) {
     case " ":
     case "Enter":
       if (keyForControl(e)) break;      // Tab 으로 온 단추·링크 — 그 단추를 누른다
-      e.preventDefault(); if (!e.repeat) setStatus("approved"); break;
+      e.preventDefault();
+      // 끝 안내가 떠 있으면 승인하지 않는다 — 이미 끝낸 장이다(renderListDone)
+      if (S.listDone != null) { if (!e.repeat) toast("이 목록은 다 봤습니다 — 위 안내의 단추로 옮기거나, × 로 닫고 이 장을 계속 보세요"); break; }
+      if (!e.repeat) setStatus("approved"); break;
     case "s": case "S": case "ㄴ":
       e.preventDefault(); if (!e.repeat) skipOrAdvance(); break;
     // 목록이 세로라 위·아래로 넘긴다 (2026-11-03 사용자 요청, 전에는 ←·→). 누르고 있으면 계속 넘어간다 (step 의 held)

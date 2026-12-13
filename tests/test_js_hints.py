@@ -28,7 +28,9 @@ from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_const_lines, js_function
 
 DRAW_PARTS = ("rectDrawing", "panDrawing", "drawingKind", "renderDrawState")
-EMPTY_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "emptyHintNodes", "emptyAction")
+# renderListDone·closeListDone 은 renderEmptyHint 가 끝 안내를 고쳐 그릴 때 부른다(2026-12-13) — 여기의 S 에는 listDone 이 없어 바로 돌아간다
+EMPTY_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "renderListDone", "closeListDone", "emptyHintNodes",
+               "emptyAction")
 
 
 @pytest.fixture(scope="module")

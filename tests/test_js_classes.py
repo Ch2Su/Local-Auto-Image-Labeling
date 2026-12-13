@@ -201,7 +201,7 @@ def build(app: str) -> str:
 
 
 # 서버의 목록이 이 탭의 것보다 짧을 때(다른 탭의 × 등) — 진짜 loadState·클래스 더하기 처리기·dropGoneClasses 로
-GONE_PARTS = ("loadState", "predictMenuText", "dropGoneClasses", "classGone", "noteGoneClasses", "loadFilterLists")
+GONE_PARTS = ("loadState", "predictMenuText", "tilesTitle", "dropGoneClasses", "classGone", "noteGoneClasses", "loadFilterLists")
 # 늦게 온 상태 받기의 답·지운 번호를 이어받은 새 클래스·고른 박스의 목록 밖 번호 (2026-12-04 독립 검증 V7)
 STALE_PARTS = (*GONE_PARTS, "selectBox", "removeClass", "removeClassNow")
 # 클래스 더하기의 몸통(2026-12-05 5935117 독립 검증 store-6 에 처리기에서 이름 있는 함수로 뺐다)과 단추에 잇는 줄
