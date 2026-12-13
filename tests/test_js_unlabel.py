@@ -70,7 +70,7 @@ def got(tmp_path_factory) -> dict:
         "const applyToRows = (ids, fn) => { for (const im of G.items) if (ids.includes(im.id)) fn(im); applied = ids; };",
         "const selIds = () => [...G.sel];",
         js_const_lines(app, "BACK_TO_PENDING"),
-        *(js_function(app, n) for n in ("approveTarget", "approveText", "renderStatusButtons", "unlabelCurrent")),
+        *(js_function(app, n) for n in ("approveTarget", "approveText", "renderStatusButtons", "renderFootDisabled", "unlabelCurrent")),
         *(js_function(gal, n) for n in ("gPendingIds", "renderGalleryUnlabel", "bulkUnlabel")),
         "(async () => {",
         "  const out = { label: {}, buttons: {} };",

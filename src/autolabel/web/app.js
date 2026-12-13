@@ -89,7 +89,7 @@ const S = {
   tagNoneCount: 0,            // 태그가 하나도 없는 이미지 수 (/api/tags 의 none)
   tagNoneKey: "__none__",     // '태그 없음' 을 뜻하는 tag= 값 (/api/tags 의 none_key)
   tagBusy: false,             // T 가 도는 중 — 꾹 눌렀을 때 반복 입력이 겹치지 않게
-  listBusy: false,            // '새로 받기' 가 도는 중 — 그동안의 Q·W·E·T 는 버린다(다음 줄을 엉뚱하게 고른다)
+  listBusy: false,            // '새로 고침' 가 도는 중 — 그동안의 Q·W·E·T 는 버린다(다음 줄을 엉뚱하게 고른다)
   loadedCount: 0,     // 이 이미지를 열었을 때의 박스 수. 저장 뒤 이보다 적으면 표시한다
   histOpen: false,    // 오른쪽 '변경 내역' 이 펼쳐져 있나
   history: [],        // 이 이미지의 변경 내역 (최근 것부터)
@@ -2436,7 +2436,7 @@ function makeTagFilter(wrap) {
 
   btn.onclick = (e) => {
     e.stopPropagation();
-    btn.blur();               // 포커스가 남으면 Space 가 이 단추와 함께 승인까지 누른다 ('새로 받기' 단추와 같다)
+    btn.blur();               // 포커스가 남으면 Space 가 이 단추와 함께 승인까지 누른다 ('새로 고침' 단추와 같다)
     if (isOpen()) close(); else open();
   };
   // 칸 안(줄·−·칩 ×·모두/하나라도·풀기)을 눌러도 포커스는 찾기 칸에 둔다 — 같은 까닭이고, 이어서 글자·↑↓·Enter 를 쓰게
@@ -2577,7 +2577,7 @@ function setRowBoxes(id, n, uncertainty) {
   if (changed) refreshRows([id]);
 }
 
-/** 승인·건너뛰기(setStatus)·도메인(Q·W·E)·태그(T)·'새로 받기'(refreshList)는 하나씩만 돈다 — 하나가 도는 동안 들어온
+/** 승인·건너뛰기(setStatus)·도메인(Q·W·E)·태그(T)·'새로 고침'(refreshList)는 하나씩만 돈다 — 하나가 도는 동안 들어온
  * 것은 버린다. 겹치면 다음 이미지를 엉뚱하게 고르거나, 화면에 뜨지도 않은 다음 이미지까지 승인했다. */
 const navBusy = () => S.statusBusy || S.domainBusy || S.tagBusy || S.listBusy;
 
@@ -2616,7 +2616,7 @@ async function setDomainNow(domain) {
   loadDomains();
   renderDomainBar();
   // 도메인 필터에서 빠져도 목록은 다시 받지 않고 그 줄을 제자리에 둔다(꼬리표만 바꾼다). 예전에는
-  // 다시 받아 줄이 빠지면서 목록이 움직였다(2026-11-04 사용자 요청). '↻ 새로 받기'(refreshList)가 걷어 낸다.
+  // 다시 받아 줄이 빠지면서 목록이 움직였다(2026-11-04 사용자 요청). '↻ 새로 고침'(refreshList)가 걷어 낸다.
   refreshRows([id]);
   await advanceFrom(id);
 }
@@ -2819,7 +2819,7 @@ async function tagAndNext() {
       notePickedTag(tagId, id);
       applyTagChange(tagId, true, [id]);
       // '태그 없음' 등 필터에서 빠져도 그 줄은 제자리에 둔다 — 다시 받으면 목록이 움직였다
-      // (2026-11-04 사용자 요청). '↻ 새로 받기'(refreshList)가 걷어 낸다.
+      // (2026-11-04 사용자 요청). '↻ 새로 고침'(refreshList)가 걷어 낸다.
       refreshRows([id]);
     }
     await advanceFrom(id);
@@ -3223,11 +3223,12 @@ function renderWorkBar() {
   const bar = $("#work-bar");
   const b = S.filterWork ? S.works.find((x) => String(x.id) === S.filterWork) : null;
   bar.classList.toggle("hidden", !b);
+  renderWorkProgress(b);                 // 캔버스 위 진행 줄 — 배치 필터를 풀면 같이 숨는다
   if (!b) return;
   const c = b.counts;
   $("#work-bar-name").textContent = workLabel(b);
   $("#work-bar-name").title = [b.kind_name, b.note].filter(Boolean).join(" · ");
-  const parts = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "데이터셋"],
+  const parts = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "승인됨"],
                  ["skipped", "건너뜀"]].filter(([k]) => c[k]).map(([k, t]) => `${t} ${c[k]}`);
   $("#work-bar-sub").textContent = (parts.join(" · ") || "이미지 없음")
     + (b.hold ? " — 모아서 한꺼번에 추가" : "");
@@ -3235,6 +3236,36 @@ function renderWorkBar() {
   add.classList.toggle("hidden", !c.reviewed);
   add.textContent = `검수 끝 ${c.reviewed}장 데이터셋에 추가`;
   add.title = "이 배치에서 '검수 끝' 인 이미지를 전부 승인(데이터셋)으로 올립니다 — 검수 대기·미라벨은 그대로 둡니다. 한 번 묻습니다";
+}
+
+/** 작업 배치의 검수 진행 {text, pct, left, live} (2026-12-13 UI 리뷰 P2-4 — 사용자 '작업 진행률 줄'). 휴지통은 세지 않고, 남은 것은 아직
+ *  사람이 안 본 미라벨·검수 대기다(검수 끝은 본 것 — '데이터셋에 추가' 를 기다린다고 따로 적는다). 퍼센트는 내림(남은 장이 있는데
+ *  100% 로 보이지 않게). 배치 이름은 사람이 적으니 부르는 쪽이 글자로만 넣는다. */
+function workProgress(b) {
+  const c = b.counts || {};
+  const live = ["unlabeled", "pending", "reviewed", "approved", "skipped"].reduce((n, k) => n + (Number(c[k]) || 0), 0);
+  const left = (Number(c.unlabeled) || 0) + (Number(c.pending) || 0);
+  const pct = live ? Math.floor(((live - left) * 100) / live) : 0;
+  if (!live) return { text: `${workLabel(b)} · 이미지 없음`, pct: 0, left: 0, live: 0 };
+  return {
+    text: `${workLabel(b)} · 진행 ${pct}% · ${(live - left).toLocaleString()}/${live.toLocaleString()}장 · `
+      + (left ? `남은 ${left.toLocaleString()}장` : "다 봤습니다")
+      + (c.reviewed ? ` · 검수 끝 ${c.reviewed.toLocaleString()}장 추가 대기` : ""),
+    pct, left, live,
+  };
+}
+
+/** 캔버스 왼쪽 위의 진행 줄 — 목록이 작업 배치 하나로 걸러져 있을 때만(b). 왼쪽 목록 위의 배치 줄(renderWorkBar)과 같은 장수이고,
+ *  가운데에 두어 집중 모드에서도 보인다. 입력을 막지 않는다(style.css .work-progress). */
+function renderWorkProgress(b) {
+  const el = $("#work-progress");
+  if (!el) return;
+  el.classList.toggle("hidden", !b);
+  if (!b) return;
+  const p = workProgress(b);
+  el.querySelector(".wp-text").textContent = p.text;
+  el.querySelector(".wp-bar > i").style.width = `${p.pct}%`;
+  el.classList.toggle("done", !p.left && p.live > 0);
 }
 
 /* ── 클래스 필터 ──────────────────────────────────────
@@ -3390,14 +3421,14 @@ function dropGoneClasses(old = null) {
 
 /** 다른 곳(다른 탭·CLI·폴더 스캔)에서 지우거나 이름을 바꾼 클래스를 상태 다시 받기·클래스 더하기가 알아챘을 때 — 알릴 글(없으면
  *  ""). gone 은 dropGoneClasses 가 돌려준 것. 클래스 필터에서 뺐으면 필터 요약도 고친다. 목록은 다시 받지 않는다 — 보던 자리를
- *  지키고 '↻ 새로 받기' 로 받게 한다(Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고
+ *  지키고 '↻ 새로 고침' 로 받게 한다(Q·W·E·T 로 필터에서 빠진 줄과 같다 — 2026-11-04 사용자 요청). 전에는 필터 칸만 '전체' 가 되고
  *  위의 요약은 옛 필터를 보였으며 아무 말이 없었다. 이름만 바뀐 것을 '지워진' 으로 말하지 않는다(같은 날
  *  8c34aa0 검증 C4 — 박스는 그 번호 그대로다). */
 function noteGoneClasses(gone) {
   const notes = [];
   if (gone.filter) {
     renderFilterSummary();
-    notes.push("지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다 — 지금 목록은 그 필터로 받은 것이니 '↻ 새로 받기' 로 다시 받으세요");
+    notes.push("지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다 — 지금 목록은 그 필터로 받은 것이니 '↻ 새로 고침' 로 다시 받으세요");
   }
   if (gone.cur != null) {
     const now = S.classes[S.curClass] ?? "-";
@@ -4348,14 +4379,14 @@ async function loadState({ lists = true } = {}) {
   const c = st.counts;
   // 좁은 창에서는 .minor(검수 끝·미라벨·건너뜀)가 먼저 빠진다 — style.css .counts. 빠져도 전부는 title 로 본다
   $("#counts").innerHTML =
-    `<span>대기 <b>${c.pending}</b></span>` +
+    `<span>검수 대기 <b>${c.pending}</b></span>` +
     // 검수 끝(작업 배치의 '모아서 한꺼번에' — 아직 데이터셋에 넣지 않은 것)은 있을 때만. 옛 서버는 이 수를 주지 않는다
     (c.reviewed ? `<span class="minor" title="검수는 끝났지만 아직 데이터셋(승인)에 넣지 않은 이미지">검수 끝 <b>${c.reviewed}</b></span>` : "") +
-    `<span>승인 <b>${c.approved}</b></span>` +
+    `<span title="데이터셋에 든 이미지 — 학습·분할·내보내기는 이것만 씁니다">승인됨 <b>${c.approved}</b></span>` +
     `<span class="minor">미라벨 <b>${c.unlabeled}</b></span>` +
     `<span class="minor">건너뜀 <b>${c.skipped}</b></span>` +
     (c.trashed ? `<span class="trash-count">휴지통 <b>${c.trashed}</b></span>` : "");
-  $("#counts").title = [`대기 ${c.pending}`, c.reviewed ? `검수 끝 ${c.reviewed}` : "", `승인 ${c.approved}`,
+  $("#counts").title = [`검수 대기 ${c.pending}`, c.reviewed ? `검수 끝 ${c.reviewed}` : "", `승인됨 ${c.approved}`,
     `미라벨 ${c.unlabeled}`, `건너뜀 ${c.skipped}`, c.trashed ? `휴지통 ${c.trashed}` : ""].filter(Boolean).join(" · ");
   $("#btn-predict").disabled = false;
   $("#btn-predict-tiles").disabled = false;
@@ -4514,6 +4545,7 @@ function renderStatusButtons() {
     skipBtn.innerHTML = '다음 <kbd>S</kbd>';
     skipBtn.title = "상태를 바꾸지 않고 다음 이미지로";
   }
+  renderFootDisabled();
 
   // 휴지통에 있는 이미지는 '비우기'를, 그 외에는 '휴지통'을 보여준다. '검수 대기로' 는 승인됨·건너뜀·휴지통일 때
   // (11-11 — 전에는 휴지통의 '복원' 이었다)
@@ -4532,13 +4564,25 @@ function renderStatusButtons() {
       : "이 이미지를 승인(데이터셋에 추가)하고 다음으로";
 }
 
+/** 열린 이미지가 없으면 아래 줄의 단추를 끈다 (2026-12-13 UI 리뷰 P2-1 — 빈 프로젝트에서도 승인·건너뛰기가 눌리는 것처럼 보였다).
+ *  승인·휴지통은 열린 이미지가 있어야 하고, 이전·다음(건너뛰기)은 목록에 이미지가 있으면 첫 장을 연다(step)라 그때는 켜 둔다. 막는 것은
+ *  원래 처리기(setStatus 등이 S.cur 를 본다)이고 이것은 보이기만 한다. 이미지를 열 때·비울 때(renderStatusButtons)와 목록이 올 때
+ *  (renderEmptyHint) 부른다 — 첫 화면은 이미지를 한 번도 열지 않는다. */
+function renderFootDisabled() {
+  const noImage = !S.cur, noList = noImage && !(S.images && S.images.length);
+  for (const [id, off] of [["#btn-approve", noImage], ["#btn-trash", noImage], ["#btn-prev", noList], ["#btn-skip", noList]]) {
+    const b = $(id);
+    if (b) b.disabled = off;
+  }
+}
+
 /** 가운데 위의 이름·정보 줄. meta 는 서버가 준 그대로(GET /api/images/{id}) — S.cur 의 크기는 사진이 뜨면 화면 크기로
  *  바뀌므로(EXIF 회전) 그것으로 그리지 않는다. 이미지를 열 때와, 이름·카메라가 서버에서 바뀐 뒤(refreshCurMeta). */
 function renderImgMeta(meta) {
   $("#img-name").textContent = shortName(meta.name);
   $("#img-name").title = meta.name;          // 원래 파일 이름 (shortName)
   $("#img-meta").textContent =
-    `${meta.width}×${meta.height} · ${meta.status} · ${meta.split || "미배정"} · 불확실도 ${meta.uncertainty}` +
+    `${meta.width}×${meta.height} · ${statusName(meta.status)} · ${meta.split || "미배정"} · 불확실도 ${meta.uncertainty}` +
     (meta.model_version ? ` · ${meta.model_version}` : "") +
     (meta.work ? ` · 작업 ${meta.work.id}` : "") +
     // 출처(docs/provenance.md): 시각은 카메라 현지 시각 그대로(시간대 표기는 뗀다)
@@ -4675,7 +4719,7 @@ async function loadImageNow(id) {
 /* ───────────────────────── 검수 동작 ───────────────────────── */
 
 /** 상태를 바꾸고 다음 이미지로. status=null 이면 상태는 그대로 두고 넘어가기만 한다.
- *  하나가 끝나기 전에 들어온 것(연타)과 Q·W·E·T·새로 받기가 도는 동안 들어온 것은 버린다(navBusy) — 예전에는 Space 를
+ *  하나가 끝나기 전에 들어온 것(연타)과 Q·W·E·T·새로 고침이 도는 동안 들어온 것은 버린다(navBusy) — 예전에는 Space 를
  *  누르고 있으면 겹쳐 돌아, 화면에 뜨지도 않은 다음 이미지까지 승인됐다. 실패도 알린다 — 예전에는 묻혔다. */
 async function setStatus(status) {
   if (!S.cur || navBusy()) return;
@@ -4980,7 +5024,34 @@ function renderClassTarget() {
   el.title = b
     ? "박스를 고른 동안 숫자 키(1–9)나 클래스 줄을 누르면 그 박스의 클래스가 바뀌고 저장됩니다(Ctrl+Z 로 되돌리기). Esc 로 고르기를 풀면 새로 그릴 박스의 클래스를 고릅니다"
     : "숫자 키(1–9)나 클래스 줄을 누르면 새로 그릴 박스의 클래스를 고릅니다. 박스를 고른 동안에는 그 박스의 클래스를 바꿉니다";
+  // 집중 모드에서는 오른쪽 칸이 숨으니 같은 글을 캔버스 왼쪽 아래에도(style.css .focus-info — 집중 모드에서만 보인다)
+  const fi = $("#focus-info");
+  if (fi) {
+    fi.querySelector(".fi-cls").textContent = what;
+    fi.classList.toggle("editing", !!b);
+  }
 }
+
+/** 집중 모드 (2026-12-13 UI 리뷰 2단계 — 사용자 '집중 모드 하나', 키 `) — 라벨링에서 왼쪽 목록과 오른쪽 칸을 숨겨 가운데를 넓힌다
+ *  (1024px 창에서 맞춘 배율이 31% 라 원본 32px 차가 10px 로 보였다). 숨기는 것은 CSS(body.focus-mode)이고 캔버스는 ResizeObserver 가
+ *  다시 맞춘다. 키는 그대로 다 듣는다 — 숫자 키의 대상은 캔버스 왼쪽 아래(#focus-info), 배율은 오른쪽 아래. 정한 것은 이 브라우저에
+ *  남는다(목록 폭처럼 모든 프로젝트 같음). 패널을 다시 보일 때는 목록의 지금 줄로 내린다(숨은 동안의 scrollIntoView 는 먹지 않는다). */
+const FOCUS_KEY = "focusMode";
+function setFocusMode(on) {
+  document.body.classList.toggle("focus-mode", on);
+  const btn = $("#btn-focus");
+  btn.classList.toggle("on", on);
+  btn.textContent = on ? "패널 보기" : "집중";
+  btn.title = on
+    ? "집중 모드 끄기 (`) — 왼쪽 목록과 오른쪽 칸을 다시 보입니다"
+    : "집중 모드 (`) — 왼쪽 목록과 오른쪽 칸을 숨겨 이미지를 크게 봅니다. 단축키는 그대로 다 됩니다";
+  try {
+    if (on) localStorage.setItem(FOCUS_KEY, "1");
+    else localStorage.removeItem(FOCUS_KEY);
+  } catch { /* 저장 못 해도 그만 */ }
+  if (!on) markCurrent();
+}
+const focusMode = () => document.body.classList.contains("focus-mode");
 
 /* ───────────────────────── 작업(job) ───────────────────────── */
 
@@ -5076,20 +5147,33 @@ function sameBoxes(a, b) {
 // 빈 화면이 견주고 권하는 상태와 그 이름 — 차례가 권하는 차례다(상태 칸 #filter-status 의 글과 같다)
 const EMPTY_STATUS = [["pending", "검수 대기"], ["unlabeled", "미라벨"], ["reviewed", "검수 끝"], ["approved", "승인됨"], ["skipped", "건너뜀"], ["trashed", "휴지통"]];
 
+/** 상태 값(pending 등)의 화면 이름 — 상태 칸(#filter-status)의 글과 같다(EMPTY_STATUS). 모르는 값은 그대로. 정보 줄·이미지 보기의 미리 보기가
+ *  쓴다(2026-12-13 UI 리뷰 P2-2 — 전에는 그 둘에 'pending' 이 영어 그대로 나왔다). */
+function statusName(s) {
+  const hit = EMPTY_STATUS.find(([k]) => k === s);
+  return hit ? hit[1] : String(s ?? "");
+}
+
 /** 가운데가 빈 때의 안내 {text, actions: [[할 일, 단추 글]]} — 할 일은 emptyAction 이 받는다. 차례로 본다: 목록에 이미지가
  *  있다(고르기만) → DB 에 이미지가 하나도 없다(넣는 길 셋) → 작업 배치 필터(그 배치로·필터 풀기) → 다른 필터(필터 풀기) →
  *  그 상태의 이미지만 없다(이미지가 있는 상태로 — 많아야 둘). c = {total: 지금 목록의 장수, counts: /api/state 의 상태별 장수
- *  (못 받았으면 null), f: filterState(), work: 거른 배치의 줄(S.works) 또는 null, noneKey: '배치 없음' 의 값}. 화면에 넣는 것은
- *  renderEmptyHint 다(글자로만 — 이름이 든다). */
+ *  (못 받았으면 null), f: filterState(), work: 거른 배치의 줄(S.works) 또는 null, noneKey: '배치 없음' 의 값, projects: 프로젝트 수}.
+ *  화면에 넣는 것은 renderEmptyHint 다(글자로만 — 이름이 든다).
+ *  이미지가 하나도 없으면 첫 화면이다(2026-12-13 UI 리뷰 P2-1 — 사용자 '첫 실행 화면'): 제목(title)을 달고, 이미지·폴더 가져오기는
+ *  작업 배치로 가면서 바로 파일 고르기를 연다(전에는 작업 배치로만 가서 '이미지 넣기' 를 한 번 더 눌러야 했다). 앞의 big 개가 큰
+ *  단추이고 첫째가 주 동작이다(emptyHintNodes). 프로젝트가 둘 이상이면 다른 프로젝트 열기(위쪽 프로젝트 고르기)도. */
 function emptyHint(c) {
   if (c.total > 0) return { text: "왼쪽 목록에서 이미지를 고르세요.", actions: [] };
   const counts = c.counts;
   const all = counts ? EMPTY_STATUS.reduce((n, [s]) => n + (counts[s] || 0), 0) : null;
   if (all === 0) {
     return {
-      text: "아직 이미지가 없습니다. 작업 배치의 '이미지 넣기' 나 영상 캡처로 넣으세요(폴더에 넣어 두었으면 폴더 스캔). "
-        + "넣은 묶음은 작업 배치가 되고, 자동 라벨링한 뒤 여기서 검수합니다.",
-      actions: [["work", "이미지 넣기 (작업 배치)"], ["capture", "영상 캡처"], ["scan", "폴더 스캔"]],
+      title: "첫 작업을 시작하세요",
+      text: "아직 이미지가 없습니다. 이미지나 영상을 가져오면 자동 라벨링과 검수를 시작할 수 있습니다 — 가져온 묶음은 작업 배치가 "
+        + "됩니다. 이미지 폴더에 이미 넣어 두었으면 폴더 스캔으로 읽습니다.",
+      actions: [["files", "＋ 이미지 가져오기"], ["dir", "폴더 가져오기"], ["capture", "영상에서 뽑기"], ["scan", "폴더 스캔"],
+        ...(c.projects > 1 ? [["projects", "다른 프로젝트 열기"]] : [])],
+      big: 3,
     };
   }
   const f = c.f;
@@ -5120,8 +5204,9 @@ function emptyHint(c) {
 function renderEmptyHint() {
   const f = filterState();
   const work = f.work ? S.works.find((x) => String(x.id) === f.work) || null : null;
-  const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, noneKey: S.workNoneKey });
+  const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, noneKey: S.workNoneKey, projects: S.projectCount || 0 });
   renderListDone(h, work);
+  renderFootDisabled();
   if (!S.cur) $("#empty-hint").replaceChildren(...emptyHintNodes(h));
   const row = $("#image-list li.list-empty");
   if (!row) return;
@@ -5149,7 +5234,7 @@ function renderListDone(h, work) {
   const c = (work && work.counts) || {};
   const done = !!work && workTodo(work) === 0;
   box.querySelector(".ld-title").textContent = done ? "✓ 이 작업 배치의 할 일을 다 끝냈습니다" : "✓ 이 목록의 이미지를 다 봤습니다";
-  const parts = [["approved", "승인"], ["reviewed", "검수 끝"], ["skipped", "건너뜀"], ["pending", "검수 대기"], ["unlabeled", "미라벨"],
+  const parts = [["approved", "승인됨"], ["reviewed", "검수 끝"], ["skipped", "건너뜀"], ["pending", "검수 대기"], ["unlabeled", "미라벨"],
     ["trashed", "휴지통"]].filter(([k]) => c[k] > 0).map(([k, nm]) => `${nm} ${c[k].toLocaleString()}`);
   const total = Object.values(c).reduce((n, v) => n + (Number(v) || 0), 0);
   const left = c.reviewed > 0 && !c.pending && !c.unlabeled
@@ -5172,21 +5257,39 @@ function emptyHintNodes(h) {
   const text = document.createElement("div");
   text.className = "empty-text";
   text.textContent = h.text;
-  if (!h.actions.length) return [text];
+  const head = [];
+  if (h.title) {                              // 첫 화면의 제목 (emptyHint)
+    const t = document.createElement("div");
+    t.className = "empty-title";
+    t.textContent = h.title;
+    head.push(t);
+  }
+  if (!h.actions.length) return [...head, text];
   const row = document.createElement("div");
   row.className = "empty-actions";
-  for (const [act, label] of h.actions) {
+  h.actions.forEach(([act, label], i) => {
     const b = document.createElement("button");
-    b.className = "btn btn-sm";
+    // 첫 화면은 앞의 big 개를 큰 단추로(첫째가 주 동작), 나머지는 작게
+    b.className = i < (h.big || 0) ? (i === 0 ? "btn btn-primary" : "btn") : "btn btn-sm";
     b.textContent = label;
     b.onclick = () => emptyAction(act);
     row.append(b);
-  }
-  return [text, row];
+  });
+  return [...head, text, row];
 }
 
-/** 빈 화면 단추의 할 일(emptyHint 의 actions) — 메뉴·필터의 같은 일을 부른다. */
+/** 빈 화면 단추의 할 일(emptyHint 의 actions) — 메뉴·필터의 같은 일을 부른다. 이미지·폴더 가져오기는 작업 배치의 파일 고르기를
+ *  **이 누름 안에서** 연다(브라우저는 사람이 누른 그 처리 안에서만 파일 창을 연다 — 보기를 바꾸는 await 뒤면 막힌다). 고른 파일은
+ *  작업 배치의 넣기 칸으로 간다(work.js 의 #wk-files·#wk-dir change). 프로젝트 고르기는 이 누름이 문서까지 올라가 메뉴를 닫은 뒤에 연다. */
 function emptyAction(act) {
+  if (act === "files" || act === "dir") {
+    $(act === "files" ? "#wk-files" : "#wk-dir").click();
+    return setView("work");
+  }
+  if (act === "projects") {
+    setTimeout(() => $("#projects .menu-btn")?.click(), 0);
+    return undefined;
+  }
   if (act === "work") return setView("work");
   if (act === "capture") return setView("capture");
   if (act === "scan") return startJob("scan");
@@ -5523,6 +5626,8 @@ document.querySelectorAll(".tool-bar [data-mode]").forEach((b) => {
 $("#btn-prev").onclick = () => step(-1);
 $("#btn-fit").onclick = fitView;
 $("#list-done .ld-close").onclick = (e) => { e.currentTarget.blur(); closeListDone(); };    // blur — Space 가 이 단추를 다시 누르지 않게
+$("#btn-focus").onclick = (e) => { e.currentTarget.blur(); setFocusMode(!focusMode()); };
+try { if (localStorage.getItem(FOCUS_KEY) === "1") setFocusMode(true); } catch { /* 못 읽으면 끈 채로 */ }
 
 /* 목록을 마지막으로 받았을 때의 조건 — 상태·필터(filterState)에 정렬·묶음 크기를 더한 것. loadImageList 가 목록을
  * 받을 때마다 S.listAt 에 적어 둔다. 필터 칸은 바꿨는데 목록을 다시 받지 않게 됐을 때(reloadList — 고치던 박스를 저장하지 못했다)
@@ -5558,7 +5663,7 @@ async function reloadList() {
   if (S.images.length) await loadImage(S.images[0].id);
 }
 
-/** '새로 받기' (2026-11-04 사용자 요청): 목록을 지금 필터로 다시 받는다 — Q·W·E·T 로 필터에 맞지
+/** '새로 고침' (2026-11-04 사용자 요청): 목록을 지금 필터로 다시 받는다 — Q·W·E·T 로 필터에 맞지
  * 않게 된 채 남겨 둔 줄이 빠진다. 보던 자리는 화면에서 그대로 두고, 지금 이미지가 빠졌으면 원래
  * 그 뒤에 있던 줄 가운데 남은 첫 줄로 간다. */
 async function refreshList() {
@@ -6027,6 +6132,7 @@ const KEY_SHEET = [
   ]],
   ["화면", [
     [["F"], "화면에 맞추기"],
+    [["`"], "집중 모드 — 왼쪽 목록과 오른쪽 칸 숨기기 · 다시 보기"],
     [["휠"], "확대 · 축소"],
     [["H"], "변경 내역 열고 닫기"],
     [["V"], "라벨링 ↔ 이미지 보기"],
@@ -6141,12 +6247,17 @@ function onKeydown(e) {
       break;
     case "Escape": selectBox(-1); break;
     case "f": case "F": case "ㄹ": fitView(); break;
+    // 집중 모드 — ` 는 한글 입력 상태에서도 같은 글자다
+    case "`": e.preventDefault(); if (!e.repeat) setFocusMode(!focusMode()); break;
     case "d": case "D": case "ㅇ": e.preventDefault(); setMode("pan"); break;
     case "b": case "B": case "ㅠ": e.preventDefault(); setMode("box"); break;
     case "c": case "C": case "ㅊ": e.preventDefault(); setMode("sam"); break;
     case "m": case "M": case "ㅡ": e.preventDefault(); setMode("mask"); break;
     case "r": case "R": case "ㄱ": e.preventDefault(); samRefineSelected(); break;
-    case "h": case "H": case "ㅗ": e.preventDefault(); toggleHistory(); break;
+    case "h": case "H": case "ㅗ":
+      e.preventDefault();
+      if (focusMode() && !S.histOpen) setFocusMode(false);      // 변경 내역은 오른쪽 칸에 있다 — 열 때는 패널을 보인다
+      toggleHistory(); break;
     case "g": case "G": case "ㅎ": e.preventDefault(); openSamePlace(); break;
     case "p": case "P": case "ㅔ": e.preventDefault(); togglePred(); break;
     case "q": case "Q": case "ㅂ": case "ㅃ": e.preventDefault(); setDomain("cctv"); break;
@@ -6204,6 +6315,9 @@ async function loadProjects() {
     return;                       // 고르기가 없어도 검수는 되어야 한다
   }
   renderProjects(list);
+  // 첫 화면(이미지가 하나도 없음)의 '다른 프로젝트 열기' 는 프로젝트가 둘 이상일 때만 — 상태보다 늦게 오면 다시 그린다
+  S.projectCount = list.length;
+  if (!S.cur) renderEmptyHint();
 }
 
 /** 프로젝트 고르기 (전에는 프로젝트마다 탭, GPT-6.2 Astra 비평 '선택기 하나로'). 단추에 지금 프로젝트의 제목,

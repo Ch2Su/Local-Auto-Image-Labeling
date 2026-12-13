@@ -255,6 +255,7 @@ def _handled(app: str) -> dict[str, bool]:
         "1": "/^[1-9]$/.test(e.key)" in keydown, "9": "/^[1-9]$/.test(e.key)" in keydown,
         "V": '(e.key === "v" || e.key === "V"' in js_function(app, "viewKeydown"),
         "?": 'case "?": e.preventDefault(); openKeys(); break;' in keydown,
+        "`": 'case "`":' in keydown and "setFocusMode(!focusMode())" in keydown,
         "휠": 'canvas.addEventListener("wheel"' in app,
     })
     # 그리는 동안의 W·A·S·D 는 화면 이동(PAN_DIR), Shift 와 함께면 빠르게(panKeyDown)
@@ -514,15 +515,15 @@ def test_the_top_bar_markup_and_css(app, html, css):
 
 def test_top_counts_drop_whole_items_instead_of_cutting_a_word(app, css):
     """좁은 창에서 상단 수치가 글자 중간('미라벨' → '미리')에서 잘렸다 — 한 줄 높이로 막고 넘치는 칸은 둘째 줄(안 보임)로 감긴다.
-    검수 끝·미라벨·건너뜀(.minor)이 먼저 빠지고 대기·승인·휴지통이 남는다. 전부는 #counts 의 title. 사본 서버에서 1024·1100·1280·1400
+    검수 끝·미라벨·건너뜀(.minor)이 먼저 빠지고 검수 대기·승인됨·휴지통이 남는다(12-13 UI 리뷰 2단계 — 상태 칸과 같은 이름). 전부는 #counts 의 title. 사본 서버에서 1024·1100·1280·1400
     창으로 잘린 칸이 없는 것을 봤다(브라우저)."""
     assert re.search(r"\.counts \{ flex-wrap: wrap; height: 19px; line-height: 19px; row-gap: 0; \}", css)
     assert ".counts .minor { order: 1; }" in css
     body = js_function(app, "loadState")
     for name in ("검수 끝", "미라벨", "건너뜀"):
         assert re.search(r'<span class="minor"[^>]*>' + name, body), name
-    for name in ("대기", "승인"):
-        assert f"`<span>{name} <b>" in body, name
+    for name in ("검수 대기", "승인됨"):
+        assert re.search(r"`<span[^>]*>" + name + " <b>", body), name
     assert '$("#counts").title = ' in body
 
 

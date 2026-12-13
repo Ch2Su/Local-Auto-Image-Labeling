@@ -169,7 +169,7 @@ def test_without_a_selection_a_number_key_only_picks_the_next_class_as_text(targ
 # ----------------------------------------------------------------- 끝 안내 (P1-2)
 
 DONE_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "renderListDone", "closeListDone", "emptyHintNodes",
-              "emptyAction", "nextAfter", "advanceFrom")
+              "emptyAction", "nextAfter", "advanceFrom", "renderFootDisabled")
 
 
 @pytest.fixture(scope="module")
@@ -228,7 +228,7 @@ def test_finishing_the_last_image_of_a_batch_shows_a_done_card_not_a_toast(done)
     d = done["batchDone"]
     assert not d["hidden"] and d["listDone"] == 5 and d["toasts"] == [] and d["loaded"] == []
     assert d["title"] == "✓ 이 작업 배치의 할 일을 다 끝냈습니다"
-    assert d["sub"] == "작업 7 · <i>퇴근길</i> · 50장 중 승인 47 · 건너뜀 3"      # 배치 이름은 글자로
+    assert d["sub"] == "작업 7 · <i>퇴근길</i> · 50장 중 승인됨 47 · 건너뜀 3"      # 배치 이름은 글자로
     assert "이 배치는 할 일을 다 끝냈습니다" in d["text"] and d["buttons"] == ["작업 배치로", "필터 풀기"]
     assert d["approveHidden"] is True
     assert done["calls"] == [["setView", "work"], ["clear"]] and done["html"] == 0

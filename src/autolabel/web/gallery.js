@@ -3,7 +3,7 @@
  * 라벨링 화면(app.js)과 같은 페이지의 다른 보기다(setView). 왼쪽 필터(S.filter*·listUrl)와 태그 목록
  * (S.tags·S.tagName·S.curTag)을 라벨링과 함께 쓴다. 바꾼 것은 라벨링 목록 줄(S.images·refreshRows)과 지금
  * 이미지(S.cur)에도 곧바로 반영한다. 필터에 맞지 않게 된 칸도 다시 받기 전까지 제자리에 둔다(라벨링과 같다
- * — '↻ 새로 받기'). 사용자가 '이미지의 태그 확인·변경이 너무 불편하다' 고 해서 만들었다.
+ * — '↻ 새로 고침'). 사용자가 '이미지의 태그 확인·변경이 너무 불편하다' 고 해서 만들었다.
  *
  * 목록은 지금 필터의 전부를 한 번에 받는다(G.items — '전체 선택' 이 화면 밖까지 고르게). 칸은 내려가는 대로
  * GRID_STEP 개씩 그리고, 썸네일은 서버가 줄여 캐시한 JPEG(/api/images/<id>/thumb)를 loading=lazy 로 받는다.
@@ -638,7 +638,7 @@ function renderGallerySide() {
     }
     pv.querySelector(".nm").textContent = shortName(im.name);   // 꼬리를 뗀 이름 — 원래 이름은 마우스를 올리면
     pv.querySelector(".nm").title = im.name;
-    pv.querySelector(".meta").textContent = `${im.id} · ${im.width}×${im.height} · ${im.status} · `
+    pv.querySelector(".meta").textContent = `${im.id} · ${im.width}×${im.height} · ${statusName(im.status)} · `
       + `${im.split || "미배정"} · ${DOMAIN_NAME[im.domain] || "미분류"} · 박스 ${im.n_boxes}`
       + (im.camera ? ` · 카메라 ${im.camera}` : "");
     const names = tagNames(im);

@@ -30,7 +30,7 @@ from test_js_parity import find_node, js_const, js_const_lines, js_function
 DRAW_PARTS = ("rectDrawing", "panDrawing", "drawingKind", "renderDrawState")
 # renderListDone·closeListDone 은 renderEmptyHint 가 끝 안내를 고쳐 그릴 때 부른다(2026-12-13) — 여기의 S 에는 listDone 이 없어 바로 돌아간다
 EMPTY_PARTS = ("workLabel", "workTodo", "emptyHint", "renderEmptyHint", "renderListDone", "closeListDone", "emptyHintNodes",
-               "emptyAction")
+               "emptyAction", "renderFootDisabled")
 
 
 @pytest.fixture(scope="module")
@@ -178,6 +178,7 @@ EMPTY_CASES = {
     "no_images": {"total": 0, "counts": ZERO, "f": f()},
     "no_images_filtered": {"total": 0, "counts": ZERO, "f": f(camera="cam-01")},     # 필터보다 '아예 없음' 이 먼저
     "old_server_counts": {"total": 0, "counts": {"pending": 0, "unlabeled": 0, "approved": 0, "skipped": 0}, "f": f()},
+    "no_images_projects": {"total": 0, "counts": ZERO, "f": f(), "projects": 2},        # 다른 프로젝트가 있다
     "no_counts": {"total": 0, "counts": None, "f": f()},
     "work_done": {"total": 0, "counts": {**ZERO, "approved": 12}, "f": f(work="7"), "work": DONE_WORK},
     "work_open": {"total": 0, "counts": {**ZERO, "unlabeled": 4}, "f": f(work="8"), "work": OPEN_WORK},
@@ -216,10 +217,18 @@ def test_a_listed_image_just_needs_picking(hints):
 
 
 @pytest.mark.parametrize("name", ["no_images", "no_images_filtered", "old_server_counts"])
-def test_with_no_images_at_all_it_offers_the_three_ways_in(hints, name):
+def test_with_no_images_at_all_it_is_the_first_run_screen(hints, name):
+    """이미지가 하나도 없으면 첫 화면 (2026-12-13 UI 리뷰 P2-1 — 사용자 '첫 실행 화면'): 제목 · 이미지·폴더 가져오기(바로 파일 고르기)·
+    영상에서 뽑기가 큰 단추(첫째가 주 동작) · 폴더 스캔은 작게. 프로젝트가 하나뿐이면 다른 프로젝트 열기는 없다."""
     h = hints[name]
-    assert acts(h) == ["work", "capture", "scan"]
+    assert h["title"] == "첫 작업을 시작하세요" and h["big"] == 3
+    assert acts(h) == ["files", "dir", "capture", "scan"]
     assert "아직 이미지가 없습니다" in h["text"] and "폴더 스캔 → 학습" not in h["text"]
+
+
+def test_the_first_run_screen_offers_other_projects_only_when_there_are_some(hints):
+    assert acts(hints["no_images_projects"]) == ["files", "dir", "capture", "scan", "projects"]
+    assert "title" not in hints["camera"] and "title" not in hints["work_done"]     # 첫 화면만 제목이 있다
 
 
 def test_unknown_counts_do_not_claim_the_data_is_empty(hints):
@@ -259,7 +268,7 @@ def test_an_empty_status_offers_statuses_that_have_images(hints):
 
 def test_the_status_names_match_the_status_select(app):
     html = (WEB / "index.html").read_text(encoding="utf-8")
-    sel = html[html.index('<select id="filter-status">'):]
+    sel = html[html.index('<select id="filter-status"'):]
     sel = sel[:sel.index("</select>")]
     options = dict(re.findall(r'<option value="(\w+)"[^>]*>([^<]+)</option>', sel))
     statuses = json.loads(js_const(app, "EMPTY_STATUS").split("=", 1)[1].strip().rstrip(";"))

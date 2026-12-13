@@ -909,6 +909,8 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
 }
 /* 빈 화면의 다음 할 일 버튼 (app.js renderEmptyHint) — 바탕은 캔버스 입력을 막지 않게 그대로 두고 버튼만 받는다 */
 .empty-hint .empty-text { max-width: 560px; padding: 0 16px; }
+/* 첫 화면(이미지가 하나도 없음 — emptyHint 의 title, 2026-12-13 UI 리뷰 P2-1)의 제목 */
+.empty-hint .empty-title { color: var(--fg); font-size: 20px; font-weight: 600; margin-bottom: 4px; }
 .empty-hint .empty-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 8px; pointer-events: auto; }
 /* 빈 목록의 줄 — 보던 이미지가 가운데에 남은 때는 같은 안내가 여기에 온다(li.item 의 못 박은 32px 높이를 쓰지 않는다) */
 .image-list li.list-empty { padding: 10px 12px; font-size: 12px; color: var(--fg-dim); line-height: 1.6; }
@@ -936,6 +938,38 @@ body.drawing #btn-approve { opacity: .45; cursor: not-allowed; }
   pointer-events: none;
 }
 .zoom-pct:empty { display: none; }
+
+/* 집중 모드 (2026-12-13 UI 리뷰 2단계 — app.js setFocusMode, 키 `): 라벨링에서만 왼쪽 목록·목록 폭 손잡이·오른쪽 칸을 숨기고 가운데가
+   한 칸을 다 쓴다. 이미지 보기(왼쪽 필터를 쓴다)·세 칸을 통째로 쓰는 보기는 그대로. 캔버스는 #canvas-wrap 의 ResizeObserver 가
+   다시 맞춘다(맞춤 그대로면 새 크기에 맞춤 — resizeCanvas) */
+body.focus-mode:not(.view-gallery):not(.view-full) .layout { grid-template-columns: minmax(0, 1fr); }
+body.focus-mode:not(.view-gallery):not(.view-full) .panel-left,
+body.focus-mode:not(.view-gallery):not(.view-full) .list-resizer,
+body.focus-mode:not(.view-gallery):not(.view-full) #panel-label { display: none; }
+#btn-focus.on { color: var(--accent); text-decoration: underline; }
+/* 숨은 클래스 칸 위 줄(숫자 키의 대상)을 캔버스 왼쪽 아래에 — 집중 모드에서만. 입력을 막지 않는다 */
+.focus-info {
+  display: none; position: absolute; left: 8px; bottom: 6px; max-width: calc(100% - 120px); gap: 8px; align-items: center;
+  padding: 1px 8px; border: 1px solid transparent; border-radius: 10px; background: rgba(14,16,19,.72);
+  color: var(--fg-dim); font-size: 11px; white-space: nowrap; pointer-events: none;
+}
+body.focus-mode .focus-info { display: flex; }
+.focus-info .fi-cls { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.focus-info .fi-key { flex: none; }
+.focus-info.editing { color: var(--fg); border-color: var(--warn); }
+/* 작업 배치 진행 (2026-12-13 UI 리뷰 P2-4 — app.js renderWorkProgress): 캔버스 왼쪽 위, 입력을 막지 않는다. 같은 위쪽에 뜨는 그리는 중
+   안내(.draw-hints)·끝 안내(.list-done — 배치를 끝냈는지 거기 적는다)가 보이는 동안은 숨는다 */
+.work-progress {
+  position: absolute; left: 8px; top: 6px; z-index: 1; max-width: min(460px, calc(100% - 16px));
+  display: flex; flex-direction: column; gap: 3px; padding: 3px 9px 4px; border-radius: 6px;
+  background: rgba(14,16,19,.72); color: var(--fg); font-size: 12px; pointer-events: none;
+}
+.work-progress.hidden, body.drawing .work-progress,
+.canvas-wrap:has(#list-done:not(.hidden)) .work-progress { display: none; }
+.work-progress .wp-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-progress .wp-bar { display: block; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.work-progress .wp-bar > i { display: block; height: 100%; width: 0; background: var(--accent); }
+.work-progress.done .wp-bar > i { background: var(--ok); }
 
 /* ── 토스트 ───────────────────────────────────────── */
 .toast {

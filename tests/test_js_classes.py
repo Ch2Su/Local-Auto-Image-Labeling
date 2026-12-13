@@ -763,13 +763,13 @@ def test_a_dropped_state_answer_still_refreshes_the_filter_lists(stale):
 def test_a_class_number_taken_over_by_a_new_class_counts_as_gone(stale):
     """다른 탭이 맨 끝 클래스를 지우고 새 클래스를 더하면 같은 번호를 이어받는다 — 길이만 보면 필터·받아 둔 목록의 조건·고른 클래스가
     말없이 새 클래스를 가리켰다(2026-12-04 독립 검증 V7). 이름이 바뀐 번호는 빼고, 필터 요약을 고치고, 알린다. 목록은 다시 받지 않는다
-    (보던 자리를 지킨다 — '↻ 새로 받기')."""
+    (보던 자리를 지킨다 — '↻ 새로 고침')."""
     r = stale["renamed"]
     assert r["classes"] == [*CLASSES[:3], "truck2"]
     assert (r["filter"], r["listAt"], r["cur"]) == ([0], [0], 3)
     assert ["renderFilterSummary", [0]] in r["calls"]
     (msg,) = toasts(r)
-    assert "'↻ 새로 받기'" in msg and "지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다" in msg
+    assert "'↻ 새로 고침'" in msg and "지워졌거나 이름이 바뀐 클래스를 클래스 필터에서 뺐습니다" in msg
     # 고른 번호는 그대로(3) — '없어졌다' 가 아니라 이름이 바뀌었다고 알린다(2026-12-04 8c34aa0 검증 C4 — 그 번호의 박스는 그대로다)
     assert "고른 클래스 번호의 이름이 바뀌었습니다('oops' → 'truck2'" in msg and "없어졌습니다" not in msg
     assert relisted(r) == []
@@ -785,7 +785,7 @@ def test_adding_a_class_onto_a_number_another_tab_freed_drops_it_from_the_filter
     assert (r["filter"], r["listAt"], r["cur"]) == ([0], [0], 3)
     assert ["renderFilterSummary", [0]] in r["calls"] and ["setClass", 3] in r["calls"]
     (msg,) = toasts(r)
-    assert "'↻ 새로 받기'" in msg and "고른 클래스" not in msg
+    assert "'↻ 새로 고침'" in msg and "고른 클래스" not in msg
     assert relisted(r) == []
 
 

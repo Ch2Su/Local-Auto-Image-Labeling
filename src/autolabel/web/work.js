@@ -30,7 +30,7 @@ const WK_CAM_KEY = `wkCam:${BASE}`;       // 지난번에 고른 카메라 — �
 const WK_PICK = "?";                      // 카메라 칸의 '고르세요' — 이 값이면 넣지 않는다
 const WK_NEW = "+new";                    // 카메라 칸의 '새 카메라 — 키를 적어 등록' — 키 꼴이라 등록된 키와 겹치지 않는다
 const WK_NONE = "+none";                  // 찾는 글에 맞는 카메라가 없다는 줄(고를 수 없음)
-const WK_STATUS = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "데이터셋"],
+const WK_STATUS = [["unlabeled", "미라벨"], ["pending", "검수 대기"], ["reviewed", "검수 끝"], ["approved", "승인됨"],
                    ["skipped", "건너뜀"], ["trashed", "휴지통"]];
 
 function wkBytes(n) {
