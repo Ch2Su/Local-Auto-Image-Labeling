@@ -255,7 +255,7 @@ def _handled(app: str) -> dict[str, bool]:
         "1": "/^[1-9]$/.test(e.key)" in keydown, "9": "/^[1-9]$/.test(e.key)" in keydown,
         "V": '(e.key === "v" || e.key === "V"' in js_function(app, "viewKeydown"),
         "?": 'case "?": e.preventDefault(); openKeys(); break;' in keydown,
-        "`": 'case "`":' in keydown and "setFocusMode(!focusMode())" in keydown,
+        "`": 'e.code === "Backquote"' in keydown and "setFocusMode(!focusMode())" in keydown,
         "휠": 'canvas.addEventListener("wheel"' in app,
     })
     # 그리는 동안의 W·A·S·D 는 화면 이동(PAN_DIR), Shift 와 함께면 빠르게(panKeyDown)

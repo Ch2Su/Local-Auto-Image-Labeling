@@ -95,7 +95,7 @@ def test_focus_mode_still_works_when_it_cannot_be_saved(focus):
 
 def test_the_backquote_key_toggles_focus_mode_and_h_leaves_it(app):
     keys = js_function(app, "onKeydown")
-    assert 'case "`": e.preventDefault(); if (!e.repeat) setFocusMode(!focusMode()); break;' in keys
+    assert 'if (e.key === "`" || (e.code === "Backquote" && !e.shiftKey)) {' in keys   # 키 자리 — test_js_review_ux3
     h = keys[keys.index('case "h": case "H"'):]
     h = h[:h.index("break;")]
     assert h.index("if (focusMode() && !S.histOpen) setFocusMode(false);") < h.index("toggleHistory();")  # 내역은 오른쪽 칸

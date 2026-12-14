@@ -118,13 +118,22 @@ function classColor(i) {
   return `hsl(${(i * 137.508) % 360} 75% 58%)`;
 }
 
-function toast(msg, isErr = false) {
+/** 아래쪽 알림. action({label, run})을 주면 글 뒤에 누를 수 있는 단추를 달고 조금 더 오래 둔다(2026-12-14 — 클래스를 바꾼 알림의
+ *  '되돌리기'). 단추는 누른 뒤 blur 하고 알림을 닫는다(Space 가 그 단추를 다시 누르지 않게). 글은 글자로만. */
+function toast(msg, isErr = false, action = null) {
   const el = $("#toast");
   el.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.className = "linkbtn toast-act";
+    b.textContent = action.label;
+    b.onclick = (e) => { e.currentTarget.blur(); el.classList.add("hidden"); action.run(); };
+    el.append(b);
+  }
   el.classList.toggle("err", isErr);
   el.classList.remove("hidden");
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add("hidden"), isErr ? 6000 : 2500);
+  el._t = setTimeout(() => el.classList.add("hidden"), isErr ? 6000 : action ? 5000 : 2500);
 }
 
 async function api(path, opts = {}) {
@@ -1312,14 +1321,18 @@ canvas.addEventListener("contextmenu", (e) => {
 /* ───────────────────────── 편집 상태 ───────────────────────── */
 
 /** 되돌리기 한 칸 = 박스와 가릴 영역을 함께 (영역도 Ctrl+Z 로 되돌린다). */
+/** S.undoN 은 되돌리기 칸이 바뀔 때마다(쌓기·되돌리기) 하나씩 는다 — 알림의 '되돌리기'(setClass)가 그 뒤에 아무 일도 없었는지
+ *  본다(칸의 길이·맨 위 글은 60장 한도나 같은 상태를 다시 쌓은 것과 가를 수 없다). */
 function pushUndo() {
   S.undo.push(JSON.stringify({ b: S.boxes, m: S.masks }));
   if (S.undo.length > 60) S.undo.shift();
+  S.undoN = (S.undoN || 0) + 1;
 }
 
 function undo() {
   const prev = S.undo.pop();
   if (!prev) return;
+  S.undoN = (S.undoN || 0) + 1;
   const st = JSON.parse(prev);
   if (JSON.stringify(st.m) !== JSON.stringify(S.masks)) S.masksTouched = true;
   S.boxes = st.b;
@@ -4999,11 +5012,19 @@ function setClass(i) {
   if (b && b.cls !== i) {
     const was = b.cls;
     pushUndo();
+    const img = S.cur ? S.cur.id : null, mark = S.undoN;
     Object.assign(b, { cls: i, conf: null, origin: "human" });
     markDirty();
     // 고른 박스가 바뀌었음을 알린다(2026-12-13 UI 리뷰 P1-1 — 트럭을 그린 뒤 다음 차의 클래스를 고르려고 3 을 누르면 방금 그린
-    // 트럭이 car 로 바뀌어 저장됐다. 동작은 그대로 두고, 대상은 클래스 칸 위(renderClassTarget)에도 적는다)
-    toast(`고른 박스: ${clsName(was)} → ${clsName(i)} · Ctrl+Z 로 되돌리기`);
+    // 트럭이 car 로 바뀌어 저장됐다. 동작은 그대로 두고, 대상은 클래스 칸 위(renderClassTarget)에도 적는다). 알림의 '되돌리기'
+    // (12-14)는 이 바꾸기가 아직 되돌리기 맨 위일 때만 — 그 뒤에 다른 편집을 했거나 이미 되돌렸거나 다른 장이면 그것을 되돌리게 된다
+    toast(`고른 박스: ${clsName(was)} → ${clsName(i)}`, false, {
+      label: "되돌리기 (Ctrl+Z)",
+      run: () => {
+        if (S.cur && S.cur.id === img && S.undoN === mark && S.undo.length) undo();
+        else toast("이미 되돌렸거나 그 뒤에 다른 편집이 있어 되돌리지 않았습니다 — Ctrl+Z 로 차례로 되돌리세요");
+      },
+    });
   }
   refresh();
 }
@@ -5181,8 +5202,16 @@ function emptyHint(c) {
   const what = name ? `'${name}' 이미지` : f.status === "ids" ? "지정한 id 의 이미지" : "이미지";
   if (f.work) {
     const label = f.work === c.noneKey ? "작업 배치가 없는 이미지" : c.work ? workLabel(c.work) : `작업 ${f.work}`;
-    const done = c.work && workTodo(c.work) === 0 ? " — 이 배치는 할 일을 다 끝냈습니다" : "";
-    return { text: `${label} 가운데 ${what}가 없습니다${done}.`, actions: [["work", "작업 배치로"], ["clear", "필터 풀기"]] };
+    const finished = !!c.work && workTodo(c.work) === 0;
+    const done = finished ? " — 이 배치는 할 일을 다 끝냈습니다" : "";
+    // 다 끝낸 배치면 할 일이 남은 다음 배치를 바로 연다(2026-12-14 UI 리뷰 P1-2 '다음 작업 열기') — 작업 배치 화면의 차례(새것
+    // 먼저)로 이 배치 다음 것, 없으면 맨 앞. 이름은 단추의 설명(title)에만 — 사람이 적어 길 수 있다
+    const open = finished ? (c.works || []).filter((b) => b.total > 0 && workTodo(b) > 0 && String(b.id) !== String(c.work.id)) : [];
+    const at = (c.works || []).indexOf(c.work);
+    const next = open.find((b) => c.works.indexOf(b) > at) || open[0];
+    const go = next ? [[`open-work:${next.id}`, `다음 작업 열기 (작업 ${next.id})`,
+      `${workLabel(next)} — 할 일 ${workTodo(next).toLocaleString()}장`]] : [];
+    return { text: `${label} 가운데 ${what}가 없습니다${done}.`, actions: [...go, ["work", "작업 배치로"], ["clear", "필터 풀기"]] };
   }
   const t = f.tagF;
   if (f.classes.length || f.empty || f.camera || f.domain || f.split || t.inc.length || t.exc.length || t.none) {
@@ -5204,7 +5233,8 @@ function emptyHint(c) {
 function renderEmptyHint() {
   const f = filterState();
   const work = f.work ? S.works.find((x) => String(x.id) === f.work) || null : null;
-  const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, noneKey: S.workNoneKey, projects: S.projectCount || 0 });
+  const h = emptyHint({ total: S.total, counts: S.counts || null, f, work, works: S.works, noneKey: S.workNoneKey,
+    projects: S.projectCount || 0 });
   renderListDone(h, work);
   renderFootDisabled();
   if (!S.cur) $("#empty-hint").replaceChildren(...emptyHintNodes(h));
@@ -5267,11 +5297,12 @@ function emptyHintNodes(h) {
   if (!h.actions.length) return [...head, text];
   const row = document.createElement("div");
   row.className = "empty-actions";
-  h.actions.forEach(([act, label], i) => {
+  h.actions.forEach(([act, label, title], i) => {
     const b = document.createElement("button");
     // 첫 화면은 앞의 big 개를 큰 단추로(첫째가 주 동작), 나머지는 작게
     b.className = i < (h.big || 0) ? (i === 0 ? "btn btn-primary" : "btn") : "btn btn-sm";
     b.textContent = label;
+    if (title) b.title = title;                 // 다음 작업 단추의 배치 이름 (emptyHint)
     b.onclick = () => emptyAction(act);
     row.append(b);
   });
@@ -5291,6 +5322,8 @@ function emptyAction(act) {
     return undefined;
   }
   if (act === "work") return setView("work");
+  // 다음 작업 열기 — 배치 칸의 '열기' 와 같은 길(저장 먼저·첫 할 일 상태로 — work.js workOpen). 첫 장이 열리면 끝 안내가 닫힌다
+  if (act.startsWith("open-work:")) return workOpen(act.slice("open-work:".length));
   if (act === "capture") return setView("capture");
   if (act === "scan") return startJob("scan");
   if (act === "clear") return clearFilters();
@@ -6132,7 +6165,7 @@ const KEY_SHEET = [
   ]],
   ["화면", [
     [["F"], "화면에 맞추기"],
-    [["`"], "집중 모드 — 왼쪽 목록과 오른쪽 칸 숨기기 · 다시 보기"],
+    [["`"], "집중 모드 — 왼쪽 목록과 오른쪽 칸 숨기기 · 다시 보기 (한글 입력 상태에서도)"],
     [["휠"], "확대 · 축소"],
     [["H"], "변경 내역 열고 닫기"],
     [["V"], "라벨링 ↔ 이미지 보기"],
@@ -6227,6 +6260,12 @@ function onKeydown(e) {
   }
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  // 집중 모드 — 글자(`)로도 키 자리(Backquote — 1 왼쪽)로도 받는다(2026-12-14): 한글 입력기가 조합 중이면 e.key 가 'Process' 이고,
+  // 자판에 따라 그 자리의 글자가 다르다. Shift 를 누른 ~ 는 받지 않는다
+  if (e.key === "`" || (e.code === "Backquote" && !e.shiftKey)) {
+    e.preventDefault(); if (!e.repeat) setFocusMode(!focusMode()); return;
+  }
+
   switch (e.key) {
     // 누르고 있을 때의 반복 입력은 버린다 — 화면에 뜨지도 않은 다음 이미지까지 승인·건너뜀이 찍혔다
     case " ":
@@ -6247,8 +6286,6 @@ function onKeydown(e) {
       break;
     case "Escape": selectBox(-1); break;
     case "f": case "F": case "ㄹ": fitView(); break;
-    // 집중 모드 — ` 는 한글 입력 상태에서도 같은 글자다
-    case "`": e.preventDefault(); if (!e.repeat) setFocusMode(!focusMode()); break;
     case "d": case "D": case "ㅇ": e.preventDefault(); setMode("pan"); break;
     case "b": case "B": case "ㅠ": e.preventDefault(); setMode("box"); break;
     case "c": case "C": case "ㅊ": e.preventDefault(); setMode("sam"); break;

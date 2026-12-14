@@ -154,7 +154,7 @@ def test_changing_the_selected_box_by_number_key_says_so(target):
     """리뷰가 재현한 것: 트럭을 그린 뒤 다음 차를 위해 3 을 누르면 그 트럭이 car 로 바뀌어 저장된다. 동작은 두고 알린다."""
     ch = target["changed"]
     assert ch["box"] == {"cls": 0, "conf": None, "origin": "human"} and ch["undos"] == 1 and ch["dirty"] == 1
-    assert ch["toasts"] == ["고른 박스: car → person · Ctrl+Z 로 되돌리기"]
+    assert ch["toasts"] == ["고른 박스: car → person"]                 # 되돌리기 단추는 test_js_review_ux3
     assert ch["text"] == "선택한 박스 수정 중 · person"
     assert target["same"] == {"toasts": 1, "undos": 1}
 

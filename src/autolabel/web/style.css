@@ -981,6 +981,9 @@ body.focus-mode .focus-info { display: flex; }
   max-width: 70vw;
 }
 .toast.err { border-color: var(--err); color: #ffd9dc; }
+/* 알림 뒤의 단추(toast 의 action — 클래스를 바꾼 알림의 되돌리기) */
+.toast .toast-act { margin-left: 12px; padding: 0; color: var(--accent); font-weight: 600; }
+.toast .toast-act:hover { color: var(--fg); }
 
 /* ── 이미지 보기 (gallery.js) ─────────────── */
 /* body.view-gallery 일 때 가운데·오른쪽을 바꿔 끼운다. 왼쪽은 필터만 남기고 목록을 숨긴다(그리드가 목록이다) */
