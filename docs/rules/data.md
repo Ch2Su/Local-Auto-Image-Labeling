@@ -112,6 +112,7 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 | `best_detectview_y26m.pt` | DetectView 배포 모델 원본의 사본(7클래스) | `785b3542…` |
 | `best_y26{n,s,n16,s10}_10cls_1208cmp.pt` | 12-08 모델 크기·batch 비교(운영에 올린 적 없다) | |
 | `best_y26m_10cls_old10start_1215.pt` | 12-15 출발 가중치 비교 — 12-07b 와 같은 세트·설정, 옛 데이터 10클래스 모델에서 출발(운영에 올린 적 없다) | `d5b0fdf3…` |
+| `best_y26m_10cls_old10start_s1_1216.pt` · `best_y26m_10cls_cocostart_s1_1216.pt` | 12-16 같은 비교의 seed 1(운영에 올린 적 없다) | `0fae9a69…` · `cc5810c4…` |
 | `best_new260_from_old10.pt` · `pre014_m640_best.pt` · `pre_visdrone_y26m1280.pt` | 끝난 실험(11-25 옛 10클래스 출발 · AI Hub 014 사전학습 · VisDrone 사전학습) | |
 | `best_ft960.pt` · `best_visible2.pt` | 9월의 옛 가중치 | |
 
