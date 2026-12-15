@@ -111,10 +111,12 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 | `best_visible3.pt` | 그 전 운영 visible-3(yolo26s 7클래스) | `ca1f9f5c…` |
 | `best_detectview_y26m.pt` | DetectView 배포 모델 원본의 사본(7클래스) | `785b3542…` |
 | `best_y26{n,s,n16,s10}_10cls_1208cmp.pt` | 12-08 모델 크기·batch 비교(운영에 올린 적 없다) | |
+| `best_y26m_10cls_old10start_1215.pt` | 12-15 출발 가중치 비교 — 12-07b 와 같은 세트·설정, 옛 데이터 10클래스 모델에서 출발(운영에 올린 적 없다) | `d5b0fdf3…` |
 | `best_new260_from_old10.pt` · `pre014_m640_best.pt` · `pre_visdrone_y26m1280.pt` | 끝난 실험(11-25 옛 10클래스 출발 · AI Hub 014 사전학습 · VisDrone 사전학습) | |
 | `best_ft960.pt` · `best_visible2.pt` | 9월의 옛 가중치 | |
 
-- 10클래스 모델 셋은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다. **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
+- 운영에 올렸던 10클래스 모델 셋(split1·1207·1207b)은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다(출발 가중치는 다시 정할 일이다 —
+  docs/next.md 5번 '출발 가중치'). **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
   되돌리자고 다시 권하지 말 것**(되돌리는 법은 그 파일을 `best.pt` 로 복사). 클래스 수가 다른 모델은 클래스별로만 견준다.
 - 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10, **학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서
   m 1280 이 들어가는 최대, 8GB 카드에서는 640·10 으로 되돌릴 것. config.yaml 주석). 학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은
