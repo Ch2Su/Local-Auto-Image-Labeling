@@ -115,9 +115,9 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 
 | 파일 | 무엇 | sha256 |
 |---|---|---|
-| `best_y26m_10cls_1216.pt` | 12-16, 옛 데이터 10클래스 모델에서 출발한 첫 학습(train 367 — 운영에 올릴지 물은 상태) | `48865de7…` |
-| `best_y26m_10cls_1207b.pt` | **운영 — `best.pt` 와 같은 파일**(12-07 오후, 승인 508장, 사용자 결정 '그대로') | `b61d13f8…` |
-| `best_y26m_10cls_1207.pt` | 직전 운영 — `best.prev.pt` 와 같은 파일(12-07, 승인 498장) | `265c5b0e…` |
+| `best_y26m_10cls_1216.pt` | **운영 — `best.pt` 와 같은 파일**(12-16, 승인 523장 · 옛 데이터 10클래스 모델에서 출발한 첫 학습, 사용자 결정 '네, 바꾸기') | `48865de7…` |
+| `best_y26m_10cls_1207b.pt` | 직전 운영 — `best.prev.pt` 와 같은 파일(12-07 오후, 승인 508장, 12-16 까지) | `b61d13f8…` |
+| `best_y26m_10cls_1207.pt` | 그 전 운영(12-07, 승인 498장) | `265c5b0e…` |
 | `best_y26m_10cls_split1.pt` | 12-06 실제 DB 의 첫 분할로 학습한 첫 10클래스 | `678edce4…` |
 | `best_y26m_8cls.pt` | 옛 데이터의 8클래스(yolo26m 640) — 11-08 부터 12-06 까지 운영 | `f09f02f4…` |
 | `best_visible3.pt` | 그 전 운영 visible-3(yolo26s 7클래스) | `ca1f9f5c…` |
@@ -128,7 +128,7 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 | `best_new260_from_old10.pt` · `pre014_m640_best.pt` · `pre_visdrone_y26m1280.pt` | 끝난 실험(11-25 옛 10클래스 출발 · AI Hub 014 사전학습 · VisDrone 사전학습) | |
 | `best_ft960.pt` · `best_visible2.pt` | 9월의 옛 가중치 | |
 
-- 운영에 올렸던 10클래스 모델 셋(split1·1207·1207b)은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다(다음 학습부터 옛 모델
+- 12-16 전에 운영이던 10클래스 모델 셋(split1·1207·1207b)은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다(1216 부터 옛 모델
   출발 — 위). **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
   되돌리자고 다시 권하지 말 것**(되돌리는 법은 그 파일을 `best.pt` 로 복사). 클래스 수가 다른 모델은 클래스별로만 견준다.
 - 학습 설정은 `model.base` `weights/start_y26m_10cls_1124.pt`(위)·epochs 100·close_mosaic 10, **학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서
