@@ -31,6 +31,7 @@ GitHub Actions 가 세 OS 에서 회귀 테스트를 돌립니다 — 다만 그
 - **기간**: 2026-09 ~ 진행 중
 - **기술**: Python, PyTorch, Ultralytics YOLO26, SAM 2.1, FastAPI, SQLite, pytest, GitHub Actions
 - **만든 것**: 차량·사람 10클래스 데이터(승인 523장: 직접 수집 316장, AI Hub 207장)와 [DetectView](https://github.com/Ch2Su/DetectView)에 들어가는 검출 모델
+- **이전 데이터**: 이전에는 5,931장(승인 4,542장) 규모의 데이터로 8클래스 모델을 학습했습니다. 화면을 잘라 낸 크롭 대신 풀 해상도 캡처를 쓰려고 2026-11에 비우고 다시 모으는 중입니다
 
 ### 결과
 
