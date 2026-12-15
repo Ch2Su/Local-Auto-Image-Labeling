@@ -2105,7 +2105,8 @@ n 11.3G 이고 epoch 이 batch 5 보다 빨라(s 12.7초 · n 7.9초, 21분 · 1
 
 - **설정.** 12-07b 와 출발 가중치만 다르다 — 같은 WSL 학습 세트(train 354 · val 77, 지문 `7e8b49d1…`), 1280 · batch 5 · 100 epoch · seed 0 ·
   같은 `--hyp`. `args.yaml` 을 대조하니 다른 줄은 model·name·save_dir 뿐이다. 운영 가중치를 밀어내지 않게 `train_wsl.py` 를 직접 불렀다
-  (`runs_wsl/cmp-old10-1215`, GPU 1, 23.4초/epoch · 39분). 클래스가 같아 분류 층까지 옮겨졌다(768/768). 기록 `runs/train_1215_old10/`,
+  (`runs_wsl/cmp-old10-1215`, GPU 1, 23.4초/epoch · 39분). 클래스 10개의 이름·순서가 같아 분류 층까지 전부 옮겨진다(두 모델의 텐서 모양을 견주면 768개 중 768개,
+  COCO 는 756개에 이름이 같은 클래스의 분류 행만 더 — 로그는 둘 다 'Transferred 768/768' 이라 그 줄로는 못 가른다). 기록 `runs/train_1215_old10/`,
   가중치 `models/best_y26m_10cls_old10start_1215.pt`(sha256 `d5b0fdf3…`). 운영 `best.pt` 는 12-07b 그대로다.
 - **학습이 더한 것은 적다** — val mAP50-95 가 epoch 1 에 0.606, best 는 epoch 31 의 0.652, 100 은 0.632(COCO 출발은 0.453 → 86 의 0.613 → 0.601).
 - **test 77장**(박스 677개, `tools/test_baseline.py` 1280 · 8.4.228 — 12-06 의 72장 · 517개에서 늘어 그때 표와 견주지 말 것). COCO 출발 셋은
