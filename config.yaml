@@ -46,14 +46,19 @@ data:
 classes: ["bicycle", "bus", "car", "motorcycle", "person", "scooter", "truck", "pickup", "responder", "cone"]
 
 model:
-  # 학습의 출발 가중치 (COCO 사전학습). weights/ 에 모아 둔다 — 이름만 적어도 config.pretrained_path() 가
-  # weights/ 에서 찾지만, 경로를 적는 편이 분명하다.
+  # 학습의 출발 가중치. weights/ 에 모아 둔다 — 이름만 적어도 config.pretrained_path() 가 weights/ 에서 찾지만, 경로를
+  # 적는 편이 분명하다.
+  # 2026-12-16 부터 옛 데이터로 학습한 10클래스 모델이다(yolo26m, 사용자 결정 — COCO 출발과 seed 둘로 견준 것은
+  # docs/experiments.md '출발 가중치'). **이 파일 하나로 고정한다 — 학습할 때마다 직전 결과(models/best.pt)로 바꾸지 말 것**
+  # (모델이 자기 오류를 굳힌다). 클래스 목록(위)과 이름·순서가 같아 분류 층까지 이어 쓴다.
+  # **git 에 없는 파일이다** — 새로 clone 한 PC 에 이 파일이 없으면 학습이 'No such file' 로 멈춘다. COCO 사전학습
+  # weights/yolo26m.pt 로 바꿀 것(없으면 Ultralytics 가 받는다).
   #   yolo26n/s/m = DFL 대신 L1 로 박스 거리를 학습 (reg_max=1)
   #   yolo11n/s/m = DFL 사용 (reg_max=16)
   # 어느 쪽이든 train.overrides.dfl 은 1.5 로 두어야 합니다. 아래 설명 참고.
   # n → s (2026-09-09) → m (2026-11-08, 사용자 결정 — DetectView 도 yolo26m) 으로 올렸다. 근거는
   # docs/experiments-old.md '8클래스 첫 학습'.
-  base: weights/yolo26m.pt
+  base: weights/start_y26m_10cls_1124.pt
   # 학습 후 생성되는 가중치. 존재하면 자동 라벨링에 이 파일을 사용.
   weights: models/best.pt
   # 학습 입력 크기. 1280 (2026-12-02, 사용자 결정) — 새 데이터는 풀 해상도 캡처라 640 이면 작은 물체가 너무

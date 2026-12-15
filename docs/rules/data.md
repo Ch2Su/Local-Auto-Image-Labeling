@@ -99,6 +99,17 @@
 **가중치.** `weights/` 에 사전학습 가중치(`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)가 있다 — config 에 이름만 적으면 `config.pretrained_path()` 가
 여기서 찾는다(없으면 Ultralytics 가 실행한 폴더에 받아 버린다). `yolo26x.pt` 는 없다.
 
+**출발 가중치(`model.base`)는 2026-12-16 부터 `weights/start_y26m_10cls_1124.pt`**(sha256 `f280d1ca…`, 사용자 결정 — docs/experiments.md '출발
+가중치') — 11-24 에 옛 데이터 검수 사본의 train 3,764장으로 학습한 10클래스 yolo26m 640 이다(원본 `lal_review_old\models\best.pt` 와 같은 파일).
+- **이 파일 하나로 고정한다** — 학습할 때마다 직전 결과로 바꾸지 말 것(자기학습 루프에서 모델이 자기 오류를 굳힌다). 이름에 `best` 를 넣지 않은
+  것은 운영 가중치와 헷갈리지 않게.
+- **새 카메라를 val·test 로 나누기 전에 옛 학습 그림과 같은 카메라인지 볼 것**(`tools/embed_overlap.py` 에
+  `--ref-db`·`--ref-paths-db` 를 둘 다 `lal_review_old\data\labeling.db`, `--weights models/best_y26m_8cls.pt` — 12-16 에 3,764장 전부와
+  견줘 test 는 겹침 없음, val 은 `c43` 3장). 같으면 train 으로 — 출발 가중치가 이미 배운 장면이라 점수가 부푼다.
+- **고속도로 검수분 39장(`hw-01`–`hw-09`)도 배웠다** — 그중 `hw-06`–`hw-09` 의 5장은 DetectView 평가 장면이 나온 카메라다. 이 출발점으로 학습한
+  모델을 그 장면들로 채점하지 말 것. 39장과 옛 데이터 일부는 사용 권리를 확인하지 않은 화면이니, 이 가중치나 여기서 학습한 모델을 **밖에
+  나눠 줄 때는**(포터블 앱에 넣기 등) 먼저 물을 것 — 포터블 기본 설정은 COCO 다.
+
 `models/` 의 가중치(sha256 앞자리는 12-08 에 다시 잰 것 — 학습 조건·점수는 docs/experiments.md 의 그 절, 8클래스·visible-3·
 DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 
@@ -116,10 +127,10 @@ DetectView 사본은 docs/experiments-old.md '8클래스 첫 학습'):
 | `best_new260_from_old10.pt` · `pre014_m640_best.pt` · `pre_visdrone_y26m1280.pt` | 끝난 실험(11-25 옛 10클래스 출발 · AI Hub 014 사전학습 · VisDrone 사전학습) | |
 | `best_ft960.pt` · `best_visible2.pt` | 9월의 옛 가중치 | |
 
-- 운영에 올렸던 10클래스 모델 셋(split1·1207·1207b)은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다(출발 가중치는 다시 정할 일이다 —
-  docs/next.md 5번 '출발 가중치'). **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
+- 운영에 올렸던 10클래스 모델 셋(split1·1207·1207b)은 모두 yolo26m · 1280 · COCO 출발 · 100 epoch 로 학습했다(다음 학습부터 옛 모델
+  출발 — 위). **운영에 둘 모델은 매번 사용자가 정했다 — 이전 가중치로
   되돌리자고 다시 권하지 말 것**(되돌리는 법은 그 파일을 `best.pt` 로 복사). 클래스 수가 다른 모델은 클래스별로만 견준다.
-- 학습 설정은 `model.base` `weights/yolo26m.pt`·epochs 100·close_mosaic 10, **학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서
+- 학습 설정은 `model.base` `weights/start_y26m_10cls_1124.pt`(위)·epochs 100·close_mosaic 10, **학습 입력은 1280·batch 5 다**(사용자 결정 — VRAM 16GB 에서
   m 1280 이 들어가는 최대, 8GB 카드에서는 640·10 으로 되돌릴 것. config.yaml 주석). 학습 중 남은 시간은 작업 칸에 보인다(`eta.py`, WSL 은
   `train_wsl.py` 의 `EPOCH_DONE=k/N` 줄).
 - **`best.pt`·`best.prev.pt` 는 학습이 끝까지 갈 때마다 밀려난다**(중단한 학습은 건드리지 않는다 — 함정 8) — `best.prev.pt` 는 한 벌뿐이니

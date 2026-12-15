@@ -4,7 +4,8 @@
 # 데이터 폴더(이 파일이 놓이는 곳) 기준이다. 값의 뜻·근거는 저장소의 config.yaml 주석과 README 에 있다.
 #
 # 학습·추론 값은 개발 설정(저장소의 config.yaml)과 같다(tests/test_firstrun.py 가 견준다). 다른 것은 이 PC 에 묶인 것뿐이다:
-# 데이터 자리(data/main/), 장치(auto — CUDA 가 있으면 GPU, 없으면 CPU), WSL 학습(끔 — Windows 의 선택 기능).
+# 데이터 자리(data/main/), 출발 가중치(COCO — 개발 설정의 것은 그 PC 에만 있는 파일이다), 장치(auto — CUDA 가 있으면 GPU,
+# 없으면 CPU), WSL 학습(끔 — Windows 의 선택 기능).
 #
 # 가중치: model.base·sam.model 의 파일이 weights/ 에 없으면 Ultralytics 가 처음 쓸 때 인터넷에서 받는다.
 

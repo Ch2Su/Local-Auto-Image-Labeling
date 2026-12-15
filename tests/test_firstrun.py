@@ -23,8 +23,8 @@ from autolabel.paths import ENV_USER_DATA, AppPaths
 from helpers import ROOT
 
 DEFAULTS = ROOT / "src" / "autolabel" / "defaults"
-# 개발 설정과 다르게 두는 값 — 이 PC 에 묶인 것(데이터 자리·장치·WSL 환경)만
-LOCAL_ONLY = {"data", "model.device", "wsl"}
+# 개발 설정과 다르게 두는 값 — 이 PC 에 묶인 것(데이터 자리·출발 가중치·장치·WSL 환경)만
+LOCAL_ONLY = {"data", "model.base", "model.device", "wsl"}
 
 
 def _app(user: Path, source: Path | None = None) -> AppPaths:
@@ -117,6 +117,9 @@ def test_the_defaults_match_the_development_settings():
 def test_the_defaults_are_portable(tmp_path):
     raw = yaml.safe_load((DEFAULTS / "config.yaml").read_text(encoding="utf-8"))
     assert raw["model"]["device"] == "auto"
+    # 개발 설정의 출발 가중치는 git 밖의 파일이라(2026-12-16) 그대로 옮겨 오면 처음 쓰는 사람의 학습·첫 자동 라벨링이 멈춘다 —
+    # Ultralytics 가 받아 올 수 있는 공식 이름이어야 한다
+    assert raw["model"]["base"] == "weights/yolo26m.pt"
     assert raw["wsl"]["enabled"] is False
     assert raw["server"]["host"] == "127.0.0.1"
     for key, value in raw["data"].items():                # 데이터는 전부 사용자 데이터 폴더 안의 상대경로

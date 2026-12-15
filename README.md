@@ -113,6 +113,8 @@ cu134 잠금을 쓰려면 `py -3.15`, macOS·Linux 는 `python3.14 -m venv .venv
   Python 3.15 휠이 없어 소스에서 만듭니다 — MSVC 가 없으면 `PYYAML_FORCE_LIBYAML=0` 을 두고 까세요.
 - **NVIDIA GPU 가 없으면 `config.yaml` 의 `model.device` 를 `auto` 로 바꾸세요** — 지금 값 `0` 은 첫 번째 NVIDIA GPU 라
   없으면 학습·자동 라벨링이 오류로 멈춥니다. `auto` 는 CUDA 가 있으면 그것, 없으면 CPU 입니다(GPU 없이 학습하면 많이 느립니다).
+- **가중치를 옮겨 오지 않는다면(아래 4) `config.yaml` 의 `model.base` 를 `weights/yolo26m.pt` 로 바꾸세요** — 지금 값은 git 에 없는
+  파일이라 없으면 학습과 첫 자동 라벨링이 `No such file` 로 멈춥니다. `yolo26m.pt` 는 없으면 Ultralytics 가 받습니다.
 - **Mac 은 CPU 로 돕니다.** Apple GPU(MPS)는 확인할 실제 Mac 이 없어 `auto` 가 고르지 않습니다. 쓰려면
   `model.device` 를 `mps` 로 적으세요 — 확인되지 않은 길이고, MPS 에 없는 연산은 CPU 로 넘깁니다.
 - `labeler.py <명령>` 대신 `labeler <명령>` 으로 부르고 싶으면 저장소 폴더에서 `pip install -e . --no-deps` 를 더 합니다
@@ -161,7 +163,7 @@ conda 환경이 따로 있어야 합니다(만드는 순서는 [docs/desktop-set
 |---|---|
 | `data/visible/` | 이미지·라벨과 `labeling.db`(검수 상태·박스·변경 이력 — 작업물 그 자체), `cameras.yaml`(카메라 등록), `backups/`(DB 사본) |
 | `models/` | 학습한 가중치 — 운영 `best.pt` 와 따로 보관한 `best_*.pt` |
-| `weights/` | 사전학습 가중치 (`yolo26n/s/m/l.pt`, `sam2.1_t.pt`) |
+| `weights/` | 사전학습 가중치 (`yolo26n/s/m/l.pt`, `sam2.1_t.pt`)와 학습의 출발 가중치 (`start_*.pt`) |
 | `runs/` | 학습 체크포인트·그래프·로그 — 중단한 학습을 이어 하려면 필요합니다(저장소가 같은 경로일 때만 — 이어하기는 체크포인트에 적힌 데이터셋 절대경로를 봅니다) |
 
 `runs/` 의 텍스트 기록(`results.csv` 등)은 git 에도 있습니다. 백업의 옛 파일로 덮으면 다음 자동 커밋이
@@ -563,7 +565,7 @@ epoch 시간이 갑자기 늘면 멈춘 뒤 배치를 줄여 이어가세요. �
 train → label → review(수십~수백 장) → train → label → review → ...
 ```
 
-학습은 매번 사전학습 가중치(`model.base`, 지금 `weights/yolo26m.pt`)에서 새로 미세조정합니다. 직전 모델에 이어서 학습하면
+학습은 매번 같은 출발 가중치(`config.yaml` 의 `model.base`)에서 새로 미세조정합니다. 직전 모델에 이어서 학습하면
 자기가 만든 오류를 스스로 굳히는 문제(confirmation bias)가 생기기 때문입니다.
 
 ## 검수 UI 사용법
@@ -1507,7 +1509,7 @@ WSL 학습 끔)을 만들고 시작한다.** 비어 있지 않은데 설정이 �
 | 키 | 설명 |
 |---|---|
 | `model.device` | `0`(첫 번째 NVIDIA GPU — 기본값) · `cpu` · `auto`(CUDA 가 있으면 그것, 없으면 CPU — 키를 빼도 `auto`) · `mps`(Apple GPU — 확인되지 않아 적은 사람만). NVIDIA GPU 가 없는 PC 에서는 `auto` 로 |
-| `model.base` | `weights/yolo26m.pt`(기본값) / `yolo26s.pt`·`yolo26n.pt` 등. 바꿔도 `dfl` 은 1.5 유지 ([아래 주의](#주의-dfl-을-0-으로-두지-마세요)) |
+| `model.base` | 학습의 출발 가중치. COCO 사전학습 `weights/yolo26m.pt`(빈 폴더에서 처음 실행할 때의 기본값) / `yolo26s.pt`·`yolo26n.pt` 등. **이 저장소의 `config.yaml` 은 직접 학습해 둔 `weights/start_y26m_10cls_1124.pt` 를 가리키는데 git 에 없는 파일입니다** — 새로 clone 했다면 `weights/yolo26m.pt` 로 바꾸세요. 바꿔도 `dfl` 은 1.5 유지 ([아래 주의](#주의-dfl-을-0-으로-두지-마세요)) |
 | `model.imgsz` | 학습 입력 크기. 1280 — 풀 해상도 캡처에서 작은 물체를 살리려고. `tools/test_baseline.py` 등의 `--imgsz` 기본값도 이 값 |
 | `train.batch` | 5 (yolo26m·1280 — 16GB GPU 에서 들어가는 최대치). 8GB GPU 에서는 `model.imgsz` 640·batch 10 으로. 넘치면 에러 없이 몇 배 느려집니다. GPU 메모리별로 들어가는 값은 [CLAUDE.md](CLAUDE.md) 'WSL 학습' |
 | `train.epochs` | 100, 마지막 10 epoch 은 mosaic 끔(`close_mosaic`). `patience` 120 이라 조기 종료는 걸리지 않습니다 |
@@ -1589,7 +1591,7 @@ data/
     autocapture/         tools/auto_capture.py 의 처리 기록·후보 기록·대조 시트 (그 도구를 돌리면 생긴다)
 export/<프로젝트>/      '내보내기' 결과 (기본 폴더)
 models/                운영 가중치 best.pt (+ 교체 직전 것 best.prev.pt, 따로 보관한 best_*.pt)
-weights/               사전학습 가중치 (yolo26n/s/m/l.pt, sam2.1_t.pt)
+weights/               사전학습 가중치 (yolo26n/s/m/l.pt, sam2.1_t.pt)와 학습의 출발 가중치 (start_*.pt)
 runs/                  Windows 학습 로그·그래프·체크포인트
                        (WSL 학습은 WSL 안의 ~/new_env/yolo/runs_wsl)
 wsl/                   WSL 학습 스크립트 (웹 UI 'WSL 학습' 버튼이 부른다)

@@ -159,7 +159,9 @@ sudo apt update && sudo apt install -y libgl1 libglib2.0-0 rsync
 
 ### 4.6 사전학습 가중치
 
-저장소의 `weights\` 에 `yolo26m.pt` 등이 있어야 한다(3절에서 옮겼다). 없으면 Ultralytics 가 학습 시작 때 인터넷에서 받으려 한다.
+저장소의 `weights\` 에 `yolo26m.pt` 등과 **출발 가중치 `start_y26m_10cls_1124.pt`**(`config.yaml` 의 `model.base`)가 있어야 한다(3절에서
+옮겼다). `yolo26m.pt` 같은 공식 이름은 없으면 Ultralytics 가 학습 시작 때 인터넷에서 받지만, 출발 가중치는 받을 곳이 없어 `No such file` 로
+멈춘다.
 
 ### 4.7 VRAM 에 어디까지 들어가는지
 
