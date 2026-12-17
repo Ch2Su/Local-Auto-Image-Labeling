@@ -2204,7 +2204,9 @@ n 11.3G 이고 epoch 이 batch 5 보다 빨라(s 12.7초 · n 7.9초, 21분 · 1
   운영 가중치를 밀어내지 않게 `train_wsl.py` 를 직접 불렀다(`runs_wsl/visible-old10-1216`, GPU 1, 23.8초/epoch · 40분). 위 seed 0 과 다른 것은
   학습 세트다 — train 367(+`c43` 3장 · `c52` 10장) · val 78 · test 78(+`c47` 1장, 박스 679), 지문 `d8701636…`. 분할이 없던 15장이 이때 나뉘었다(기존
   배정은 그대로). 기록 `runs/train_1216_ops/`, 가중치 `models/best_y26m_10cls_1216.pt`(sha256 `48865de7…`). val 최고 0.659(epoch 69), 마지막 0.644.
-- **test 78장**(다섯 모델 모두 새 test 로 다시 쟀다 — 위 두 표의 77장과 견주지 말 것):
+- **test 78장**(다섯 모델 모두 새 test 로 다시 쟀다 — 위 두 표의 77장과 견주지 말 것). mAP 는 `tools/test_baseline.py`(기록 `runs/test_baseline/history.jsonl`
+  — 학습 전·옛 10 출발 둘의 줄과 val 줄은 12-17 에 다시 재어 남겼고 아래 표와 모두 같다), 찾음·놓침·헛 박스는 WSL `wsl/eval_test.py`
+  (`runs/train_1216_ops/counts_test78.jsonl` — 두 도구의 mAP 는 0.004 안에서 다르다):
 
 | | 운영 12-07b | 학습 전 (옛 10) | 옛 10 출발 seed 0 · 1 | **새 학습** |
 |---|---|---|---|---|

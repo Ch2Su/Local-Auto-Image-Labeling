@@ -19,6 +19,8 @@
   (`server._wsl`, `tests/test_wsl_optional.py`). 서버가 켜질 때 부르는 모듈(`projects` 등)도 — WSL 기본 이름은 `config.WSL_DEFAULT_*` 에 둔다.
 - **장치는 `cfg.device` 로 읽고 정하는 곳은 `devices.py` 하나다** — `torch.cuda.is_available()` 을 따로 부르지 말 것. 사람이 적은
   장치는 CUDA 가 없어도 바꾸지 않고, `auto` 는 MPS 를 고르지 않는다(사용자 결정 — devices.py 머리말).
+- **출발 가중치(`model.base`)가 없으면 세트를 만들기(분할을 DB 에 쓰기) 전에 멈춘다** — 새 학습과 가중치를 여는 새 길은
+  `Config.check_base_weights` 를 먼저 부를 것(받아 올 수 있는 공식 이름은 지나간다, `tests/test_start_weights.py`).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
   - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`·`_folder_problem`, 2026-12-12 리뷰 01·12-13 후속 리뷰 P1): 그림

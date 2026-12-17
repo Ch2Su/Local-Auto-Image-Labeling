@@ -6,8 +6,8 @@
     # 1) Windows 에서 만든 데이터셋을 WSL 홈으로 옮긴다 (한 번, 또는 데이터가 바뀔 때마다)
     bash <저장소>/wsl/sync_dataset.sh
 
-    # 2) 학습
-    ~/miniconda3/envs/yolo_final/bin/python <저장소>/wsl/train_wsl.py
+    # 2) 학습 — 출발 가중치는 --model 로 준다(config.yaml 의 model.base 를 읽지 않는다. 안 주면 COCO yolo26s 에서 출발한다)
+    ~/miniconda3/envs/yolo_final/bin/python <저장소>/wsl/train_wsl.py --model <저장소>/weights/start_y26m_10cls_1124.pt
 
     # 3) 멈추기 — 아무 창에서나 (다음 배치에서 멈추고 resume.pt 를 남긴다)
     touch ~/new_env/yolo/runs_wsl/STOP

@@ -114,7 +114,7 @@ cu134 잠금을 쓰려면 `py -3.15`, macOS·Linux 는 `python3.14 -m venv .venv
 - **NVIDIA GPU 가 없으면 `config.yaml` 의 `model.device` 를 `auto` 로 바꾸세요** — 지금 값 `0` 은 첫 번째 NVIDIA GPU 라
   없으면 학습·자동 라벨링이 오류로 멈춥니다. `auto` 는 CUDA 가 있으면 그것, 없으면 CPU 입니다(GPU 없이 학습하면 많이 느립니다).
 - **가중치를 옮겨 오지 않는다면(아래 4) `config.yaml` 의 `model.base` 를 `weights/yolo26m.pt` 로 바꾸세요** — 지금 값은 git 에 없는
-  파일이라 없으면 학습과 첫 자동 라벨링이 `No such file` 로 멈춥니다. `yolo26m.pt` 는 없으면 Ultralytics 가 받습니다.
+  파일이라, 없으면 학습과 첫 자동 라벨링이 시작하기 전에 `출발 가중치 파일이 없습니다` 로 멈춥니다. `yolo26m.pt` 는 없으면 Ultralytics 가 받습니다.
 - **Mac 은 CPU 로 돕니다.** Apple GPU(MPS)는 확인할 실제 Mac 이 없어 `auto` 가 고르지 않습니다. 쓰려면
   `model.device` 를 `mps` 로 적으세요 — 확인되지 않은 길이고, MPS 에 없는 연산은 CPU 로 넘깁니다.
 - `labeler.py <명령>` 대신 `labeler <명령>` 으로 부르고 싶으면 저장소 폴더에서 `pip install -e . --no-deps` 를 더 합니다

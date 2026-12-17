@@ -402,3 +402,9 @@ WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 �
   같은 출처 iframe 을 662·760·820·900·1023·1024·1280px 로 띄워 쟀다: 화면 끌기 단추가 `elementFromPoint` 로 제 자리에 있고, 위 줄·아래 줄·
   상단바 넘침 0, 가운데 360·360·393·420·504·504·760px, 1024 이상은 250·270px 그대로. 창 에뮬레이션(768px 아래)은 모바일 흉내라
   `innerWidth` 가 760 으로 늘어 쓸 수 없었다.
+- **출발 가중치 리뷰 11건(2026-12-17, `/code-review` — 범위 `7f12262...02418ef`)** — 새 `test_start_weights.py` 6개와 `test_split` 3개, `test_firstrun` 의 '두
+  설정에 `model.base`·`model.device` 가 있는가'. 고치기 전의 동작은 리뷰 때 임시 DB 로 봤다(출발 가중치가 없는 학습이 분할 14장을 DB 에 쓰고
+  `data.yaml` 을 만든 뒤 `FileNotFoundError`). 확인을 빈 함수로, `split.official_weights` 를 늘 참으로 갈아 돌리면 다섯이 실패한다(나머지는 지킴
+  테스트). 개발 설정에서 `base:` 줄을 빼면 `test_firstrun` 이 실패한다 — 전에는 통과했다. 공식 이름의 꼴은 Ultralytics 8.4.228 의 목록
+  (`GITHUB_ASSETS_NAMES`)과 견준다. 실제 다운로드와 진짜 학습은 돌리지 않았다. 이 PC 전체 2,132 passed·건너뜀 0
+  (`test_project_classes` 의 WSL 이름 테스트는 없는 가중치를 가리켜 새 확인에 걸렸다 — 파일을 만들어 주었다).

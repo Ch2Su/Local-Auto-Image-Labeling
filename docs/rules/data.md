@@ -101,11 +101,14 @@
 
 **출발 가중치(`model.base`)는 2026-12-16 부터 `weights/start_y26m_10cls_1124.pt`**(sha256 `f280d1ca…`, 사용자 결정 — docs/experiments.md '출발
 가중치') — 11-24 에 옛 데이터 검수 사본의 train 3,764장으로 학습한 10클래스 yolo26m 640 이다(원본 `lal_review_old\models\best.pt` 와 같은 파일).
+**git 에도 Roboflow 에도 없다** — 다른 디스크의 사본 자리는 `CLAUDE.local.md`. 없으면 학습은 아무것도 쓰기 전에 멈춘다(`Config.check_base_weights`).
 - **이 파일 하나로 고정한다** — 학습할 때마다 직전 결과로 바꾸지 말 것(자기학습 루프에서 모델이 자기 오류를 굳힌다). 이름에 `best` 를 넣지 않은
   것은 운영 가중치와 헷갈리지 않게.
 - **새 카메라를 val·test 로 나누기 전에 옛 학습 그림과 같은 카메라인지 볼 것**(`tools/embed_overlap.py` 에
   `--ref-db`·`--ref-paths-db` 를 둘 다 `lal_review_old\data\labeling.db`, `--weights models/best_y26m_8cls.pt` — 12-16 에 3,764장 전부와
-  견줘 test 는 겹침 없음, val 에 있던 `c43` 3장은 같은 날 train 으로 옮겼다). 같으면 train 으로 — 출발 가중치가 이미 배운 장면이라 점수가 부푼다.
+  견줘 test 는 겹침 없음, val 에 있던 `c43` 3장은 같은 날 train 으로 옮겼다). 같으면 train 으로 — 출발 가중치가 이미 배운 장면이라 점수가 부푼다. **학습하기
+  전에 볼 것** — 새 승인분은 학습을 시작할 때 저절로 나뉜다. 처음 val·test 로 간 카메라는 학습·`labeler.py split` 의 요약이 `[알림]` 으로 적지만
+  (`SplitReport.fresh_eval`) 겹치는지는 재지 않고 막지도 않는다.
 - **고속도로 검수분 39장(`hw-01`–`hw-09`)도 배웠다** — 그중 `hw-06`–`hw-09` 의 5장은 DetectView 평가 장면이 나온 카메라다. 이 출발점으로 학습한
   모델을 그 장면들로 채점하지 말 것. 39장과 옛 데이터 일부는 사용 권리를 확인하지 않은 화면이니, 이 가중치나 여기서 학습한 모델을 **밖에
   나눠 줄 때는**(포터블 앱에 넣기 등) 먼저 물을 것 — 포터블 기본 설정은 COCO 다.

@@ -197,6 +197,7 @@ class Detector:
 
         from autolabel.predictor import build_class_map
 
+        self.cfg.check_base_weights(self.weights)
         model = YOLO(self.weights)
         # 빈 이미지로 예열 — 첫 추론의 CUDA 초기화가 NMS 시간 제한을 넘겨 검출이 잘리는 일을 막는다(LiveDetector 와 같다)
         model.predict(np.zeros((64, 64, 3), np.uint8), device=want, verbose=False)

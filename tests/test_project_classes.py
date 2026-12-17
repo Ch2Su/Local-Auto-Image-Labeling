@@ -1539,6 +1539,7 @@ def test_new_projects_get_their_own_wsl_dataset_without_a_wsl_section(root, temp
 
     monkeypatch.setattr(wsl_train, "_wsl_home", lambda distro: "/home/u")
     monkeypatch.setattr(wsl_train, "to_linux", lambda p: "/mnt/x/" + Path(p).name)
+    (root / "weights" / "x.pt").write_bytes(b"x")          # 출발 가중치가 없으면 명령을 만들기 전에 멈춘다(2026-12-17)
     cmds = {}
     for n, raw in made.items():
         cfg = Config(raw, root / "data" / n / "project.yaml")

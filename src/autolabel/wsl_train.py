@@ -372,8 +372,9 @@ def hyp_tokens(cfg: Config) -> list[str]:
 
 def train_cmd(cfg: Config, s: WslSettings) -> list[str]:
     """새 학습을 시작하는 train_wsl.py 명령 (WSL 안에서 돌 인자 목록)."""
-    # 사전학습 가중치는 Windows 쪽 weights/ 의 것을 /mnt/<드라이브> 경로로 넘긴다(to_linux). 이름만
-    # 넘기면 WSL 의 Ultralytics 가 실행 폴더에서 찾다가 없으면 새로 받는다.
+    # 출발 가중치(`model.base`)는 Windows 쪽 weights/ 의 것을 /mnt/<드라이브> 경로로 넘긴다(to_linux). 이름만
+    # 넘기면 WSL 의 Ultralytics 가 실행 폴더에서 찾다가 없으면 새로 받는다 — 받을 수 없는 이름이면 여기서(빌드·복사 전에) 멈춘다.
+    cfg.check_base_weights()
     base = Path(cfg.base_weights)
     model_arg = to_linux(base) if base.exists() else base.name
     return [s.python, to_linux(SCRIPT_TRAIN),

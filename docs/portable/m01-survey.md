@@ -248,7 +248,7 @@ Beta → 1.0 Stable Release.
 - **0.3 진행 (2026-12-12, 사용자 '포터블도 한 번')**: 처음 실행을 했다(리뷰 07) — `src/autolabel/firstrun.py`·`defaults/`(config.yaml·
   projects.yaml). `--config` 없이 돌린 명령이 사용자 데이터 폴더에 config.yaml 이 없고 그 폴더가 비었거나 없으면(포터블의 `UserData/`
   처음) 기본 설정을 옮겨 쓰고 계속한다 — 개발 모드의 저장소·비어 있지 않은 폴더에는 쓰지 않는다. 기본 설정은 개발 config.yaml 과
-  학습·추론 값이 같고 데이터 자리(`data/main/`)·장치(`auto`)·WSL(끔)만 다르다(`tests/test_firstrun.py`). 빈 폴더에서 `status` 와 검수
+  학습·추론 값이 같고 데이터 자리(`data/main/`)·출발 가중치(COCO `weights/yolo26m.pt`)·장치(`auto`)·WSL(끔)만 다르다(`tests/test_firstrun.py`). 빈 폴더에서 `status` 와 검수
   서버(TestClient)가 도는 것을 봤다. **남은 것**: 가중치가 없으면 Ultralytics 가 처음 쓸 때 인터넷에서 받는다(`model.base`·`sam.model` —
   배포판에 넣을지·받기 전에 물을지 정할 것) · 번들 안에서 `defaults/` 를 찾는지는 PyInstaller 빌드로 볼 것(spec 에 `defaults/` 를
   `web/` 처럼 넣을 것) · 기본 설정의 학습 값(1280·batch 5)은 16GB GPU 기준이라 CPU·작은 GPU 사용자에게는 무겁다(정할 것).

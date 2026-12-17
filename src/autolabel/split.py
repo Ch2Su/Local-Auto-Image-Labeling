@@ -33,7 +33,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config
+from .config import Config, official_weights
 from .grouping import close_pairs, dhash, group_images
 from .provenance import load_cameras
 from .store import Store
@@ -56,6 +56,8 @@ class SplitReport:
     cameras: dict[str, dict[str, int]] = field(default_factory=dict)
     # cameras.yaml 의 split: 고정과 다른 분할에 이미 있어 그대로 둔 이미지 {묶음: {split: 장수}}
     pin_kept: dict[str, dict[str, int]] = field(default_factory=dict)
+    # 이번에 처음 val·test 로 간 카메라 {카메라: {split: 장수}} — 출발 가중치가 COCO 같은 공식 것이 아닐 때만 센다(그 모델이 배운 장소일 수 있다)
+    fresh_eval: dict[str, dict[str, int]] = field(default_factory=dict)
     reset: bool = False
     cleared: int = 0         # reset 때 분할·묶음을 비운 승인 아닌 이미지
     ratios: dict[str, float] = field(default_factory=dict)
@@ -99,9 +101,17 @@ class SplitReport:
                 lines.append(
                     f"  [알림] cameras.yaml 의 split 고정과 다른 분할에 이미 있던 이미지는 옮기지 않았습니다"
                     f" ({detail}). 새 이미지만 고정한 분할로 갑니다.")
+        def fmt(c: dict[str, int]) -> str:
+            return "·".join(f"{s} {c[s]}" for s in SPLITS if c.get(s))
+
+        if self.fresh_eval:
+            detail = ", ".join(f"{k} {fmt(c)}" for k, c in sorted(self.fresh_eval.items())[:10])
+            more = f" 외 {len(self.fresh_eval) - 10}대" if len(self.fresh_eval) > 10 else ""
+            lines.append(
+                f"  [알림] 처음 val·test 로 간 카메라 {len(self.fresh_eval)}대: {detail}{more}. 출발 가중치(model.base)가 이미 배운 "
+                "장소면 val·test 점수가 부풉니다 — tools/embed_overlap.py 로 옛 학습 그림과 견주고, 같은 장소면 train 으로 옮기세요"
+                "(docs/rules/data.md '가중치').")
         if self.cameras:
-            def fmt(c: dict[str, int]) -> str:
-                return "·".join(f"{s} {c[s]}" for s in SPLITS if c.get(s))
             lines.append("  카메라별: " + ", ".join(f"{k} {fmt(c)}" for k, c in sorted(self.cameras.items())))
             split_cams = [k for k, c in self.cameras.items() if sum(1 for v in c.values() if v) > 1]
             if split_cams:
@@ -403,6 +413,20 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     report.assigned = len(changed) - (0 if reset else sum(moved.values()))
     if changed:
         store.set_splits(changed)
+
+    # 출발 가중치가 이 프로젝트의 옛 데이터로 학습한 것이면(2026-12-16 부터 개발 설정이 그렇다) 새 카메라가 그 학습에 든 장소일 수 있다 —
+    # 배정은 그대로 두고 알리기만 한다. cameras.yaml 에 사람이 고정한 카메라는 뺀다. 공식(COCO) 가중치면 우리 장소를 배운 적이 없다.
+    if not official_weights(cfg.base_weights):
+        seen = set() if reset else {it["camera"] for it in items if it["id"] in pinned} | {
+            cam for cam, have in held.items() if any(s in ratios for s in have)}
+        for g, members in groups.items():
+            if g in pins:
+                continue
+            for it in members:
+                cam, s = it.get("camera"), assign[it["id"]]
+                if cam and cam not in seen and s != "train":
+                    c = report.fresh_eval.setdefault(cam, {})
+                    c[s] = c.get(s, 0) + 1
 
     report.counts = Counter(assign.values())
     report.shares = _shares(items, assign, store.get_classes())

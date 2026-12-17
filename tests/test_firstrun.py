@@ -112,6 +112,9 @@ def test_the_defaults_match_the_development_settings():
     assert {k for k in dev if not _local(k)} == {k for k in new if not _local(k)}
     assert {k: v for k, v in new.items() if not _local(k)} == {k: v for k, v in dev.items() if not _local(k)}
     assert {k for k in dev if k.startswith("wsl.")} == {k for k in new if k.startswith("wsl.")}
+    # 값이 달라도 되는 키도 **있기는 해야** 한다 — 출발 가중치가 빠지면 학습이 말없이 코드 기본값 yolo26s.pt 로 돈다(Config.base_weights)
+    for key in ("model.base", "model.device"):
+        assert dev.get(key) not in (None, "") and new.get(key) not in (None, ""), key
 
 
 def test_the_defaults_are_portable(tmp_path):

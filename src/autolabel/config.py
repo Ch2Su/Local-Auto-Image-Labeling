@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,17 @@ def pretrained_path(spec: str) -> str:
     if w.exists():
         return str(w)
     return spec
+
+
+# 파일이 없어도 Ultralytics 가 스스로 받거나(공식 자산 `yolo26m.pt`·`yolov8s-world.pt` …) 만드는(`yolo26m.yaml`) 이름의 꼴. 목록
+# (`GITHUB_ASSETS_NAMES`)을 부르지 않고 꼴로 본다 — 분할·명령이 그 확인 하나로 Ultralytics(torch)를 올리지 않게. 꼴이 같은 다른
+# 이름(`yolo26m-mine.pt`)은 지나가지만 그때는 전처럼 Ultralytics 의 오류로 멈춘다(`tests/test_start_weights.py` 가 공식 이름이 다 드는지 본다).
+_OFFICIAL = re.compile(r"(yolo|rtdetr)[a-z0-9-]*(\.pt)?|.+\.ya?ml", re.IGNORECASE)
+
+
+def official_weights(spec: str | Path) -> bool:
+    """공식 사전학습 가중치(COCO 등)의 이름인가 — 경로는 보지 않고 파일 이름만 본다."""
+    return bool(_OFFICIAL.fullmatch(Path(spec).name))
 
 
 def write_classes_txt(cfg: Config, names: list[str]) -> str | None:
@@ -233,8 +245,24 @@ class Config:
         return resolve(self.get("model.weights", "models/best.pt"))
 
     def active_weights(self) -> str:
-        """자동 라벨링에 쓸 가중치: 학습된 게 있으면 그것, 없으면 사전학습."""
+        """자동 라벨링에 쓸 가중치: 학습된 게 있으면 그것, 없으면 출발 가중치(`model.base`)."""
         return str(self.weights) if self.weights.exists() else self.base_weights
+
+    def check_base_weights(self, opening: str | None = None) -> None:
+        """출발 가중치(`model.base`) 파일이 없고 Ultralytics 가 받아 올 이름도 아니면, 어느 설정을 고칠지 말하고 멈춘다(FileNotFoundError).
+
+        **학습은 세트를 만들기 전에 부른다**(`trainer.train`·`wsl_train.train_cmd`) — 전에는 새 승인 이미지의 분할을 DB 에 쓰고 세트를
+        다 만든 뒤에야 `No such file` 로 멈췄고, 그 글은 무엇을 고칠지도 말하지 않았다(2026-12-17 리뷰). 가중치를 여는 곳(자동 라벨링·
+        예측 비교·자동 캡처)은 여는 파일을 `opening` 으로 넘긴다 — 운영 가중치를 여는 중이면 보지 않는다."""
+        spec = self.base_weights
+        if opening is not None and opening != spec:
+            return
+        if Path(spec).is_file() or official_weights(spec):
+            return
+        raise FileNotFoundError(
+            f"출발 가중치 파일이 없습니다: {spec} — {self.path.name} 의 model.base 가 가리키는 파일입니다. 그 자리에 파일을 두거나, "
+            "model.base 를 COCO 사전학습 weights/yolo26m.pt 로 바꾸세요(없으면 Ultralytics 가 받습니다). 검수 서버를 켜 두었으면 "
+            "바꾼 뒤 다시 켜야 반영됩니다.")
 
     @property
     def class_map(self) -> dict[str, str]:

@@ -963,7 +963,7 @@ def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: boo
     best.pt 를 학습한 그림의 점수로 골라 독립 검증이 없다(`train.val_ratio: 0` 이면 학습할 때마다 그렇다). 올리는 때는 끝까지 간
     학습(조기 종료 포함 — `stopped` 는 사람이 멈춘 때만 참이고, 마지막 epoch 에서 멈춘 것은 `attach_callbacks` 가 끝난 학습으로
     친다)과, **운영 가중치가 아직 없을 때**다(멈춘·빌린 학습이어도 지킬 것이 없고, 안 올리면 자동 라벨링·예측 비교가
-    `Config.active_weights` 의 사전학습(COCO) 가중치로 돈다).
+    `Config.active_weights` 의 출발 가중치(`model.base`)로 돈다).
 
     결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best`·`val_borrowed` 를 돌려주고, 멈춘·빌린 학습이면 안내를 찍는다.
     """
@@ -1070,7 +1070,7 @@ def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None)
     if not isinstance(overrides, dict):
         raise RuntimeError("config.yaml 의 train.overrides 는 키:값 형태여야 합니다.")
     # resume 은 새 학습에 넘기지 않는다 — 참이면 Ultralytics 가 실행 폴더에서 가장 최근 last.pt 를 찾아 엉뚱한 학습을 잇는다(학습은
-    # 매번 사전학습 가중치에서 새로 하고, 이어하기는 resume() 이 체크포인트 경로를 넘긴다). WSL 쪽도 넘기지 않는다(2026-12-12 리뷰)
+    # 매번 출발 가중치(`model.base`)에서 새로 하고, 이어하기는 resume() 이 체크포인트 경로를 넘긴다). WSL 쪽도 넘기지 않는다(2026-12-12 리뷰)
     if overrides.get("resume"):
         raise RuntimeError("config.yaml 의 train.overrides 에 resume 을 두지 마세요 — 학습은 매번 새로 하고, 이어하기는 "
                            "'이어하기'(labeler.py resume)로 합니다.")
@@ -1102,10 +1102,11 @@ def train(
     """
     from ultralytics import YOLO
 
+    cfg.check_base_weights()            # 세트를 만들기(분할을 DB 에 쓰기) 전에
     build = build_dataset(cfg, store)
     print(build.summary(), flush=True)
 
-    # 이어서 학습하지 않고 매번 사전학습 가중치에서 다시 미세조정한다.
+    # 이어서 학습하지 않고 매번 같은 출발 가중치(`model.base`)에서 다시 미세조정한다.
     # (자기학습 반복에서 모델이 자기 오류를 굳혀버리는 것을 피하기 위함)
     model = YOLO(cfg.base_weights)
     args = train_args(cfg, build.data_yaml, epochs=epochs)

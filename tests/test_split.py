@@ -309,3 +309,49 @@ def test_images_without_any_box_still_spread_over_the_splits(cfg, store, add_ima
     assign, _ = ensure_splits(cfg, store)
     got = {s: sum(1 for v in assign.values() if v == s) for s in ("train", "val", "test")}
     assert got["val"] >= 4 and got["test"] >= 3 and got["train"] >= 20
+
+
+# ───────────── 출발 가중치가 배웠을 수 있는 새 카메라 (2026-12-17 리뷰) ─────────────
+
+def _two_rounds(cfg, store, add_image, singles):
+    """먼저 나뉜 카메라(test)·승인을 푼 카메라(val)가 있고, 새 카메라 셋이 들어온다 — 하나는 사람이 test 로 고정했다."""
+    cfg.cameras.write_text(CAMERAS, encoding="utf-8")
+    hashes = iter(far_hashes(12, seed=21))
+    add_image("old1.jpg", camera="cam-old", dhash=next(hashes), split="test")
+    store.set_status(add_image("off1.jpg", camera="cam-off", dhash=next(hashes), split="val"), "pending")
+    singles(20, seed=22)
+    for name in ("old2", "off2", "pin"):
+        add_image(f"{name}.jpg", camera={"old2": "cam-old", "off2": "cam-off", "pin": "cam-02"}[name], dhash=next(hashes))
+    # 새 카메라 — 이미 test 인 장면과 화면이 같아 test 로 따라간다
+    shown = next(hashes)
+    add_image("seen.jpg", dhash=shown, split="test")
+    return [add_image(f"new{k}.jpg", camera="cam-01", dhash=shown) for k in range(2)]
+
+
+def test_a_new_camera_in_val_or_test_is_announced(cfg, store, add_image, singles):
+    """출발 가중치가 우리 데이터로 학습한 것이면, 처음 평가 분할로 간 카메라를 알린다 — 전에는 겹쳐도 말이 없었다."""
+    cfg.raw["model"]["base"] = "weights/start_mine_10cls.pt"
+    new = _two_rounds(cfg, store, add_image, singles)
+    assign, report = ensure_splits(cfg, store)
+    assert {assign[i] for i in new} == {"test"}                              # 배정은 바꾸지 않는다
+    assert report.fresh_eval == {"cam-01": {"test": 2}}                      # 전부터 있던 카메라·사람이 고정한 카메라는 빼고
+    line = next(x for x in report.summary().splitlines() if "처음 val·test 로 간 카메라" in x)
+    assert "1대: cam-01 test 2" in line and "embed_overlap" in line
+    _, again = ensure_splits(cfg, store)
+    assert again.fresh_eval == {} and "처음 val·test" not in again.summary()  # 한 번만
+
+
+def test_official_start_weights_need_no_such_notice(cfg, store, add_image, singles):
+    cfg.raw["model"]["base"] = "weights/yolo26m.pt"                          # COCO — 우리 장소를 배운 적이 없다
+    _two_rounds(cfg, store, add_image, singles)
+    _, report = ensure_splits(cfg, store)
+    assert report.fresh_eval == {} and report.cameras["cam-01"] == {"test": 2}
+
+
+def test_resplitting_announces_every_camera_it_puts_in_val_or_test(cfg, store, add_image, singles):
+    cfg.raw["model"]["base"] = "weights/start_mine_10cls.pt"
+    _two_rounds(cfg, store, add_image, singles)
+    ensure_splits(cfg, store)
+    _, report = ensure_splits(cfg, store, reset=True)
+    free = {cam: {s: n for s, n in c.items() if s != "train"} for cam, c in report.cameras.items() if cam != "cam-02"}
+    assert report.fresh_eval == {cam: c for cam, c in free.items() if c}

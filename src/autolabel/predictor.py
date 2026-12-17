@@ -164,6 +164,7 @@ class AutoLabeler:
         if self._model is None:
             from ultralytics import YOLO  # 임포트가 느려서 실제 사용 시점에 로드
 
+            self.cfg.check_base_weights(self.weights)       # 아직 학습 전이면 출발 가중치로 돈다 — 그 파일이 없으면 무엇을 고칠지 말한다
             self._model = YOLO(self.weights)
         return self._model
 
@@ -434,6 +435,7 @@ class LiveDetector:
             from ultralytics import YOLO
 
             self._model = None
+            self.cfg.check_base_weights(w)
             model = YOLO(w)
             # 빈 이미지로 한 번 예열한다. 첫 추론은 CUDA 초기화로 10초 넘게 걸리는데, 그 안에서
             # NMS 가 시간 제한(약 2초)을 넘기면 Ultralytics 가 **검출을 도중에 자르고** 경고만
