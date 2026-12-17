@@ -79,7 +79,7 @@ docs/experiments.md '1280 으로 다시 돌린 추적'). 그런 화면의 '출�
 `import_aihub_pm.py --check <폴더>` → 키 `ah-NNNN`. **이 그림은 Runpod·Roboflow·git 으로 올리지 말 것**(약관 — 6번의 pod 묶음을 만들 때 볼
 것), mv 를 더 넣자고 권하지 말 것. MOT17 은 보류(가려진 부분까지 몸 전체로 그린 라벨 — docs/provenance.md '공개 데이터셋').
 
-**백업:** 다른 디스크 백업은 12-08 에 처음 떴다(위치는 `CLAUDE.local.md`) — 그 뒤에 모은 사진이 쌓이면 새 날짜 폴더로(docs/backup.md,
+**백업:** 다른 디스크 백업은 12-08 과 12-18 에 떴다(위치는 `CLAUDE.local.md`) — 그 뒤에 새 사진·운영 가중치가 생기면 새 날짜 폴더로(docs/backup.md,
 뜨기 전에 물을 것).
 
 ## 6. 라벨링 모델을 더 무겁게 (보류 — 11-10 사용자 결정으로 열어 둔 일)
