@@ -73,7 +73,7 @@ data/visible/unlabeled/<카메라키>/[<YYYYMMDD>/]<파일>
 cameras:
   pg-cross-01:            # 키 = 폴더 이름
     kind: cctv            # cctv | phone | screen | dataset
-    place: 판교 ○○ 사거리   # 장소 이름만. 좌표 금지
+    place: ○○동 ○○ 사거리   # 장소 이름만. 좌표 금지
     mount: pole           # pole | rooftop | wall | indoor | drone | handheld | unknown
     view: 교차로 북쪽, 부감 약 30도   # 자유 서술
     resolution: 1920x1080

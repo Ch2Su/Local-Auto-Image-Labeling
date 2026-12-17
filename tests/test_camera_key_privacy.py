@@ -4,8 +4,12 @@
 push')으로 git 에는 적지 않는다. 문서·주석에는 `tools/embed_overlap.py --anon` 이 매긴 번호(`cNN` — 대응표는 git 밖)나 '카메라 N대' 로
 적고, 테스트에는 지어낸 키만 쓴다. 이미 git 에 있는 꼴(`ah-`·`vid-`·`virat-`·`hw-`·`cam-`)은 이 꼴에 걸리지 않는다.
 
+ITS 카메라의 키(`its-<번호>`)도 적지 않는다 (2026-12-18 — 테스트 하나에 등록된 카메라의 번호 둘이 촬영 시각과 함께 올라가 있었다). 번호는
+지명이 아니지만 ITS API 의 목록에서 그 번호로 이름·좌표가 나온다. 아무 수나 지어내면 진짜 번호일 수 있어(그날 예시로 쓰던 셋 중 둘이
+목록에 있었다) 지어낸 번호는 `MADE_UP_ITS` 꼴(999 로 시작하는 여섯 자리 — 목록의 가장 큰 번호는 다섯 자리다)로만 쓴다.
+
 이 테스트는 추적되는 글 파일에서 그 꼴을 글자로 찾는다. 걸리면: 진짜 키면 번호로 바꾸고, 테스트용으로 지어낸 키면 아래 `MADE_UP`
-에 더한다. **커밋 메시지는 여기서 못 본다** — 메시지에도 적지 말 것.
+에 더한다. **커밋 메시지와 `its-` 없이 숫자만 적은 번호는 여기서 못 본다** — 거기에도 적지 말 것.
 """
 
 from __future__ import annotations
@@ -16,8 +20,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = re.compile(r"(?<![A-Za-z0-9-])[a-z][a-z0-9]{2}-[a-z]{1,2}-[0-9]{1,2}(?![A-Za-z0-9])")   # 가운데 글자에 숫자가 든 키도
+ITS = re.compile(r"(?<![A-Za-z0-9-])its-[0-9]+(?![A-Za-z0-9])")                              # 파일 이름(its-<번호>_<시각>)도
 MADE_UP = {"abc-k-0", "xyz-j-1", "new-k-0", "xxx-k-0"}       # 테스트·문서의 예시 — 실제 카메라가 아니다
-TEXT = {".md", ".py", ".js", ".html", ".css", ".yaml", ".yml", ".json", ".txt", ".sh", ".bat", ".toml", ".csv", ".tsv", ".ini", ".cfg"}
+MADE_UP_ITS = re.compile("its-" + r"999[0-9]{3}")           # 이어 붙인 것은 이 줄이 제 검사에 걸리지 않게
+TEXT = {".md", ".py", ".js", ".html", ".css", ".yaml", ".yml", ".json", ".jsonl", ".txt", ".sh", ".bat", ".toml", ".csv", ".tsv", ".ini",
+        ".cfg"}
 SKIP_DIRS = {".git", ".venv", "graft", "data", "node_modules", "__pycache__", ".trail", ".pytest_cache"}
 
 
@@ -33,11 +40,26 @@ def tracked() -> list[Path]:
     return [p for p in ROOT.rglob("*") if p.is_file() and not SKIP_DIRS.intersection(p.relative_to(ROOT).parts)]
 
 
+def collected_keys(text: str) -> list[re.Match]:
+    """글 속의 새로 모은 카메라의 키 — 지어낸 것은 뺀다."""
+    return ([m for m in KEY.finditer(text) if m.group(0) not in MADE_UP]
+            + [m for m in ITS.finditer(text) if not MADE_UP_ITS.fullmatch(m.group(0))])
+
+
 def test_the_pattern_catches_the_key_shape_and_not_the_shapes_already_in_git():
     for hit in ("q" + "rs-k-0", "q" + "rs-jk-12", "q" + "2s-k-1"):                       # 이어 붙여 만든다(이 파일이 제 검사에 걸리지 않게)
         assert KEY.fullmatch(hit) and KEY.search(f"카메라 `{hit}` 의 val 3장"), hit
     for ok in ("ah-0052", "vid-07", "hw-04", "cam-01", "virat-0503", "x-2", "sub-k-0x", "pre-abc-k-0", "c36"):
         assert not KEY.search(ok), ok
+
+
+def test_an_its_camera_number_is_caught_and_a_made_up_one_is_not():
+    for number in ("7", "42", "12345", "99900", "9990011"):                              # 999 로 시작해도 여섯 자리가 아니면 걸린다
+        hit = "its-" + number
+        for text in (hit, f"카메라 {hit}번", f'"{hit}_20260102_030405.mp4"', f"clips/{hit}/a.jpg"):
+            assert [m.group(0) for m in collected_keys(text)] == [hit], text
+    for ok in ("its-999001", "its-999001_20260102_030405.mp4", "its-<번호>", "its-*", "bits-16", "xits-1", "its_16", "its-16x"):
+        assert not collected_keys(ok), ok
 
 
 def test_no_tracked_text_file_holds_a_collected_camera_key():
@@ -48,10 +70,10 @@ def test_no_tracked_text_file_holds_a_collected_camera_key():
             continue
         seen += 1
         text = path.read_bytes().decode("utf-8", errors="ignore")
-        for m in KEY.finditer(text):
-            if m.group(0) not in MADE_UP:
-                line = text.count("\n", 0, m.start()) + 1
-                found.setdefault(m.group(0), []).append(f"{path.relative_to(ROOT).as_posix()}:{line}")
+        for m in collected_keys(text):
+            line = text.count("\n", 0, m.start()) + 1
+            found.setdefault(m.group(0), []).append(f"{path.relative_to(ROOT).as_posix()}:{line}")
     assert seen > 100, seen                                               # 파일을 실제로 훑었다
-    assert not found, ("새로 모은 카메라의 키 꼴이 추적 파일에 있다 — 진짜 키면 번호(cNN)로 바꾸고, 지어낸 키면 MADE_UP 에 더할 것: "
+    assert not found, ("새로 모은 카메라의 키 꼴이 추적 파일에 있다 — 진짜 키면 번호(cNN)로 바꾸고, 지어낸 키면 MADE_UP 에 더할 것"
+                       "(지어낸 ITS 번호는 999 로 시작하는 여섯 자리로): "
                        + "; ".join(f"{k} ({', '.join(v[:3])})" for k, v in sorted(found.items())))

@@ -154,14 +154,14 @@ def test_its_frames_are_held_too(cfg, store, tmp_path):
     """국가교통정보센터(ITS) 영상의 프레임도 밖으로 보내지 않는다 (2026-12-09, Gemini 리뷰 묶음 15) — 키를 `its-` 로 등록한 카메라,
     그리고 영상 캡처가 카메라를 고르지 않고 넣어 자동 등록한 카메라 가운데 장소에 ITS 받기 도구의 파일 이름이 적힌 것. 전에는
     AI Hub 만 막아 그 크롭이 Claude API 로 나갈 수 있었다. 등록 파일을 못 읽으면 가를 수 없으니 멈춘다."""
-    assert lqc.local_only("collected", "its-1234") and not lqc.local_only("collected", "xits-1")
+    assert lqc.local_only("collected", "its-999001") and not lqc.local_only("collected", "xits-1")
     cfg.cameras.write_text(
         "cameras:\n"
         "  cam-01:\n    kind: cctv\n    place: 시험 장소 A\n"
-        "  vid-05:\n    kind: cctv\n    place: 모름 — 영상 its-1234_20261124_101500.mp4\n"
+        "  vid-05:\n    kind: cctv\n    place: 모름 — 영상 its-999001_20261124_101500.mp4\n"
         "  vid-06:\n    kind: cctv\n    place: 모름 — 영상 clip-its.mp4\n", encoding="utf-8")
     ids = {}
-    for name, camera in (("a", "cam-01"), ("b", "its-1234"), ("c", "vid-05"), ("d", "vid-06")):
+    for name, camera in (("a", "cam-01"), ("b", "its-999001"), ("c", "vid-05"), ("d", "vid-06")):
         path = tmp_path / "img" / f"{name}.jpg"
         path.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", SIZE, GRAY).save(path, "JPEG", quality=95)

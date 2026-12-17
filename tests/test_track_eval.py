@@ -188,12 +188,12 @@ def test_before_tracker_drops_cross_class_vehicle_duplicates_and_counts():
 
 def test_groups_come_from_the_review_sheet_and_the_camera_folder(tmp_path):
     sheet = tmp_path / "review.tsv"
-    sheet.write_text("its_id\tvisible\tnote\n31\tO\t공사\n16\tX\t\n", encoding="utf-8")
+    sheet.write_text("its_id\tvisible\tnote\n999001\tO\t공사\n999002\tX\t\n", encoding="utf-8")   # 지어낸 번호(test_camera_key_privacy)
     review = te.read_review(sheet)
-    assert review == {"31": "O", "16": "X"}
-    assert te.group_of(tmp_path / "its-31_20261124_145635.mp4", review) == "its_seen"
-    assert te.group_of(tmp_path / "its-16_20261124_145638.mp4", review) == "its_unseen"
-    assert te.group_of(tmp_path / "its-99_20261124_145638.mp4", review) == "its"
+    assert review == {"999001": "O", "999002": "X"}
+    assert te.group_of(tmp_path / "its-999001_20260102_030405.mp4", review) == "its_seen"
+    assert te.group_of(tmp_path / "its-999002_20260102_030405.mp4", review) == "its_unseen"
+    assert te.group_of(tmp_path / "its-999003_20260102_030405.mp4", review) == "its"
     assert te.group_of(tmp_path / "videos" / "hw-04" / "a.mp4", review) == "rp_hw04"
     assert te.group_of(tmp_path / "videos" / "hw-01" / "a.mp4", review) == "rp_other"
     assert te.read_review(tmp_path / "none.tsv") == {}

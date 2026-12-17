@@ -134,7 +134,7 @@ def test_parse_drops_rows_without_coords_or_url():
 
 
 def test_clip_name_carries_camera_and_time():
-    assert T.clip_name("2514", datetime(2026, 11, 24, 15, 4, 5)) == "its-2514_20261124_150405.mp4"
+    assert T.clip_name("999001", datetime(2026, 1, 2, 3, 4, 5)) == "its-999001_20260102_030405.mp4"
 
 
 def test_scrub_removes_key(monkeypatch):
