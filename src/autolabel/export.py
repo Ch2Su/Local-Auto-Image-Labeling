@@ -3,8 +3,13 @@
 **폴더는 프로젝트마다 따로다** (기본 `export/<프로젝트>`, 2026-09-24). 예전 기본값 `export` 는
 가시광·열화상·화재가 같이 써서, 차례로 내보내면 라벨이 한 폴더에 섞이고 `classes.txt`·
 `data.yaml` 이 덮어써졌다. 다시 내보낼 때 지난번 파일(그 사이 빠진 이미지의 라벨)이 남아
-있던 것도 같은 날 고쳤다 — 이 함수가 만든 폴더(표식 `export_info.json`)만 비우고, 표식 없는
+있던 것도 같은 날 고쳤다 — 이 함수가 만든 폴더(표식 `export_info.json`)만 새로 쓰고, 표식 없는
 폴더가 비어 있지 않으면 **쓰지 않고 멈춘다** (엉뚱한 폴더를 지우지 않게).
+
+**그 폴더 안의 작업 폴더(`.export_building`)에 다 만든 뒤 바꿔 끼운다**(2026-12-18 외부 리뷰 P2-03 — 학습 세트 만들기와 같은 까닭).
+전에는 지난번 것을 먼저 비우고 써서, 도중에 멈추면(깨진 그림·디스크 부족) 지난번 내보내기가 사라지고 몇 장만 남았다. 이제는 멈추면
+지난번 것(표식까지)이 그대로다. 바꿔 끼우는 것은 내보내기가 쓰는 이름(`_ENTRIES`)뿐이라 그 폴더에 사람이 둔 다른 파일은 남는다.
+만드는 동안 디스크는 두 벌만큼 쓴다.
 
 **저장소 안에 내보내면 그 폴더에 `.gitignore`(`*`)를 둔다**. 자동 커밋 훅이 턴마다
 `git add -A` 를 하므로, 기본값(`export/`, 무시됨)이 아닌 폴더로 내보낸 라벨·이미지 수천 개가 커밋되려
@@ -19,6 +24,7 @@ Ultralytics 가 목록 파일 기준으로 푼다)을 써서 data.yaml 이 그�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -36,6 +42,10 @@ from .store import Store
 from .yolo_io import write_yolo_txt
 
 MARKER = "export_info.json"
+_WORK, _OLD = ".export_building", ".export_old"        # 내보낼 폴더 **안**의 작업 폴더 — 같은 디스크라 이름 바꾸기로 끼운다
+# 내보내기가 쓰는 이름 — 바꿔 끼울 때 이것만 옮긴다(표식은 따로 쓴다). labels.cache 는 그 폴더로 학습한 Ultralytics 가 남긴 것이다: 캐시
+# 열쇠가 파일 경로·크기 합이라, 클래스 번호만 바뀐 라벨(크기가 같다)로 다시 내보내면 옛 라벨을 그대로 읽는다 — 함께 치운다
+_ENTRIES = ("labels", "images", IGNORE_DIR, *(f"{s}.txt" for s in SPLITS), "classes.txt", "data.yaml", "labels.cache")
 
 
 def default_export_dir(cfg: Config) -> Path:
@@ -98,7 +108,7 @@ def _same_file(a: str | Path, b: str | Path) -> bool:
 def project_overlap(out_dir: Path, cfg: Config) -> Path | None:
     """out_dir 가 프로젝트 데이터 폴더(그림 폴더 `image_roots` — DB 폴더·미라벨·정리·시드 — 와 학습 세트)와 같거나 그 안·그 위면 그
     폴더(아니면 None). 새 프로젝트의 빈 `labeled/` 로 한 번 내보내면 표식이 생기고, 정리가 원본을 그
-    아래 `images/<카메라>/` 로 옮긴 뒤 다시 같은 곳으로 내보내면 `_prepare` 가 `images/` 를 통째로 지워 원본이 사라졌다."""
+    아래 `images/<카메라>/` 로 옮긴 뒤 다시 같은 곳으로 내보내면 내보내기가 `images/` 를 통째로 지워 원본이 사라졌다."""
     base = cfg.db.parent
     for root in [*cfg.image_roots(), cfg.dataset]:
         if inside(root, [out_dir]):                       # 내보낼 폴더가 그 폴더를 품는다(같은 자리 포함)
@@ -111,13 +121,13 @@ def project_overlap(out_dir: Path, cfg: Config) -> Path | None:
 
 
 def _prepare(out_dir: Path, cfg: Config) -> bool:
-    """쓸 폴더를 준비하고 표식을 먼저 남긴다. 지난번 내보내기를 비웠으면 True.
+    """쓸 폴더를 준비한다(빈 작업 폴더 `_WORK` 까지). 지난번 내보내기가 들어 있으면 True — **그것은 아직 건드리지 않는다**.
 
-    이 함수가 만든 폴더(표식 파일이 있음)만 비운다. 표식 없이 무언가 들어 있는 폴더는
-    다른 용도일 수 있어 건드리지 않고 멈춘다. 표식을 **쓰기 전에** 남기는 이유: 끝에만 쓰면
+    이 함수가 만든 폴더(표식 파일이 있음)에만 쓴다. 표식 없이 무언가 들어 있는 폴더는
+    다른 용도일 수 있어 건드리지 않고 멈춘다. 새 폴더에 표식을 **먼저** 남기는 이유: 끝에만 쓰면
     첫 내보내기가 도중에 죽었을 때 표식 없는 폴더가 남아 다음 내보내기가 거절된다.
     """
-    cleared = False
+    again = False
     clash = project_overlap(out_dir, cfg)
     if clash:
         raise RuntimeError(
@@ -140,23 +150,40 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
                 f"{out_dir} 는 다른 DB 의 내보내기입니다 (표식의 DB: {prev_db or '읽지 못함'}, 지금 DB: {cfg.db}). "
                 "다른 프로젝트의 결과를 지우지 않게 멈췄습니다 — 다른 폴더를 고르거나, 필요 없는 폴더면 직접 비우세요."
             )
-        for sub in ("labels", "images", IGNORE_DIR):
-            if (out_dir / sub).exists():
-                # 못 지우면 멈춘다 — 지난번 라벨이 섞여 남으면 지금 승인되지 않은 이미지가 따라간다.
-                shutil.rmtree(out_dir / sub)
-        for s in SPLITS:                 # 지난번 분할 목록 — 이번에 그 분할이 없으면 남아서 헷갈린다
-            (out_dir / f"{s}.txt").unlink(missing_ok=True)
-        # 이 폴더로 학습하면 Ultralytics 가 labels.cache 를 남긴다. 캐시 열쇠가 파일 경로·크기 합이라, 클래스 번호만
-        # 바뀐 라벨(크기가 같다)로 다시 내보내면 옛 라벨을 그대로 읽는다 — 같이 지운다.
-        (out_dir / "labels.cache").unlink(missing_ok=True)
-        cleared = True
+        again = True
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_marker(out_dir, {"db": str(cfg.db), "finished": False})
+    if not again:
+        _write_marker(out_dir, {"db": str(cfg.db), "finished": False})
     # 소스 저장소(git) 안에 내보낼 때만 — 배포판에는 저장소가 없다(APP.source_dir None, paths.py). 개발 모드에서는 전과 같은 자리다
     src_repo = APP.source_dir
     if src_repo is not None and out_dir.resolve().is_relative_to(src_repo) and not (out_dir / ".gitignore").exists():
         (out_dir / ".gitignore").write_text("# labeler.py export 가 만든 폴더 — git 에 담지 않는다\n*\n", encoding="utf-8")
-    return cleared
+    for name in (_WORK, _OLD):               # 지난번에 죽은 내보내기가 남긴 것(이 폴더는 우리 것이다 — 위에서 표식을 봤다)
+        if (out_dir / name).exists():
+            shutil.rmtree(out_dir / name)
+    (out_dir / _WORK).mkdir()
+    return again
+
+
+def _swap_in(out_dir: Path) -> None:
+    """작업 폴더에 다 만든 것을 제자리로 — 지난번 것(`_ENTRIES`)을 `_OLD` 로 치우고 새것을 끼운다. 도중에 하나라도 못 옮기면(다른
+    프로그램이 그 폴더를 연 채다) 옮긴 것을 모두 되돌리고 멈춘다 — 지난번 라벨과 이번 라벨이 섞이지 않게."""
+    work, old = out_dir / _WORK, out_dir / _OLD
+    old.mkdir()
+    done: list[tuple[Path, Path]] = []
+    try:
+        for src_dir, dst_dir in ((out_dir, old), (work, out_dir)):
+            for name in _ENTRIES:
+                if (src_dir / name).exists():
+                    (src_dir / name).rename(dst_dir / name)
+                    done.append((src_dir / name, dst_dir / name))
+    except BaseException:
+        for was, now in reversed(done):
+            now.rename(was)
+        old.rmdir()
+        raise
+    shutil.rmtree(old, ignore_errors=True)       # 못 지운 것은 다음 내보내기가 치운다
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def _write_marker(out_dir: Path, info: dict) -> None:
@@ -172,28 +199,41 @@ def export_yolo(
     with_images: bool = False,
     statuses: tuple[str, ...] = ("approved",),
 ) -> ExportReport:
-    """승인된 이미지의 라벨을 out_dir/labels 에 YOLO .txt 로 저장한다.
+    """승인된 이미지의 라벨을 out_dir/labels 에 YOLO .txt 로 저장한다. 다 만든 뒤에 지난번 것과 바꿔 끼운다(머리말).
 
     out_dir 를 주지 않으면 `export/<프로젝트>`. 같은 이름의 이미지가 여러 폴더에 있을 수
     있으므로 경로 해시를 붙여 구분한다. with_images=True 면 out_dir/images 에 이미지도 함께
     복사해 그대로 학습에 쓸 수 있다 — 원본이 없는 이미지는 라벨도 쓰지 않는다(이미지 없는 라벨만
     남으면 그 폴더로 학습할 때 어긋난다). 분할은 DB 의 images.split 을 그대로 목록 파일로 쓴다(머리말).
     """
-    import hashlib
-
     out_dir = Path(out_dir) if out_dir else default_export_dir(cfg)
-    # 행·박스·가릴 영역은 한 읽기로 같은 시점을 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는 그 사이 고친
-    # 이미지가 옛 박스 + 새 영역으로 나갔다).
-    records, masks = store.approved_snapshot(tuple(statuses))
-    cleared = _prepare(out_dir, cfg)
-    labels_dir = out_dir / "labels"
-    images_dir = out_dir / "images"
+    # 행·박스·가릴 영역·클래스 이름은 한 읽기로 같은 시점을 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는
+    # 그 사이 고친 이미지가 옛 박스 + 새 영역으로 나갔다). 클래스 번호가 어긋나면 여기서 멈춘다(폴더를 만들기 전).
+    records, masks, classes = store.approved_snapshot(tuple(statuses))
+    report = ExportReport(out_dir=out_dir, cleared=_prepare(out_dir, cfg))
+    try:
+        _write_export(cfg, records, masks, classes, out_dir / _WORK, report, with_images=with_images)
+        _swap_in(out_dir)
+    except BaseException:
+        shutil.rmtree(out_dir / _WORK, ignore_errors=True)
+        raise
+    _write_marker(out_dir, {
+        "db": str(cfg.db), "finished": True, "statuses": list(statuses),
+        "images": report.images, "boxes": report.boxes, "with_images": with_images,
+        "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
+    })
+    return report
+
+
+def _write_export(cfg: Config, records: list, masks: dict, classes: list[str], root: Path, report: ExportReport,
+                  *, with_images: bool) -> None:
+    """root(작업 폴더)에 라벨·그림·목록·data.yaml 을 쓰고 report 를 채운다."""
+    labels_dir = root / "labels"
+    images_dir = root / "images"
     labels_dir.mkdir(parents=True, exist_ok=True)
     if with_images:
         images_dir.mkdir(parents=True, exist_ok=True)
 
-    report = ExportReport(out_dir=out_dir, cleared=cleared)
-    classes = store.get_classes()
     lists: dict[str, list[str]] = {s: [] for s in SPLITS}
 
     seen: set[str] = set()
@@ -259,7 +299,7 @@ def export_yolo(
             report.mask_dropped += len(dropped)
             if src.exists():
                 try:
-                    write_ignore(src, out_dir / IGNORE_DIR / f"{stem}.png", ignore)
+                    write_ignore(src, root / IGNORE_DIR / f"{stem}.png", ignore)
                 except UNREADABLE as exc:
                     raise RuntimeError(f"채점에서 뺄 자리의 그림을 쓰지 못했습니다 (id {row['id']}): {src}: {exc}") from exc
         seen.add(stem.lower())
@@ -271,12 +311,12 @@ def export_yolo(
         else:
             report.unassigned += 1
 
-    (out_dir / "classes.txt").write_text("\n".join(classes) + "\n", encoding="utf-8")
+    (root / "classes.txt").write_text("\n".join(classes) + "\n", encoding="utf-8")
     head = ["# labeler.py export 가 만든 파일 — path 는 일부러 적지 않는다(없으면 이 파일이 있는 폴더가 기준이다)."]
     if any(lists.values()):
         for s in SPLITS:
             if s != "test" or lists[s]:
-                (out_dir / f"{s}.txt").write_text("".join(f"{p}\n" for p in lists[s]), encoding="utf-8")
+                (root / f"{s}.txt").write_text("".join(f"{p}\n" for p in lists[s]), encoding="utf-8")
                 report.splits[s] = len(lists[s])
         spec: dict = {s: f"{s}.txt" for s in report.splits}
         head.append("# train·val·test 는 DB 의 분할(images.split) 그대로다. test 는 학습·best.pt 고르기에 쓰지 말 것.")
@@ -294,14 +334,8 @@ def export_yolo(
                     f"{IGNORE_DIR}/ 에 그림이 있다(반 이상 가려진 박스는 라벨에서 뺐다 — wsl/eval_test.py 가 읽는다).")
     if report.masked_raw:
         head.append(f"# 가릴 영역이 있는 {report.masked_raw}장은 칠하지 않고 DB 박스 그대로다(라벨만 내보냈다).")
-    (out_dir / "data.yaml").write_text(
+    (root / "data.yaml").write_text(
         "\n".join(head) + "\n"
         + yaml.safe_dump({**spec, "names": dict(enumerate(classes))}, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    _write_marker(out_dir, {
-        "db": str(cfg.db), "finished": True, "statuses": list(statuses),
-        "images": report.images, "boxes": report.boxes, "with_images": with_images,
-        "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
-    })
-    return report

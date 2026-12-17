@@ -20,13 +20,17 @@
 **좌표.** EXIF 회전을 적용한 화면 기준 픽셀 xyxy 와 그 화면의 폭·높이를 쓴다 — DB 라벨과 같은 기준(CLAUDE.md 'EXIF 회전 이미지').
 OWLv2 는 긴 변에 맞춘 정사각형으로 채워(오른쪽·아래) 보므로 결과를 (긴 변, 긴 변) 크기로 되돌리면 원본 픽셀이 된다.
 
-이미 쓴 id 는 건너뛴다(다시 돌리면 이어서). 읽지 못한 이미지는 error 칸을 남기고 넘어간다.
+이미 쓴 이미지는 건너뛴다(다시 돌리면 이어서) — id 만이 아니라 내용(`sha256`, 없는 옛 기록은 파일 이름)도 같아야 한다(`already_done`).
+DB 를 새로 만들면 같은 번호가 다른 사진이라(2026-12-18 리뷰), 쓸 때도 `import_proposals.py` 가 다시 견준다. 읽지 못한 이미지는 error 칸을
+남기고 넘어간다.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -46,6 +50,33 @@ def read_list(path: Path) -> list[tuple[int, str]]:
     return out
 
 
+def file_name(path: str) -> str:
+    """경로의 파일 이름 — Windows 경로를 다른 OS 에서 읽어도."""
+    return re.split(r"[\\/]", str(path))[-1]
+
+
+def file_sha256(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def already_done(records: list[dict], path: str) -> bool:
+    """그 id 로 이미 쓴 기록들 가운데 지금 이 파일의 것이 있는가 — 내용 지문으로, 지문이 없는 기록(2026-12-18 전의 것·읽지 못한 것)은
+    파일 이름으로 본다."""
+    if any(not rec.get("sha256") and file_name(rec.get("path", "")) == file_name(path) for rec in records):
+        return True
+    marks = {rec["sha256"] for rec in records if rec.get("sha256")}
+    if not marks:
+        return False
+    try:
+        return file_sha256(path) in marks
+    except OSError:
+        return False                      # 지금 못 읽는 파일 — 다시 보고 error 로 적는다
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("images", type=Path, help="import_proposals.py list 가 쓴 TSV(id·경로)")
@@ -60,13 +91,15 @@ def main() -> int:
     from transformers import Owlv2ForObjectDetection, Owlv2Processor
 
     todo = read_list(a.images)
-    done = set()
+    written: dict[int, list[dict]] = {}
     if a.out.exists():
         for line in a.out.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                done.add(json.loads(line)["id"])
-    todo = [(i, p) for i, p in todo if i not in done]
-    print(f"이미지 {len(todo) + len(done):,}장 · 이미 한 것 {len(done):,} · 할 것 {len(todo):,}", flush=True)
+                rec = json.loads(line)
+                written.setdefault(rec["id"], []).append(rec)
+    n_all = len(todo)
+    todo = [(i, p) for i, p in todo if not already_done(written.get(i, []), p)]
+    print(f"이미지 {n_all:,}장 · 이미 한 것 {n_all - len(todo):,} · 할 것 {len(todo):,}", flush=True)
     if not todo:
         return 0
     t0 = time.time()
@@ -88,7 +121,7 @@ def main() -> int:
                     r = proc.post_process_grounded_object_detection(
                         outputs=model(**inp), threshold=a.threshold,
                         target_sizes=torch.tensor([[s, s]]), text_labels=[QUERIES])[0]
-                rec.update(w=w, h=h, boxes=[
+                rec.update(sha256=file_sha256(p), w=w, h=h, boxes=[
                     {"label": lab, "score": round(float(sc), 4), "xyxy": [round(float(v), 1) for v in b]}
                     for b, sc, lab in zip(r["boxes"].tolist(), r["scores"].tolist(), r["text_labels"]) if lab in KEEP])
             except Exception as e:   # 한 장이 깨져도 나머지는 돈다

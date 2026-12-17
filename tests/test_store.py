@@ -292,6 +292,7 @@ def test_template_is_copied_and_reverted_even_after_boxes_were_reviewed(store, a
     k = add_image("c.jpg", boxes=[box()])
     store.set_masks(j, [RECT_B])
     out = store.apply_mask_template([i, j, k, i, 99999], [RECT_A, RECT_B], mode="add", batch="tpl")
+    assert sorted(out.pop("revs")) == [i, j, k]         # 바꾼 장의 [전, 뒤] 편집 버전(test_unlabel.py)
     assert out == {"changed": 3, "unchanged": 0, "full": 0, "missing": 1}
     assert store.get_masks(j) == [RECT_B, RECT_A]       # 이미 있던 같은 자리는 건너뛴다
 
@@ -477,6 +478,28 @@ def test_bulk_class_change_and_revert_skip_images_edited_since(store, add_image)
     assert history(store, i)[-1]["source"] == "revert"
 
 
+def test_a_crop_is_recorded_even_without_boxes_and_stops_older_batches(store, add_image):
+    """박스를 모두 지운(미라벨로) 장의 그림을 자르면 전후 박스가 모두 비어 이력이 남지 않았다 — 자르기 전 기록을 막을 표시가 없고,
+    묶음 되돌리기는 '지금 박스가 묶음 직후와 같다'(둘 다 빈 것)며 자르기 전 좌표의 박스를 자른 그림에 되살렸다(2026-12-18 외부 리뷰
+    P1-04). 자르지 않은 장은 전처럼 되돌린다."""
+    i = add_image("a.jpg", status="pending", boxes=[box(cls=CAR, cx=0.8, cy=0.8)])
+    j = add_image("b.jpg", status="pending", boxes=[box(cls=CAR, cx=0.8, cy=0.8)])
+    store.unlabel_pending([i, j], batch="b1")
+    row = store.get_image(i)
+    assert store.replace_file(i, row["path"], 640, 360, [], expect=(row["status"], row["rev"]), uncertainty=0.0,
+                              model_version="", keep_status=True, source="crop")
+    crop = store.box_history(i)[0]
+    assert (crop["source"], crop["before"], crop["after"]) == ("crop", [], []) and store.crop_entries(i) == [crop["id"]]
+    assert store.revert_batch("b1") == (1, 1)
+    assert store.get_boxes(i) == [] and store.get_image(i)["status"] == "unlabeled"
+    assert len(store.get_boxes(j)) == 1 and store.get_image(j)["status"] == "pending"
+    # 자른 뒤의 묶음은 되돌린다
+    store.set_boxes(i, [box(cls=CAR)])
+    store.set_status(i, "pending")
+    store.unlabel_pending([i], batch="b2")
+    assert store.revert_batch("b2") == (1, 0) and len(store.get_boxes(i)) == 1
+
+
 def test_bulk_change_only_touches_boxes_of_that_image(store, add_image):
     """2026-11-05 — 다른 이미지의 박스 id 가 섞이면 그 이미지가 이력 없이 바뀌었다."""
     i = add_image("a.jpg", boxes=[box(cls=CAR)])
@@ -537,6 +560,22 @@ def test_backup_daily_once_a_day_keeps_latest(store):
         "labeling_20261118_090000.db", "labeling_20261119_090000.db", "labeling_20261120_090000.db",
         "labeling_camrename_20261101_000000.db"]
     assert store.backup_daily(0, now=datetime(2026, 11, 21, 9, 0, 0)) is None
+
+
+def test_backup_daily_only_counts_and_deletes_its_own_names(store):
+    """손으로 둔 사본은 글자 수가 하루 사본과 같아도(`_20261201_manual.db`) 지우지 않고, 그날 손으로 뜬 사본이 있어도 하루 사본을
+    뜬다 — 이름의 숫자가 진짜 날짜·시각인 것만 하루 사본이다(2026-12-18 외부 리뷰 P1-06)."""
+    d = store.db_path.parent / "backups"
+    d.mkdir()
+    hand = ["labeling_20261101_manual.db", "labeling_20261117_before_merge.db", "labeling_20261399_999999.db",
+            "labeling_20261117_0900001.db"]
+    for name in hand:
+        (d / name).write_bytes(b"mine")
+    for day in (17, 18, 19, 20):
+        assert store.backup_daily(2, now=datetime(2026, 11, day, 9, 0, 0)) is not None
+        assert store.backup_daily(2, now=datetime(2026, 11, day, 10, 0, 0)) is None
+    assert sorted(p.name for p in d.glob("*.db")) == sorted(
+        [*hand, "labeling_20261119_090000.db", "labeling_20261120_090000.db"])
 
 
 def test_failed_backup_leaves_no_file_and_the_same_day_tries_again(store, monkeypatch):

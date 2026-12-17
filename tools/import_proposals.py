@@ -25,6 +25,11 @@
 - cone 후보는 이미 있는 cone 박스와 IoU 0.3 이상이면 버리고, 아니면 넣는다.
 - 바꾸거나 넣은 박스는 origin 'owl'·신뢰도 = OWLv2 점수(검수 화면에서 자동 박스처럼 신뢰도가 붙는다).
 
+**이미지 확인 (2026-12-18 리뷰).** 후보 파일은 이미지를 DB 번호로 가리키는데, DB 를 새로 만들면 같은 번호가 다른 사진이다(11-10 에
+그랬다). 그래서 지금 그림의 내용이 후보를 만들 때와 같은 장만 쓴다(`sha256` — 정리·카메라 옮기기로 이름이 바뀌어도 맞는다). 지문이 없는
+옛 후보 파일은 파일 이름과 화면 크기로 본다. 다르면(다른 사진, 그림을 잘랐다 등) 그 장은 건너뛰고 까닭별 수를 말한다. 같은 이미지의
+기록이 여럿이면 맞는 것 가운데 마지막 것을 쓴다.
+
 **쓰기.** `--apply` 면 DB 를 `labeling.db.bak_owl_<시각>` 으로 떠 두고, 이미지마다 박스를 `store.set_boxes(source='bulk',
 batch='OWLv2 후보 <월-일 시:분>')` 로 바꾼다 — 그래서 검수 UI '변경 내역' 의 일괄 수정 목록에 뜨고 묶음째 되돌릴 수 있다(박스만).
 **승인 이미지가 바뀌면 검수 대기로 돌린다** — 자동 승인은 없다(사람이 본 것만 학습에 든다). 박스를 정한 뒤 그 이미지의 박스가
@@ -45,6 +50,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -60,7 +66,8 @@ from autolabel.store import (  # noqa: E402
     ClassAdopts, ClassNameClash, ClassNumbering, EditConflict, Store, UnknownClass, copy_db, free_backup_path,
     preview_problem,
 )
-from autolabel.yolo_io import Box  # noqa: E402
+from autolabel.yolo_io import Box, display_size  # noqa: E402
+from ovd_propose import file_name, file_sha256  # noqa: E402
 
 TO_CLASS = {"fire truck": "responder", "ambulance": "responder", "police car": "responder", "tow truck": "responder",
             "traffic cone": "cone"}
@@ -263,6 +270,22 @@ def backup(cfg: Config) -> Path:
     return copy_db(cfg.db, free_backup_path(cfg.db, "owl"))
 
 
+def wrong_picture(img: dict, rec: dict) -> str | None:
+    """후보를 만든 그림이 지금 DB 의 그 번호 이미지가 아니면 그 까닭(건너뛴 수의 이름), 맞으면 None."""
+    path = Path(img["path"])
+    same_name = os.path.normcase(file_name(rec.get("path") or "")) == os.path.normcase(path.name)
+    try:
+        if rec.get("sha256"):
+            if rec["sha256"] == file_sha256(path):
+                return None
+            return "후보를 만든 뒤 그림이 바뀜" if same_name else "번호는 같지만 다른 이미지"
+        if not same_name:
+            return "번호는 같지만 다른 이미지"
+        return None if display_size(path) == (int(rec["w"]), int(rec["h"])) else "후보를 만든 때와 그림 크기가 다름"
+    except (OSError, ValueError):
+        return "그림을 열지 못함"
+
+
 def cmd_apply(cfg: Config, store: Store, a) -> int:
     # --apply 면 붙일 번호를 쓰는 박스를 DB 를 떠 두기 전에 본다 — 확인한 수(--adopt-boxes)가 없거나 다르면 여기서 멈춘다(ce-1)
     idx = class_index(cfg, store, write=False, adopt=a.adopt_boxes, strict=a.apply)
@@ -272,7 +295,8 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
     recs = [json.loads(line) for line in a.proposals.read_text(encoding="utf-8").splitlines() if line.strip()]
     todo, tally, skipped = [], collections.Counter(), collections.Counter()
     by_status = collections.Counter()
-    for rec in recs:
+    used: set[int] = set()
+    for rec in reversed(recs):            # 같은 이미지의 기록이 여럿이면 맞는 것 가운데 마지막 것
         if rec.get("error"):
             skipped["읽기 오류"] += 1
             continue
@@ -283,6 +307,13 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
         if img["status"] not in ("approved", "pending"):
             skipped[f"상태 {img['status']}"] += 1
             continue
+        if img["id"] in used:
+            continue
+        wrong = wrong_picture(img, rec)
+        if wrong:
+            skipped[wrong] += 1
+            continue
+        used.add(img["id"])
         before = store.get_boxes(rec["id"])
         after, did = plan(before, rec, idx, mins)
         if not did:
@@ -290,6 +321,7 @@ def cmd_apply(cfg: Config, store: Store, a) -> int:
         todo.append((img, before, after, did))
         tally.update(did)
         by_status[img["status"]] += 1
+    todo.reverse()                        # 후보 파일의 순서로
     print(f"후보 파일 {len(recs):,}장 · 바뀔 이미지 {len(todo):,}장 (지금 상태 {dict(by_status)}) · 건너뜀 {dict(skipped)}")
     print("  박스:", ", ".join(f"{k} {v:,}" for k, v in sorted(tally.items())))
     print(f"  문턱: responder ≥ {a.min_responder} · cone ≥ {a.min_cone}")

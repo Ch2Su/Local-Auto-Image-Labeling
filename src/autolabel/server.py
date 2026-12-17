@@ -168,6 +168,8 @@ class UnlabelIn(BaseModel):     # 검수 대기 → 박스 지우고 미라벨 (
     ids: list[int] = Field(max_length=BULK_IDS_MAX)
     # 라벨링 한 장일 때 화면이 본 편집 버전(ids 가 하나일 때만) — 다르면 409, 보지 않은 박스를 지우지 않게
     rev: int | None = None
+    # 이미지 보기 여러 장일 때 {id: 목록이 보인 편집 버전} — 하나라도 다르면 409(아무것도 안 지움). 안 싣는 옛 화면은 견주지 않는다
+    revs: dict[int, int] | None = Field(default=None, max_length=BULK_IDS_MAX)
 
 
 class MaskTemplateIn(BaseModel):    # 가릴 영역 템플릿 — 지금 이미지의 영역을 이름으로 남긴다
@@ -781,6 +783,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             "width": r["width"],
             "height": r["height"],
             "n_boxes": r["n_boxes"],
+            "rev": r["rev"],           # 목록이 보인 편집 버전 — 이미지 보기의 '미라벨로' 가 실어 보낸다
             "uncertainty": round(float(r["uncertainty"]), 4),
             "camera": r.get("camera"),
             "domain": r.get("domain"),
@@ -1103,7 +1106,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         적는다. 일괄 수정 묶음(batch)이라 상단 변경 기록에서 되돌린다 — 박스와 함께 검수 대기로 돌아간다(store.revert_batch).
         가릴 영역·태그는 그대로. next_id 는 라벨링 한 장일 때 넘어갈 다음 검수 대기(상태 바꾸기와 같다).
         답의 batch 는 **지운 박스가 있을 때만** 준다 — 박스가 없던 검수 대기 장만 보냈으면 이력 줄이 없어 되돌릴 묶음도 없다(None —
-        화면은 batch 가 있을 때만 '변경 기록' 을 안내한다)."""
+        화면은 batch 가 있을 때만 '변경 기록' 을 안내한다). 화면이 본 편집 버전(한 장 rev · 여러 장 revs)이 하나라도 다르면 409 이고
+        아무것도 지우지 않는다 — 답의 stale 이 다른 장의 id."""
         ids = list(dict.fromkeys(payload.ids))
         if not ids:
             raise HTTPException(400, "이미지를 고르세요.")
@@ -1115,11 +1119,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                  + (f" (id {ids[0]})" if len(ids) == 1 else "") + f" — 라벨 지움 #{secrets.token_hex(2)}")
         try:
             got = store.unlabel_pending(ids, batch=batch,
-                                        expect_revs=None if payload.rev is None else {ids[0]: payload.rev})
+                                        expect_revs=payload.revs if payload.rev is None else {ids[0]: payload.rev})
         except EditConflict as exc:
+            what = "이 이미지를" if len(ids) == 1 else f"고른 이미지 가운데 {len(exc.stale)}장을"
             return JSONResponse(status_code=409, content={
-                "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 미라벨로 보내지 않았습니다 — 다시 읽어 확인할 것.",
-                "conflict": True, "rev": exc.rev})
+                "detail": f"다른 탭이나 작업이 {what} 먼저 바꿔서 미라벨로 보내지 않았습니다 — 다시 읽어 확인할 것.",
+                "conflict": True, "rev": exc.rev, "stale": sorted(exc.stale)})
         if len(ids) == 1 and got["skipped"].get(ids[0]) == "gone":
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         return {"ok": True, **got, "skipped": {str(k): v for k, v in got["skipped"].items()},
@@ -2174,6 +2179,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 "dest": str(report.dest),
                 "pruned": pruned.deleted,
                 "prune_aborted": pruned.aborted,
+                "prune_held": pruned.n_held,
             }
 
         return _start_moving_files("tidy", work)

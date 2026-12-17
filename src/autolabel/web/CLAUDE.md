@@ -120,7 +120,8 @@
   영역·화면 끌기는 버린다)를 부른다 — 숨은 캔버스에서 끌기를 잇지 말 것(`tests/test_js_views.py`·`test_js_drag.py`).
 - **`미라벨로`(`#btn-unlabel` → `unlabelCurrent`)는 검수 대기에서만 보이고 한 번 묻는다.** 승인과 같이 `S.statusBusy`(`navBusy`)를 쥐고,
   저장이 먼저, 이 화면의 rev 를 싣고(409 면 다시 읽기), 보낸 뒤 `S.cur.status` 를 바로 unlabeled 로 둔다. 이미지 보기의 `bulkUnlabel` 은
-  고른 것 가운데 검수 대기만 보낸다(`tests/test_js_unlabel.py`). 이 단추가 보이면 1024px 창에서 윗줄(`foot-meta`)이 둘째 줄로 간다
+  고른 것 가운데 검수 대기만, **목록이 보인 `rev` 를 실어** 보낸다(`tests/test_js_unlabel.py`) — 이 화면이 스스로 올린 버전은 `gTakeRevs`·
+  `gSaveFirst` 로 목록에 맞춘다(남이 바꾼 줄은 올리지 말 것 — 409 가 보지 못한 박스를 지킨다). 이 단추가 보이면 1024px 창에서 윗줄(`foot-meta`)이 둘째 줄로 간다
   (12-07 에 잰 것 — 1100px 이상은 그대로).
 
 ## 편집 버전·저장 충돌
@@ -130,6 +131,8 @@
   누르게 한다(보지 않은 것을 승인하지 않게). **서버가 지금 이미지를 바꾼 뒤 그 화면에 머무는 새 길은 응답·다시 읽은 `rev` 를
   `S.cur.rev` 로 받을 것**(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`). 상태도
   바뀌었을 수 있으면 `S.cur.status`·단추·정보 줄·목록의 그 줄까지(`reloadCurrentBoxes` — 되돌리기가 미라벨을 검수 대기로 돌린다).
+  **다만 기다리는 사이 또 고쳤으면(`S.rev` 가 요청할 때와 다르면) `S.boxes`·`S.masks`·`S.cur.rev` 를 덮지 않는다** — 옛 버전을 둔 채
+  저장 충돌로 사람이 고르게 한다(`reloadCurrentBoxes`·`restoreEntry`, 2026-12-18). 지금 이미지의 박스를 서버 것으로 바꾸는 새 길도.
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
 
 ## 가릴 영역 (화면)

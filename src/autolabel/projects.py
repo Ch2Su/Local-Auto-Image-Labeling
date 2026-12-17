@@ -140,7 +140,7 @@ def _rel_to_root(p: Path) -> str | None:
 def weights_path(text: str) -> Path:
     """사람이 적은 가중치 경로 — 따옴표(탐색기의 '경로로 복사')를 떼고, 상대경로는 사용자 데이터 기준.
 
-    그 자리에 없으면 `config.pretrained_path` 와 같이 `weights/<이름>` 도 본다 — 설정의 `model.base` 를
+    이름만 적었고 그 자리에 없으면 `config.pretrained_path` 와 같이 `weights/<이름>` 도 본다(폴더까지 적은 경로는 그 자리만) — 설정의 `model.base` 를
     `yolo26s.pt` 처럼 이름만 적은 프로젝트는 `cfg.base_weights` 가 그렇게 찾아 '있다' 고 알리는데(`GET /api/model`), 화면이 그 글자를
     그대로 미리 보기로 보내면 여기서는 못 찾아 '시작 모델 바꾸기' 를 열자마자 404 였다. 두 곳이 같은 파일을 가리키게 한다."""
     s = str(text or "").strip().strip('"').strip("'").strip()

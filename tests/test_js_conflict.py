@@ -219,3 +219,136 @@ def test_choosing_to_save_sends_the_new_names_with_the_same_version(reused):
     assert r["names"] == {"0": "person", "1": "bicycle", "2": "barrier"} and r["rev"] == 3
     assert r["dirty"] is False and r["conflict"] is None and r["saved"] == 3
     assert r["row"] == [7, 3, 0.25]                                         # 목록 줄의 우선순위도 서버가 매긴 값으로
+
+
+# ── 서버의 답을 기다리는 사이에 또 고친 것 (2026-12-18 외부 리뷰 P2-02) ─────────────────────────────
+
+@pytest.fixture(scope="module")
+def waiting(tmp_path_factory) -> dict:
+    """`reloadCurrentBoxes`(일괄 수정·영역 템플릿·미라벨 뒤 다시 읽기)와 `restoreEntry`(변경 내역의 되돌리기)의 답을 붙잡아 두고, 그 사이
+    박스를 하나 그린 뒤 놓는다. 서버는 편집 버전이 다르면 409 를 주는 가짜다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const box = (cx) => ({ cls: 2, cx, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "let server, held = [], hold = false;",
+        "const copy = (x) => JSON.parse(JSON.stringify(x));",
+        "const gate = () => (hold ? new Promise((go) => held.push(go)) : Promise.resolve());",
+        "const refuse = () => { const e = new Error('충돌'); e.status = 409;",
+        "  e.data = { detail: '충돌', conflict: true, rev: server.rev }; return e; };",
+        "const api = async (path, opts) => {",
+        "  if (opts && opts.method === 'PUT') {",
+        "    if (opts.body.rev !== server.rev) throw refuse();",
+        "    server.boxes = copy(opts.body.boxes); if (opts.body.masks) server.masks = copy(opts.body.masks); server.rev += 1;",
+        "    return { n_boxes: server.boxes.length, n_history: 1, uncertainty: 0, rev: server.rev }; }",
+        "  if (opts && opts.method === 'POST') {                  // 되돌리기 — 서버는 바로 되돌리고 답만 늦다",
+        "    if (opts.body.rev !== server.rev) { await gate(); throw refuse(); }",
+        "    server.boxes = [box(0.1)]; server.rev += 1;",
+        "    const r = copy({ n_boxes: 1, n_before: 1, n_history: 2, uncertainty: 0, rev: server.rev, boxes: server.boxes, masks: server.masks });",
+        "    await gate(); return r; }",
+        "  const meta = copy({ ...server, uncertainty: 0.2, n_history: 2, mask_poly: true });",
+        "  await gate(); return meta;",
+        "};",
+        "const els = {}, toasts = [], calls = [];",
+        "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
+        "const setTimeout = () => 1, clearTimeout = () => {}, confirm = () => answers.shift(), toast = (m) => toasts.push(m);",
+        "let answers = [];",
+        "const showSaved = () => { $('#save-state').textContent = '저장됨'; $('#save-state').className = 'save-state saved'; };",
+        "const setHistCount = () => {}, setRowBoxes = (id, n) => calls.push(['row', n]), loadHistory = () => {}, fmtTime = (t) => t;",
+        "const loadState = async () => {}, draw = () => {}, renderBoxList = () => {}, refresh = () => {}, polyCancel = () => {};",
+        "const maskFromWire = (m) => m, maskToBody = (m) => m, renderMaskTemplates = () => {}, renderImgMeta = () => {};",
+        "const renderStatusButtons = () => calls.push(['buttons', S.cur.status]);",
+        "const loadImage = async (id) => { S.cur = { id, rev: server.rev, status: server.status }; S.boxes = copy(server.boxes);",
+        "  S.masks = copy(server.masks); S.dirty = false; S.conflict = null; S.masksTouched = false; };",
+        "let S = null;",
+        *(js_function(app, name) for name in (*PARTS, "pushUndo", "reloadCurrentBoxes", "restoreEntry")),
+        "const open = () => ({ cur: { id: 7, rev: 3, status: 'pending' }, boxes: [box(0.5)], masks: [], masksTouched: false,",
+        "  dirty: false, rev: 1, saving: null, conflict: null, histOpen: false, undo: [], images: [{ id: 7, status: 'pending' }],",
+        "  classes: ['person', 'bicycle', 'car'] });",
+        "const start = (change) => { held = []; hold = true; toasts.length = 0; calls.length = 0;",
+        "  server = { rev: 3, status: 'pending', boxes: [box(0.5)], masks: [], ...change }; S = open(); };",
+        "const drawOne = (cx) => { pushUndo(); S.boxes.push(box(cx)); markDirty(); };",
+        "const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((go) => setImmediate(go));",
+        "  if (!ok()) throw new Error('기다리던 요청이 오지 않았다'); };",
+        "const free = () => { hold = false; held.splice(0).forEach((go) => go()); };",
+        "const view = () => ({ cxs: S.boxes.map((b) => b.cx), rev: S.cur.rev, status: S.cur.status, dirty: S.dirty, undo: S.undo.length,",
+        "  conflict: S.conflict, label: $('#save-state').className, row: S.images[0].status, toasts: toasts.slice(), calls: calls.slice(),",
+        "  server: server.boxes.map((b) => b.cx), server_rev: server.rev });",
+        "const run = async (fn, during) => { const p = fn(); await until(() => held.length > 0); await during(); free(); await p; return view(); };",
+        "const h = { id: 11, at: 'T', n_before: 1, masks_before: null };",
+        "(async () => {",
+        "  const out = {};",
+        "  // 서버가 이 장을 바꾼 뒤(버전 4) 다시 읽는 사이에 그렸다",
+        "  start({ rev: 4, status: 'unlabeled', boxes: [] });",
+        "  out.reload = await run(reloadCurrentBoxes, async () => drawOne(0.8));",
+        "  await saveBoxes(); out.reload_saved = view();",
+        "  // 서버는 이 장을 바꾸지 않았다 — 그린 것은 그냥 저장된다",
+        "  start({}); out.same = await run(reloadCurrentBoxes, async () => drawOne(0.8)); await saveBoxes(); out.same_saved = view();",
+        "  // 고친 것이 없으면 서버 것을 받는다",
+        "  start({ rev: 4, status: 'unlabeled', boxes: [] }); out.plain = await run(reloadCurrentBoxes, async () => {});",
+        "  // 다시 읽기 둘의 답이 거꾸로 왔다 — 늦게 온 옛 답은 버린다",
+        "  start({}); const first = reloadCurrentBoxes(); await until(() => held.length === 1); const late = held.shift();",
+        "  server.rev = 5; server.boxes = [box(0.3)]; const second = reloadCurrentBoxes(); await until(() => held.length === 1);",
+        "  free(); await second; late(); await first; out.crossed = view();",
+        "  // 되돌리기를 기다리는 사이에 그렸다 — 화면의 것을 남기고 충돌로 묻는다",
+        "  start({}); answers = [true]; out.restore = await run(() => restoreEntry(h), async () => drawOne(0.8));",
+        "  answers = [true]; await resolveConflict(); out.restore_mine = view();",
+        "  start({}); answers = [true]; await run(() => restoreEntry(h), async () => drawOne(0.8));",
+        "  answers = [false, true]; await resolveConflict(); out.restore_theirs = view();",
+        "  // 답보다 자동 저장이 먼저 갔다(409 — 이미 충돌을 알렸다)",
+        "  start({}); answers = [true]; out.restore_saved = await run(() => restoreEntry(h), async () => { drawOne(0.8); await saveBoxes(); });",
+        "  // 그 충돌을 답이 오기 전에 '화면의 것으로' 풀었다 — 늦은 답이 또 충돌로 만들지 않는다",
+        "  start({}); answers = [true, true]; out.restore_solved = await run(() => restoreEntry(h),",
+        "    async () => { drawOne(0.8); await saveBoxes(); await resolveConflict(); });",
+        "  // 영역까지 되돌리는 줄이면 '화면의 것으로' 가 화면의 영역도 보낸다",
+        "  for (const early of [false, true]) { start({ masks: [{ a: 1 }] }); S.masks = [{ a: 2 }]; answers = [true];",
+        "    await run(() => restoreEntry({ ...h, masks_before: [] }), async () => { drawOne(0.8); if (early) await saveBoxes(); });",
+        "    answers = [true]; await resolveConflict(); out[`restore_masks_${early}`] = server.masks; }",
+        "  start({}); answers = [true]; out.restore_plain = await run(() => restoreEntry(h), async () => {});",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("waiting"))
+
+
+def test_reloading_never_drops_what_was_drawn_while_waiting(waiting):
+    """서버가 바꾼 장을 다시 읽는 사이에 그린 박스 — 전에는 답이 그 박스와 되돌리기 칸까지 지우고 '저장됨' 인 채로 두었다."""
+    r = waiting["reload"]
+    assert r["cxs"] == [0.5, 0.8] and r["dirty"] is True and r["undo"] == 1 and r["rev"] == 3
+    assert r["status"] == r["row"] == "unlabeled" and ["buttons", "unlabeled"] in r["calls"]      # 상태는 맞춘다
+    saved = waiting["reload_saved"]                     # 그 저장은 서버가 막는다 — 사람이 고른다
+    assert saved["conflict"] == {"id": 7, "rev": 4} and saved["server"] == [] and saved["cxs"] == [0.5, 0.8]
+    same = waiting["same_saved"]
+    assert waiting["same"]["cxs"] == [0.5, 0.8] and same["server"] == [0.5, 0.8] and same["conflict"] is None
+    assert same["dirty"] is False and same["rev"] == same["server_rev"] == 4
+
+
+def test_reloading_without_edits_still_takes_the_server_copy(waiting):
+    plain = waiting["plain"]
+    assert plain["cxs"] == [] and plain["rev"] == 4 and plain["status"] == "unlabeled" and plain["dirty"] is False
+    assert ["row", 0] in plain["calls"]
+    crossed = waiting["crossed"]                        # 거꾸로 온 답 — 새 버전의 것이 남는다
+    assert crossed["cxs"] == [0.3] and crossed["rev"] == 5
+
+
+def test_restoring_keeps_what_was_drawn_while_waiting_and_asks(waiting):
+    """'변경 내역' 의 되돌리기를 기다리는 사이에 그린 박스 — 전에는 되돌린 것으로 덮였다. 이제 화면에 남고 저장 충돌로 묻는다."""
+    r = waiting["restore"]
+    assert r["cxs"] == [0.5, 0.8] and r["dirty"] is True and r["server"] == [0.1]
+    assert r["conflict"] == {"id": 7, "rev": 4} and r["label"] == "save-state conflict"
+    assert any("그대로 두었습니다" in t for t in r["toasts"]) and not any("개로 되돌렸습니다" in t for t in r["toasts"])
+    assert waiting["restore_mine"]["server"] == [0.5, 0.8] and waiting["restore_mine"]["conflict"] is None
+    assert waiting["restore_theirs"]["cxs"] == [0.1] and waiting["restore_theirs"]["conflict"] is None
+    early = waiting["restore_saved"]                    # 자동 저장이 먼저 409 를 받았다 — 한 번만 알린다
+    assert early["cxs"] == [0.5, 0.8] and early["conflict"] == {"id": 7, "rev": 4} and len(early["toasts"]) == 1
+    assert waiting["restore_masks_false"] == waiting["restore_masks_true"] == [{"a": 2}]
+    solved = waiting["restore_solved"]
+    assert solved["conflict"] is None and solved["dirty"] is False and solved["server"] == [0.5, 0.8] and solved["rev"] == 5
+
+
+def test_restoring_without_edits_still_shows_the_restored_boxes(waiting):
+    r = waiting["restore_plain"]
+    assert r["cxs"] == [0.1] and r["rev"] == 4 and r["undo"] == 1 and r["conflict"] is None
+    assert any("개로 되돌렸습니다" in t for t in r["toasts"])

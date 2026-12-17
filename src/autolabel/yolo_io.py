@@ -60,6 +60,9 @@ class Box:
         return asdict(self)
 
 
+_MAX_CLASS = 1_000_000          # 이보다 큰 번호는 클래스가 아니다(열이 밀린 파일) — DB 정수 범위를 넘는 값에서 스캔이 죽지 않게
+
+
 def _row_to_box(parts: list[str], origin: str) -> Box:
     """라벨 한 줄을 Box 로 바꾼다. 박스 행과 세그멘테이션 폴리곤 행을 모두 받는다.
 
@@ -72,9 +75,17 @@ def _row_to_box(parts: list[str], origin: str) -> Box:
     두 형식이 섞이면 파일째 버리는 것과 달리 행 단위로 각각 처리한다.
     COCO 계열 데이터는 일부 객체만 폴리곤을 갖는 경우가 흔해서, 파일째 버리면
     멀쩡한 이미지까지 통째로 사라진다.
+
+    클래스 번호가 0 이상의 정수(`2`·`2.0`)가 아니거나 유한하지 않은 수가 있으면 ValueError — 전에는 `2.9` 를 2 로, `-0.5` 를 0 으로
+    잘라 다른 클래스가 됐고, 폴리곤의 `nan` 은 min/max 에서 조용히 사라져 엉뚱한 크기의 박스가 됐다(2026-12-18 리뷰).
     """
-    cls = int(float(parts[0]))
+    number = float(parts[0])
+    if not (math.isfinite(number) and number == int(number) and 0 <= number < _MAX_CLASS):
+        raise ValueError(f"클래스 번호가 0 이상의 정수가 아닙니다 ({parts[0]})")
+    cls = int(number)
     vals = [float(v) for v in parts[1:]]
+    if not all(map(math.isfinite, vals)):
+        raise ValueError("좌표에 유한하지 않은 수(nan·inf)가 있습니다")
 
     if len(vals) >= 6:  # 정점 3개 이상 = 폴리곤
         if len(vals) % 2 != 0:

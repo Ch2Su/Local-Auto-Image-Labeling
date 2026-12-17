@@ -5,7 +5,9 @@ app.js 의 `unlabelCurrent`·`renderStatusButtons` 와 gallery.js 의 `gPendingI
 - 라벨링 화면의 `#btn-unlabel` 은 검수 대기에서만 보인다. 묻고(취소하면 아무것도 안 보냄), 저장이 먼저고(못 하면 안 보냄), 이 화면이
   본 rev 를 싣는다. 409 면 다시 읽고 상태를 바꾸지 않는다. 보낸 뒤에는 S.cur 를 바로 unlabeled 로(넘어가는 사이 Space 가 승인하지
   않게), 다음 장으로 넘어간다. 그 장에 머물면 다시 읽는다(새 rev). 그리는 중·다른 일이 도는 중(navBusy)에는 묻지도 않는다.
-- 이미지 보기의 단추는 고른 것 가운데 검수 대기만 보내고(rev 없음), 대상이 없으면 꺼진다. 답의 done 만 줄을 고친다.
+- 이미지 보기의 단추는 고른 것 가운데 검수 대기만, 목록이 보인 편집 버전(revs)과 함께 보낸다(2026-12-18 외부 리뷰 P1-03 — 전에는 rev 없이
+  보내 목록을 받은 뒤 다른 탭이 그린 박스까지 지웠다). 409 면 아무 줄도 고치지 않고 목록을 새로 받는다. 대상이 없으면 꺼진다. 답의 done 만
+  줄을 고친다. 이 화면이 방금 올린 버전(앞의 저장·가릴 영역 템플릿)은 목록의 줄에 옮겨 적되, 그 전에 다른 탭이 바꾼 줄은 그대로 둔다.
 - 알림은 서버 답의 batch 가 있을 때만 '변경 기록' 을 안내한다(2026-12-09 리뷰) — 박스가 없던 장만 보냈으면 이력이 없어 되돌릴 묶음도
   없는데(batch null) 전에는 되돌릴 수 있다고 알렸다.
 """
@@ -47,13 +49,14 @@ def got(tmp_path_factory) -> dict:
         "  classList: { toggle(n, on) { if (on) c.add(n); else c.delete(n); } } }; };",
         "let els = {}; const $ = (q) => (els[q] = els[q] || mk());",
         "const navBusy = () => !!sc.busy, panDrawing = () => !!sc.drawing;",
-        "const saveBeforeLeaving = async () => { calls.push(['save']); return sc.save !== false; };",
+        "const saveBeforeLeaving = async () => { calls.push(['save']); if (sc.savedRev) S.cur.rev = sc.savedRev; return sc.save !== false; };",
         "const toast = (m) => toasts.push(String(m));",
         "const confirm = (m) => { calls.push(['confirm']); return sc.confirm; };",
         "const isConflict = (e) => !!(e && e.conflict);",
+        "const galleryLoad = async () => { calls.push(['galleryLoad']); };",
         "const api = async (path, opts) => {",
         "  calls.push(['api', path, JSON.parse(JSON.stringify(opts.body)), S.cur && S.cur.status]);",
-        "  if (sc.conflict) { const e = new Error('409'); e.conflict = true; throw e; }",
+        "  if (sc.conflict) { const e = new Error('409'); e.conflict = true; e.data = { stale: sc.stale || [] }; throw e; }",
         "  const ids = opts.body.ids;",
         "  if (sc.skipped) return { done: [], skipped: { [ids[0]]: sc.skipped }, boxes: 0 };",
         "  if (sc.empty) return { done: ids, skipped: {}, boxes: 0, batch: null };",
@@ -64,14 +67,14 @@ def got(tmp_path_factory) -> dict:
         "const loadImageList = async () => {}, openChunkWith = async () => {}, keepCurrentRow = async (fn) => fn();",
         "const nextAfter = () => 6;",
         "const advanceFrom = async (id) => { calls.push(['advance', id]); if (!sc.stay) S.cur = { id: 6, status: 'pending', rev: 1 }; };",
-        "const refresh = () => {}, curRev = () => S.cur.rev;",
+        "const refresh = () => {}, curRev = () => (S.cur ? S.cur.rev : undefined);",
         "const reloadCurrentBoxes = async () => calls.push(['reloadCurrent']);",
         "let applied = [];",
         "const applyToRows = (ids, fn) => { for (const im of G.items) if (ids.includes(im.id)) fn(im); applied = ids; };",
         "const selIds = () => [...G.sel];",
         js_const_lines(app, "BACK_TO_PENDING"),
         *(js_function(app, n) for n in ("approveTarget", "approveText", "renderStatusButtons", "renderFootDisabled", "unlabelCurrent")),
-        *(js_function(gal, n) for n in ("gPendingIds", "renderGalleryUnlabel", "bulkUnlabel")),
+        *(js_function(gal, n) for n in ("gTakeRevs", "gSaveFirst", "gPendingIds", "renderGalleryUnlabel", "bulkUnlabel")),
         "(async () => {",
         "  const out = { label: {}, buttons: {} };",
         "  for (const st of ['pending', 'approved', 'reviewed', 'skipped', 'trashed', 'unlabeled']) {",
@@ -88,7 +91,7 @@ def got(tmp_path_factory) -> dict:
         "  sc = { confirm: true }; calls = []; toasts = []; els = {};",
         "  S = { cur: { id: 2, status: 'pending' } };",
         "  G = { busy: false, sel: new Set([1, 2, 3]), items: [",
-        "    { id: 1, status: 'pending', n_boxes: 3 }, { id: 2, status: 'pending', n_boxes: 1 }, { id: 3, status: 'approved', n_boxes: 4 }],",
+        "    { id: 1, status: 'pending', n_boxes: 3, rev: 11 }, { id: 2, status: 'pending', n_boxes: 1, rev: 12 }, { id: 3, status: 'approved', n_boxes: 4, rev: 13 }],",
         "    pos: new Map([[1, 0], [2, 1], [3, 2]]) };",
         "  renderGalleryUnlabel();",
         "  out.gal_label = { n: $('#gs-unlabel-n').textContent, off: $('#gs-unlabel').disabled };",
@@ -100,6 +103,16 @@ def got(tmp_path_factory) -> dict:
         "  sc = { confirm: true, empty: true }; calls = []; toasts = []; G.busy = false; G.sel = new Set([1]);",
         "  G.items[0].status = 'pending'; S = { cur: { id: 9, status: 'approved' } };",
         "  await bulkUnlabel(); out.gal_empty = { toasts, calls };",
+        "  // 이미지 보기 — 409 · 앞의 저장이 올린 버전 · 이 화면이 바꾼 버전 옮겨 적기",
+        "  const gal = () => { calls = []; toasts = []; applied = []; G.busy = false; G.sel = new Set([1, 2]);",
+        "    G.items = [{ id: 1, status: 'pending', n_boxes: 3, rev: 11 }, { id: 2, status: 'pending', n_boxes: 1, rev: 12 }]; };",
+        "  sc = { confirm: true, conflict: true, stale: [2] }; gal(); S = { cur: null };",
+        "  await bulkUnlabel(); out.gal_conflict = { calls, toasts, items: G.items, applied, busy: G.busy };",
+        "  sc = { confirm: true, savedRev: 15 }; gal(); S = { cur: { id: 2, status: 'pending', rev: 12 } };",
+        "  await bulkUnlabel(); out.gal_saved = calls.find((c) => c[0] === 'api')[2];",
+        "  sc = { confirm: true, savedRev: 15 }; gal(); S = { cur: { id: 2, status: 'pending', rev: 14 } };   // 목록은 12 때 것",
+        "  await bulkUnlabel(); out.gal_saved_stale = calls.find((c) => c[0] === 'api')[2];",
+        "  gal(); gTakeRevs({ 1: [11, 14], 2: [13, 20], 99: [1, 2] }); out.take = G.items.map((im) => im.rev); gTakeRevs(undefined);",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -152,13 +165,29 @@ def test_gallery_sends_only_pending_and_updates_those_rows(got):
     assert got["gal_label"] == {"n": "검수 대기 2장", "off": False}
     gal = got["gal"]
     api = next(c for c in gal["calls"] if c[0] == "api")
-    assert api[1] == "/api/bulk/unlabel" and api[2] == {"ids": [1, 2]}            # rev 는 싣지 않는다
+    assert api[1] == "/api/bulk/unlabel" and api[2] == {"ids": [1, 2], "revs": {"1": 11, "2": 12}}     # 목록이 보인 버전
     assert kinds(gal)[:3] == ["confirm", "save", "api"]                            # 장수와 상관없이 묻고, 저장이 먼저
     st = {im["id"]: (im["status"], im["n_boxes"]) for im in gal["items"]}
     assert st == {1: ("unlabeled", 0), 2: ("unlabeled", 0), 3: ("approved", 4)}
     assert "reloadCurrent" in kinds(gal) and gal["busy"] is False                  # 라벨링 쪽 지금 이미지가 대상이었다
     assert got["gal_none"]["off"] is True and got["gal_none"]["n"] == "검수 대기 0장"
     assert "api" not in kinds(got["gal_none"])
+
+
+def test_gallery_conflict_changes_nothing_and_fetches_the_list_again(got):
+    """목록을 받은 뒤 다른 탭이 바꾼 장이 있으면 서버가 409 — 줄을 고치지 않고 목록을 새로 받아 다시 보게 한다."""
+    c = got["gal_conflict"]
+    assert kinds(c) == ["confirm", "save", "api", "galleryLoad"] and c["applied"] == [] and c["busy"] is False
+    assert [im["status"] for im in c["items"]] == ["pending", "pending"]
+    assert len(c["toasts"]) == 1 and "1장" in c["toasts"][0] and "아무것도 지우지 않았습니다" in c["toasts"][0]
+
+
+def test_versions_this_screen_raised_itself_are_not_a_conflict(got):
+    """앞의 저장이 올린 버전은 싣는 값도 그 뒤 것이다 — 제 저장을 '다른 탭이 바꿨다' 로 막지 않게. 다만 목록이 그 저장 **전부터** 옛
+    것이었으면(다른 탭이 바꿨고 이 목록은 못 봤다) 올리지 않아 서버가 막는다."""
+    assert got["gal_saved"]["revs"] == {"1": 11, "2": 15}
+    assert got["gal_saved_stale"]["revs"] == {"1": 11, "2": 12}
+    assert got["take"] == [14, 12]                                 # 바꾸기 전 버전이 목록과 같은 줄만
 
 
 def test_the_toast_points_to_the_change_log_only_when_there_is_a_batch_to_revert(got):

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -637,6 +638,10 @@ class ClassNumbering(RuntimeError):
         self.problem = problem
 
 
+class ClassOutside(RuntimeError):
+    """라벨 파일로 나갈 박스가 클래스 목록에 없는 번호를 쓴다(`Store.label_classes`) — 아무것도 쓰지 않았다."""
+
+
 class ClassNameClash(RuntimeError):
     """set_classes — 쓰려는 목록에 같은 이름이 두 번 있거나, 목록보다 뒤라 그대로 두는 줄과 같은 이름이 있다(classes.name 은 UNIQUE).
     글은 `_name_clash`(어느 항목이 DB 의 몇 번과 겹치는지·고칠 것). 아무것도 바꾸지 않았다. 전에는
@@ -720,6 +725,19 @@ def _check_classes(con: sqlite3.Connection, used, check: bool | Mapping[int, str
         missing = _unknown_classes(con, used)
         if missing:
             raise UnknownClass(missing)
+
+
+def _daily_stamp(name: str, stem: str) -> datetime | None:
+    """`backup_daily` 가 만든 이름(`<stem>_YYYYMMDD_HHMMSS.db`)이면 그 시각, 아니면 None. **숫자가 진짜 날짜·시각인 것만** — 글자 수만
+    보면(`????????_??????`) 사람이 둔 사본(`labeling_20261201_manual.db`)을 오래된 하루 사본으로 지우고, 그날 손으로 뜬 사본이 있으면
+    하루 사본을 뜨지 않았다(2026-12-18 외부 리뷰 P1-06)."""
+    m = re.fullmatch(re.escape(stem) + r"_(\d{8}_\d{6})\.db", name, re.ASCII)
+    if m is None:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
 
 
 def _numbering_problem(rows) -> str | None:
@@ -839,12 +857,15 @@ class IngestConflict(RuntimeError):
 
 class EditConflict(Exception):
     """저장하려는 쪽이 본 편집 버전(expect_rev)과 지금 DB 의 버전이 다르다 — 그 사이 다른 탭·작업이 이 이미지를 바꿨다.
-    아무것도 쓰지 않았다. rev 는 지금 버전."""
+    아무것도 쓰지 않았다. rev 는 지금 버전. 여러 장을 견준 쓰기(`unlabel_pending`)는 다른 장 전부를 stale({id: 지금 버전})에 싣는다."""
 
-    def __init__(self, image_id: int, rev: int):
-        super().__init__(f"이미지 {image_id} 의 편집 버전이 바뀌었습니다(지금 {rev})")
+    def __init__(self, image_id: int, rev: int, stale: dict[int, int] | None = None):
+        stale = stale or {image_id: rev}
+        super().__init__(f"이미지 {image_id} 의 편집 버전이 바뀌었습니다(지금 {rev})"
+                         + (f" 외 {len(stale) - 1}장" if len(stale) > 1 else ""))
         self.image_id = image_id
         self.rev = rev
+        self.stale = stale
 
 
 def schema_version(db_path: Path) -> int:
@@ -1442,13 +1463,16 @@ class Store:
                         (p, self.rel_path(p), Path(p).name, _now(), image_id))
         return boxes
 
-    def delete_missing(self, rows: list[tuple[int, str]]) -> int:
+    def delete_missing(self, rows: list[tuple[int, str]], *, gone: Callable[[str], bool] | None = None) -> int:
         """파일이 없어진 행을 지운다(prune) — (id, 그때 본 경로)마다 **경로가 그대로인 행만**. 그새 다른 곳으로 옮겨진 행
-        (경로가 바뀐 행)은 남긴다. 지운 수."""
+        (경로가 바뀐 행)은 남긴다. gone 을 주면 그 행을 지우기 바로 앞에 쓰기 잠금 안에서 다시 물어 거짓(파일이 돌아왔다)이면 남긴다
+        (2026-12-18 — 전에는 목록을 훑은 뒤 돌아온 파일의 행도 라벨째 지웠다). 지운 수."""
         if not rows:
             return 0
         with _write_lock, self.connect() as con:
-            n = sum(con.execute("DELETE FROM images WHERE id=? AND path=?", (i, path)).rowcount for i, path in rows)
+            con.execute("BEGIN IMMEDIATE")
+            n = sum(con.execute("DELETE FROM images WHERE id=? AND path=?", (i, path)).rowcount
+                    for i, path in rows if gone is None or gone(path))
             _hist_gc(con)
         return n
 
@@ -1502,20 +1526,26 @@ class Store:
         **검수 대기(pending)만** 바꾸고 다른 상태는 건드리지 않고 skipped 에 적는다 — 승인·검수 끝 박스를 이 길로 지우지 않게.
         한 트랜잭션(BEGIN IMMEDIATE)에서 상태를 다시 보고 쓴다. 지운 박스는 이력(source='bulk', 같은 batch)에 남아 '변경 기록' 의
         일괄 수정 묶음으로 되돌린다 — `revert_batch` 가 박스와 함께 상태도 검수 대기로 돌린다(박스가 없던 장은 이력이 없어 되돌릴 것이
-        없다 — 미라벨 그대로). expect_revs({id: 화면이 본 rev})를 주면 하나라도 다를 때 아무것도 안 쓰고 `EditConflict`(라벨링 한 장).
+        없다 — 미라벨 그대로). expect_revs({id: 화면이 본 rev})를 주면 하나라도 다를 때 아무것도 안 쓰고 `EditConflict` — 라벨링 한 장은
+        열어 둔 버전, 이미지 보기 여러 장은 목록이 보인 버전(2026-12-18 외부 리뷰 P1-03 — 전에는 여러 장이 견주지 않아, 목록을 받은 뒤
+        다른 탭이 그린 사람 박스까지 보지 않은 채 지웠다). 다른 장은 전부 `EditConflict.stale` 에 싣는다.
         돌려주는 값: {"done": [바꾼 id], "skipped": {id: 지금 상태 또는 'gone'}, "boxes": 지운 박스 수}."""
         done: list[int] = []
         skipped: dict[int, str] = {}
         removed = 0
+        seen = {int(k): int(v) for k, v in (expect_revs or {}).items()}
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            for image_id in dict.fromkeys(int(i) for i in ids):      # 순서 그대로, 겹친 id 는 한 번
-                row = con.execute("SELECT status, rev FROM images WHERE id=?", (image_id,)).fetchone()
+            rows = {i: con.execute("SELECT status, rev FROM images WHERE id=?", (i,)).fetchone()
+                    for i in dict.fromkeys(int(i) for i in ids)}     # 순서 그대로, 겹친 id 는 한 번
+            stale = {i: int(r["rev"]) for i, r in rows.items() if r is not None and i in seen and int(r["rev"]) != seen[i]}
+            if stale:                                                # 쓰기 전에 전부 본다
+                first = next(iter(stale))
+                raise EditConflict(first, stale[first], stale)
+            for image_id, row in rows.items():
                 if row is None:
                     skipped[image_id] = "gone"
                     continue
-                if expect_revs is not None and image_id in expect_revs and int(row["rev"]) != int(expect_revs[image_id]):
-                    raise EditConflict(image_id, int(row["rev"]))
                 if row["status"] != "pending":
                     skipped[image_id] = row["status"]
                     continue
@@ -2202,17 +2232,18 @@ class Store:
         (masks.subtract — 손으로 옮긴 영역은 그 이미지의 것이라 남긴다). 박스는 그대로이고, 학습 라벨이 달라지는 손이라
         updated_at 은 새로 찍는다(set_masks 와 같다). test 이미지에도 더한다 — 그 영역은 칠하지 않고 채점에서 뺀다(masks.py,
         2026-11-24 — 그 전에는 서버가 넘긴 blocked 로 test 를 건너뛰었다). 묶음째 되돌리기는 revert_batch(영역도 되돌린다).
-        {changed, unchanged, full, missing} 장수를 돌려준다.
+        {changed, unchanged, full, missing} 장수와 revs({바꾼 id: [바꾸기 전 편집 버전, 뒤]} — 이미지 보기가 목록의 버전을 맞춘다: 제가 바꾼
+        것을 '다른 탭이 바꿨다' 로 보지 않게)를 돌려준다.
         """
         if mode not in ("add", "remove"):
             raise ValueError(f"알 수 없는 적용 방식: {mode}")
         rects = clean_masks(rects)
-        out = {"changed": 0, "unchanged": 0, "full": 0, "missing": 0}
+        out: dict = {"changed": 0, "unchanged": 0, "full": 0, "missing": 0, "revs": {}}
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 읽은 박스·영역으로 쓰는 사이 다른 프로세스가 끼지 않게
             now = _now()
             for image_id in dict.fromkeys(image_ids):          # 같은 id 가 두 번 와도 한 번만
-                row = con.execute("SELECT split, camera FROM images WHERE id=?", (image_id,)).fetchone()
+                row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
                 if row is None:
                     out["missing"] += 1
                     continue
@@ -2232,6 +2263,8 @@ class Store:
                                 (now, _score_now(con, image_id, boxes, score), image_id))
                 else:
                     con.execute("UPDATE images SET updated_at=? WHERE id=?", (now, image_id))
+                after = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+                out["revs"][image_id] = [int(row["rev"]), int(after["rev"])]
                 out["changed"] += 1
         return out
 
@@ -2445,8 +2478,10 @@ class Store:
         same = [_box_key(r) for r in old] == [_box_key(b) for b in new]
         # 빈 이미지의 첫 박스(자동 라벨링·처음 그리기)는 남기지 않는다. 되돌리기(revert — 일괄 수정 묶음, restore — 변경 내역 한 줄)는
         # 비어 있던 장에 박스를 되살려도 남긴다 — 안 남기면 '미라벨로' 묶음을 되돌려도 '취소:' 줄이 없어 변경 기록이 그 묶음을 되돌린
-        # 것으로 그리지 않았고(되돌리기 단추가 그대로) 그 장의 변경 내역에도 없었다(2026-12-07)
-        boxes_changed = not same and (bool(old) or source in ("revert", "restore"))
+        # 것으로 그리지 않았고(되돌리기 단추가 그대로) 그 장의 변경 내역에도 없었다(2026-12-07). 자르기(crop)는 박스가 하나도 없거나
+        # 그대로여도 **늘** 남긴다 — 그 줄이 '여기부터 좌표가 다르다' 는 표시다(`crop_entries`). 안 남기면 자르기 전 박스를 자른 그림에
+        # 그대로 되살린다(2026-12-18 외부 리뷰 P1-04)
+        boxes_changed = source == "crop" or (not same and (bool(old) or source in ("revert", "restore")))
         old_m = None                          # 영역이 바뀔 때만 (바뀌기 전 영역 목록)
         if masks is not None:
             cur = _read_masks(con, image_id)
@@ -2574,7 +2609,8 @@ class Store:
         """일괄 수정 한 묶음을 되돌린다. (되돌린 이미지 수, 건너뛴 이미지 수)
 
         **그 뒤에 또 고친 이미지는 건드리지 않는다** — 지금 박스가 일괄 수정 직후와 같을
-        때만 그 전으로 돌린다. 되돌린 것도 이력(source='revert', batch='취소: …')에 남는다.
+        때만 그 전으로 돌린다. 그 뒤에 **그림을 잘라 낸** 이미지도 건너뛴다 — 박스를 다 지운 묶음(미라벨로)은 자른 뒤에도 '직후와 같아'
+        자르기 전 좌표의 박스가 자른 그림에 되살아났다(한 줄 되돌리기는 서버가 `crop_entries` 로 막는다). 되돌린 것도 이력(source='revert', batch='취소: …')에 남는다.
         되돌릴 박스가 클래스 목록에 없는 번호를 쓰면 아무것도 바꾸지 않고 ValueError — 클래스를 합쳐
         뺀 묶음(tools/merge_class.py, 2026-11-02 van → car)은 그 클래스를 먼저 되살려야 되돌린다.
         score 는 `set_class_bulk` 와 같다 — 되돌린 박스로 uncertainty 를 다시 매긴다.
@@ -2587,13 +2623,19 @@ class Store:
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 그 뒤 고친 것을 보는 확인과 되돌리기 사이
             rows = con.execute(
-                "SELECT image_id, before, after, masks_before, masks_after FROM box_history"
+                "SELECT id, image_id, before, after, masks_before, masks_after FROM box_history"
                 " WHERE batch=? AND source='bulk' ORDER BY id", (batch,),
             ).fetchall()
+            cropped = {int(r[0]): int(r[1]) for r in con.execute(      # {이미지: 마지막 자르기 이력의 id}
+                "SELECT image_id, MAX(id) FROM box_history WHERE source='crop'"
+                " AND image_id IN (SELECT image_id FROM box_history WHERE batch=? AND source='bulk') GROUP BY image_id", (batch,))}
             bodies = _hist_bodies(con, rows)
             todo = []
             kept: set[int] = set()              # 영역만 되돌리는 장 — 박스는 지금 것 그대로라 아래 클래스 검사에서 뺀다
             for r in rows:
+                if cropped.get(int(r["image_id"]), 0) > int(r["id"]):
+                    skipped += 1
+                    continue
                 cur = con.execute(
                     "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id",
                     (r["image_id"],),
@@ -2731,7 +2773,7 @@ class Store:
         검수 서버가 켤 때와, 켜 둔 채 날이 바뀐 뒤 첫 변경 요청 앞에서 부른다(server._DailyBackup, 2026-11-21 — 전에는
         켤 때만). now 는 그 '지금'(없으면 지금 시각)으로, 날짜와 파일 이름을 정한다. sqlite 의 backup() 이라 다른 서버가
         쓰는 중이어도 일관된 사본이 나온다. **가장 최근 `keep` 개만 남기고 그보다 오래된 사본은 지운다**
-        (이 함수가 만든 `backups/<DB 이름>_날짜_시각.db` 만 대상이다). keep=0 이면 끈다.
+        (이 함수가 만든 `backups/<DB 이름>_날짜_시각.db` 만 대상이다 — `_daily_stamp`). keep=0 이면 끈다.
         뜨다 실패하면 아무 파일도 남기지 않는다(`copy_db`, 2026-11-23) — 덜 뜬 파일이 '그날 것' 으로 쳐지지 않게.
         """
         if keep <= 0 or not self.db_path.exists():
@@ -2739,10 +2781,11 @@ class Store:
         d = self.db_path.parent / "backups"
         stem = self.db_path.stem
         now = now or datetime.now()
-        if any(d.glob(f"{stem}_{now:%Y%m%d}_*.db")):
+        mine = lambda: sorted(p for p in d.glob("*.db") if _daily_stamp(p.name, stem))       # 이름이 날짜 순이다
+        if any(_daily_stamp(p.name, stem).date() == now.date() for p in mine()):
             return None
         dst = copy_db(self.db_path, d / f"{stem}_{now:%Y%m%d_%H%M%S}.db")
-        for old in sorted(d.glob(f"{stem}_????????_??????.db"))[:-keep]:
+        for old in mine()[:-keep]:
             old.unlink()
         return dst
 
@@ -2994,7 +3037,8 @@ class Store:
         트랜잭션 안에서 본다**(없으면 `UnknownClass`, 이름이 다르면 `ClassesChanged` — 둘 다 아무것도 쓰지 않는다). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이
         다른 프로세스(CLI 스캔과 검수 서버)가 맨 끝 클래스를 지우면 그 번호의 박스가 목록 밖에 남아 다음에 더한 클래스가 말없이
         가져갔고, 지우고 새 클래스까지 더했으면 번호만 보는 확인을 지나 그 새 클래스로 승인됐다(같은 서버 안은 class_lock 이 막는다).
-        YOLO 시드는 보지 않는다 — 그 번호는 넣은 뒤 `discover_classes` 가 목록을 늘린다.
+        YOLO 시드는 여기서 보지 않는다 — 스캔이 읽을 때 목록과 견주고(`ingest._seed_class_numbers`), 첫 스캔은 넣은 뒤
+        `discover_classes` 가 목록을 짓는다.
         """
         if not items:
             return 0
@@ -3198,14 +3242,48 @@ class Store:
                 boxes.setdefault(int(d.pop("image_id")), []).append(Box(**d))
         return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs]
 
-    def approved_snapshot(self, statuses: tuple[str, ...] = ("approved",)) -> tuple[list[tuple[dict, list[Box]]], dict[int, list]]:
-        """(`approved_with_boxes` 의 행·박스, 그 이미지들의 가릴 영역 {id: [영역]}) — **한 읽기 트랜잭션에서** 같은 시점으로
-        (학습 세트가 행·박스와 영역을 따로 읽어, 그 사이 고친 이미지는 옛 박스 + 새 영역으로 들어갔다)."""
-        if not statuses:
-            return [], {}
+    @staticmethod
+    def _label_classes(con: sqlite3.Connection, statuses: tuple[str, ...]) -> list[str]:
+        """라벨 파일(학습 세트·내보내기)의 `names` 로 쓸 클래스 이름 — 부르는 쪽의 읽기 트랜잭션 안에서 읽는다. 라벨의 번호는 목록의
+        **자리**로 읽히니, 번호(idx)에 빈 자리가 있으면 `ClassNumbering`, statuses 의 박스가 목록 밖 번호를 쓰면 `ClassOutside`
+        (2026-12-18 외부 리뷰 P1-01 — 전에는 빈 자리 뒤의 클래스가 한 칸씩 당겨진 이름으로, 목록 밖 번호는 이름 없는 채로 나갔다.
+        Ultralytics 는 목록 밖 번호가 든 그림을 라벨째 버린다)."""
+        rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
+        if problem := _numbering_problem(rows):
+            raise ClassNumbering("라벨의 클래스 번호가 다른 이름으로 읽히게 되어 만들지 않았습니다 — " + problem)
+        if statuses:
+            marks = ",".join("?" * len(statuses))
+            bad = con.execute(
+                f"SELECT b.cls AS cls, b.image_id AS image_id, COUNT(*) AS n FROM boxes b JOIN images i ON i.id = b.image_id"
+                f" WHERE i.status IN ({marks}) AND (b.cls < 0 OR b.cls >= ?) GROUP BY b.image_id, b.cls ORDER BY b.image_id, b.cls",
+                [*statuses, len(rows)]).fetchall()
+            if bad:
+                ids = list(dict.fromkeys(int(r["image_id"]) for r in bad))
+                nums = ", ".join(map(str, sorted({int(r["cls"]) for r in bad})))
+                raise ClassOutside(
+                    f"클래스 목록({len(rows)}개)에 없는 번호({nums})를 쓰는 박스가 {sum(int(r['n']) for r in bad)}개 있어 만들지 "
+                    f"않았습니다 — 이미지 {len(ids)}장의 id: {', '.join(map(str, ids[:20]))}{' …' if len(ids) > 20 else ''}. 검수 화면의 "
+                    "'id 로 열기' 로 열어 클래스를 고치거나 박스를 지운 뒤 다시 하세요.")
+        return [str(r["name"]) for r in rows]
+
+    def label_classes(self, statuses: tuple[str, ...] = ("approved",)) -> list[str]:
+        """`_label_classes` 를 제 읽기로 — 학습 세트가 분할을 쓰거나 옛 세트를 건드리기 **전에** 미리 본다(라벨에 쓰는 이름은 이것이
+        아니라 `approved_snapshot` 이 박스와 함께 읽은 것이다)."""
+        with self.connect() as con:
+            con.execute("BEGIN")
+            return self._label_classes(con, statuses)
+
+    def approved_snapshot(self, statuses: tuple[str, ...] = ("approved",)
+                          ) -> tuple[list[tuple[dict, list[Box]]], dict[int, list], list[str]]:
+        """(`approved_with_boxes` 의 행·박스, 그 이미지들의 가릴 영역 {id: [영역]}, 라벨에 쓸 클래스 이름) — **한 읽기 트랜잭션에서**
+        같은 시점으로(학습 세트가 행·박스와 영역을 따로 읽어, 그 사이 고친 이미지는 옛 박스 + 새 영역으로 들어갔다. 클래스 이름도 —
+        목록을 먼저 읽어 두면 그 사이 더한 클래스의 박스가 이름 목록에 없는 번호로 나갔다). 번호가 어긋나면 `_label_classes` 가 멈춘다."""
         marks = ",".join("?" * len(statuses))
         with self.connect() as con:
             con.execute("BEGIN")
+            classes = self._label_classes(con, statuses)
+            if not statuses:
+                return [], {}, classes
             imgs = con.execute(f"SELECT * FROM images WHERE status IN ({marks}) ORDER BY id", list(statuses)).fetchall()
             boxes: dict[int, list[Box]] = {}
             for r in con.execute(
@@ -3223,4 +3301,4 @@ class Store:
                 list(statuses),
             ):
                 masks.setdefault(int(r[0]), []).append(from_row(*tuple(r)[1:]))
-        return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs], masks
+        return [(dict(im), boxes.get(int(im["id"]), [])) for im in imgs], masks, classes

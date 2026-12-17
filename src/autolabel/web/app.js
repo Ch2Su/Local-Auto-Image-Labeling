@@ -3622,8 +3622,10 @@ function histDiff(before, after) {
 }
 
 /** 이력 한 줄의 차이 — 가릴 영역이 바뀐 저장(masks_before·after 가 있음)이면 그것도. 박스는 그대로이고
- *  영역만 바뀐 저장은 영역만 적는다(histDiff 가 '신뢰도·출처만' 이라고 하지 않게). */
+ *  영역만 바뀐 저장은 영역만 적는다(histDiff 가 '신뢰도·출처만' 이라고 하지 않게). 박스가 그대로인(하나도 없는) 자르기도 줄이
+ *  남는다 — 그 앞의 기록은 좌표가 달라 되돌릴 수 없다는 표시다(서버 store.crop_entries). */
 function entryDiff(h) {
+  if (h.source === "crop" && h.masks_after == null && sameBoxes(h.before, h.after)) return "그림만 잘라 냄";
   if (h.masks_before == null && h.masks_after == null) return histDiff(h.before, h.after);
   const n0 = (h.masks_before || []).length, n1 = (h.masks_after || []).length;
   const m = n0 === n1 ? "가릴 영역 위치·크기" : `가릴 영역 ${n0}→${n1}`;
@@ -3690,11 +3692,29 @@ async function restoreEntry(h) {
   if (!confirm(msg)) return;
   if (!(await saveBeforeLeaving())) return;
   if (!S.cur || S.cur.id !== id) return;
+  const cur = S.cur, edits = S.rev;   // 답을 기다리는 사이 이 장을 다시 열었는가 · 또 고쳤는가
   try {
     // 이 화면이 본 편집 버전을 싣는다 — 그 사이 다른 탭·작업이 바꿨으면 409(되돌리기로 남의 수정을 덮지 않게)
     const r = await api(`/api/images/${id}/history/${h.id}/restore`,
       { method: "POST", body: { which: "before", rev: curRev() } });
-    if (!S.cur || S.cur.id !== id) return;
+    if (S.cur !== cur) return;
+    if (S.rev !== edits) {
+      // 기다리는 사이 또 고쳤다 — 되돌린 것으로 덮으면 그 수정이 말없이 사라진다(2026-12-18 외부 리뷰 P2-02). 그린 것을 그대로 두고 저장
+      // 충돌로 묻는다(resolveConflict — 확인이면 되돌린 것 위에 화면의 것을, 취소면 되돌린 것을 다시 읽는다)
+      if (S.dirty && Number.isInteger(r.rev) && cur.rev < r.rev) {
+        if (h.masks_before != null) S.masksTouched = true;     // 영역도 되돌렸다 — '화면의 것으로' 를 고르면 화면의 영역도 함께
+        if (!S.conflict) {                                     // 자동 저장이 먼저 409 를 받았으면 이미 알렸다
+          clearTimeout(S._saveTimer);
+          S.conflict = { id, rev: r.rev };
+          showConflictLabel();
+          toast("서버에서는 되돌렸지만, 기다리는 사이에 고친 것이 있어 화면은 그대로 두었습니다 — 아래 '충돌' 표시를 눌러 고르세요", true);
+        }
+      }
+      setHistCount(r.n_history);
+      if (S.histOpen) loadHistory();
+      loadState().catch(() => {});
+      return;
+    }
     if (Number.isInteger(r.rev)) S.cur.rev = r.rev;      // 되돌린 저장이 다음 저장의 기준
     pushUndo();                       // Ctrl+Z 로 되돌리기 전으로 다시 갈 수 있다
     S.boxes = r.boxes.map((b) => ({ ...b, cls0: b.cls }));
@@ -4320,21 +4340,25 @@ function togglePred(on = !S.predOn) {
 /** 서버에서 박스가 바뀌었을 때(일괄 수정·되돌리기) 지금 이미지의 박스를 다시 읽는다.
  *  상태·우선순위·정보 줄·목록의 그 줄도 서버 값으로 맞춘다(2026-12-09, Gemini 리뷰 묶음 15) — '미라벨로' 묶음을 되돌리면 서버는 그
  *  장을 검수 대기로 돌리는데, 전에는 박스만 다시 읽어 화면은 미라벨인 채로 '미라벨로' 단추가 숨고 정보 줄·목록의 박스 수가 옛 값이었다.
- *  열었을 때의 박스 수(S.loadedCount — 저장 표시가 '박스 3→0' 처럼 줄어든 것을 알린다)도 다시 읽은 수로. */
+ *  열었을 때의 박스 수(S.loadedCount — 저장 표시가 '박스 3→0' 처럼 줄어든 것을 알린다)도 다시 읽은 수로.
+ *  **받는 사이 또 고쳤으면 박스·영역·버전은 덮지 않는다**(2026-12-18 외부 리뷰 P2-02 — 전에는 그 수정이 되돌리기 칸째 말없이 사라졌다).
+ *  화면의 버전이 옛 것이니 그 수정의 저장은 서버가 그새 이 장을 바꿨으면 충돌로 막히고(사람이 고른다 — resolveConflict), 안 바꿨으면
+ *  그냥 저장된다. 상태는 사람이 고치는 값이 아니니 맞춘다. 늦게 온 더 옛 버전의 답도 쓰지 않는다. */
 async function reloadCurrentBoxes() {
   if (!S.cur || !(await saveBeforeLeaving())) return;
-  const id = S.cur.id;
+  const cur = S.cur, id = cur.id, edits = S.rev;
   const meta = await api(`/api/images/${id}`);
-  if (!S.cur || S.cur.id !== id) return;
-  S.cur.rev = meta.rev;     // 다시 읽은 박스의 편집 버전 — 다음 저장이 이것과 견준다
+  if (S.cur !== cur || meta.rev < cur.rev) return;      // 다른 이미지로 갔거나 이 장을 새로 받았다 · 이 답 뒤에 저장했다
   S.cur.status = meta.status;
-  S.cur.uncertainty = meta.uncertainty;
-  S.loadedCount = meta.boxes.length;
   const row = S.images.find((im) => im.id === id);
   if (row) row.status = meta.status;
-  setRowBoxes(id, meta.boxes.length, meta.uncertainty);
   renderStatusButtons();
   renderImgMeta(meta);
+  if (S.rev !== edits) return;
+  S.cur.rev = meta.rev;     // 다시 읽은 박스의 편집 버전 — 다음 저장이 이것과 견준다
+  S.cur.uncertainty = meta.uncertainty;
+  S.loadedCount = meta.boxes.length;
+  setRowBoxes(id, meta.boxes.length, meta.uncertainty);
   S.boxes = meta.boxes.map((b) => ({ ...b, cls0: b.cls }));
   polyCancel("그리던 다각형을 버렸습니다 (서버에서 다시 읽음)");
   S.masks = (meta.masks || []).map(maskFromWire);
@@ -5606,7 +5630,8 @@ $("#btn-tidy").onclick = () => {
     + `· 대상: ${src} 안의 '승인' 이미지 (시드 데이터는 건드리지 않습니다)\n`
     + `· 옮길 곳: ${dst}/images, 라벨은 ${dst}/labels 에 함께 저장\n`
     + "· 파일을 실제로 이동하며, DB 경로도 같이 갱신됩니다\n"
-    + "· 원본 파일이 사라진 DB 항목도 함께 삭제됩니다\n\n"
+    + "· 원본 파일이 사라진 DB 항목도 함께 삭제됩니다 (지우기 전에 DB 사본을 뜹니다.\n"
+    + "  파일이 든 폴더째 안 보이면 지우지 않고 작업 로그에 알립니다)\n\n"
     + "계속할까요?";
   if (confirm(msg)) startJob("tidy", {});
 };

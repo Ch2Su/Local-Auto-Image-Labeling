@@ -79,14 +79,17 @@ def pretrained_path(spec: str) -> str:
     `/mnt/e/.../yolo26s.pt` 를 우연히 찾아 쓰고 있었다. 여기 한 곳에서 정한다.
 
       1) 프로젝트 기준 경로로 있으면 그것   (config 에 `weights/yolo26s.pt` 로 적은 경우)
-      2) 이름만 적었으면 `weights/<이름>`   (옛 설정도 그대로 동작하게)
+      2) **이름만** 적었으면 `weights/<이름>`   (옛 설정도 그대로 동작하게)
       3) 둘 다 없으면 받은 문자열 그대로    (Ultralytics 가 그 경로로 받아 온다)
+
+    폴더까지 적은 경로가 없을 때 `weights/` 의 같은 이름을 대신 쓰지 않는다 — `D:/mine/best.pt` 가 없으면 `weights/best.pt` 로, 이름만
+    같은 다른 모델에서 조용히 학습했다(2026-12-18 리뷰). 없는 파일이면 `check_base_weights` 가 세트를 만들기 전에 말하고 멈춘다.
     """
     p = resolve(spec)
     if p.exists():
         return str(p)
-    w = ROOT / "weights" / Path(spec).name
-    if w.exists():
+    w = ROOT / "weights" / spec
+    if Path(spec).name == str(spec) and w.exists():
         return str(w)
     return spec
 
@@ -257,7 +260,9 @@ class Config:
         spec = self.base_weights
         if opening is not None and opening != spec:
             return
-        if Path(spec).is_file() or official_weights(spec):
+        # 받아 올 이름은 이름만·상대경로(`weights/yolo26m.pt`)일 때만 — 절대경로로 적은 파일이 없으면 이름이 공식 자산과 같아도 그 파일을
+        # 뜻한 것이다(드라이브를 뺐거나 폴더를 옮겼다). 같은 이름의 COCO 모델을 거기에 받아 대신 쓰지 않는다
+        if Path(spec).is_file() or (official_weights(spec) and not Path(spec).is_absolute()):
             return
         raise FileNotFoundError(
             f"출발 가중치 파일이 없습니다: {spec} — {self.path.name} 의 model.base 가 가리키는 파일입니다. 그 자리에 파일을 두거나, "

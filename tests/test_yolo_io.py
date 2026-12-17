@@ -263,3 +263,78 @@ def test_wsl_scripts_turn_off_autoinstall_before_ultralytics():
         assert re.search(rf"^{re.escape(line)}", text, re.M), p.name               # 맨 왼쪽 — 함수 안이 아니라 불러올 때
         assert text.index(line) < first.start(), p.name
     assert {"train_wsl.py", "probe_vram.py", "eval_test.py", "train_ignore.py"} <= set(found)
+
+
+# ───────────── 2026-12-18 리뷰 P2-04 — 잘못된 라벨 줄은 잘라 읽지 않고 알린다 ─────────────
+
+@pytest.mark.parametrize("row", [
+    "2.9 0.5 0.5 0.2 0.2", "-0.5 0.5 0.5 0.2 0.2", "-1 0.5 0.5 0.2 0.2", "nan 0.5 0.5 0.2 0.2", "inf 0.5 0.5 0.2 0.2",
+    "1e300 0.5 0.5 0.2 0.2", "2 nan 0.5 0.2 0.2", "2 0.5 0.5 0.2 0.2 inf",
+    "2 0.1 0.1 nan 0.1 0.3 0.3", "2 0.1 0.1 0.3 inf 0.3 0.3",          # 폴리곤 — min/max 가 nan 을 조용히 버렸다
+])
+def test_a_wrong_class_or_number_is_an_error_not_another_box(tmp_path, row):
+    p = tmp_path / "bad.txt"
+    p.write_text(f"0 0.5 0.5 0.25 0.25\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bad\.txt:2"):
+        read_yolo_txt(p)
+
+
+def test_a_class_written_as_a_whole_decimal_is_fine(tmp_path):
+    p = tmp_path / "ok.txt"
+    p.write_text("2.0 0.5 0.5 0.25 0.25\n0 0.5 0.5 0.25 0.25\n", encoding="utf-8")
+    assert [(b.cls, type(b.cls)) for b in read_yolo_txt(p)] == [(2, int), (0, int)]
+
+
+def seeds(cfg, **labels) -> None:
+    from PIL import Image
+
+    cfg.seed_images.mkdir(parents=True, exist_ok=True)
+    cfg.seed_labels.mkdir(parents=True, exist_ok=True)
+    for k, (name, text) in enumerate(labels.items()):
+        Image.new("RGB", (64, 36), (20 * k, 90, 200)).save(cfg.seed_images / f"{name}.jpg")
+        (cfg.seed_labels / f"{name}.txt").write_text(text, encoding="utf-8")
+
+
+def scanned(store) -> dict[str, tuple[str, list[int]]]:
+    with store.connect() as con:
+        rows = con.execute("SELECT id, name, status FROM images ORDER BY name").fetchall()
+    return {r["name"]: (r["status"], [b.cls for b in store.get_boxes(r["id"])]) for r in rows}
+
+
+def test_a_seed_with_a_broken_label_is_listed_instead_of_approved(cfg, store):
+    """시드는 검수 없이 승인으로 들어간다 — 라벨이 잘못된 장은 넣지 않고 알리고, 나머지는 넣는다. 전에는 깨진 파일 하나가 스캔 전체를
+    멈췄고, 목록에 없는 번호는 이름 없는 클래스로 승인됐다."""
+    from autolabel.ingest import ingest
+
+    seeds(cfg, good="2 0.5 0.5 0.2 0.2\n", half="2.9 0.5 0.5 0.2 0.2\n", short="2 0.5\n", stray="0 0.5 0.5 0.2 0.2\n57 0.5 0.5 0.2 0.2\n",
+          empty="")
+    (cfg.seed_labels / "short.txt").write_bytes(b"\xff\xfe\x00bad")                    # 글자가 아닌 파일
+    report = ingest(cfg, store)
+    assert scanned(store) == {"good.jpg": ("approved", [2]), "empty.jpg": ("approved", [])}
+    assert report.seed_images == 2 and len(report.bad_labels) == 3
+    text = report.summary()
+    assert "넣지 않은 시드 3장" in text and all(f"{n}.txt" in text for n in ("half", "short", "stray")) and "57" in text
+    # 고치면 다음 스캔에 들어간다
+    (cfg.seed_labels / "stray.txt").write_text("0 0.5 0.5 0.2 0.2\n5 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    assert len(ingest(cfg, store).bad_labels) == 2
+    assert scanned(store)["stray.jpg"] == ("approved", [0, 5])
+
+
+def test_seed_numbers_follow_the_list_the_scan_will_write(cfg, tmp_path):
+    """설정·classes.txt 에 적힌 목록이면 DB 가 아직 비었어도 그 번호까지, 목록이 없는 첫 스캔은 시드의 번호로 목록을 짓는다(전과 같다)."""
+    from autolabel.ingest import discover_classes, ingest
+    from autolabel.store import Store
+
+    seeds(cfg, a="1 0.5 0.5 0.2 0.2\n", b="2 0.5 0.5 0.2 0.2\n")
+    cfg.raw["classes"] = ["car", "bus"]
+    listed = Store(tmp_path / "listed.db")
+    assert len(ingest(cfg, listed).bad_labels) == 1 and scanned(listed) == {"a.jpg": ("approved", [1])}
+    cfg.raw["classes"] = []
+    cfg.classes_txt.parent.mkdir(parents=True, exist_ok=True)
+    cfg.classes_txt.write_text("car\nbus\n", encoding="utf-8")
+    by_txt = Store(tmp_path / "by_txt.db")
+    assert len(ingest(cfg, by_txt).bad_labels) == 1
+    cfg.classes_txt.unlink()
+    first = Store(tmp_path / "first.db")
+    assert ingest(cfg, first).bad_labels == []
+    assert discover_classes(cfg, first) == ["class_0", "class_1", "class_2"]

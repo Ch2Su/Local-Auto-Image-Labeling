@@ -18,6 +18,8 @@ import sqlite3
 import sys
 
 import numpy as np
+from pathlib import Path
+
 import pytest
 
 from autolabel.store import Store
@@ -626,6 +628,69 @@ def test_merge_class_warns_instead_of_failing_when_classes_txt_cannot_be_written
 
 
 
+def draw(store, image_id: int, size=(100, 100), color=(90, 120, 150)) -> str:
+    """그 이미지의 그림 파일을 실제로 쓰고 경로를 돌려준다."""
+    from PIL import Image
+
+    path = Path(store.get_image(image_id)["path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, color).save(path)
+    return str(path)
+
+
+def test_import_proposals_never_puts_boxes_on_another_picture_with_the_same_number(cfg, store, add_image, capsys):
+    """후보 파일은 이미지를 DB 번호로 가리킨다 — DB 를 새로 만들면(11-10) 같은 번호가 다른 사진이라, 전에는 남의 후보가 그 사진의 박스로
+    들어갔다(2026-12-18 리뷰). 내용이 후보를 만들 때와 같은 장만 쓰고(이름은 정리·카메라 옮기기로 바뀔 수 있다), 나머지는 까닭별 수를
+    말한다. 지문이 없는 옛 후보 파일은 이름·화면 크기로 본다. ovd_propose 의 '이미 한 것' 도 번호만 보지 않는다."""
+    import json
+    from types import SimpleNamespace
+
+    import import_proposals as ip
+    import ovd_propose as op
+    from helpers import CLASSES
+
+    store.set_classes(CLASSES, drop_extra=True)
+    cfg.raw["classes"] = list(CLASSES)
+    names = ["other", "old_other", "changed", "cropped", "gone", "old_format", "renamed", "turned"]
+    ids = {n: add_image(f"{n}.jpg", status="pending", size=(100, 100)) for n in names}
+    paths = {n: draw(store, i) for n, i in ids.items()}
+    sha = {n: op.file_sha256(p) for n, p in paths.items()}
+    cone = [{"label": "traffic cone", "score": 0.9, "xyxy": [70, 70, 85, 90]}]
+    rec = {n: {"id": i, "path": paths[n], "sha256": sha[n], "w": 100, "h": 100, "boxes": cone} for n, i in ids.items()}
+    rec["other"].update(path=r"E:\old_db\unlabeled\frame_000001.jpg", sha256="0" * 64)      # 옛 DB 의 같은 번호
+    rec["old_other"]["path"] = r"E:\old_db\unlabeled\frame_000002.jpg"       # 지문이 없던 때의 것
+    del rec["old_other"]["sha256"]
+    draw(store, ids["changed"], color=(1, 2, 3))                              # 크기는 같고 내용이 다르다
+    del rec["cropped"]["sha256"], rec["old_format"]["sha256"]
+    draw(store, ids["cropped"], size=(100, 60))
+    Path(paths["gone"]).unlink()
+    rec["renamed"]["path"] = "/elsewhere/cam-b_000001.jpg"                     # 카메라를 옮겨 폴더·이름이 바뀐 같은 그림
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[0x0112] = 6                                                          # 화면에서는 세로로 선다 — 후보도 그 크기로 적는다
+    Image.new("RGB", (100, 60)).save(paths["turned"], exif=exif)
+    rec["turned"].update(sha256=op.file_sha256(paths["turned"]), w=60, h=100, boxes=[{**cone[0], "xyxy": [20, 70, 35, 90]}])
+    stale = {**rec["renamed"], "path": "x/old.jpg", "sha256": "1" * 64}       # 같은 번호의 기록이 여럿 — 맞는 것을 쓴다
+    props = cfg.db.parent / "owl.jsonl"
+    props.write_text("".join(json.dumps(r) + "\n" for r in [*rec.values(), stale]), encoding="utf-8")
+    run = SimpleNamespace(proposals=props, min_responder=0.3, min_cone=0.4, show=0, apply=True, adopt_boxes=None)
+    assert ip.cmd_apply(cfg, store, run) == 0
+    got = {n for n, i in ids.items() if store.get_boxes(i)}
+    assert got == {"old_format", "renamed", "turned"}
+    out = capsys.readouterr().out
+    assert "번호는 같지만 다른 이미지': 3" in out and "그림이 바뀜': 1" in out
+    assert "크기가 다름': 1" in out and "열지 못함': 1" in out
+
+    here = paths["old_format"]
+    assert op.already_done([rec["old_format"]], here)                         # 지문이 없는 옛 기록 — 이름으로
+    assert op.already_done([{**rec["old_format"], "sha256": op.file_sha256(here)}], here)
+    assert not op.already_done([{**rec["old_format"], "sha256": "0" * 64}], here)
+    assert op.already_done([rec["other"], rec["renamed"]], paths["renamed"])
+    assert not op.already_done([rec["other"]], paths["other"]) and not op.already_done([rec["old_other"]], paths["old_other"])
+    assert not op.already_done([], here)
+
+
 def test_import_proposals_scores_without_boxes_the_masks_drop(cfg, store, add_image):
     """OWLv2 후보를 넣은 뒤 매기는 우선순위도 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — a0bd31f 와 같은 규칙).
     전에는 덮인 자리에 넣은 낮은 점수의 cone 후보까지 세었다(2026-12-07 Gemini 묶음 13)."""
@@ -639,9 +704,10 @@ def test_import_proposals_scores_without_boxes_the_masks_drop(cfg, store, add_im
     store.set_classes(CLASSES, drop_extra=True)
     cfg.raw["classes"] = list(CLASSES)
     i = add_image("p.jpg", status="pending", size=(100, 100), boxes=[box(2, 0.2, 0.5, 0.2, 0.2, conf=0.95)])
+    draw(store, i)
     store.set_masks(i, [(0.6, 0.6, 0.95, 0.95)])
     props = cfg.db.parent / "owl.jsonl"
-    props.write_text(json.dumps({"id": i, "w": 100, "h": 100,
+    props.write_text(json.dumps({"id": i, "path": "p.jpg", "w": 100, "h": 100,
                                  "boxes": [{"label": "traffic cone", "score": 0.45, "xyxy": [70, 70, 85, 90]}]}) + "\n",
                      encoding="utf-8")
     run = SimpleNamespace(proposals=props, min_responder=0.3, min_cone=0.4, show=0, apply=True, adopt_boxes=None)
@@ -664,7 +730,7 @@ def test_import_proposals_never_revives_an_image_trashed_after_it_was_picked(cfg
     cfg.raw["classes"] = list(CLASSES)
     ids = [add_image(f"{n}.jpg", status="approved", size=(100, 100), boxes=[box(2, 0.2, 0.5, 0.2, 0.2)]) for n in "ab"]
     props = cfg.db.parent / "owl.jsonl"
-    props.write_text("".join(json.dumps({"id": i, "w": 100, "h": 100, "boxes": [
+    props.write_text("".join(json.dumps({"id": i, "path": draw(store, i), "w": 100, "h": 100, "boxes": [
         {"label": "traffic cone", "score": 0.45, "xyxy": [70, 70, 85, 90]}]}) + "\n" for i in ids), encoding="utf-8")
     real = ip.backup
     meddle: list = []

@@ -24,7 +24,7 @@ from pathlib import Path
 import yaml
 
 RUN_RECORD = "dataset_fingerprint.json"     # trainer.RUN_DATASET 과 같은 이름
-RECORD_VERSION = 2                          # trainer.RECORD_VERSION
+RECORD_VERSION = 3                          # trainer.RECORD_VERSION
 SET_DIRS = ("images", "labels", "ignore")   # trainer._SET_DIRS (ignore 는 masks.IGNORE_DIR)
 CACHE_SUFFIXES = (".npy", ".cache")         # 학습 캐시 — 학습이 만들고 지운다
 
@@ -50,8 +50,49 @@ def _class_names(root: Path) -> list[str] | None:
     return [str(n) for n in names] if isinstance(names, list) else None
 
 
+def _split_entries(root: Path) -> dict[str, list[str]]:
+    """data.yaml 의 train·val·test 가 가리키는 곳 — 세트 폴더 기준 글자(`images/val`)로. 적히지 않은 분할은 빠진다. `path` 는 담지 않는다
+    (Windows 와 WSL 이 다르다 — 그 아래를 가리키는 절대경로는 상대경로로 바꾼다)."""
+    try:
+        spec = yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8")) or {}
+        base = str(spec.get("path") or "").replace("\\", "/").rstrip("/")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for split in ("train", "val", "test"):
+        value = spec.get(split)
+        rows = []
+        for item in value if isinstance(value, list) else [value] if value else []:
+            text = str(item).replace("\\", "/").rstrip("/")
+            if base and text.startswith(base + "/"):
+                text = text[len(base) + 1:]
+            while text.startswith("./"):
+                text = text[2:]
+            rows.append(text)
+        if rows:
+            out[split] = rows
+    return out
+
+
+def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str]:
+    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름."""
+    out: set[str] = set()
+    for entry in entries:
+        if entry.endswith(".txt"):
+            try:
+                lines = (root / entry).read_text(encoding="utf-8").splitlines()
+            except (OSError, ValueError):
+                continue
+            out |= {ln.strip().replace("\\", "/").rsplit("/", 1)[-1] for ln in lines if ln.strip()}
+        else:
+            head = "" if entry in ("", ".") else entry + "/"
+            out |= {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith("images/") and rel.startswith(head)}
+    return out
+
+
 def dataset_record(root: Path) -> dict:
-    """`trainer.dataset_record` 와 같은 값 — 파일마다 '세트 안 경로 + 내용의 SHA-256' 을 경로 글자 순서로 이은 것과 클래스 이름의 지문."""
+    """`trainer.dataset_record` 와 같은 값 — 파일마다 '세트 안 경로 + 내용의 SHA-256' 을 경로 글자 순서로 이은 것과 data.yaml 의 클래스
+    이름·train·val·test 가 가리키는 곳의 지문."""
     files: dict[str, Path] = {}
     for sub in SET_DIRS:
         base = root / sub
@@ -59,18 +100,18 @@ def dataset_record(root: Path) -> dict:
             for p in base.rglob("*"):
                 if p.is_file() and p.suffix not in CACHE_SUFFIXES:
                     files[p.relative_to(root).as_posix()] = p
+    splits = _split_entries(root)
+    lists = {e: root / e for rows in splits.values() for e in rows if e.endswith(".txt") and (root / e).is_file()}
+    measured = files | lists
     h = hashlib.sha256()
-    for rel in sorted(files):
-        h.update(rel.encode("utf-8") + b"\0" + _file_sha256(files[rel]).encode("ascii") + b"\n")
+    for rel in sorted(measured):
+        h.update(rel.encode("utf-8") + b"\0" + _file_sha256(measured[rel]).encode("ascii") + b"\n")
     names = _class_names(root)
-    h.update(json.dumps(names, ensure_ascii=False).encode("utf-8"))
-
-    def pictures(split: str) -> set[str]:
-        return {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith(f"images/{split}/")}
-
-    val = pictures("val")
+    h.update(json.dumps([names, splits], ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    val = _pictures(root, files, splits.get("val", ["images/val"]))
+    train = _pictures(root, files, splits.get("train", ["images/train"]))
     return {"version": RECORD_VERSION, "fingerprint": h.hexdigest(), "names": names,
-            "val_borrowed": bool(val) and val <= pictures("train")}
+            "val_borrowed": bool(val) and val <= train}
 
 
 def main() -> int:

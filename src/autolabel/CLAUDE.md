@@ -20,7 +20,8 @@
 - **장치는 `cfg.device` 로 읽고 정하는 곳은 `devices.py` 하나다** — `torch.cuda.is_available()` 을 따로 부르지 말 것. 사람이 적은
   장치는 CUDA 가 없어도 바꾸지 않고, `auto` 는 MPS 를 고르지 않는다(사용자 결정 — devices.py 머리말).
 - **출발 가중치(`model.base`)가 없으면 세트를 만들기(분할을 DB 에 쓰기) 전에 멈춘다** — 새 학습과 가중치를 여는 새 길은
-  `Config.check_base_weights` 를 먼저 부를 것(받아 올 수 있는 공식 이름은 지나간다, `tests/test_start_weights.py`).
+  `Config.check_base_weights` 를 먼저 부를 것(받아 올 수 있는 공식 이름은 지나간다, `tests/test_start_weights.py`). 없는 경로를
+  `weights/<같은 이름>` 으로 대신하지 않는다 — 거기서 찾는 것은 이름만 적었을 때뿐이다(`config.pretrained_path`).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
   - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`·`_folder_problem`, 2026-12-12 리뷰 01·12-13 후속 리뷰 P1): 그림
@@ -33,10 +34,13 @@
   - **val 로 배정된 승인 이미지가 있는데 원본이 다 없어 val 이 비면 멈춘다**(`BuildReport.val_missing`). train 한 장을 val 로 빌리는 것은
     val 배정이 아예 없을 때(첫 학습)뿐이고, 그때는 요약에 `[알림]` 으로 말한다.
   - **학습이 시작되면**(학습 폴더가 정해지는 시작 콜백 — 강제로 끊겨도 남게) 학습 폴더에 세트 기록(`dataset_fingerprint.json` —
-    `trainer.dataset_record`: 그림·라벨·ignore 의 내용 전부의 SHA-256 지문·클래스 이름·val 을 빌렸는가)을 남긴다. 이어 학습
+    `trainer.dataset_record`: `data.yaml` 이 train·val·test 로 가리키는 것과 그 그림·라벨·ignore 의 내용 전부의 SHA-256 지문·클래스
+    이름·val 을 빌렸는가 — 무엇을 담는지 바꾸면 `RECORD_VERSION` 을 올릴 것, 옛 꼴은 견주지 않고 알린다)을 남긴다. 이어 학습
     (`check_resume_record`)은 **클래스 이름·순서·개수가 다르면 막고**, 그림·라벨만 다르면 `[경고]` 한다(사용자 결정, 2026-12-13). 기록이
     없는 옛 학습은 체크포인트의 클래스와 견준다. **WSL**: 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save`) 사본 옆에
     두고 `train_wsl.py` 가 새 학습이 시작될 때 학습 폴더로 옮긴다. 이어 학습은 기록끼리가 아니라 **지금 WSL 사본을 다시 잰다**.
+    새 학습은 사본이 만든 세트와 다르면 한 번 더 복사하고 그래도 다르면 학습하지 않는다(`_copy_to_wsl`), 복사할 폴더는
+    `wsl/sync_guard.py` 가 먼저 본다(`tests/test_wsl_sync.py`).
   - **val 을 빌린 학습은 운영 가중치가 있으면 올리지 않는다**(`promote_if_finished(borrowed=)` — Windows·WSL 의 새 학습·이어 학습 모두,
     이어 학습은 기록의 `val_borrowed` 를 따른다. 사용자 결정 2026-12-13).
 - 학습 요약의 '분할마다 박스가 없는 클래스'(`trainer.BuildReport.class_gaps`)는 알리기만 한다(막지 않고 최소 박스 수 문턱도 없다).
@@ -63,29 +67,37 @@
   - 이력의 목록은 `hist_lists` 에 한 번만 두고 `box_history` 가 `#<id>` 로 가리킨다(쓰기 `_hist_put`, 읽기 `_hist_bodies` →
     `_hist_text`). 이력 JSON 의 반올림(좌표 7자리 = `_box_key`)을 줄이면 `masks.SAME` 도 볼 것. **이미지를 지우는 새 길은
     `delete_images`(`_hist_gc`)를 거칠 것**(목록에 FOREIGN KEY 가 없다).
-  - 파일을 바꾼 이미지(`store.replace_file`)의 그 전 이력은 옛 화면 좌표다 — crop 은 서버가 되돌리기를 막는다(`store.crop_entries`,
-    옛 DB 의 VIRAT `--recrop` 이력은 못 가려낸다).
+  - 파일을 바꾼 이미지(`store.replace_file`)의 그 전 이력은 옛 화면 좌표다 — crop 은 서버가 되돌리기를 막고(`store.crop_entries`,
+    옛 DB 의 VIRAT `--recrop` 이력은 못 가려낸다) `revert_batch` 도 그 장을 건너뛴다. 그래서 **crop 은 박스가 안 바뀌어도 이력 한 줄을
+    남긴다**(그 줄이 자른 때를 안다 — 빼지 말 것).
 - 여러 장을 연달아 고친 뒤에는 **박스가 줄어든 저장을 확인할 것**(상단 '변경 기록' 이나 `GET /api/history?shrunk=1`).
 - 도구가 부르는 store 의 쓰기는 `BEGIN IMMEDIATE` 안에서 '본 값'(rev, 옛 도구는 updated_at — `_as_expected`)과 견준다. 새 쓰기 메서드도.
-- 학습 세트·내보내기는 승인 이미지와 영역을 `store.approved_snapshot()` 한 읽기로 뜬다(따로 읽지 말 것).
+- 학습 세트·내보내기·부분 세트는 승인 이미지·영역·**클래스 이름**을 `store.approved_snapshot()` 한 읽기로 뜬다(따로 읽지 말 것 — 그
+  사이 더한 클래스의 박스가 이름 없는 번호로 나갔다). 번호에 빈 자리가 있거나(`ClassNumbering`) 목록 밖 박스가 있으면(`ClassOutside`)
+  분할·옛 세트를 건드리기 전에 멈춘다(`store.label_classes`, `tests/test_label_numbers.py`). 내보내기도 옆에 만들어 바꿔 끼운다
+  (`export._swap_in`).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
-  건드리지 않는 길에만.
+  건드리지 않는 길에만. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
+  것과 지운 것을 못 가른다 — `--force` 만 지운다) 지우기 전에 DB 를 뜬다. 열어 보지 못한 것(권한 오류)은 없는 것이 아니다(`_is_gone`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그 docstring). 항목의 `domain` 도 같은
   트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것.
 - **DB 를 뜨는 새 길은 `copy_db` 로**, 도구가 바꾸기 전에 뜨는 사본의 이름은 `store.free_backup_path(db, tag)` 로(같은 초에 두 번 돌려도
-  안 덮는다). 하루 사본은 `store.backup_daily`(`server._DailyBackup`) — **서버를 켤 때 DB 에 쓰는 일은 그날 사본을 뜬 뒤에** 둘 것.
+  안 덮는다). 하루 사본은 `store.backup_daily`(`server._DailyBackup` — 제가 지은 `_YYYYMMDD` 이름만 세고 지운다, `_daily_stamp`) — **서버를 켤 때 DB 에 쓰는 일은 그날 사본을 뜬 뒤에** 둘 것.
   시험 서버는 `backup.keep: 0`.
 - 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다. 적용은 미리 보기가
   돌려준 바꿀 박스의 지문(`token` — 행 id·이미지·클래스·좌표, `server._change_token`)과 다시 찾은 것을 견주고 다르면 409(수만 견주면 한
   장이 빠지고 다른 장이 들어와도 지나갔다 — 2026-12-12 리뷰 03). token 을 안 싣는 옛 화면은 수만 견준다.
 - **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel`)는 **검수 대기만** 박스를 모두 지우고 미라벨로 돌린다(다른 상태는
-  skipped, 가릴 영역·태그는 그대로 — 사용자 결정). `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
+  skipped, 가릴 영역·태그는 그대로 — 사용자 결정). 화면이 본 `revs` 와 하나라도 다르면 **아무것도 안 지우고** 409(`EditConflict.stale`). 여러
+  장의 박스를 지우는 새 길도 본 버전을 받을 것. `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
   돌리고(박스가 든 미라벨은 다음 자동 라벨링이 덮는다), 되돌리기(revert·restore)는 비어 있던 장에도 이력을 남긴다(`tests/test_unlabel.py`).
   묶음 이름 끝에는 다른 일괄 수정처럼 `#xxxx` 를 붙인다(같은 초 두 번이 한 묶음으로 합치지 않게). `revert_batch` 의 '목록 밖 클래스면 멈춤'
   은 박스를 되살리는 줄만 본다 — 영역만 되돌리는 장은 지금 박스를 그대로 두니 보지 않는다.
 - **태그**(`tags`·`image_tags`)는 라벨이 아니라 `updated_at`·변경 이력에 남기지 않고, 학습·분할·`test_baseline` 은 보지 않는다. 분할 등에
   쓰게 되면 **id 로 가리킬 것**(이름은 바뀐다).
+- **시드(`.txt`)는 검수 없이 승인되니 라벨이 잘못된 장은 넣지 않고 알린다**(`IngestReport.bad_labels` — 정수가 아니거나 목록에 없는 번호,
+  유한하지 않은 좌표). `read_yolo_txt` 는 잘못된 줄을 고쳐 읽지 않고 `ValueError` 를 낸다 — 부르는 새 길은 잡을 것.
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버
@@ -192,6 +204,7 @@
 
 ## 예측 비교·타일
 
+- **못 읽는 그림은 오류다**(`predictor` — 예측 0개로 치지 말 것: 그 장의 박스를 지우고 검수 대기로 보냈다).
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 모델이 모르는 클래스의 라벨과 영역이 반 이상 덮은 자리는
   견주지 않는다(예측 하한만 label_qa 0.10, P 는 `predict.conf`). 안 쓰는 모델 클래스 거르기(`classes=keep_ids`)·합친 클래스의 겹친
   박스 지우기(`_nms_merged`)는 자동 라벨링과 같게 건다(차량 겹침 정리는 아래대로 걸지 않는다). 가려진 라벨·예측은 label_qa 처럼
@@ -251,7 +264,7 @@
 | `tools/label_qa.py` 의 `analyze_image` | 브라우저 `computeFindings` |
 | `tiling.py` | `tools/test_tiles.py`(같은 함수를 쓴다 — 고치면 측정도 바뀐다) |
 | SAM 의 '작게 나오면 주변만 잘라 다시'(segmenter.py 머리말) | `runs/sam_click_bench/bench.py --variant thybrid` |
-| `projects.weights_path`(가중치를 '있다' 고 알리기) | `config.pretrained_path`(여는 곳 — `weights/<이름>` 도 본다) |
+| `projects.weights_path`(가중치를 '있다' 고 알리기) | `config.pretrained_path`(여는 곳 — 이름만 적었으면 `weights/<이름>` 도 본다) |
 | `classmap.plan_classes` | 화면 `npPlan` (`test_js_project`) |
 | `classmap.name_problem`(NEL·LS·PS 까지)·서버 `str.strip()` | 화면 `npNameProblem`·`ctl`·`npStrip` |
 | `capture.py` 의 `frame_name`·`parse_start`·`small_gray`·`changed_pct`·이름의 시각 꼴 | `tools/extract_frames.py`(바이트까지)·provenance `_COMPACT` |
@@ -265,7 +278,8 @@
 | 영상 캡처 API(`capture/…`·`state`·`jobs/predict`) | `tools/auto_capture.py` |
 | `trainer.py` 의 resume.pt 남기기·이어하기·`trim_results_csv`·`attach_callbacks` | `wsl/train_wsl.py` 의 같은 일·`trim_results_csv`·`attach`(Windows 코드를 import 하지 않는다 — 루트 함정 8) |
 | `eta.parse_mark`(`EPOCH_DONE=k/N`) | `wsl/train_wsl.py` 의 `mark_epochs` |
-| `trainer.dataset_record`·`_class_names`·`RECORD_VERSION`·`RUN_DATASET` | `wsl/dataset_fingerprint.py`(WSL 사본을 잰다 — 프로젝트 코드를 import 하지 않는다)·`wsl/train_wsl.py` 의 `RUN_RECORD` (`test_resume_dataset`) |
+| `trainer._SET_STEM`·`_DATASET_ENTRIES`(세트에 드는 이름)·`_CACHE_SUFFIXES` | `wsl/sync_guard.py` 의 `STEM`·`ENTRIES`·`CACHE_SUFFIXES` (`test_wsl_sync`) |
+| `trainer.dataset_record`·`_split_entries`·`_pictures`·`_class_names`·`RECORD_VERSION`·`RUN_DATASET` | `wsl/dataset_fingerprint.py`(WSL 사본을 잰다 — 프로젝트 코드를 import 하지 않는다)·`wsl/train_wsl.py` 의 `RUN_RECORD` (`test_resume_dataset`) |
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |

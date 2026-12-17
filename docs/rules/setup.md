@@ -113,6 +113,10 @@ torch 를 안 건드리는지 먼저 볼 것** — PyPI 의 torch 가 CUDA 빌�
   `_ . + - =` 만 넘긴다(`wsl_train.hyp_tokens`).
 - **DB 는 WSL 로 가져가지 않는다** — `/mnt/c` 같은 Windows 드라이브로는 SQLite 잠금이 안 먹어 검수 서버와 함께 쓰면 손상될 수 있다. 이미지·라벨(과 test 의
   `ignore/` 그림)만 복사한다. 프로젝트를 늘리면 WSL 데이터셋 폴더를 **반드시 다르게** 둘 것(`--delete` 동기화가 서로 덮는다).
+- **복사는 우리 사본으로 알아볼 수 있는 폴더에만 한다**(`wsl/sync_guard.py` — `sync_dataset.sh` 가 무엇을 바꾸기 전에 부른다. 새·빈 폴더,
+  표식 `.autolabel_wsl_copy.json`, 표식 전의 사본은 모양으로). 손으로 부를 때도 같다. 복사한 뒤 사본을 다시 재어 만든 세트와 다르면
+  `--checksum` 으로 한 번 더 복사하고, 그래도 다르면 **학습하지 않는다**(`wsl_train._copy_to_wsl`, 2026-12-18 — 전에는 경고만).
+- `wsl.cache` 는 ram·disk·false 만 받는다(YAML 의 false 도 — `_cache_mode`). 다른 값은 세트를 만들기 전에 멈춘다.
 - **서버를 죽여도 WSL 학습은 계속 돈다** — 그때는 STOP 파일을 직접 만든다. `--stop-at N` 은 N epoch 을 마치면 정지 파일처럼 멈춘다(lr
   스케줄은 그대로, `--resume` 으로 잇는다).
 - 'WSL 이어하기' 는 train_wsl.py 가 쓸 수 있는 resume.pt·last.pt 만 띄우고, `--resume` 은 results.csv 를 체크포인트 epoch 까지 자른다(원본

@@ -7,6 +7,8 @@
 - `revert_batch` — 그 묶음을 되돌리면 박스와 함께 검수 대기로 돌아온다. 그 뒤 상태를 바꾼 장(승인 등)은 상태를 그대로 둔다.
   가릴 영역 템플릿 묶음(박스 그대로)을 되돌려도 상태는 그대로다.
 - `POST /api/bulk/unlabel` — 한 장이면 rev 를 실어 409(아무것도 안 씀), 여러 장에 rev 는 400, 빈 목록 400, 한 장인데 없는 이미지 404.
+  여러 장은 목록(`GET /api/images` 의 rev)이 보인 버전을 revs 로 실어, 하나라도 다르면 409 이고 아무것도 지우지 않는다(2026-12-18
+  외부 리뷰 P1-03 — 전에는 견주지 않아 목록을 받은 뒤 다른 탭이 그린 사람 박스까지 지웠다).
   답의 batch 로 일괄 수정 되돌리기를 부를 수 있다.
 화면 쪽 연결(단추·처리기)은 `tests/test_js_unlabel.py`.
 """
@@ -204,6 +206,36 @@ def test_endpoint_many_images_skip_what_is_not_pending(client, store, add_image)
     body = r.json()
     assert body["done"] == [a] and body["skipped"] == {str(b): "approved"} and body["next_id"] is None
     assert status_of(store, b) == "approved" and n_boxes(store, b) == 1
+
+
+def listed_revs(client, status: str = "pending") -> dict:
+    return {im["id"]: im["rev"] for im in client.get("/api/images", params={"status": status}).json()["images"]}
+
+
+def test_endpoint_many_images_with_a_stale_list_is_409_and_writes_nothing(client, store, add_image):
+    a = add_image("a.jpg", status="pending", boxes=[box()])
+    b = add_image("b.jpg", status="pending", boxes=[box()])
+    revs = listed_revs(client)
+    assert revs == {a: rev_of(store, a), b: rev_of(store, b)}                # 목록이 편집 버전을 싣는다
+    store.set_boxes(b, [box(), box(cx=0.3, origin="human")])                  # 목록을 받은 뒤 다른 탭이 박스를 더했다
+    r = client.post("/api/bulk/unlabel", json={"ids": [a, b], "revs": revs})
+    assert r.status_code == 409 and r.json()["conflict"] is True and r.json()["stale"] == [b], r.text
+    assert "1장" in r.json()["detail"]
+    assert (status_of(store, a), n_boxes(store, a)) == ("pending", 1)          # 바뀌지 않은 장도 지우지 않았다
+    assert (status_of(store, b), n_boxes(store, b)) == ("pending", 2)
+    r = client.post("/api/bulk/unlabel", json={"ids": [a, b], "revs": listed_revs(client)})      # 목록을 새로 받은 뒤
+    assert r.status_code == 200 and r.json()["done"] == [a, b] and r.json()["boxes"] == 3
+
+
+def test_a_mask_template_batch_tells_the_versions_it_raised(client, store, add_image):
+    """이미지 보기가 제가 넣은 템플릿을 '다른 탭이 바꿨다' 로 보지 않게, 바꾼 장의 [전, 뒤] 버전을 돌려준다(안 바뀐 장은 없다)."""
+    a = add_image("a.jpg", status="pending", boxes=[box()], size=(100, 100))
+    b = add_image("b.jpg", status="pending", boxes=[box()], size=(100, 100))
+    store.set_masks(b, [MASK])
+    before = listed_revs(client)
+    got = store.apply_mask_template([a, b], [MASK], mode="add", batch="m1")
+    assert got["changed"] == 1 and got["unchanged"] == 1
+    assert got["revs"] == {a: [before[a], rev_of(store, a)]} and rev_of(store, a) != before[a]
 
 
 def test_endpoint_rejects_bad_requests(client, store, add_image):

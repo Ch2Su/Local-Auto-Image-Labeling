@@ -1,7 +1,7 @@
 """이어 학습이 세트가 바뀐 것을 알고, 클래스가 바뀌었으면 막는가 — Windows(`trainer.ensure_resume_dataset`)·WSL(`wsl_train.train(resume=True)`)
 (2026-12-13 후속 리뷰 P2, 사용자 결정). 학습은 돌리지 않는다 — 가짜 YOLO 와 흉내 낸 WSL 출력만.
 
-- 세트 지문은 그림·라벨·ignore 의 **내용 전부**(SHA-256)와 data.yaml 의 클래스 이름이다. 전에는 그림을 크기만 봐서 크기가 같은 채
+- 세트 지문은 그림·라벨·ignore 의 **내용 전부**(SHA-256)와 data.yaml 의 클래스 이름·분할이 가리키는 곳(2026-12-18)이다. 전에는 그림을 크기만 봐서 크기가 같은 채
   바뀐 그림을 못 갈랐다(승인 508장·747MB 를 통째로 해시하는 데 Windows 2.0초·WSL 1.9초 — 2026-12-13 실측).
 - 학습 폴더의 기록(`dataset_fingerprint.json`)에는 지문·클래스 이름·val 을 train 에서 빌렸는지를 **학습이 시작될 때** 남긴다(강제로
   끊겨도 남는다). WSL 은 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save`) 사본 옆에 두고, `train_wsl.py` 가 학습 폴더가
@@ -124,6 +124,61 @@ def test_the_fingerprint_sees_a_picture_changed_at_the_same_size(cfg, store, pho
     before = trainer.dataset_fingerprint(cfg.dataset)
     flip_a_byte(next((cfg.dataset / "images" / "train").iterdir()))
     assert trainer.dataset_fingerprint(cfg.dataset) != before
+
+
+def point_at(root: Path, **splits) -> None:
+    """data.yaml 의 train·val·test 를 다른 곳으로 — 파일은 그대로 둔다."""
+    spec = root / "data.yaml"
+    d = {**yaml.safe_load(spec.read_text(encoding="utf-8")), **splits}
+    spec.write_text(yaml.safe_dump(d, allow_unicode=True, sort_keys=False, width=10_000), encoding="utf-8")
+
+
+def test_the_record_follows_where_data_yaml_points(cfg, store, photos):
+    """파일은 그대로인데 `val: images/train` 으로 고친 세트 — 검증이 다른 그림으로 바뀌었고 val 을 train 에서 빌린 셈이다. 전에는 지문이
+    같고 빌리지 않았다고 했다(2026-12-18 리뷰). WSL 쪽 스크립트도 같은 값을 낸다."""
+    build_dataset(cfg, store)
+    script = load_script("dataset_fingerprint")
+    before = trainer.dataset_record(cfg.dataset)
+    assert before["val_borrowed"] is False and script.dataset_record(cfg.dataset) == before
+    # 같은 곳을 다르게 적은 것(절대경로·./·끝의 /·목록)은 같은 세트다 — 절대경로는 `path` 아래면 상대경로로 본다
+    point_at(cfg.dataset, val=str(cfg.dataset / "images" / "val"), train=["./images/train/"])
+    assert trainer.dataset_record(cfg.dataset) == script.dataset_record(cfg.dataset) == before
+    seen = {before["fingerprint"]}
+    for change, borrowed in (({"val": "images/train"}, True), ({"train": ["images/train", "images/val"], "val": "images/val"}, True),
+                             ({"train": "images/test"}, False), ({"val": "val.txt"}, False)):
+        point_at(cfg.dataset, **{"train": "images/train", "val": "images/val", **change})
+        if change.get("val") == "val.txt":                               # 목록 파일 — 적힌 그림과 그 내용을 본다
+            (cfg.dataset / "val.txt").write_text("./images/val/x.jpg\n", encoding="utf-8")
+        now = trainer.dataset_record(cfg.dataset)
+        assert now["val_borrowed"] is borrowed, change
+        assert now["fingerprint"] not in seen, change
+        assert script.dataset_record(cfg.dataset) == now, change
+        seen.add(now["fingerprint"])
+    (cfg.dataset / "val.txt").write_text("./images/val/y.jpg\n", encoding="utf-8")
+    assert trainer.dataset_record(cfg.dataset)["fingerprint"] not in seen
+
+
+def test_resume_warns_when_validation_points_elsewhere(cfg, store, photos, tmp_path, monkeypatch, capsys):
+    run = started(cfg, store, tmp_path, monkeypatch)
+    point_at(cfg.dataset, val="images/train")
+    capsys.readouterr()
+    assert trainer.ensure_resume_dataset(cfg, store, run) is True           # 빌린 학습으로 — 운영 가중치를 바꾸지 않는다
+    assert "이 학습을 시작할 때의 세트와 다릅니다" in capsys.readouterr().out
+
+
+def test_a_record_from_before_the_split_entries_is_not_compared(cfg, store, photos, tmp_path, capsys):
+    """옛 번호(2)의 기록 — 지문에 담은 것이 달라 '바뀌었다' 고 하지 않는다. 클래스는 그대로 견준다."""
+    build_dataset(cfg, store)
+    run = tmp_path / "runs" / "old2"
+    run.mkdir(parents=True)
+    old = {**trainer.dataset_record(cfg.dataset), "version": 2, "fingerprint": "0" * 64}
+    (run / RUN_DATASET).write_text(json.dumps(old), encoding="utf-8")
+    assert trainer.ensure_resume_dataset(cfg, store, run) is False
+    out = capsys.readouterr().out
+    assert "[경고]" not in out and "옛 꼴" in out
+    (run / RUN_DATASET).write_text(json.dumps({**old, "names": CHANGED["renamed"]}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="클래스"):
+        trainer.ensure_resume_dataset(cfg, store, run)
 
 
 @pytest.mark.parametrize("which", ["photos", "lone"])
@@ -325,7 +380,7 @@ def wsl_resume(cfg, run: Path, monkeypatch, now: dict, *, stopped: bool = False)
 
 
 def then(**kw) -> dict:
-    return {"version": 2, "fingerprint": "a" * 64, "names": list(CLASSES), "val_borrowed": False, **kw}
+    return {"version": trainer.RECORD_VERSION, "fingerprint": "a" * 64, "names": list(CLASSES), "val_borrowed": False, **kw}
 
 
 def test_wsl_resume_refuses_a_copy_with_other_classes(cfg, run, monkeypatch):

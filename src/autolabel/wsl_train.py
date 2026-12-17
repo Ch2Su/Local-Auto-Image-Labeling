@@ -3,9 +3,10 @@
 흐름
 
 1. DB 로 데이터셋 폴더(config 의 data.dataset)를 만든다 (Windows, `trainer.build_dataset` 그대로)
-2. WSL 홈으로 복사한다 (`wsl/sync_dataset.sh` — 이미지·라벨·test 의 `ignore/` 그림만, `.npy`·DB 는 안 간다). 복사한 사본을 WSL
-   안에서 재어(`wsl/dataset_fingerprint.py --save` — `wsl_dataset_record`) 사본 옆에 기록을 남긴다. `train_wsl.py` 가 학습 폴더가
-   정해질 때 그 기록을 옮겨 두어, 이어 학습이 **지금 사본을 다시 재어** 견준다(클래스가 다르면 막고 그림·라벨만 다르면 경고 —
+2. WSL 홈으로 복사한다 (`wsl/sync_dataset.sh` — 이미지·라벨·test 의 `ignore/` 그림만, `.npy`·DB 는 안 간다. 우리 사본으로 알아볼
+   수 없는 폴더면 `wsl/sync_guard.py` 가 멈춘다). 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save` —
+   `wsl_dataset_record`) 사본 옆에 기록을 남기고, **방금 만든 세트와 다르면** 내용까지 견주며 한 번 더 복사한 뒤 그래도 다르면 학습하지
+   않는다(`_copy_to_wsl`, 2026-12-18). `train_wsl.py` 가 학습 폴더가 정해질 때 그 기록을 옮겨 두어, 이어 학습이 **지금 사본을 다시 재어** 견준다(클래스가 다르면 막고 그림·라벨만 다르면 경고 —
    `trainer.check_resume_record`, 2026-12-13)
 3. `wsl` 로 `wsl/train_wsl.py` 를 띄우고 출력을 작업 로그로 중계한다
 4. 끝까지 가면 best.pt 를 운영 가중치로 올린다 (`trainer.promote_if_finished` — 이전 것은
@@ -63,6 +64,7 @@ from .trainer import (
 SCRIPTS = (APP.source_dir / "wsl") if APP.source_dir is not None else (APP.resource_dir / "wsl")
 SCRIPT_TRAIN = SCRIPTS / "train_wsl.py"
 SCRIPT_SYNC = SCRIPTS / "sync_dataset.sh"
+SCRIPT_GUARD = SCRIPTS / "sync_guard.py"                     # SCRIPT_SYNC 가 복사하기 전에 부른다 — 우리 사본이 아닌 폴더면 멈춘다
 SCRIPT_FINGERPRINT = SCRIPTS / "dataset_fingerprint.py"     # WSL 사본을 WSL 안에서 잰다(trainer.dataset_record 와 같은 값)
 WSL_EXE = shutil.which("wsl") or r"C:\Windows\System32\wsl.exe"
 
@@ -105,6 +107,17 @@ DEFAULT_DATASET = WSL_DEFAULT_DATASET      # 설정에 wsl.dataset·wsl.name 이
 DEFAULT_NAME = WSL_DEFAULT_NAME            # (값은 config.py — projects._taken 이 이 모듈을 불러 오지 않고 보게)
 
 
+def _cache_mode(value) -> str:
+    """설정의 `wsl.cache` 를 train_wsl.py 의 `--cache` 가 받는 글자(`ram`·`disk`·`false`)로. YAML 의 `false` 는 파이썬 False 라 글자로
+    바꾸면 'False' 가 되어, 세트를 만들고 복사까지 마친 뒤 학습 스크립트가 인자 오류로 끝났다(2026-12-18 리뷰). `true` 는 Ultralytics 의
+    뜻대로 ram. 모르는 값은 무엇이든 하기 전에 멈춘다."""
+    text = "ram" if value is None else str(value).strip().lower()
+    text = {"true": "ram", "off": "false", "no": "false", "none": "false"}.get(text, text)
+    if text not in ("ram", "disk", "false"):
+        raise RuntimeError(f"config 의 wsl.cache 는 ram·disk·false 가운데 하나여야 합니다: {value!r}")
+    return text
+
+
 @dataclass
 class WslSettings:
     distro: str
@@ -135,7 +148,7 @@ class WslSettings:
             dataset=path("dataset", DEFAULT_DATASET),
             name=str(cfg.get("wsl.name", DEFAULT_NAME)),
             workers=int(cfg.get("wsl.workers", 8)),
-            cache=str(cfg.get("wsl.cache", "ram")),
+            cache=_cache_mode(cfg.get("wsl.cache", "ram")),
         )
 
     def unc(self, linux_path: str) -> Path:
@@ -167,7 +180,7 @@ def supported(platform: str | None = None) -> tuple[bool, str]:
         return False, "WSL 학습은 Windows 에서만 됩니다."
     # 학습 스크립트와 데이터셋 동기화 스크립트 둘 다 — 학습 작업은 동기화(SCRIPT_SYNC)부터 돈다(전에는 학습 스크립트만 봐서, 동기화 스크립트가 없는 배포판이 버튼을 보이다가 작업에서야 실패했다)
     # 사본을 재는 스크립트도 — 새 학습·이어 학습 모두 부른다(2026-12-13)
-    for script in (SCRIPT_TRAIN, SCRIPT_SYNC, SCRIPT_FINGERPRINT):
+    for script in (SCRIPT_TRAIN, SCRIPT_SYNC, SCRIPT_GUARD, SCRIPT_FINGERPRINT):
         if not script.is_file():
             return False, f"WSL 학습 스크립트가 없습니다: {script}"
     return True, ""
@@ -447,6 +460,31 @@ def epoch_marks(job, clock: EpochClock | None = None) -> Callable[[str], bool]:
     return on_line
 
 
+def _copy_to_wsl(cfg: Config, s: WslSettings, job) -> dict | None:
+    """방금 만든 세트를 WSL 로 복사하고 사본의 기록(`wsl_dataset_record`)을 돌려준다. 중단했으면 None.
+
+    사본을 다시 재어 만든 세트와 다르면 한 번 더 복사한다 — 이번에는 `--checksum` 으로(rsync 는 크기·수정 시각이 같으면 내용이 달라도
+    건너뛴다). 그래도 다르면 **학습하지 않고 멈춘다** — 전에는 `[경고]` 만 찍고 그 사본으로 학습해, 빠진 그림·옛 라벨·다른 클래스로 배운
+    가중치가 운영 가중치가 될 수 있었다(2026-12-18 리뷰)."""
+    want = dataset_record(cfg.dataset)["fingerprint"]
+    for check in ([], ["--checksum"]):
+        rc, _, cancelled = _stream(
+            s.cmd("bash", to_linux(SCRIPT_SYNC), to_linux(cfg.dataset), s.dataset, *check), job)
+        if cancelled:
+            return None
+        if rc != 0:
+            raise RuntimeError(f"WSL 로 복사하지 못했습니다 (종료 코드 {rc}). 위 로그를 확인하세요.")
+        # 사본 옆에 남기는 기록 — train_wsl.py 가 학습 폴더가 정해질 때 옮겨 둔다(강제로 끊겨도 남는다)
+        copy = wsl_dataset_record(s, save=True)
+        if copy.get("fingerprint") == want:
+            return copy
+        if not check:
+            print(f"[경고] WSL 사본({s.dataset})이 방금 만든 세트와 다릅니다 — 내용까지 견주며 한 번 더 복사합니다.", flush=True)
+    raise RuntimeError(
+        f"WSL 사본({s.dataset})이 방금 만든 세트({cfg.dataset})와 달라 학습하지 않습니다 — 두 번 복사해도 같아지지 않았습니다. WSL 의 남은 "
+        "디스크와, 그 폴더를 다른 학습·프로그램이 쓰고 있는지 확인한 뒤 다시 시작하세요.")
+
+
 def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
     """WSL 에서 학습한다. job 은 jobs.Job — 중단 요청을 보려고 받는다."""
     ok, why = check(cfg)
@@ -476,18 +514,9 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
             return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
 
         print(f"\n2/3 WSL 로 복사 중 ({s.dataset}) ...", flush=True)
-        rc, _, cancelled = _stream(
-            s.cmd("bash", to_linux(SCRIPT_SYNC), to_linux(cfg.dataset), s.dataset), job)
-        if cancelled:
+        copy = _copy_to_wsl(cfg, s, job)
+        if copy is None:
             return {"stopped_early": True, "note": "복사 중에 중단했습니다.", "where": "wsl"}
-        if rc != 0:
-            raise RuntimeError(f"WSL 로 복사하지 못했습니다 (종료 코드 {rc}).")
-        # 복사한 사본을 WSL 안에서 재어 사본 옆에 기록을 남긴다 — train_wsl.py 가 학습 폴더가 정해질 때 그것을 옮겨 둔다(강제로 끊겨도
-        # 남는다). 방금 만든 세트와 다르면 복사가 덜 된 것이다(2026-12-13 후속 리뷰 P2)
-        copy = wsl_dataset_record(s, save=True)
-        if copy.get("fingerprint") != dataset_record(cfg.dataset)["fingerprint"]:
-            print(f"[경고] WSL 사본({s.dataset})이 방금 만든 세트와 다릅니다 — 복사가 덜 됐을 수 있습니다. 이 학습은 사본 그대로 학습하고, "
-                  "이어 학습은 사본의 기록과 견줍니다.", flush=True)
         borrowed = bool(report.val_borrowed or copy.get("val_borrowed"))
 
     def request_stop() -> None:

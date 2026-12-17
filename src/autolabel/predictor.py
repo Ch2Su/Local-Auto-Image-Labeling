@@ -334,8 +334,14 @@ class AutoLabeler:
                 else:
                     # 프로젝트로 옮겨지지 않는 모델 클래스는 NMS·max_det 전에 거른다 — COCO·O365 처럼 클래스가 많은 모델에서 버릴
                     # 클래스가 max_det 를 먼저 채워 정작 고른 클래스의 검출이 잘렸다
-                    results = model.predict(source=str(path), conf=conf, iou=iou, max_det=max_det, imgsz=imgsz,
-                                            device=self.cfg.device, verbose=False, classes=keep_ids)
+                    results = list(model.predict(source=str(path), conf=conf, iou=iou, max_det=max_det, imgsz=imgsz,
+                                                 device=self.cfg.device, verbose=False, classes=keep_ids))
+                    # 그림을 못 읽으면 Ultralytics 는 예외 없이 결과를 **하나도 안 준다**(8.4.228 — 'Image Read Error' 만 찍는다).
+                    # 그것은 '검출 0개'(결과 하나·박스 0개)가 아니다 — 전에는 같은 것으로 보아 있던 자동 박스를 지우고 검수 대기로
+                    # 넘겼다(2026-12-18 외부 리뷰 P1-02). 위의 타일 길과 같이 오류로 세고 그 장은 그대로 둔다
+                    if len(results) != 1:
+                        report.errors.append(f"{path.name}: 그림을 읽지 못함")
+                        continue
                     found = []
                     for res in results:
                         if res.boxes is None:
@@ -478,7 +484,7 @@ class LiveDetector:
             merged = {p for p, n in Counter(cmap.values()).items() if n > 1}
             iou = float(self.cfg.get("predict.iou", 0.6))
             t0 = time.perf_counter()
-            res = model.predict(
+            results = list(model.predict(
                 source=str(path),
                 conf=float(self.cfg.get("predict.conf", 0.25)),
                 iou=iou,
@@ -487,7 +493,10 @@ class LiveDetector:
                 device=device,
                 verbose=False,
                 classes=keep_ids,
-            )[0]
+            ))
+            if not results:             # 못 읽는 그림은 예외 없이 빈 결과다(AutoLabeler.run 의 같은 자리)
+                raise RuntimeError(f"그림을 읽지 못했습니다: {path.name}")
+            res = results[0]
             ms = (time.perf_counter() - t0) * 1000
             weights = Path(self._key[0]).name
 

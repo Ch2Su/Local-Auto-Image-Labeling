@@ -142,6 +142,24 @@ def test_an_existing_keep_folder_stops_before_the_backup(cfg, store, run, monkey
     assert Path(store.get_image(i)["path"]).name == "a.jpg"
 
 
+def test_boxes_from_before_the_crop_cannot_come_back_on_an_empty_picture(cfg, store, run):
+    """박스를 다 지운 장을 잘라 낸 뒤, 지우기 전 기록으로 되돌리기 — 서버가 막는다(2026-12-18 외부 리뷰 P1-04: 빈 장의 자르기는 이력이
+    남지 않아 자르기 전 화면 좌표의 박스가 자른 그림에 그대로 들어갔다)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    i = put(store, cfg.unlabeled / "cam-1" / "e.jpg", (100, 60), [box(2, 0.8, 0.8, 0.1, 0.1)])
+    store.set_boxes(i, [])
+    wiped = store.box_history(i)[0]["id"]
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 0, out
+    with TestClient(create_app(cfg), base_url="http://127.0.0.1:7860") as c:
+        r = c.post(f"/api/images/{i}/history/{wiped}/restore", json={"which": "before"})
+        assert r.status_code == 409 and "그림을 잘라" in r.json()["detail"], r.text
+    assert store.get_boxes(i) == []
+
+
 def test_the_priority_after_cropping_skips_a_box_the_masks_drop(cfg, store, run):
     """자른 뒤 다시 매기는 우선순위도 가릴 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙,
     a0bd31f). 전에는 덮인 애매한 박스(conf 0.5)까지 세어 목록 색이 주황으로 남았다(2026-12-07 Gemini 묶음 13)."""

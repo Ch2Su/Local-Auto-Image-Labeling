@@ -199,10 +199,10 @@ wsl:
   distro: Ubuntu
   python: ~/miniconda3/envs/yolo_final/bin/python   # Ultralytics 는 Windows .venv 와 같은 판으로 (docs/desktop-setup.md 4절)
   project: ~/new_env/yolo/runs_wsl                   # 결과·STOP 파일이 여기
-  dataset: ~/datasets/visible                        # data/visible/dataset 의 복사본
+  dataset: ~/datasets/visible                        # data/visible/dataset 의 복사본 — 새 폴더나 이 도구의 사본만(wsl/sync_guard.py)
   name: visible
   workers: 8            # fork 라 워커가 싸다
-  cache: ram            # 데이터셋을 RAM 에 올린다 — WSL 메모리 한도(.wslconfig)가 넉넉해야 한다
+  cache: ram            # ram·disk·false. ram 은 데이터셋을 RAM 에 올린다 — WSL 메모리 한도(.wslconfig)가 넉넉해야 한다
 
 review:
   # 검수 우선순위 점수(불확실도) 계산 파라미터.

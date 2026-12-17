@@ -64,6 +64,22 @@ def test_resume_looks_where_training_writes(cfg, tmp_path, monkeypatch):
     assert trainer.find_resume_point(cfg) == ("point", tmp_path / "runs" / "other")      # 적지 않으면 예전처럼 runs/
 
 
+def test_wsl_dataset_paths_differ_by_case(tmp_path):
+    """`~/datasets/Fire` 와 `~/datasets/fire` 는 리눅스에서 다른 세트다 — 전에는 Windows 규칙으로 접어 다른 프로젝트의 학습을 이어 하고 그
+    결과를 이쪽 운영 가중치로 올릴 수 있었다(2026-12-18 리뷰). Windows 꼴(드라이브·네트워크)은 어느 OS 에서 돌든 접는다."""
+    def same(a, b) -> bool:
+        point = trainer.ResumePoint(ckpt=tmp_path / "x.pt", epoch=1, total_epochs=9, run_dir=tmp_path, kind="last.pt", data=a)
+        return trainer.uses_dataset(point, b)
+
+    assert same("/home/u/datasets/fire/data.yaml", "/home/u/datasets/fire/data.yaml")
+    assert not same("/home/u/datasets/Fire/data.yaml", "/home/u/datasets/fire/data.yaml")
+    assert same(r"E:\Work\Dataset\data.yaml", "e:/work/dataset/data.yaml")
+    assert same(r"\\Server\share\data.yaml", "//server/share/data.yaml")
+    assert not same("", "/home/u/datasets/fire/data.yaml")
+    here = tmp_path / "Data" / "data.yaml"
+    assert same(str(here), here)                                        # 부르는 쪽은 Path 로도 준다
+
+
 def test_resume_in_overrides_never_reaches_a_new_training(cfg):
     """참이면 Ultralytics 가 실행 폴더의 가장 최근 last.pt 를 찾아 엉뚱한 학습을 잇는다 — 멈추고 알린다. 거짓은 조용히 뺀다."""
     from autolabel.wsl_train import hyp_tokens

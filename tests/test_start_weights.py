@@ -5,6 +5,7 @@
 - Windows·WSL 새 학습은 세트를 만들기 전에 멈춘다 — 분할·묶음·세트 폴더가 그대로다.
 - 자동 라벨링·예측 비교도 같은 글로 멈춘다. 운영 가중치로 도는 중이면 출발 가중치가 없어도 상관없다.
 - Ultralytics 가 받아 올 수 있는 공식 이름은 파일이 없어도 막지 않는다.
+- 폴더까지 적은 파일이 없으면 `weights/` 의 같은 이름을 대신 쓰지 않는다(2026-12-18 리뷰).
 """
 
 from __future__ import annotations
@@ -104,6 +105,28 @@ def test_a_file_that_is_there_passes(gone, tmp_path):
     (tmp_path / "weights").mkdir()
     (tmp_path / "weights" / "start_mine_10cls.pt").write_bytes(b"x")
     gone.check_base_weights()
+
+
+def test_a_missing_path_is_not_replaced_by_the_same_name_in_weights(cfg, store, approved, opened, tmp_path, monkeypatch):
+    """`D:/mine/best.pt` 가 없는데 `weights/best.pt` 가 있으면 — 전에는 그 파일(이름만 같은 다른 모델)에서 말없이 학습했다."""
+    from autolabel import config, projects
+
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(projects._config, "ROOT", tmp_path)
+    (tmp_path / "weights").mkdir()
+    for name in ("mine.pt", "yolo26m.pt"):
+        (tmp_path / "weights" / name).write_bytes(b"other model")
+    away = tmp_path / "unplugged"
+    for spec in (str(away / "mine.pt"), "unplugged/mine.pt", "./mine.pt", str(away / "yolo26m.pt")):
+        assert config.pretrained_path(spec) == spec                          # 그대로 — 다른 파일을 가리키지 않는다
+        assert not projects.weights_path(spec).exists()                      # 시작 모델 창도 '없다' 고 한다
+        cfg.raw["model"]["base"] = spec
+        with pytest.raises(FileNotFoundError, match="model.base"):
+            trainer.train(cfg, store)
+    assert opened == [] and untouched(cfg, store)
+    assert config.pretrained_path("mine.pt") == str(tmp_path / "weights" / "mine.pt")                # 이름만이면 전처럼
+    assert config.pretrained_path("weights/mine.pt") == str(tmp_path / "weights" / "mine.pt")
+    assert projects.weights_path("mine.pt") == tmp_path / "weights" / "mine.pt"
 
 
 def test_names_ultralytics_can_fetch_pass_without_a_file(cfg):

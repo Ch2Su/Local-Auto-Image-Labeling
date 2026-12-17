@@ -29,6 +29,7 @@ class IngestReport:
     unlabeled_status: dict = None  # type: ignore[assignment]  # 폴더 내 이미지의 실제 상태별 수
     coco: object | None = None    # COCO 로 읽은 경우의 상세 리포트
     unreadable: list[str] = None  # type: ignore[assignment]
+    bad_labels: list[str] = None  # type: ignore[assignment]  # 라벨 파일이 잘못돼 넣지 않은 YOLO 시드 — '파일: 까닭'(2026-12-18)
     # 내용이 이미 있는 이미지와 같아 등록하지 않은 것 (dupcheck.py). {path, same_as, same_boxes}
     duplicates: list[dict] = None  # type: ignore[assignment]
     # 출처 (provenance.py): 새로 넣은 이미지의 카메라별 수, 그중 촬영 시각을 못 찾은 수,
@@ -43,6 +44,8 @@ class IngestReport:
     def __post_init__(self) -> None:
         if self.unreadable is None:
             self.unreadable = []
+        if self.bad_labels is None:
+            self.bad_labels = []
         if self.unlabeled_status is None:
             self.unlabeled_status = {}
         if self.duplicates is None:
@@ -98,6 +101,11 @@ class IngestReport:
                 lines.append(f"  작업 배치 {other['id']} (폴더 스캔): 폴더에 있던 다른 새 이미지 {other['n']}장")
         if self.unreadable:
             lines.append(f"  읽지 못한 파일 {len(self.unreadable)}개: {self.unreadable[:5]}")
+        if self.bad_labels:
+            lines.append(f"  [경고] 라벨 파일이 잘못돼 넣지 않은 시드 {len(self.bad_labels)}장 — 고친 뒤 다시 스캔하면 들어갑니다:")
+            lines += [f"      {b}" for b in self.bad_labels[:10]]
+            if len(self.bad_labels) > 10:
+                lines.append(f"      … 외 {len(self.bad_labels) - 10}장")
         if self.duplicates:
             diff = sum(1 for d in self.duplicates if d["same_boxes"] is False)
             lines.append(
@@ -227,6 +235,24 @@ def classes_problem(cfg: Config, raw: dict | None = None) -> str:
     return f"설정 파일({cfg.path.name})의 {class_list_problem(listed)}"
 
 
+def _txt_classes(cfg: Config) -> list[str]:
+    """classes.txt 의 이름 목록(없으면 [])."""
+    if not cfg.classes_txt.exists():
+        return []
+    return [ln.strip() for ln in cfg.classes_txt.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def _seed_class_numbers(cfg: Config, store: Store) -> set[int] | None:
+    """YOLO 시드(.txt)의 클래스 번호로 쓸 수 있는 것 — DB 의 번호와, 이 스캔 뒤 `discover_classes` 가 쓸 목록(설정의 classes, 없으면
+    classes.txt)의 번호. 어디에도 목록이 없으면 None(첫 스캔 — 시드의 가장 큰 번호로 목록을 짓는다)."""
+    numbers = set(store.class_names_by_idx())
+    listed = config_classes(cfg)
+    if listed is not None:
+        numbers |= set(range(len(listed or _txt_classes(cfg))))
+    return numbers or None
+
+
 def discover_classes(cfg: Config, store: Store) -> list[str]:
     """클래스 목록 확정. 우선순위: config.yaml > classes.txt(DB 옆) > 시드 라벨에서 추론.
 
@@ -248,15 +274,10 @@ def discover_classes(cfg: Config, store: Store) -> list[str]:
         _write_listed(store, from_cfg, f"설정 파일({cfg.path.name})의 classes")
         return store.get_classes()
 
-    if cfg.classes_txt.exists():
-        names = [
-            ln.strip()
-            for ln in cfg.classes_txt.read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.lstrip().startswith("#")
-        ]
-        if names:
-            _write_listed(store, names, str(cfg.classes_txt))
-            return store.get_classes()
+    names = _txt_classes(cfg)
+    if names:
+        _write_listed(store, names, str(cfg.classes_txt))
+        return store.get_classes()
 
     existing = store.get_classes()
     if existing:
@@ -480,6 +501,7 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
         _ingest_coco(cfg, store, known, pending, report, flush_coco, guard, rename_classes)     # 마지막 묶음까지 넣는다
         return rest()
 
+    numbers = _seed_class_numbers(cfg, store)
     for img in iter_images(cfg.seed_images):
         resolved = str(img.resolve())
         if _key(resolved) in known:
@@ -492,7 +514,16 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
             report.unreadable.append(f"{img.name}: {exc}")
             continue
         txt = label_path_for(img, cfg.seed_images, cfg.seed_labels)
-        boxes = read_yolo_txt(txt, origin="seed")
+        # 시드는 검수 없이 승인으로 들어간다 — 라벨이 잘못된 장은 넣지 않고 알린다. 전에는 깨진 파일 하나가 스캔 전체를 멈췄고,
+        # 목록에 없는 번호(다른 데이터셋의 라벨)는 이름 없는 클래스로 승인됐다(2026-12-18 리뷰)
+        try:
+            boxes = read_yolo_txt(txt, origin="seed")
+            stray = sorted({b.cls for b in boxes} - numbers) if numbers is not None else []
+            if stray:
+                raise ValueError(f"{txt} 클래스 번호 {', '.join(map(str, stray))} 이(가) 이 프로젝트의 클래스 목록에 없습니다")
+        except (OSError, ValueError) as exc:
+            report.bad_labels.append(str(exc) if str(txt) in str(exc) else f"{txt}: {exc}")
+            continue
         if guard.blocked(resolved, boxes):
             continue              # 내용이 같은 이미지가 이미 있다 (리포트에 남는다)
         if not txt.exists():

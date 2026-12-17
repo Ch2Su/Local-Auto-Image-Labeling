@@ -3,6 +3,10 @@
 #
 #   bash <저장소>/wsl/sync_dataset.sh                  # 가시광
 #   bash <저장소>/wsl/sync_dataset.sh <원본 dataset> <WSL 폴더>   # 다른 프로젝트
+#   bash <저장소>/wsl/sync_dataset.sh <원본> <WSL 폴더> --checksum   # 크기·시각이 같아도 내용까지 견줘 복사(느리다)
+#
+# 복사하기 전에 sync_guard.py 가 <WSL 폴더> 를 본다 — 이 스크립트가 만든 사본으로 알아볼 수 없거나 원본과 겹치면 아무것도 바꾸지 않고
+# 멈춘다(아래 --delete 가 남의 파일을 지우지 않게).
 #
 # <저장소> 는 이 저장소를 WSL 에서 보는 경로다(예: C: 드라이브의 local_auto_labeling 이면 /mnt/c/local_auto_labeling).
 # 인자 없이 돌리면 이 스크립트가 있는 저장소의 data/visible/dataset 을 쓴다(전에는 /mnt/e 로 박혀 있었다).
@@ -26,6 +30,11 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"    # 이 스크립트(<저장소>/wsl/)의 한 단계 위
 SRC="${1:-$REPO/data/visible/dataset}"
 DST="${2:-$HOME/datasets/visible}"
+CHECK="${3:-}"
+if [ -n "$CHECK" ] && [ "$CHECK" != "--checksum" ]; then
+  echo "모르는 인자입니다: $CHECK (셋째 인자는 --checksum 뿐)"
+  exit 2
+fi
 
 if [ ! -f "$SRC/data.yaml" ]; then
   echo "데이터셋이 없습니다: $SRC/data.yaml"
@@ -33,7 +42,7 @@ if [ ! -f "$SRC/data.yaml" ]; then
   exit 1
 fi
 
-mkdir -p "$DST"
+python3 "$REPO/wsl/sync_guard.py" "$SRC" "$DST"      # 우리 사본이 아니면 여기서 멈춘다(set -e). 되면 폴더와 표식을 만든다
 
 # images/ 와 labels/ 를 각각 따로 맞춘다. --delete 를 **그 하위 폴더에만** 걸어서,
 # 분할이 바뀌어 사라진 파일은 지우고 그대로인 파일은 건너뛴다. 데이터셋 폴더는
@@ -46,7 +55,7 @@ echo "복사 중: $SRC  ->  $DST"
 rm -f "$DST/dataset_fingerprint.json"
 for sub in images labels; do
   mkdir -p "$DST/$sub"
-  rsync -a --delete --info=progress2 --exclude='*.npy' --exclude='*.cache' \
+  rsync -a --delete ${CHECK:+"$CHECK"} --info=progress2 --exclude='*.npy' --exclude='*.cache' \
         "$SRC/$sub"/ "$DST/$sub"/
 done
 # ignore/ — test 의 가릴 영역(채점에서 뺄 자리 그림, 2026-11-24). wsl/eval_test.py 가 라벨 폴더 옆의 이 폴더를 읽는다.
@@ -55,7 +64,7 @@ done
 # 영역을 지운 뒤에도 그 자리를 빼고 잰다. 위와 같이 --delete 는 이 하위 폴더에만 건다.
 mkdir -p "$DST/ignore"
 if [ -d "$SRC/ignore" ]; then
-  rsync -a --delete "$SRC/ignore"/ "$DST/ignore"/
+  rsync -a --delete ${CHECK:+"$CHECK"} "$SRC/ignore"/ "$DST/ignore"/
 else
   find "$DST/ignore" -mindepth 1 -delete
 fi

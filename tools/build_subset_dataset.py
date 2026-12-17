@@ -154,9 +154,7 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
     """고른 이미지를 전부 test 로. 가릴 영역은 채점에서 뺄 자리다(머리말) — 반 이상 가려진 박스는 라벨에서 빼고 칠할 자리를
     ignore/test/ 그림으로 남긴다. 그림은 원본 그대로이고, paint_masks 면 학습 세트처럼 칠한다(ignore 그림도 남긴다).
     이름은 `trainer.build_dataset` 과 같은 꼴(`<이름>__<경로 sha1 8자>`)."""
-    names = store.get_classes()
-    masks = store.masks_by_image()
-    records = store.approved_with_boxes()
+    records, masks, names = store.approved_snapshot()      # 한 시점으로 — 클래스 번호가 어긋나면 여기서 멈춘다
     n = boxes_n = masked = dropped_n = 0
     for row, boxes in records:
         src = Path(row["path"])

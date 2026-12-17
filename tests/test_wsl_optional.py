@@ -61,6 +61,11 @@ def test_supported_only_on_windows_with_the_scripts(monkeypatch, tmp_path):
     ok, why = wsl_train.supported("win32")
     assert not ok and "dataset_fingerprint.py" in why
     monkeypatch.undo()
+    # 복사 전에 대상 폴더를 보는 스크립트도(2026-12-18 리뷰) — 없으면 복사가 python3 오류로만 끝난다
+    monkeypatch.setattr(wsl_train, "SCRIPT_GUARD", tmp_path / "none" / "sync_guard.py")
+    ok, why = wsl_train.supported("win32")
+    assert not ok and "sync_guard.py" in why
+    monkeypatch.undo()
     assert wsl_train.SCRIPTS == ROOT / "wsl"                      # 개발 모드는 저장소의 wsl/
 
 

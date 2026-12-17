@@ -313,6 +313,23 @@ async function openSelInLabel() {
 
 /* ───────────────────────── 한꺼번에 바꾸기 ───────────────────────── */
 
+/** 이 화면이 바꾼 이미지의 편집 버전을 목록(G.items)에 맞춘다 — revs = {id: [바꾸기 전, 뒤]}. **목록이 든 버전이 '바꾸기 전' 과 같은
+ *  줄만** 올린다: 그 전에 다른 탭이 바꾼 줄까지 올리면, 보지 못한 박스를 '미라벨로' 가 지운다(서버의 409 가 막는 것). */
+function gTakeRevs(revs) {
+  for (const [id, pair] of Object.entries(revs || {})) {
+    const it = G.items[G.pos.get(Number(id))];
+    if (it && it.rev === pair[0]) it.rev = pair[1];
+  }
+}
+
+/** 여러 장을 바꾸기 앞의 저장(saveBeforeLeaving) — 그 저장이 라벨링 쪽 지금 이미지의 버전을 올렸으면 목록의 그 줄도 맞춘다. */
+async function gSaveFirst() {
+  const id = S.cur ? S.cur.id : null, was = curRev();
+  if (!(await saveBeforeLeaving())) return false;
+  if (S.cur && S.cur.id === id) gTakeRevs({ [id]: [was, curRev()] });
+  return true;
+}
+
 /** 바꾼 이미지의 행(이미지 보기·라벨링 목록·지금 이미지)을 fn 으로 고치고 다시 그린다. */
 function applyToRows(ids, fn) {
   const hit = new Set(ids);
@@ -427,7 +444,7 @@ async function bulkMaskTemplate(mode) {
         : "템플릿과 좌표가 같은 영역만 뺍니다 — 손으로 옮긴 영역은 남습니다.\n")
       + "상단 '변경 기록' → '일괄 수정 묶음' 에서 묶음째 되돌릴 수 있습니다. 계속할까요?")) return;
     // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 서버에서 바꾼 영역을 덮지 않게
-    if (!(await saveBeforeLeaving())) return;
+    if (!(await gSaveFirst())) return;
     let r;
     try {
       r = await api("/api/bulk/mask-template", { method: "POST", body: { ids, template_id: t.id, mode } });
@@ -436,6 +453,7 @@ async function bulkMaskTemplate(mode) {
       if (err.status === 404) loadMaskTemplates();        // 그새 지워졌다 — 목록에서도 뺀다
       return;
     }
+    gTakeRevs(r.revs);
     const skip = [
       r.unchanged && `이미 ${mode === "add" ? "있음" : "없음"} ${r.unchanged.toLocaleString()}`,
       r.aspect && `비율 다름 ${r.aspect.toLocaleString()}`,
@@ -527,7 +545,7 @@ async function bulkCamera() {
       + (plan.no_file ? `\n파일이 없는 ${plan.no_file.toLocaleString()}장은 경로만 바꿉니다.` : "")
       + "\n\n계속할까요?")) return;
     // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 옮기는 것은 박스가 아니지만, 남은 수정을 들고 이름이 바뀌지 않게
-    if (!(await saveBeforeLeaving())) return;
+    if (!(await gSaveFirst())) return;
     let r;
     try {
       r = await api("/api/bulk/camera", { method: "POST", body: { ids, camera: key } });
@@ -586,12 +604,23 @@ async function bulkUnlabel() {
   G.busy = true;
   try {
     // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 지운 박스를 되살리지 않게
-    if (!(await saveBeforeLeaving())) return;
+    if (!(await gSaveFirst())) return;
+    // 목록이 보인 편집 버전을 싣는다 — 목록을 받은 뒤 다른 탭·자동 라벨링이 바꾼 장이 하나라도 있으면 서버가 아무것도 지우지 않고
+    // 409 를 준다(2026-12-18 외부 리뷰 P1-03 — 전에는 확인창의 박스 수와 다른, 보지 못한 사람 박스까지 지웠다)
+    const revs = {};
+    for (const id of ids) {
+      const it = G.items[G.pos.get(id)];
+      if (it && Number.isInteger(it.rev)) revs[id] = it.rev;
+    }
     let r;
     try {
-      r = await api("/api/bulk/unlabel", { method: "POST", body: { ids } });
+      r = await api("/api/bulk/unlabel", { method: "POST", body: { ids, revs } });
     } catch (err) {
-      toast(`미라벨로 보내지 못했습니다: ${err.message}`, true);
+      if (!isConflict(err)) { toast(`미라벨로 보내지 못했습니다: ${err.message}`, true); return; }
+      const n = (err.data.stale || []).length;
+      toast(`그새 다른 탭이나 작업이 바꾼 이미지가 ${n ? `${n.toLocaleString()}장 ` : ""}있어 아무것도 지우지 않았습니다 — 목록을 새로 `
+        + "받았으니 확인한 뒤 다시 누르세요", true);
+      await galleryLoad();
       return;
     }
     applyToRows(r.done, (im) => { im.status = "unlabeled"; im.n_boxes = 0; im.uncertainty = 0; });

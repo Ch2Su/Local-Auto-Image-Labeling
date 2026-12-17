@@ -176,7 +176,7 @@ def cmd_prune(args) -> int:
     cfg, store = _setup(args)
     report = prune_missing(
         cfg, store, dry_run=args.dry_run,
-        max_ratio=1.1 if args.force else 0.5,
+        max_ratio=1.1 if args.force else 0.5, lost_folders=args.force,
     )
     print(report.summary())
     if args.dry_run and report.missing:
@@ -387,7 +387,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("prune", help="원본 파일이 사라진 DB 항목 삭제")
     sp.add_argument("--dry-run", action="store_true", help="지우지 않고 대상만 보여줌")
-    sp.add_argument("--force", action="store_true", help="절반 넘게 사라져도 강행")
+    sp.add_argument("--force", action="store_true", help="절반 넘게 사라졌거나 폴더째 없어진 것도 지움")
     sp.set_defaults(func=cmd_prune)
 
     sp = sub.add_parser("purge", help="휴지통 비우기 (원본 파일까지 영구 삭제)")

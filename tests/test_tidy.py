@@ -9,10 +9,15 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from autolabel import tidy
+from autolabel.store import Store
 from autolabel.tidy import prune_missing, purge_trashed, tidy_approved
 from helpers import box
 
@@ -114,12 +119,113 @@ def test_prune_deletes_only_rows_still_at_the_path_it_saw(cfg, store, put):
     keep = put("keep1.jpg", "approved"), put("keep2.jpg", "approved"), put("keep3.jpg", "approved")
     seen = [(i, store.get_image(i)["path"]) for i in (a, b)]
     store.update_path(b, cfg.labeled / "images" / "b.jpg")       # 그새 다른 곳으로 옮겨졌다
+    (cfg.labeled / "images").mkdir(parents=True)                 # 폴더는 있다 — 없으면 '폴더째 안 보임' 이라 남긴다(아래)
     assert store.delete_missing(seen) == 1
     assert store.get_image(a) is None and store.get_image(b) is not None
 
     Path(store.get_image(keep[0])["path"]).unlink()
     report = prune_missing(cfg, store, max_ratio=1.0)            # b 도 새 경로에 파일이 없다
     assert (report.missing, report.deleted) == (2, 2) and store.get_image(keep[1]) is not None
+
+
+# ───────────── 파일이 잠깐 안 보일 때의 prune (2026-12-18, 외부 리뷰 P1-05) ─────────────
+
+def backups(cfg) -> list[Path]:
+    return sorted(cfg.db.parent.glob(f"{cfg.db.name}.bak_prune_*"))
+
+
+def test_prune_holds_rows_whose_whole_folder_is_out_of_sight(cfg, store, put):
+    """드라이브·폴더가 잠깐 빠지면(이름을 바꿔도) 그 폴더의 장이 전부 '파일 없음' 이다 — 전체의 절반이 안 되면 전에는 라벨·변경
+    이력째 지웠다. 폴더째 안 보이는 장은 남기고 알린다. 폴더는 있는데 파일만 없는 장만 '지운 파일' 로 본다."""
+    keep = [put(f"keep{i}.jpg", "approved") for i in range(4)]
+    far = cfg.unlabeled / "cam-2"
+    away = [put_at(store, far / f"far{i}.jpg", "approved") for i in range(3)]
+    far.rename(far.with_name("cam-2-unplugged"))
+    Path(store.get_image(keep[0])["path"]).unlink()                # 사람이 지운 파일 하나
+
+    dry = prune_missing(cfg, store, dry_run=True)
+    assert (dry.missing, dry.deleted, dry.n_held) == (1, 0, 3) and "지울 대상입니다" in dry.summary()
+    assert backups(cfg) == []                                      # 보기만 — 사본도 뜨지 않는다
+
+    rep = prune_missing(cfg, store)
+    assert (rep.missing, rep.deleted, rep.held) == (1, 1, {str(far): 3})
+    assert store.get_image(keep[0]) is None
+    assert all(len(store.get_boxes(i)) == 1 for i in away + keep[1:])
+    assert "폴더째 보이지 않아 지우지 않은 항목 3개" in rep.summary() and "--force" in rep.summary()
+
+    far.with_name("cam-2-unplugged").rename(far)                   # 다시 연결했다 — 잃은 것이 없다
+    again = prune_missing(cfg, store)
+    assert (again.missing, again.n_held) == (0, 0) and "사라진 항목 없음" in again.summary()
+
+    shutil.rmtree(far)                                             # 폴더째 지운 것이 맞으면 --force
+    assert prune_missing(cfg, store, max_ratio=1.1, lost_folders=True).deleted == 3
+    assert [store.get_image(i) for i in away] == [None] * 3
+
+
+def test_prune_command_force_also_covers_lost_folders(cfg, store, put, monkeypatch, capsys):
+    from autolabel import cli
+
+    put("keep.jpg", "approved")
+    i = put_at(store, cfg.unlabeled / "cam-2" / "far.jpg", "approved")
+    shutil.rmtree(cfg.unlabeled / "cam-2")
+    monkeypatch.setattr(cli, "_setup", lambda args: (cfg, store))
+    args = SimpleNamespace(dry_run=False, force=False)
+    assert cli.cmd_prune(args) == 0 and store.get_image(i) is not None
+    assert "폴더째 보이지 않아" in capsys.readouterr().out
+    args.force = True
+    assert cli.cmd_prune(args) == 0 and store.get_image(i) is None
+
+
+def test_prune_looks_again_right_before_deleting(cfg, store, put, monkeypatch):
+    """목록을 훑은 뒤(사본을 뜨는 사이) 파일이 돌아온 장은 지우지 않는다."""
+    rows = [put(f"{k}.jpg", "approved") for k in "abcde"]
+    a, b = (Path(store.get_image(i)["path"]) for i in rows[:2])
+    a.unlink(), b.unlink()
+    real = tidy.copy_db
+
+    def slow_copy(src, dst):
+        out = real(src, dst)
+        b.write_bytes(b"jpeg back")                                # 사본을 뜨는 사이 돌아왔다
+        return out
+
+    monkeypatch.setattr(tidy, "copy_db", slow_copy)
+    rep = prune_missing(cfg, store)
+    assert (rep.missing, rep.deleted, rep.back) == (2, 1, 1)
+    assert store.get_image(rows[0]) is None and len(store.get_boxes(rows[1])) == 1
+    assert "1개를 지웠습니다" in rep.summary() and "1개는 남겼습니다" in rep.summary()
+
+
+def test_prune_copies_the_db_first_and_deletes_nothing_if_it_cannot(cfg, store, put, monkeypatch):
+    rows = [put(f"{k}.jpg", "approved") for k in "abc"]
+    Path(store.get_image(rows[0])["path"]).unlink()
+
+    def no_space(src, dst):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(tidy, "copy_db", no_space)
+        rep = prune_missing(cfg, store)
+    assert rep.deleted == 0 and "사본을 뜨지 못해" in rep.aborted and store.get_image(rows[0]) is not None
+
+    rep = prune_missing(cfg, store)
+    assert rep.deleted == 1 and backups(cfg) == [rep.backup] and str(rep.backup) in rep.summary()
+    assert len(Store(rep.backup).get_boxes(rows[0])) == 1          # 지운 장의 라벨이 사본에 있다
+
+
+def test_a_file_that_cannot_be_checked_is_not_gone(tmp_path, monkeypatch):
+    """권한·연결 오류는 '없음' 이 아니다 — `Path.exists` 는 그런 오류도 거짓(없음)으로 답한다."""
+    real = os.stat
+
+    def flaky(path, *a, **k):
+        if str(path).endswith("flaky.jpg"):
+            raise PermissionError(13, "network name is no longer available")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(tidy.os, "stat", flaky)
+    assert tidy._is_gone(str(tmp_path / "flaky.jpg")) is False
+    assert tidy._is_gone(str(tmp_path / "none.jpg")) is True
+    (tmp_path / "here.jpg").write_bytes(b"x")
+    assert tidy._is_gone(str(tmp_path / "here.jpg")) is False
 
 
 # ───────────── 프로젝트 데이터 폴더 밖의 파일 (2026-11-29, GPT-6.2 Astra 리뷰) ─────────────

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from autolabel.predictor import AutoLabeler
+from autolabel.predictor import AutoLabeler, LiveDetector
 
 from helpers import CLASSES
 
@@ -388,6 +388,41 @@ def test_hand_drawn_boxes_on_an_unlabeled_image_survive_autolabel(cfg, store, ad
     assert "사람이 그린 박스 2개를 1장에서" in report.summary()
     row = store.get_image(image_id)
     assert row["status"] == "pending" and row["uncertainty"] > 0     # 우선순위는 더한 예측의 신뢰도로
+
+
+def test_an_unreadable_picture_is_an_error_not_an_empty_prediction(cfg, store, add_image):
+    """못 읽는 그림이면 Ultralytics(8.4.228)는 예외 없이 결과를 **하나도** 안 준다 — 검출이 없는 그림(결과 하나·박스 0개)과 다르다.
+    전에는 같은 것으로 보아 검수 대기의 자동 박스를 지우고 '처리했다' 고 셌다(2026-12-18 외부 리뷰 P1-02)."""
+    auto = px_box(400, 500, 500, 600, CAR, origin="auto")
+    bad = image_with(store, add_image, "bad.jpg", [auto], status="pending")
+    none = image_with(store, add_image, "none.jpg", [auto], status="pending")
+    before = store.get_image(bad)
+    labeler = labeler_for(cfg, store)
+    real = labeler._model.predict
+
+    def predict(source=None, **kw):
+        if str(source).endswith("bad.jpg"):
+            return iter(())                                        # 결과 0개(그림을 못 읽음)
+        res = real(source, **kw)
+        if str(source).endswith("none.jpg"):                       # 결과 하나·박스 0개(검출 없음)
+            res[0].boxes = results.Boxes(torch.zeros((0, 6)), orig_shape=(H, W))
+        return res
+
+    labeler._model.predict = predict
+    report = labeler.run(statuses=("pending",))
+    assert report.errors == ["bad.jpg: 그림을 읽지 못함"] and report.processed == 1 and report.empty_images == 1
+    assert saved_of(store, bad) == [(CAR, "auto", None)] and store.box_history(bad) == []
+    assert store.get_image(bad)["rev"] == before["rev"]            # 상태·모델 이름도 그대로
+    assert saved_of(store, none) == []                             # 검출이 없는 것은 전과 같이 비운다
+
+
+def test_live_prediction_says_the_picture_could_not_be_read(cfg, store, add_image, monkeypatch):
+    """예측 비교(P)도 같은 빈 결과를 받는다 — 전에는 'list index out of range' 가 화면에 떴다."""
+    live = LiveDetector(cfg)
+    live._key = ("best.pt",)
+    monkeypatch.setattr(live, "_load", lambda device: SimpleNamespace(names=FakeModel.names, predict=lambda **kw: []))
+    with pytest.raises(RuntimeError, match="그림을 읽지 못했습니다: bad.jpg"):
+        live.predict(Path("bad.jpg"), CLASSES)
 
 
 def test_overlap_with_a_hand_drawn_box_ignores_the_class(cfg, store, add_image):

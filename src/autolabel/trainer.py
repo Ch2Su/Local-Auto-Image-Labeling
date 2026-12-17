@@ -254,7 +254,9 @@ def _folder_problem(folder: Path, final: Path, db: Path) -> str | None:
 # 학습 폴더에 남기는 '이 학습이 쓴 세트' 기록(이어 학습이 견준다). WSL 은 복사한 사본 옆에 같은 이름으로 두고 `train_wsl.py` 가 학습
 # 폴더로 옮긴다(그 스크립트의 RUN_RECORD — 고치면 둘 다).
 RUN_DATASET = "dataset_fingerprint.json"
-RECORD_VERSION = 2          # 2: 그림·ignore 도 내용 전부(2026-12-13). 번호가 없는 기록(1)은 크기만 쟀다 — 지문은 견주지 않는다
+# 2: 그림·ignore 도 내용 전부(2026-12-13) · 3: data.yaml 의 train·val·test 가 가리키는 곳도(2026-12-18). 번호가 다른 기록(없으면 1 — 크기만
+# 쟀다)은 지문을 견주지 않는다 — 클래스와 val 빌림만 본다
+RECORD_VERSION = 3
 
 
 def _file_sha256(path: Path) -> str:
@@ -279,16 +281,57 @@ def _class_names(root: Path) -> list[str] | None:
     return [str(n) for n in names] if isinstance(names, list) else None
 
 
+def _split_entries(root: Path) -> dict[str, list[str]]:
+    """data.yaml 의 train·val·test 가 가리키는 곳 — 세트 폴더 기준 글자(`images/val`)로. 적히지 않은 분할은 빠진다. `path` 는 담지 않는다
+    (Windows 와 WSL 이 다르다 — 그 아래를 가리키는 절대경로는 상대경로로 바꾼다)."""
+    try:
+        spec = yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8")) or {}
+        base = str(spec.get("path") or "").replace("\\", "/").rstrip("/")
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return {}
+    out: dict[str, list[str]] = {}
+    for split in ("train", "val", "test"):
+        value = spec.get(split)
+        rows = []
+        for item in value if isinstance(value, list) else [value] if value else []:
+            text = str(item).replace("\\", "/").rstrip("/")
+            if base and text.startswith(base + "/"):
+                text = text[len(base) + 1:]
+            while text.startswith("./"):
+                text = text[2:]
+            rows.append(text)
+        if rows:
+            out[split] = rows
+    return out
+
+
+def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str]:
+    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름."""
+    out: set[str] = set()
+    for entry in entries:
+        if entry.endswith(".txt"):
+            try:
+                lines = (root / entry).read_text(encoding="utf-8").splitlines()
+            except (OSError, ValueError):
+                continue
+            out |= {ln.strip().replace("\\", "/").rsplit("/", 1)[-1] for ln in lines if ln.strip()}
+        else:
+            head = "" if entry in ("", ".") else entry + "/"
+            out |= {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith("images/") and rel.startswith(head)}
+    return out
+
+
 def dataset_record(root: Path) -> dict:
     """학습 세트의 기록 — 내용 지문·클래스 이름(번호 순서)·val 을 train 에서 빌렸는가. **`wsl/dataset_fingerprint.py` 와 같은 값을
     낸다**(그 스크립트가 WSL 사본을 WSL 안에서 잰다 — 고치면 둘 다, `tests/test_resume_dataset.py`).
 
-    지문은 images·labels·ignore 의 파일마다 '세트 안 경로 + 내용의 SHA-256' 을 경로 **글자** 순서로 이은 것과 클래스 이름의 SHA-256 이다
+    지문은 images·labels·ignore 의 파일마다 '세트 안 경로 + 내용의 SHA-256' 을 경로 **글자** 순서로 이은 것과 data.yaml 의 클래스 이름·
+    train·val·test 가 가리키는 곳의 SHA-256 이다 — 파일이 그대로여도 `val: images/train` 으로 고치면 다른 세트다(2026-12-18 리뷰)
     (Windows 의 Path 비교는 대소문자를 안 가려 WSL 과 순서가 달라질 수 있다). 학습 캐시(.npy·.cache)와 표식은 뺀다(학습이 만들고
     지운다). 2026-12-12 리뷰 04 에서 라벨 바이트를, 2026-12-13 후속 리뷰 P2 에서 그림·ignore 도 내용 전부를 넣었다 — 전에는 크기만 봐서
     크기가 같은 채 바뀐 그림을 못 갈랐다. 승인 508장·747MB 를 통째로 해시하는 데 Windows 2.0초(캐시에 있으면 0.7초)·WSL 1.9초였다(같은 날
     실측 — 사용자 결정 '비용이 크지 않으면 앞뒤 64KB 대신 전체').
-    val 을 빌렸는지는 폴더로 안다 — 빌린 세트만 val 의 그림이 train 에도 있다(`_write_dataset`).
+    val 을 빌렸는지는 **data.yaml 이 실제로 가리키는 그림**으로 안다 — 빌린 세트만 val 의 그림이 모두 train 에도 있다(`_write_dataset`).
     """
     files: dict[str, Path] = {}
     for sub in _SET_DIRS:
@@ -297,18 +340,18 @@ def dataset_record(root: Path) -> dict:
             for p in base.rglob("*"):
                 if p.is_file() and p.suffix not in _CACHE_SUFFIXES:
                     files[p.relative_to(root).as_posix()] = p
+    splits = _split_entries(root)
+    lists = {e: root / e for rows in splits.values() for e in rows if e.endswith(".txt") and (root / e).is_file()}
+    measured = files | lists
     h = hashlib.sha256()
-    for rel in sorted(files):
-        h.update(rel.encode("utf-8") + b"\0" + _file_sha256(files[rel]).encode("ascii") + b"\n")
+    for rel in sorted(measured):
+        h.update(rel.encode("utf-8") + b"\0" + _file_sha256(measured[rel]).encode("ascii") + b"\n")
     names = _class_names(root)
-    h.update(json.dumps(names, ensure_ascii=False).encode("utf-8"))
-
-    def pictures(split: str) -> set[str]:
-        return {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith(f"images/{split}/")}
-
-    val = pictures("val")
+    h.update(json.dumps([names, splits], ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    val = _pictures(root, files, splits.get("val", ["images/val"]))
+    train = _pictures(root, files, splits.get("train", ["images/train"]))
     return {"version": RECORD_VERSION, "fingerprint": h.hexdigest(), "names": names,
-            "val_borrowed": bool(val) and val <= pictures("train")}
+            "val_borrowed": bool(val) and val <= train}
 
 
 def dataset_fingerprint(root: Path) -> str:
@@ -375,7 +418,7 @@ def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = Non
                 flush=True,
             )
     elif then:
-        print("  이 학습의 세트 기록은 옛 꼴이라(그림을 크기로만 쟀다) 내용은 견주지 않았습니다.", flush=True)
+        print("  이 학습의 세트 기록은 옛 꼴이라(지문에 담은 것이 지금과 다르다) 내용은 견주지 않았습니다.", flush=True)
     else:
         print("  이 학습에는 세트 기록이 없어(기록을 남기기 전의 학습) 같은 세트인지 견주지 못했습니다.", flush=True)
     borrowed = bool(then and then.get("val_borrowed")) or bool(now.get("val_borrowed"))
@@ -431,8 +474,9 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
     전처럼 DB 에 남는다."""
     root = cfg.dataset
 
-    classes = store.get_classes()
-    if not classes:
+    # 번호에 빈 자리가 있거나 승인 박스가 목록 밖 번호를 쓰면 분할·옛 세트를 건드리기 전에 멈춘다. 세트에 쓰는 이름은 이것이 아니라
+    # _write_dataset 이 박스와 한 시점으로 읽은 것이다(store.approved_snapshot)
+    if not store.label_classes():
         raise RuntimeError("클래스 목록이 비어 있습니다. 먼저 'scan'을 실행하세요.")
 
     # 승인이 있는지만 센다 — 행·박스는 분할을 마친 뒤 _write_dataset 이 한 시점으로 읽는다(전에는 여기서도 승인 이미지·박스를
@@ -452,7 +496,7 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
         work.mkdir(parents=True)
         # 표식을 **먼저** 남긴다 — 도중에 멈춘 잔재도 다음 만들기가 제 것으로 알아보고 치운다(export._prepare 와 같은 까닭)
         (work / DATASET_MARKER).write_text(json.dumps(_marker_for(cfg, root), ensure_ascii=False), encoding="utf-8")
-        report = _write_dataset(cfg, store, work, root, classes)
+        report = _write_dataset(cfg, store, work, root)
         _swap_in(work, root)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)       # 바꿔 끼우기 전에 멈췄으면 옛 세트는 그대로다(_swap_in 이 되돌린다)
@@ -460,19 +504,20 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
     return report
 
 
-def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: list[str]) -> BuildReport:
+def _write_dataset(cfg: Config, store: Store, root: Path, final: Path) -> BuildReport:
     """`root`(옆 작업 폴더)에 세트를 쓴다. `final` 은 바꿔 끼운 뒤의 자리 — `data.yaml` 과 보고의 경로에 쓴다."""
     hardlink = bool(cfg.get("train.hardlink_images", False))
-    report = BuildReport(classes=list(classes))
+    report = BuildReport()
 
     # train/val 배정은 DB 에 고정돼 있다. 새로 승인된 것만 계층화로 채운다(split.py).
     assign, split_report = ensure_splits(cfg, store)
     report.split = split_report
-    # 배정을 마친 **뒤에** 행·박스·가릴 영역을 한 시점으로 다시 읽는다 — 전에는 분할 전에 읽은 행에 분할
+    # 배정을 마친 **뒤에** 행·박스·가릴 영역·클래스 이름을 한 시점으로 다시 읽는다 — 전에는 분할 전에 읽은 행에 분할
     # 뒤 따로 읽은 영역을 붙여, 그 사이(옛 학습 캐시를 지우는 몇 초) 승인을 푼 이미지에서 `assign[id]` KeyError 로 학습이 멈추거나,
     # 고친 이미지가 옛 박스 + 새 영역으로 들어갔다. 분할은 그 시점의 행에 적힌 것(없으면 방금 배정한 것), 둘 다 없으면 그사이 승인된
     # 것이라 이번 세트에서 뺀다(다음 학습이 넣는다).
-    records, masks = store.approved_snapshot()
+    records, masks, classes = store.approved_snapshot()
+    report.classes = list(classes)
     root.mkdir(parents=True, exist_ok=True)
 
     for row, boxes in records:
@@ -519,7 +564,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path, classes: 
             report.train += 1
         report.boxes += len(boxes)
         for b in boxes:
-            name = classes[b.cls] if 0 <= b.cls < len(classes) else f"cls_{b.cls}"
+            name = classes[b.cls]               # 목록 밖 번호는 approved_snapshot 이 막았다
             report.per_class[name] = report.per_class.get(name, 0) + 1
             by = report.per_split.setdefault(name, {"train": 0, "val": 0, "test": 0})
             by[split if split in by else "train"] += 1
@@ -692,10 +737,18 @@ def uses_dataset(point: ResumePoint, data_yaml: str | Path) -> bool:
     가장 최근 폴더가 다른 프로젝트 것일 때 그 학습을 이어서 돌리고, 끝나면
     `promote_weights()` 가 **이쪽 운영 가중치를 그 결과로 덮어쓴다.** 폴더 이름은
     config 로 바뀌므로 믿지 않고, 체크포인트에 적힌 데이터셋 경로로 가른다.
-    Windows 경로(E:\\...)와 WSL 경로(/home/...) 둘 다 받는다.
+    Windows 경로(E:\\...)와 WSL 경로(/home/...) 둘 다 받는다 — **대소문자를 접는 것은 Windows 꼴뿐이다.** WSL(리눅스)에서는
+    `~/datasets/Fire` 와 `~/datasets/fire` 가 다른 세트인데, 전에는 Windows 의 규칙으로 접어 같은 것으로 봤다(2026-12-18 리뷰).
     """
-    norm = lambda s: os.path.normcase(str(s).replace("\\", "/").rstrip("/"))
-    return bool(point.data) and norm(point.data) == norm(data_yaml)
+    return bool(point.data) and _data_path(point.data) == _data_path(data_yaml)
+
+
+def _data_path(path: str | Path) -> str:
+    """세트 경로를 견줄 글자 — 드라이브(`E:\\`)·네트워크(`\\\\서버`) 경로는 대소문자·역슬래시를 접고, 그 밖(`/…`)은 글자 그대로."""
+    text = path.as_posix() if isinstance(path, Path) else str(path)
+    if re.match(r"[A-Za-z]:|\\\\|//", text):
+        return text.replace("\\", "/").rstrip("/").lower()
+    return text.rstrip("/")
 
 
 def _ckpt_finished(path: Path) -> bool:

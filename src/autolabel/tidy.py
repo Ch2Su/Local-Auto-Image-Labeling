@@ -30,7 +30,7 @@ from typing import Callable
 
 from .config import Config, inside
 from .provenance import is_camera_key
-from .store import Store
+from .store import Store, copy_db, free_backup_path
 from .yolo_io import plain_image_open, write_yolo_txt
 
 ProgressFn = Callable[[int, int, str], None]
@@ -187,21 +187,43 @@ class PruneReport:
     by_status: dict = field(default_factory=dict)
     samples: list[str] = field(default_factory=list)
     aborted: str | None = None
+    # 파일이 든 폴더째 안 보여(드라이브·폴더가 빠졌거나 이름이 바뀌었다) '지운 파일' 인지 알 수 없어 남긴 행 — {폴더: 장수}.
+    held: dict[str, int] = field(default_factory=dict)
+    back: int = 0                       # 지우려는 사이 파일이 돌아왔거나 행의 경로가 바뀌어 남긴 것
+    backup: Path | None = None          # 지우기 전에 뜬 DB 사본
+
+    @property
+    def n_held(self) -> int:
+        return sum(self.held.values())
+
+    def held_text(self) -> str:
+        """폴더째 안 보여 남긴 행의 안내 — 없으면 ''."""
+        if not self.held:
+            return ""
+        shown = ", ".join(f"{d} {n}장" for d, n in sorted(self.held.items(), key=lambda kv: -kv[1])[:3])
+        more = f" 외 폴더 {len(self.held) - 3}곳" if len(self.held) > 3 else ""
+        return (f"폴더째 보이지 않아 지우지 않은 항목 {self.n_held}개 ({shown}{more}) — 드라이브를 연결하거나 폴더를 제자리에 두세요. "
+                "정말 지운 폴더면 labeler.py prune --force 로 지웁니다")
 
     def summary(self) -> str:
+        held = [self.held_text()] if self.held else []
         if self.aborted:
-            return f"정리를 중단했습니다: {self.aborted}"
+            return "\n".join([f"정리를 중단했습니다: {self.aborted}", *held])
         if not self.missing:
-            return f"원본이 사라진 항목 없음 ({self.checked}장 확인)"
+            return "\n".join([f"원본이 사라진 항목 없음 ({self.checked}장 확인)", *held])
         detail = ", ".join(f"{k} {v}" for k, v in sorted(self.by_status.items()))
-        verb = "지웠습니다" if self.deleted else "지울 대상입니다"
-        lines = [
-            f"원본 파일이 없는 DB 항목 {self.missing}개를 {verb} (박스 {self.boxes}개)",
-            f"  상태별: {detail}",
-        ]
+        if self.backup is None:
+            head = f"원본 파일이 없는 DB 항목 {self.missing}개를 지울 대상입니다 (박스 {self.boxes}개)"
+        else:
+            head = f"원본 파일이 없는 DB 항목 {self.deleted}개를 지웠습니다 (대상의 박스 {self.boxes}개)"
+        lines = [head, f"  상태별: {detail}"]
         if self.samples:
             lines.append(f"  예: {self.samples[:3]}")
-        return "\n".join(lines)
+        if self.back:
+            lines.append(f"  지우려는 사이 파일이 돌아왔거나 옮겨진 {self.back}개는 남겼습니다")
+        if self.backup is not None:
+            lines.append(f"  지우기 전 DB 사본: {self.backup}")
+        return "\n".join(lines + held)
 
 
 @dataclass
@@ -311,20 +333,34 @@ def prune_missing(
     *,
     dry_run: bool = False,
     max_ratio: float = 0.5,
+    lost_folders: bool = False,
 ) -> PruneReport:
     """이미지 파일이 사라진 DB 항목을 지운다.
 
     사람이 탐색기에서 이미지를 지우면 DB에는 그대로 남아 목록과 개수가 어긋난다.
 
-    안전장치: 전체의 max_ratio 를 넘게 사라졌으면 지우지 않고 멈춘다. 드라이브가
-    연결되지 않았거나 경로 설정이 틀린 상황에서 DB를 통째로 날리는 것을 막는다.
+    안전장치 (아래 셋은 2026-12-18 외부 리뷰 P1-05 — 전에는 앞의 것뿐이라, 이미지의 일부만 든 드라이브·폴더가 잠깐 빠지면 그 장들이
+    라벨·변경 이력째 지워졌다):
+    - 전체의 max_ratio 를 넘게 사라졌으면 지우지 않고 멈춘다. 드라이브가 연결되지 않았거나 경로 설정이 틀린 상황에서 DB를 통째로
+      날리는 것을 막는다.
+    - **파일이 든 폴더째 안 보이는 행은 지우지 않고 알린다**(`held`) — 폴더는 있는데 파일만 없을 때만 '지운 파일' 로 본다. 폴더째 지운
+      것이 맞으면 `lost_folders`(명령줄의 `prune --force`).
+    - 지우기 전에 DB 사본을 뜬다(못 뜨면 지우지 않는다).
+    - 지우는 트랜잭션 안에서 파일이 아직 없는지 다시 본다(`store.delete_missing`).
     """
     report = PruneReport()
     victims: list[tuple[int, str]] = []
+    folders: dict[Path, bool] = {}          # 폴더가 보이는가 — 장마다 다시 묻지 않게
 
     for row in store.list_images(status="all", limit=10**9):
         report.checked += 1
-        if Path(row["path"]).exists():
+        if not _is_gone(row["path"]):
+            continue
+        folder = Path(row["path"]).parent
+        if folder not in folders:
+            folders[folder] = folder.is_dir()
+        if not folders[folder] and not lost_folders:
+            report.held[str(folder)] = report.held.get(str(folder), 0) + 1
             continue
         report.missing += 1
         report.boxes += int(row["n_boxes"])
@@ -346,8 +382,27 @@ def prune_missing(
         return report
 
     if not dry_run:
-        report.deleted = store.delete_missing(victims)     # 그때 본 경로 그대로인 행만(그새 옮겨진 행은 남긴다)
+        try:
+            report.backup = copy_db(store.db_path, free_backup_path(store.db_path, "prune"))
+        except Exception as exc:
+            report.aborted = f"지우기 전의 DB 사본을 뜨지 못해({exc}) 아무것도 지우지 않았습니다."
+            return report
+        # 그때 본 경로 그대로이고 파일이 아직 없는 행만(그새 옮겨진 행·파일이 돌아온 행은 남긴다)
+        report.deleted = store.delete_missing(victims, gone=_is_gone)
+        report.back = len(victims) - report.deleted
     return report
+
+
+def _is_gone(path: str) -> bool:
+    """그 자리에 파일이 **없는 것이 확실한가** — '없음' 이라는 답을 받은 때만 참이다. 권한·연결 오류로 확인하지 못한 것은 거짓
+    (`Path.exists` 는 그런 오류도 '없음' 이라 한다 — 잠깐 끊긴 네트워크 드라이브의 행을 지울 수 있었다)."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def _free_name(img_dir: Path, lbl_dir: Path, src: Path) -> tuple[str, Path]:
