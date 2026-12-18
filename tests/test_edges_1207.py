@@ -245,6 +245,37 @@ def test_close_pairs_distance_edge_and_blocks():
     assert close_pairs([], []) == []
 
 
+def test_close_pairs_finds_exactly_what_the_bit_by_bit_comparison_found():
+    """2026-12-18 2차 리뷰 P3-02 — 비트를 하나씩 펼쳐 견주던 것(block × N × 64 바이트)을 64비트 XOR 의 1 비트 수로 바꾸고 쌍을 차례로
+    내게 했다. 같은 쌍을 같은 차례로 내는가 — 옛 식을 그대로 옮겨 둔 것과 견준다(높은 비트·같은 해시·블록 경계 포함)."""
+    import random
+
+    import numpy as np
+
+    from autolabel.grouping import close_pairs, iter_close_pairs
+
+    def old(ids, hashes, max_dist, block):
+        arr = np.array([int(x, 16) for x in hashes], dtype=np.uint64)
+        bits = np.unpackbits(arr.view(np.uint8).reshape(-1, 8)[:, ::-1], axis=1)
+        out = []
+        for s in range(0, len(ids), block):
+            e = min(s + block, len(ids))
+            d = (bits[s:e, None, :] != bits[None, :, :]).sum(axis=2)
+            out += [(ids[s + a], ids[b]) for a, b in np.argwhere(d <= max_dist) if s + a < b]
+        return out
+
+    rng = random.Random(1207)
+    base = [rng.getrandbits(64) for _ in range(12)]
+    vals = [v ^ sum(1 << rng.randrange(64) for _ in range(rng.randrange(5))) for v in base for _ in range(25)]
+    vals += [0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFE, 0x8000000000000000, 0, 0]
+    hashes = [f"{v:016x}" for v in vals]
+    ids = [1000 + 3 * k for k in range(len(vals))]
+    for max_dist, block in ((0, 7), (2, 64), (6, 512), (3, 1)):
+        want = old(ids, hashes, max_dist, block)
+        assert close_pairs(ids, hashes, max_dist, block) == want and list(iter_close_pairs(ids, hashes, max_dist, 97)) == want
+    assert len(old(ids, hashes, 6, 512)) > 100
+
+
 def test_phone_names_count_seconds_of_the_day():
     from autolabel.grouping import name_series
 

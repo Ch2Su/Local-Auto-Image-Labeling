@@ -29,11 +29,26 @@ def test_mixed_box_and_polygon_rows_are_both_read(tmp_path):
     p.write_text("0 0.5 0.5 0.25 0.25\n"
                  "2 0.125 0.125 0.375 0.125 0.375 0.375 0.125 0.375\n"
                  "\n"
-                 "5 0.5 0.5 0.0 0.25\n",                 # 폭 0 — 버린다
+                 "5 0.5 0.5 0.00005 0.25\n",             # 넓이는 있지만 1e-4 아래 — 전처럼 뺀다(폭 0 은 아래 — 오류다)
                  encoding="utf-8")
     got = read_yolo_txt(p)
     assert [(b.cls, b.cx, b.cy, b.w, b.h) for b in got] == [(0, 0.5, 0.5, 0.25, 0.25), (2, 0.25, 0.25, 0.25, 0.25)]
     assert all(b.origin == "seed" for b in got)
+
+
+@pytest.mark.parametrize("row", [
+    "5 0.5 0.5 0.0 0.25",              # 폭 0
+    "2 0.2 0.1 -0.1 0.2",              # 폭이 음수
+    "1 400 100 70 80",                 # 0~1 자리에 픽셀 좌표 — 잘라 넣으면 이미지 밖이다
+    "1 2.0 0.5 0.2 0.2",               # 이미지 오른쪽 밖
+    "3 0.1 0.1 0.1 0.1 0.1 0.3",       # 한 점으로 모인 폴리곤(폭 0)
+])
+def test_a_box_with_no_area_inside_the_image_is_an_error_not_dropped(tmp_path, row):
+    """2026-12-18 2차 리뷰 P1-04 — 넓이가 없거나 이미지와 전혀 안 겹치는 박스를 조용히 빼서, 그것뿐인 시드가 배경으로 승인됐다."""
+    p = tmp_path / "bad.txt"
+    p.write_text(f"0 0.5 0.5 0.25 0.25\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bad\.txt:2 이미지 안에 넓이가 없는 박스"):
+        read_yolo_txt(p)
 
 
 def test_short_row_names_the_file_and_line(tmp_path):
@@ -338,3 +353,39 @@ def test_seed_numbers_follow_the_list_the_scan_will_write(cfg, tmp_path):
     first = Store(tmp_path / "first.db")
     assert ingest(cfg, first).bad_labels == []
     assert discover_classes(cfg, first) == ["class_0", "class_1", "class_2"]
+
+
+def test_a_seed_whose_only_box_is_outside_the_picture_is_not_approved_as_background(cfg, store):
+    """2026-12-18 2차 리뷰 P1-04 재현 — 픽셀 좌표 줄과 폭이 음수인 줄만 있는 시드가 박스 0개 '승인' 으로 들어가 배경으로 학습됐다. 이제
+    넣지 않고 '넣지 않은 시드' 로 알린다. 빈 라벨 파일(일부러 둔 배경)은 전처럼 승인된다."""
+    from autolabel.ingest import ingest
+
+    seeds(cfg, wrong="1 400 100 70 80\n2 0.2 0.1 -0.1 0.2\n", background="")
+    report = ingest(cfg, store)
+    assert scanned(store) == {"background.jpg": ("approved", [])}
+    assert len(report.bad_labels) == 1 and "wrong.txt:1" in report.bad_labels[0]
+
+
+def test_a_seed_is_not_approved_into_a_class_swapped_in_while_the_scan_ran(cfg, store):
+    """2026-12-18 2차 리뷰 P1-03 — 시드 라벨(.txt)의 번호는 스캔을 시작할 때 목록과 견주고 넣을 때는 다시 보지 않았다. 그사이 다른
+    프로세스(다른 DB 연결)가 맨 끝 클래스 'extra' 를 지우고 'wrong' 을 더하면 같은 번호 10 을 이어받아, 'extra' 로 그린 박스가 'wrong' 으로
+    승인됐다. 이제 넣는 트랜잭션이 이름까지 견줘 그 묶음을 넣지 않고 멈춘다(COCO 시드와 같다)."""
+    from autolabel.ingest import ingest
+    from autolabel.store import Store
+
+    store.add_class("extra")                              # 화면에서 더한 클래스 — 번호 10
+    seeds(cfg, a="10 0.5 0.5 0.2 0.2\n")
+    real = store.ingest_batch
+    other = Store(cfg.db)
+
+    def swap_first(items, **kw):
+        if items and kw.get("check_classes") is not None and not getattr(swap_first, "done", False):
+            swap_first.done = True
+            other.remove_last_class(10, "extra")
+            other.add_class("wrong")                      # 같은 번호 10
+        return real(items, **kw)
+
+    store.ingest_batch = swap_first
+    with pytest.raises(RuntimeError, match="클래스 목록이 바뀌었습니다 — 번호 10"):
+        ingest(cfg, store)
+    assert scanned(store) == {} and store.class_names_by_idx()[10] == "wrong"

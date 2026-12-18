@@ -59,6 +59,67 @@ def test_purge_leaves_an_image_restored_while_it_runs(cfg, store, put):
     assert "휴지통에서 꺼낸 이미지 1장" in report.summary()
 
 
+def test_purge_deletes_only_the_trash_the_confirm_box_showed(cfg, store, put):
+    """2026-12-18 2차 리뷰 P1-01 — 확인창이 휴지통 1장을 보인 뒤 다른 탭이 한 장을 더 버리고, 또 한 장을 꺼냈다가 다시 버렸다. 전에는
+    작업이 시작될 때의 휴지통 전부를 지워 확인하지 않은 원본까지 사라졌다. 이제 확인창이 본 {id: 편집 버전} 그대로인 장만 지운다."""
+    a, b = put("a.jpg", "trashed"), put("b.jpg", "trashed")
+    seen = store.trashed_revs()                       # 확인창이 본 휴지통: a·b
+    c = put("c.jpg", "trashed")                       # 다른 탭이 그 뒤에 버렸다
+    store.set_status(b, "pending")                    # 꺼냈다가
+    store.set_status(b, "trashed")                    # 다시 버렸다 — 같은 장수, 다른 판
+    paths = {i: Path(store.get_image(i)["path"]) for i in (a, b, c)}
+
+    report = purge_trashed(cfg, store, only=seen)
+
+    assert store.get_image(a) is None and not paths[a].exists()
+    for kept in (b, c):
+        assert store.get_image(kept)["status"] == "trashed" and paths[kept].exists()
+    assert (report.rows_deleted, report.newer, report.kept) == (1, 2, 0)
+    assert "확인한 뒤 휴지통에 들어온(꺼냈다 다시 버린) 이미지 2장" in report.summary()
+
+
+def test_purge_counts_a_confirmed_image_taken_out_before_the_job_as_kept(cfg, store, put):
+    """확인창이 본 장을 작업이 시작되기 전에 꺼냈다 — 지우지 않고 '꺼낸 이미지' 로 센다(휴지통 목록에 아예 없다)."""
+    a, b = put("a.jpg", "trashed"), put("b.jpg", "trashed")
+    seen = store.trashed_revs()
+    store.set_status(b, "pending")
+
+    report = purge_trashed(cfg, store, only=seen)
+
+    assert store.get_image(a) is None and store.get_image(b)["status"] == "pending"
+    assert (report.rows_deleted, report.kept, report.newer) == (1, 1, 0)
+
+
+def test_the_purge_endpoint_takes_only_the_listed_trash(cfg, store, put):
+    """서버 — `GET /api/trash` 가 준 목록을 싣지 않은 요청(옛 화면)은 아무것도 지우지 않고 400, 실은 요청은 그 장들만 지운다."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    a = put("a.jpg", "trashed")
+    with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860") as client:
+        listed = client.get("/api/trash").json()["items"]
+        assert listed == [{"id": a, "rev": store.get_image(a)["rev"]}]
+        b = put("b.jpg", "trashed")                   # 확인창을 연 뒤에 들어왔다
+
+        for body in ({}, {"items": None}, {"items": []}):
+            res = client.post("/api/jobs/purge", json=body)
+            assert res.status_code == 400, (body, res.text)
+        assert store.get_image(a) is not None and store.get_image(b) is not None
+
+        job = client.post("/api/jobs/purge", json={"items": listed}).json()
+        for _ in range(3000):
+            got = client.get(f"/api/jobs/{job['id']}").json()
+            if got["status"] != "running":
+                break
+            threading.Event().wait(0.02)
+        assert got["status"] == "done", got
+        assert got["result"]["deleted"] == 1 and got["result"]["newer"] == 1
+    assert store.get_image(a) is None and store.get_image(b)["status"] == "trashed"
+
+
 def test_purge_keeps_the_row_when_the_file_cannot_be_deleted(cfg, store, put, monkeypatch):
     a, b = put("a.jpg", "trashed"), put("b.jpg", "trashed")
     stuck = Path(store.get_image(a)["path"])

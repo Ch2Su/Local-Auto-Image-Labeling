@@ -9,7 +9,10 @@
 **그 폴더 안의 작업 폴더(`.export_building`)에 다 만든 뒤 바꿔 끼운다**(2026-12-18 외부 리뷰 P2-03 — 학습 세트 만들기와 같은 까닭).
 전에는 지난번 것을 먼저 비우고 써서, 도중에 멈추면(깨진 그림·디스크 부족) 지난번 내보내기가 사라지고 몇 장만 남았다. 이제는 멈추면
 지난번 것(표식까지)이 그대로다. 바꿔 끼우는 것은 내보내기가 쓰는 이름(`_ENTRIES`)뿐이라 그 폴더에 사람이 둔 다른 파일은 남는다.
-만드는 동안 디스크는 두 벌만큼 쓴다.
+만드는 동안 디스크는 두 벌만큼 쓴다. **만들고 바꿔 끼우는 동안 그 폴더의 `.export.lock` 을 잠근다**(`folder_lock` — 2026-12-18 2차 리뷰
+P1-02: 서버와 CLI 가 같은 폴더로 동시에 내보내면 서로의 작업 폴더를 지워 빈 결과가 '끝남' 으로 남았다). 잠겨 있으면 기다리지 않고
+멈춘다. **그림까지 내보내는데 원본을 하나도 못 찾아 한 장도 못 썼으면 바꿔 끼우지 않는다**(같은 리뷰 P2-06 — 외장 드라이브를 뺀 채 다시 내보내면 지난번
+결과가 빈 결과로 바뀌었다).
 
 **저장소 안에 내보내면 그 폴더에 `.gitignore`(`*`)를 둔다**. 자동 커밋 훅이 턴마다
 `git add -A` 를 하므로, 기본값(`export/`, 무시됨)이 아닌 폴더로 내보낸 라벨·이미지 수천 개가 커밋되려
@@ -35,6 +38,7 @@ from pathlib import Path
 import yaml
 
 from .config import Config, inside, resolve
+from .folder_lock import hold
 from .paths import APP
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SPLITS
@@ -42,6 +46,7 @@ from .store import Store
 from .yolo_io import write_yolo_txt
 
 MARKER = "export_info.json"
+LOCK = ".export.lock"                                   # 만들고 바꿔 끼우는 동안 잠그는 파일(folder_lock) — 늘 남는다, '빈 폴더' 판단에서 뺀다
 _WORK, _OLD = ".export_building", ".export_old"        # 내보낼 폴더 **안**의 작업 폴더 — 같은 디스크라 이름 바꾸기로 끼운다
 # 내보내기가 쓰는 이름 — 바꿔 끼울 때 이것만 옮긴다(표식은 따로 쓴다). labels.cache 는 그 폴더로 학습한 Ultralytics 가 남긴 것이다: 캐시
 # 열쇠가 파일 경로·크기 합이라, 클래스 번호만 바뀐 라벨(크기가 같다)로 다시 내보내면 옛 라벨을 그대로 읽는다 — 함께 치운다
@@ -120,12 +125,11 @@ def project_overlap(out_dir: Path, cfg: Config) -> Path | None:
     return None
 
 
-def _prepare(out_dir: Path, cfg: Config) -> bool:
-    """쓸 폴더를 준비한다(빈 작업 폴더 `_WORK` 까지). 지난번 내보내기가 들어 있으면 True — **그것은 아직 건드리지 않는다**.
+def _check(out_dir: Path, cfg: Config) -> bool:
+    """쓸 수 있는 폴더인가만 본다(아무것도 쓰지 않는다) — 안 되면 RuntimeError. 지난번 내보내기가 들어 있으면 True.
 
     이 함수가 만든 폴더(표식 파일이 있음)에만 쓴다. 표식 없이 무언가 들어 있는 폴더는
-    다른 용도일 수 있어 건드리지 않고 멈춘다. 새 폴더에 표식을 **먼저** 남기는 이유: 끝에만 쓰면
-    첫 내보내기가 도중에 죽었을 때 표식 없는 폴더가 남아 다음 내보내기가 거절된다.
+    다른 용도일 수 있어 건드리지 않고 멈춘다. 잠금을 잡기 **전에도** 부른다 — 남의 폴더에 잠금 파일을 남기지 않게.
     """
     again = False
     clash = project_overlap(out_dir, cfg)
@@ -133,7 +137,7 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
         raise RuntimeError(
             f"{out_dir} 는 프로젝트 데이터 폴더({clash})와 겹쳐 내보내지 않습니다 — 내보내기는 다시 쓸 때 images/·labels/ 를 "
             "통째로 비우므로, 정리(labeled)·미라벨·DB 폴더와 겹치면 원본이 지워질 수 있습니다. 다른 폴더를 고르세요.")
-    if out_dir.exists() and any(out_dir.iterdir()):
+    if out_dir.exists() and any(p.name != LOCK for p in out_dir.iterdir()):
         marker = out_dir / MARKER
         if not marker.exists():
             raise RuntimeError(
@@ -151,6 +155,15 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
                 "다른 프로젝트의 결과를 지우지 않게 멈췄습니다 — 다른 폴더를 고르거나, 필요 없는 폴더면 직접 비우세요."
             )
         again = True
+    return again
+
+
+def _prepare(out_dir: Path, cfg: Config) -> bool:
+    """쓸 폴더를 준비한다(빈 작업 폴더 `_WORK` 까지) — 잠금(`LOCK`) 안에서 부른다. 지난번 내보내기가 들어 있으면 True — **그것은 아직
+    건드리지 않는다**. 새 폴더에 표식을 **먼저** 남기는 이유: 끝에만 쓰면 첫 내보내기가 도중에 죽었을 때 표식 없는 폴더가 남아 다음
+    내보내기가 거절된다.
+    """
+    again = _check(out_dir, cfg)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not again:
         _write_marker(out_dir, {"db": str(cfg.db), "finished": False})
@@ -210,18 +223,29 @@ def export_yolo(
     # 행·박스·가릴 영역·클래스 이름은 한 읽기로 같은 시점을 본다(store.approved_snapshot, 2026-11-29 Gemini 리뷰 — 따로 읽던 때는
     # 그 사이 고친 이미지가 옛 박스 + 새 영역으로 나갔다). 클래스 번호가 어긋나면 여기서 멈춘다(폴더를 만들기 전).
     records, masks, classes = store.approved_snapshot(tuple(statuses))
-    report = ExportReport(out_dir=out_dir, cleared=_prepare(out_dir, cfg))
-    try:
-        _write_export(cfg, records, masks, classes, out_dir / _WORK, report, with_images=with_images)
-        _swap_in(out_dir)
-    except BaseException:
-        shutil.rmtree(out_dir / _WORK, ignore_errors=True)
-        raise
-    _write_marker(out_dir, {
-        "db": str(cfg.db), "finished": True, "statuses": list(statuses),
-        "images": report.images, "boxes": report.boxes, "with_images": with_images,
-        "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
-    })
+    _check(out_dir, cfg)                     # 남의 폴더면 잠금 파일을 만들기 전에 멈춘다
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with hold(out_dir / LOCK, f"{out_dir} 로 다른 내보내기가 도는 중입니다(검수 서버·CLI) — 끝난 뒤 다시 내보내세요. "
+                              "지난번 내보내기는 그대로입니다."):
+        report = ExportReport(out_dir=out_dir, cleared=_prepare(out_dir, cfg))
+        try:
+            _write_export(cfg, records, masks, classes, out_dir / _WORK, report, with_images=with_images)
+            if with_images and records and not report.images and (report.missing or report.outside):
+                # 그림을 내보낼 장이 있었는데 원본을 하나도 못 찾았다(드라이브를 뺐다 등) — 빈 결과로 지난번 것을 바꾸지 않는다. 라벨만
+                # 내보낼 때는 원본을 test 의 가릴 영역(ignore/)에만 쓴다 — 그 장만 빠지고 나머지는 나간다
+                raise RuntimeError(
+                    f"내보낼 이미지 {len(records)}장의 원본을 하나도 쓰지 못했습니다(없음 {len(report.missing)} · 그림 폴더 밖 "
+                    f"{len(report.outside)}, 예: {(report.missing or report.outside)[0]}) — 원본 폴더·드라이브가 연결돼 있는지 보세요. "
+                    "지난번 내보내기는 그대로 두었습니다.")
+            _swap_in(out_dir)
+        except BaseException:
+            shutil.rmtree(out_dir / _WORK, ignore_errors=True)
+            raise
+        _write_marker(out_dir, {
+            "db": str(cfg.db), "finished": True, "statuses": list(statuses),
+            "images": report.images, "boxes": report.boxes, "with_images": with_images,
+            "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
+        })
     return report
 
 

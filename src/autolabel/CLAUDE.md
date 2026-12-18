@@ -32,7 +32,8 @@
     `db_rel` — 프로젝트를 통째로 옮겨도 맞는다). **적힌 다른 DB 가 지금 없다고 지우지 말 것**(외장 드라이브를 뺀 것과 가를 수 없다).
     표식이 없거나 깨진 폴더(표식 전의 세트·쓰다 멈춘 표식)는 맨 위가 세트의 이름뿐이고 images·labels·ignore 의 파일 이름이 모두
     `dataset_stem` 꼴(`__<8자리>`)이고 `data.yaml` 의 `path` 끝 이름이 같을 때만 지운다. **세트에 파일을 새로 넣는 길을 만들면
-    `_DATASET_ENTRIES` 에 넣고, 그 이름이 `dataset_stem` 꼴이 아니면 `_folder_problem` 도 볼 것.**
+    `_DATASET_ENTRIES` 에 넣고, 그 이름이 `dataset_stem` 꼴이 아니면 `_folder_problem` 도 볼 것.** 세트의 파일 이름은
+    `unique_stem` 으로 짓는다(경로 해시가 겹치면 다시 낸다 — 꼴은 그대로, 2차 리뷰 P2-09).
   - **val 로 배정된 승인 이미지가 있는데 원본이 다 없어 val 이 비면 멈춘다**(`BuildReport.val_missing`). train 한 장을 val 로 빌리는 것은
     val 배정이 아예 없을 때(첫 학습)뿐이고, 그때는 요약에 `[알림]` 으로 말한다.
   - **학습이 시작되면**(학습 폴더가 정해지는 시작 콜백 — 강제로 끊겨도 남게) 학습 폴더에 세트 기록(`dataset_fingerprint.json` —
@@ -42,7 +43,10 @@
     없는 옛 학습은 체크포인트의 클래스와 견준다. **WSL**: 복사한 사본을 WSL 안에서 재어(`wsl/dataset_fingerprint.py --save`) 사본 옆에
     두고 `train_wsl.py` 가 새 학습이 시작될 때 학습 폴더로 옮긴다. 이어 학습은 기록끼리가 아니라 **지금 WSL 사본을 다시 잰다**.
     새 학습은 사본이 만든 세트와 다르면 한 번 더 복사하고 그래도 다르면 학습하지 않는다(`_copy_to_wsl`), 복사할 폴더는
-    `wsl/sync_guard.py` 가 먼저 본다(`tests/test_wsl_sync.py`).
+    `wsl/sync_guard.py` 가 먼저 본다(`tests/test_wsl_sync.py`). **`data.yaml` 의 `path` 가 세트 폴더가 아닌 곳이면 그 글자를 지문에
+    섞는다**(`_foreign_path` — 만든 세트·WSL 사본은 제 자리를 적으니 지문이 그대로, 2026-12-18 2차 리뷰 P2-03). WSL 사본이 어느 프로젝트에서
+    왔는지(원본 경로)는 일부러 보지 않는다 — 사본은 다시 만들 수 있고 지문이 학습 전에 어긋남을 잡으며, 프로젝트 폴더를 옮긴 뒤 막히지
+    않게(2차 리뷰 P2-07, 사용자 결정 'P2-07 빼고').
   - **val 을 빌린 학습은 운영 가중치가 있으면 올리지 않는다**(`promote_if_finished(borrowed=)` — Windows·WSL 의 새 학습·이어 학습 모두,
     이어 학습은 기록의 `val_borrowed` 를 따른다. 사용자 결정 2026-12-13).
 - 학습 요약의 '분할마다 박스가 없는 클래스'(`trainer.BuildReport.class_gaps`)는 알리기만 한다(막지 않고 최소 박스 수 문턱도 없다).
@@ -77,10 +81,12 @@
 - 학습 세트·내보내기·부분 세트는 승인 이미지·영역·**클래스 이름**을 `store.approved_snapshot()` 한 읽기로 뜬다(따로 읽지 말 것 — 그
   사이 더한 클래스의 박스가 이름 없는 번호로 나갔다). 번호에 빈 자리가 있거나(`ClassNumbering`) 목록 밖 박스가 있으면(`ClassOutside`)
   분할·옛 세트를 건드리기 전에 멈춘다(`store.label_classes`, `tests/test_label_numbers.py`). 내보내기도 옆에 만들어 바꿔 끼운다
-  (`export._swap_in`).
+  (`export._swap_in`). 같은 폴더로 겹친 내보내기는 폴더 잠금(`folder_lock.hold` — `<폴더>/.export.lock`, 그 파일은 남는다)으로 둘째가
+  멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
-  건드리지 않는 길에만. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
+  건드리지 않는 길에만. **휴지통 비우기는 확인창이 본 장만 지운다** — 화면이 `GET /api/trash` 의 (id, rev) 를 싣고(`purge_trashed(only=)`),
+  그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
   것과 지운 것을 못 가른다 — `--force` 만 지운다) 지우기 전에 DB 를 뜬다. 열어 보지 못한 것(권한 오류)은 없는 것이 아니다(`_is_gone`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그 docstring). 항목의 `domain` 도 같은
   트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것.
@@ -93,13 +99,18 @@
 - **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel`)는 **검수 대기만** 박스를 모두 지우고 미라벨로 돌린다(다른 상태는
   skipped, 가릴 영역·태그는 그대로 — 사용자 결정). 화면이 본 `revs` 와 하나라도 다르면 **아무것도 안 지우고** 409(`EditConflict.stale`). 여러
   장의 박스를 지우는 새 길도 본 버전을 받을 것. `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
-  돌리고(박스가 든 미라벨은 다음 자동 라벨링이 덮는다), 되돌리기(revert·restore)는 비어 있던 장에도 이력을 남긴다(`tests/test_unlabel.py`).
+  돌리고(박스가 든 미라벨은 다음 자동 라벨링이 덮는다 — 이력 한 줄 되돌리기도 같다: `set_boxes_rev(revive_unlabeled=True)`, 답에 `status`,
+  2차 리뷰 P2-01), 되돌리기(revert·restore)는 비어 있던 장에도 이력을 남긴다(`tests/test_unlabel.py`).
   묶음 이름 끝에는 다른 일괄 수정처럼 `#xxxx` 를 붙인다(같은 초 두 번이 한 묶음으로 합치지 않게). `revert_batch` 의 '목록 밖 클래스면 멈춤'
   은 박스를 되살리는 줄만 본다 — 영역만 되돌리는 장은 지금 박스를 그대로 두니 보지 않는다.
 - **태그**(`tags`·`image_tags`)는 라벨이 아니라 `updated_at`·변경 이력에 남기지 않고, 학습·분할·`test_baseline` 은 보지 않는다. 분할 등에
   쓰게 되면 **id 로 가리킬 것**(이름은 바뀐다).
 - **시드(`.txt`)는 검수 없이 승인되니 라벨이 잘못된 장은 넣지 않고 알린다**(`IngestReport.bad_labels` — 정수가 아니거나 목록에 없는 번호,
-  유한하지 않은 좌표). `read_yolo_txt` 는 잘못된 줄을 고쳐 읽지 않고 `ValueError` 를 낸다 — 부르는 새 길은 잡을 것.
+  유한하지 않은 좌표, **이미지 안에 넓이가 없는 박스**(너비·높이 0 이하·통째로 밖 — 1e-4 이하의 아주 작은 박스만 조용히 버린다)).
+  `read_yolo_txt` 는 잘못된 줄을 고쳐 읽지 않고 `ValueError` 를 낸다 — 부르는 새 길은 잡을 것. 서버의 박스 저장도 이미지와 겹치지
+  않는 박스는 422 다(2차 리뷰 P1-04). YOLO 시드의 번호는 **쓰는 트랜잭션 안에서** 스캔을 시작할 때의 이름과 견준다(`ingest_batch(
+  check_classes=, allow_missing=)` — 2차 리뷰 P1-03). **COCO 시드는 그림 헤더의 크기와 견준다** — JSON 의 크기가 원시·EXIF 회전 크기
+  어느 쪽과도 다르면 넣지 않고, 못 여는 파일은 '읽지 못한 파일' 이다(DB 에는 원시 크기 — 2차 리뷰 P2-04).
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버
@@ -136,6 +147,7 @@
   시작 모델이 바뀔 수 있다). 화면 쪽 짝은 아래 표(`tests/test_job_queue.py`). 세운 답을 만드는 사이 그 항목이 시작했으면(끝났어도)
   `JobManager.started_from` 의 작업으로 답한다 — id 없는 답을 내지 말 것(화면 `startJob` 은 id 가 없으면 작업 칸을 열지 않는다).
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
+- 끝난 작업은 새것부터 `jobs.KEEP_JOBS`(100) 개만 기억한다(`_forget_old` — 도는 작업·지금 작업은 남긴다, 2차 리뷰 P3-03).
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
 - GPU 작업이 도는 동안 예측 비교·SAM 은 CPU 로 돈다(`jobs.gpu_busy` — 시작할 때 `server.free_gpu()` 가 모든 탭의 모델을 내린다, 함정 9).
@@ -242,7 +254,9 @@
 - **'데이터셋' 은 여전히 `approved` 하나다** — 학습·분할·내보내기·데이터 점검·`tools/` 가 approved 만 읽으니 그 뜻을 바꾸지 말 것.
   `reviewed`('검수 끝')를 올리는 길은 배치의 '데이터셋에 추가'(`store.add_reviewed_to_dataset` — **그 배치의 reviewed 만**) 하나다.
   **검수 대기·미라벨을 한꺼번에 올리는 길을 만들지 말 것.** reviewed 는 `label --all` 의 대상이 아니다. 서버의 `/status` 는
-  어느 상태든 받는다(막는 것은 화면 — `setStatus`). 상태를 고르는 새 코드는 reviewed 를 볼 것.
+  어느 상태든 받는다(막는 것은 화면 — `setStatus`) — **하나만 빼고: '모아서 한꺼번에'(hold) 배치의 검수 끝·승인이 아닌 장을 승인하면
+  409**(`set_status(hold_check=True)` → `HoldChanged`, 답에 `hold: true` — 배치 설정은 편집 버전을 안 올려, 그 설정을 켜기 전에 연 탭이
+  곧바로 승인했다, 2차 리뷰 P2-02). 상태를 고르는 새 코드는 reviewed 를 볼 것.
 - **`ingest` 를 부르는 새 길은 `workbatch.ingest_as_batch` 로**(그냥 부르면 배치 없음). `tools/import_*` 는 배치 없음이다 — 묶는 것은
   `tools/work_batch.py`.
 - 배치 자동 라벨링(`POST /api/jobs/predict {work_batch}`)은 **빈 목록이면 빈 목록 그대로** 넘긴다(None 이면 `AutoLabeler.run` 이 미라벨
@@ -250,7 +264,8 @@
 - **웹 이미지 넣기(`upload.py` — 흐름·약속은 그 머리말)**: 넣기는 `capman.commit_lock` → `ingest_lock` 순서·`_capture_blocker` 를
   따른다. 묶음 열기(`begin`)도 `commit_lock` 안에서 카메라가 등록돼 있는지 본다(카메라 지우기와 겹치지 않게). 자리를 잡은(`reserve`) 쪽은 **어떻게 끝나든 `accept` 나 `reject` 를 부른다**(안 부르면 그 묶음을 넣을 수 없다). 넣기를
   기다리는 묶음의 새 키(`UploadManager.waiting_keys()`)는 자동 카메라 번호가 피한다 — `vid-NN` 을 새로 잡는 길도 그것을 넘길 것
-  (`tests/test_upload.py`).
+  (`tests/test_upload.py`). 서버를 켤 때 지우는 넣지 않은 묶음은 `STALE_S`(6시간) 넘게 손대지 않은 것뿐이다(같은 DB 폴더를 쓰는 다른
+  서버의 묶음일 수 있다), 받은 파일이 다 사라진 넣기는 409 다(2차 리뷰 P2-08).
 
 ## 고치면 둘 다 — 같은 규칙이 두 곳에 있는 짝
 

@@ -305,6 +305,27 @@ def _split_entries(root: Path) -> dict[str, list[str]]:
     return out
 
 
+def _foreign_path(root: Path) -> str | None:
+    """data.yaml 의 `path` 가 이 세트 폴더가 아닌 곳을 가리키면 그 글자(지문에 섞는다), 비었거나 이 폴더면 None. Ultralytics 는 `path`
+    아래의 train·val 을 읽으니 다른 곳을 가리키면 이 폴더를 잰 지문이 학습이 읽을 것과 다르다(2026-12-18 2차 리뷰 P2-03 — 전에는 `path`
+    만 고친 세트의 지문이 같아 이어 학습이 말없이 다른 그림으로 이어졌다). 이 폴더를 가리키는 세트(만든 세트·WSL 사본 — 둘 다 제 자리의
+    절대경로를 적는다)는 지문이 전과 같다(`RECORD_VERSION` 그대로). 상대경로는 Ultralytics 처럼 지금 폴더 기준으로 보고, 없으면 그쪽은
+    datasets_dir 기준으로 읽으니 다른 곳으로 친다."""
+    try:
+        spec = yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8")) or {}
+        text = str(spec.get("path") or "").strip()
+    except (OSError, ValueError, yaml.YAMLError, AttributeError):
+        return None
+    if not text:
+        return None                                         # 비면 data.yaml 이 든 폴더 — 이 폴더다
+    try:
+        if os.path.samefile(text, root):
+            return None
+    except (OSError, ValueError):                           # 없는 곳·못 여는 곳 — 이 폴더가 아니다
+        pass
+    return text.replace("\\", "/").rstrip("/")
+
+
 def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str]:
     """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름."""
     out: set[str] = set()
@@ -348,6 +369,9 @@ def dataset_record(root: Path) -> dict:
         h.update(rel.encode("utf-8") + b"\0" + _file_sha256(measured[rel]).encode("ascii") + b"\n")
     names = _class_names(root)
     h.update(json.dumps([names, splits], ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    foreign = _foreign_path(root)
+    if foreign is not None:                                 # 다른 곳을 가리키는 세트만 — 늘 쓰는 세트의 지문은 그대로
+        h.update(b"\0path\0" + foreign.encode("utf-8"))
     val = _pictures(root, files, splits.get("val", ["images/val"]))
     train = _pictures(root, files, splits.get("train", ["images/train"]))
     return {"version": RECORD_VERSION, "fingerprint": h.hexdigest(), "names": names,
@@ -464,6 +488,20 @@ def dataset_stem(src: Path) -> str:
     return f"{src.stem}__{hashlib.sha1(str(src).encode('utf-8')).hexdigest()[:8]}"
 
 
+def unique_stem(src: Path, used: set[str]) -> str:
+    """`dataset_stem` 이 이 세트에서 이미 쓴 이름(대소문자 무시 — Windows·macOS 는 같은 파일)과 겹치면 경로에 `#1`·`#2` … 를 붙여 해시를
+    다시 낸다(꼴은 그대로 `<stem>__<8자리>` — `_SET_STEM`). 쓴 이름을 used 에 넣는다. 경로가 다른 두 그림의 이름(확장자 앞)과 해시 앞
+    8자리가 같으면 그림·라벨이 같은 파일로 가 한쪽이 다른 쪽 라벨로 학습됐다(2026-12-18 2차 리뷰 P2-09 — 2^32 분의 1이라 겪기 어렵다).
+    다시 낸 이름은 `tools/build_vehicle_crops.py` 가 경로로 되짚지 못하고 원래 이름으로 맞춘다."""
+    stem = dataset_stem(src)
+    k = 0
+    while stem.casefold() in used:
+        k += 1
+        stem = f"{src.stem}__{hashlib.sha1(f'{src}#{k}'.encode('utf-8')).hexdigest()[:8]}"
+    used.add(stem.casefold())
+    return stem
+
+
 def build_dataset(cfg: Config, store: Store) -> BuildReport:
     """DB 의 승인 라벨로 학습 세트(`cfg.dataset`)를 새로 만든다.
 
@@ -520,6 +558,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path) -> BuildR
     report.classes = list(classes)
     root.mkdir(parents=True, exist_ok=True)
 
+    used: set[str] = set()                      # 이 세트에서 쓴 파일 이름(unique_stem)
     for row, boxes in records:
         split = row.get("split") or assign.get(row["id"])
         if split is None:
@@ -533,7 +572,7 @@ def _write_dataset(cfg: Config, store: Store, root: Path, final: Path) -> BuildR
             report.val_missing += split == "val"
             continue
 
-        stem = dataset_stem(src)
+        stem = unique_stem(src, used)
 
         rects = masks.get(row["id"])
         if rects:

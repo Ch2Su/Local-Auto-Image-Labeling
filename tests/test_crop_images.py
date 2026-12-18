@@ -99,6 +99,30 @@ def test_a_tidied_image_keeps_its_label_file_in_step(cfg, store, run):
     assert sorted(p.name for p in kept.iterdir()) == ["manifest.tsv", "t.jpg", "t.txt"]
 
 
+
+@pytest.mark.parametrize("twin", ["label", "picture"])
+def test_cropping_never_overwrites_another_pictures_label_file(cfg, store, run, twin):
+    """2026-12-18 2차 리뷰 P2-05 — 새 그림 이름만 견주고 짝 라벨(`<새 이름>.txt`)은 그대로 덮어썼다. 그 이름의 라벨이 이미 있거나(다른
+    그림의 것) 이름이 같은 다른 확장자 그림이 옆에 있으면, 그 장은 아무것도 바꾸지 않고(그림·DB·라벨 그대로) 경고로 남긴다."""
+    img = cfg.labeled / "images" / "cam-1" / "t.jpg"
+    i = put(store, img, (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    labels = cfg.labeled / "labels" / "cam-1"
+    labels.mkdir(parents=True)
+    (labels / "t.txt").write_text("2 0.250000 0.500000 0.200000 0.500000\n", encoding="utf-8")
+    if twin == "label":
+        (labels / "t_c0-0-50-60.txt").write_text("0 0.1 0.1 0.1 0.1\n", encoding="utf-8")
+    else:
+        Image.new("RGB", (8, 8)).save(img.with_name("T_c0-0-50-60.png"))      # 대소문자만 다른 이름도 같은 짝이다
+    before = store.get_image(i)
+
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 1 and ("새 라벨 이름이 이미 있음" if twin == "label" else "같은 이름의 다른 그림이 있음") in out, out
+    assert store.get_image(i)["path"] == before["path"] and img.exists()
+    assert not img.with_name("t_c0-0-50-60.jpg").exists()
+    assert (labels / "t.txt").read_text(encoding="utf-8") == "2 0.250000 0.500000 0.200000 0.500000\n"
+    if twin == "label":
+        assert (labels / "t_c0-0-50-60.txt").read_text(encoding="utf-8") == "0 0.1 0.1 0.1 0.1\n"
+
 def test_a_lost_box_with_a_negative_class_number_is_not_named_as_the_last_class(cfg, store, run):
     """잃는 박스의 클래스 이름은 목록 안의 번호만 — 앱 밖에서 쓴 -1 을 names[-1] 로 읽어 맨 끝 클래스(cone)로 셌다(0937f1a 독립 검증 F2
     에서 고친 같은 줄)."""

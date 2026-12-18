@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -136,25 +137,27 @@ def dhash(path: Path, size: int = 8) -> str | None:
     return f"{v:016x}"
 
 
-def _bit_matrix(hashes: list[str]) -> np.ndarray:
-    arr = np.array([int(h, 16) for h in hashes], dtype=np.uint64)
-    return np.unpackbits(arr.view(np.uint8).reshape(-1, 8)[:, ::-1], axis=1)
+def iter_close_pairs(ids: list[int], hashes: list[str], max_dist: int = DHASH_MAX,
+                     block: int = 512) -> Iterator[tuple[int, int]]:
+    """dHash 거리가 max_dist 이하인 쌍을 차례로(앞 이미지 순, 같으면 뒤 이미지 순 — `close_pairs` 와 같은 차례). 해시를 64비트 정수로
+    두고 XOR 의 1 비트 수(`np.bitwise_count`)로 잰다. 한 번에 드는 메모리는 block × (남은 장수) 의 8바이트 정수와 1바이트 거리뿐이고
+    쌍 목록을 쌓지 않는다(2026-12-18 2차 리뷰 P3-02 — 전에는 비트를 하나씩 펼친 block × N × 64 바이트 배열과 모든 쌍의 목록을 들어, 수십만
+    장이면 한 블록이 수 GB 였다). 블록의 앞 이미지보다 뒤의 것만 견준다(위 삼각형)."""
+    if not ids:
+        return
+    vals = np.array([int(h, 16) for h in hashes], dtype=np.uint64)
+    for s in range(0, len(ids), block):
+        e = min(s + block, len(ids))
+        d = np.bitwise_count(vals[s:e, None] ^ vals[None, s:])
+        for a, b in np.argwhere(d <= max_dist):
+            if a < b:
+                yield ids[s + a], ids[s + b]
 
 
 def close_pairs(ids: list[int], hashes: list[str], max_dist: int = DHASH_MAX,
                 block: int = 512) -> list[tuple[int, int]]:
-    """dHash 거리가 max_dist 이하인 쌍. 6,466장 전수 비교가 몇 초면 끝난다."""
-    if not ids:
-        return []
-    bits = _bit_matrix(hashes)
-    out: list[tuple[int, int]] = []
-    for s in range(0, len(ids), block):
-        e = min(s + block, len(ids))
-        d = (bits[s:e, None, :] != bits[None, :, :]).sum(axis=2)
-        for a, b in np.argwhere(d <= max_dist):
-            if s + a < b:
-                out.append((ids[s + a], ids[b]))
-    return out
+    """dHash 거리가 max_dist 이하인 쌍의 목록(`iter_close_pairs` 를 모은 것 — 많으면 그것을 바로 돌 것)."""
+    return list(iter_close_pairs(ids, hashes, max_dist, block))
 
 
 def group_images(items: list[dict], *, max_dist: int = DHASH_MAX) -> dict[int, str]:
@@ -204,7 +207,7 @@ def group_images(items: list[dict], *, max_dist: int = DHASH_MAX) -> dict[int, s
 
     # 3) 내용이 거의 같은 것
     have = [(it["id"], it["dhash"]) for it in items if it.get("dhash")]
-    for a, b in close_pairs([i for i, _ in have], [h for _, h in have], max_dist):
+    for a, b in iter_close_pairs([i for i, _ in have], [h for _, h in have], max_dist):     # 쌍 목록을 쌓지 않고 바로 묶는다
         dsu.union(a, b)
 
     members: dict[int, list[int]] = {}

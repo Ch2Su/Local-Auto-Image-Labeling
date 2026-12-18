@@ -15,7 +15,7 @@ from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
 from .store import SAME_NAME_FIX, ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
-from .yolo_io import iter_images, image_size, label_path_for, read_yolo_txt
+from .yolo_io import display_size, iter_images, image_size, label_path_for, read_yolo_txt
 
 
 @dataclass
@@ -243,14 +243,20 @@ def _txt_classes(cfg: Config) -> list[str]:
             if ln.strip() and not ln.lstrip().startswith("#")]
 
 
-def _seed_class_numbers(cfg: Config, store: Store) -> set[int] | None:
-    """YOLO 시드(.txt)의 클래스 번호로 쓸 수 있는 것 — DB 의 번호와, 이 스캔 뒤 `discover_classes` 가 쓸 목록(설정의 classes, 없으면
-    classes.txt)의 번호. 어디에도 목록이 없으면 None(첫 스캔 — 시드의 가장 큰 번호로 목록을 짓는다)."""
-    numbers = set(store.class_names_by_idx())
+def _seed_class_expect(cfg: Config, store: Store) -> tuple[dict[int, str], set[int]] | None:
+    """YOLO 시드(.txt)의 클래스 번호로 쓸 수 있는 것과 넣는 트랜잭션이 견줄 이름 — ({번호: 이름}, 아직 목록에 없어도 되는 번호).
+    번호는 DB 의 번호와 이 스캔 뒤 `discover_classes` 가 쓸 목록(설정의 classes, 없으면 classes.txt)의 번호다. DB 에 있는 번호는 스캔을
+    시작할 때의 DB 이름, 없는 번호는 그 목록의 이름이다(`ingest_batch(check_classes=, allow_missing=)` — 2026-12-18 2차 리뷰 P1-03).
+    어디에도 목록이 없으면 None(첫 스캔 — 시드의 가장 큰 번호로 목록을 짓는다, 견줄 이름이 없다)."""
+    names = dict(store.class_names_by_idx())
+    later: set[int] = set()
     listed = config_classes(cfg)
     if listed is not None:
-        numbers |= set(range(len(listed or _txt_classes(cfg))))
-    return numbers or None
+        for i, name in enumerate(listed or _txt_classes(cfg)):
+            if i not in names:
+                names[i] = name
+                later.add(i)
+    return (names, later) if names else None
 
 
 def discover_classes(cfg: Config, store: Store) -> list[str]:
@@ -501,7 +507,27 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
         _ingest_coco(cfg, store, known, pending, report, flush_coco, guard, rename_classes)     # 마지막 묶음까지 넣는다
         return rest()
 
-    numbers = _seed_class_numbers(cfg, store)
+    expect = _seed_class_expect(cfg, store)
+    numbers = set(expect[0]) if expect else None
+
+    def flush_seed() -> None:
+        """YOLO 시드는 넣는 트랜잭션 안에서 박스의 번호가 스캔을 시작할 때의 이름 그대로인지 본다(`flush_coco` 와 같은 까닭 — 2026-12-18
+        2차 리뷰 P1-03). 목록이 아예 없는 첫 스캔은 견줄 이름이 없다."""
+        if expect is None:
+            flush()
+            return
+        if not pending:
+            return
+        try:
+            store.ingest_batch(pending, check_classes=expect[0], allow_missing=expect[1])
+        except (UnknownClass, ClassesChanged) as exc:
+            nums = exc.missing if isinstance(exc, UnknownClass) else exc.indexes
+            raise RuntimeError(
+                f"시드 라벨(.txt)을 넣는 사이 클래스 목록이 바뀌었습니다 — 번호 {', '.join(map(str, nums))} 이(가) 스캔을 시작할 때와 다릅니다"
+                f"(다른 탭·프로그램이 그 클래스를 지우거나 바꿨습니다). 이번 묶음의 시드 {len(pending)}장은 넣지 않았습니다 — 다시 스캔하면 "
+                "지금 목록으로 견줍니다") from exc
+        pending.clear()
+
     for img in iter_images(cfg.seed_images):
         resolved = str(img.resolve())
         if _key(resolved) in known:
@@ -544,8 +570,8 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
         report.seed_images += 1
         report.seed_boxes += len(boxes)
         if len(pending) >= _BATCH:
-            flush()
-    flush()
+            flush_seed()
+    flush_seed()
 
     return rest()
 
@@ -671,6 +697,18 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
             report.seed_images += 1
             report.seed_already += 1
             continue
+        # 그림을 열어 본다 — JSON 의 크기를 그대로 믿으면, 실제 크기가 다른 그림에 박스가 엉뚱한 비율로 들어가고 그림이 아닌 파일도
+        # 승인됐다(2026-12-18 2차 리뷰 P2-04 — YOLO 시드처럼 헤더를 읽는다). JSON 의 크기는 원시 크기나 EXIF 회전을 적용한 크기여야 한다
+        # (좌표는 그 크기로 나눈다 — 전과 같다). DB 에는 원시 크기를 적는다(EXIF 회전 이미지의 약속)
+        try:
+            raw, shown = image_size(rec.path), display_size(rec.path)
+        except Exception as exc:  # 깨진 파일은 건너뛴다(YOLO 시드와 같다)
+            report.unreadable.append(f"{rec.path.name}: {exc}")
+            continue
+        if (rec.width, rec.height) not in (raw, shown):
+            report.bad_labels.append(f"{rec.path}: COCO 의 크기 {rec.width}×{rec.height} 가 그림의 크기 {raw[0]}×{raw[1]} 와 다릅니다 — "
+                                     "박스 자리가 어긋나니 넣지 않았습니다")
+            continue
         if guard.blocked(resolved, rec.boxes):
             continue              # 내용이 같은 이미지가 이미 있다 (리포트에 남는다)
         if not rec.boxes:
@@ -681,8 +719,8 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
         pending.append({
             "path": resolved,
             "source": "seed",
-            "width": rec.width,
-            "height": rec.height,
+            "width": raw[0],
+            "height": raw[1],
             "status": "approved",
             "boxes": rec.boxes,
             "uncertainty": 0.0,

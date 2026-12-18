@@ -10,8 +10,11 @@
    옮긴 뒤에 막히면 등록 안 된 사본이 unlabeled/ 에 남아 스캔할 때마다 '중복' 으로 다시 뜬다), 나머지를
    `unlabeled/<카메라>/up<세션 시각>/` 로 **옮긴 뒤** 스캔한다. 서버는 그 파일들을 작업 배치 하나로 묶는다(workbatch.py).
    폴더를 올린 묶음마다 따로 두는 것은 이름이 같은 다른 그림(`frame_0001.jpg`)을 '이미 있다' 로 건너뛰지 않게 하려는 것이다.
-4. 넣거나 버리면(`discard`) 세션 폴더를 지운다. **서버를 다시 켜면 넣지 않은 세션은 지운다** — 사본일 뿐이고 원본은 올린
-   사람에게 그대로 있다(영상 캡처처럼 이어 가지 않는다: 브라우저가 고른 파일을 다시 알려 주지 않는다).
+4. 넣거나 버리면(`discard`) 세션 폴더를 지운다. **서버를 다시 켜면 넣지 않은 세션 가운데 `STALE_S` 넘게 손대지 않은 것만
+   지운다** — 사본일 뿐이고 원본은 올린 사람에게 그대로 있다(영상 캡처처럼 이어 가지 않는다: 브라우저가 고른 파일을 다시 알려 주지
+   않는다). 최근 것은 같은 DB 폴더를 쓰는 다른 서버(프로젝트 하나만 띄운 서버와 여러 프로젝트 서버 등)가 받는 중일 수 있어 둔다
+   (2026-12-18 2차 리뷰 P2-08 — 전에는 다 지워, 그 서버의 넣기가 '받은 파일이 없어 건너뜀' 만 남기고 성공처럼 끝났다). 넣으려는
+   파일이 하나도 남지 않은 묶음은 넣기가 오류로 알린다.
 
 영상 캡처와 같은 약속:
 - **출처(카메라) 없이는 넣지 않는다** — 분할이 카메라째라서다. 모르면 이 묶음용 카메라를 자동으로 등록한다(`vid-NN` —
@@ -91,6 +94,19 @@ def clean_name(name: str) -> str:
     return f"{stem}.{ext}"
 
 
+def _last_touched(d: Path) -> float:
+    """세션 폴더를 마지막으로 손댄 때 — 폴더·`files/`·그 안 파일의 수정 시각 가운데 가장 늦은 것(읽지 못하면 지금 — 지우지 않는다)."""
+    try:
+        times = [d.stat().st_mtime]
+        files = d / "files"
+        if files.is_dir():
+            times.append(files.stat().st_mtime)
+            times.extend(f.stat().st_mtime for f in files.iterdir())
+        return max(times)
+    except OSError:
+        return time.time()
+
+
 def _bundle_dir(sid: str) -> str:
     """묶음을 넣을 카메라 폴더 아래의 폴더 이름 — 묶음 번호 **전체**(`up<시각>_<난수 4자>`). 전에는 시각까지만(`sid[:15]`) 써서 같은 초에
     같은 카메라로 연 두 묶음이 한 폴더로 합쳐졌고, 이름이 같고 내용이 다른 파일이 '이미 있음' 으로 건너뛰어진 뒤 버려졌다."""
@@ -148,13 +164,23 @@ class UploadManager:
         self._sweep()
 
     def _sweep(self) -> None:
-        """서버를 켤 때: 지난번에 넣지 않은 세션 폴더를 지운다(그 이름 꼴의 폴더만 — 사본뿐이다)."""
+        """서버를 켤 때: 지난번에 넣지 않은 세션 폴더 가운데 `STALE_S` 넘게 손대지 않은 것을 지운다(그 이름 꼴의 폴더만 — 사본뿐이다).
+        최근 것은 같은 DB 폴더를 쓰는 다른 서버의 묶음일 수 있어 둔다(머리말 4 — 2차 리뷰 P2-08). 손댄 때는 세션 폴더·`files/`·그
+        안 파일의 가장 늦은 수정 시각이다(받는 동안 파일이 생기고 써진다)."""
         if not self.root.is_dir():
             return
+        now, kept = time.time(), 0
         for d in sorted(self.root.iterdir()):
-            if d.is_dir() and SID_RE.match(d.name):
-                print(f"[올리기] 넣지 않은 묶음을 지웁니다: {d.name}")
-                shutil.rmtree(d, ignore_errors=True)
+            if not (d.is_dir() and SID_RE.match(d.name)):
+                continue
+            if now - _last_touched(d) <= STALE_S:
+                kept += 1
+                continue
+            print(f"[올리기] 넣지 않은 묶음을 지웁니다: {d.name}")
+            shutil.rmtree(d, ignore_errors=True)
+        if kept:
+            print(f"[올리기] 넣지 않은 최근 묶음 {kept}개는 두었습니다 — 다른 서버가 받는 중일 수 있습니다"
+                  f"({STALE_S // 3600}시간 지나 서버를 다시 켜면 지웁니다)")
 
     # ----------------------------------------------------------------- 세션
 
@@ -601,6 +627,14 @@ class UploadManager:
                 raise UploadError(500, f"{len(moved)}장을 옮긴 뒤 멈췄습니다 ({dest}): {exc} — 다시 넣으면 남은 것만 옮깁니다.") from exc
             if created and not mine and drop_created():     # 옮긴 것이 없다 — 빈 등록을 남기지 않는다
                 out["auto" if auto == "new" else "new_camera"] = "dropped"    # 못 되돌렸으면 'new' 그대로(등록이 남았다)
+            if not mine and not exists and out["missing"]:
+                # 받았다던 파일이 하나도 없다 — 세션 폴더를 밖에서 지웠다(다른 서버를 켜며 걷어 냈거나 손으로). 넣은 것 없이 성공한 척
+                # 하지 않는다(2026-12-18 2차 리뷰 P2-08). 묶음은 그대로 둔다 — 버리고 다시 올리면 된다
+                reopen()
+                left = (f" 이 묶음이 등록한 카메라 '{camera}' 는 되돌리지 못해 남았습니다."
+                        if created and out["auto" if auto == "new" else "new_camera"] == "new" else "")
+                raise UploadError(409, f"받은 파일 {out['missing']}장이 임시 폴더({s.files_dir})에 없습니다 — 다른 서버를 켜며 지웠을"
+                                       " 수 있습니다. 아무것도 넣지 않았으니 이 묶음을 버리고 다시 올리세요." + left)
             out.update(moved=len(moved), exists=len(exists), exists_names=exists[:5], dest=str(dest))
 
             if mine:

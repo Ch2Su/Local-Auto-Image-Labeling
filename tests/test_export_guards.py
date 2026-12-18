@@ -119,3 +119,61 @@ def test_a_differently_cased_project_folder_is_still_caught_where_normcase_keeps
     assert inside(shouted / "images" / "a.jpg", [cfg.labeled]) is case_blind
     assert (project_overlap(shouted, cfg) is not None) is case_blind
     assert inside(tmp_path / "elsewhere" / "a.jpg", [cfg.labeled]) is False
+
+
+def test_a_second_export_into_the_same_folder_waits_its_turn_instead_of_wiping_the_first(cfg, store, tmp_path, monkeypatch):
+    """2026-12-18 2차 리뷰 P1-02 — 검수 서버와 CLI(또는 서버 둘)가 같은 폴더로 동시에 내보냈다. 작업 폴더 이름이 고정이라 둘째가 첫째의
+    `.export_building` 을 '죽은 내보내기가 남긴 것' 으로 지웠고, 그림·라벨이 0개인데 표식은 `finished: true` 였다. 이제 둘째는 그 폴더의
+    잠금(`.export.lock`)에 걸려 아무것도 안 하고 멈추고, 첫째는 끝까지 간다. 경합은 첫째가 쓰는 도중에 둘째를 불러 만든다."""
+    from autolabel import export as export_mod
+    from autolabel.folder_lock import FolderBusy
+
+    for k, colour in enumerate([(200, 0, 0), (0, 200, 0)]):
+        approved(store, jpeg(cfg.unlabeled / f"p{k}.jpg", colour), "train", 0)
+    out = tmp_path / "out"
+    real = export_mod._write_export
+    second: list = []
+
+    def write_then_race(*args, **kw):
+        real(*args, **kw)                                   # 첫째가 작업 폴더에 다 썼다 — 바꿔 끼우기 직전
+        with pytest.raises(FolderBusy, match="다른 내보내기가 도는 중"):
+            export_yolo(cfg, store, out, with_images=False)
+        second.append(True)
+
+    monkeypatch.setattr(export_mod, "_write_export", write_then_race)
+    rep = export_yolo(cfg, store, out, with_images=True)
+
+    assert second == [True] and rep.images == 2
+    assert len(list((out / "images").iterdir())) == 2 and len(list((out / "labels").glob("p*.txt"))) == 2
+    assert (out / "data.yaml").exists() and not (out / ".export_building").exists()
+
+
+def test_a_folder_that_is_not_an_export_gets_no_lock_file(cfg, store, tmp_path):
+    """남의 폴더(표식 없이 파일이 있음)는 잠금 파일을 만들기 전에 거절한다 — 거절한 폴더에 우리 파일을 남기지 않는다."""
+    out = tmp_path / "photos"
+    out.mkdir()
+    (out / "mine.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="이미 다른 파일이 있습니다"):
+        export_yolo(cfg, store, out)
+    assert sorted(p.name for p in out.iterdir()) == ["mine.txt"]
+
+
+def test_an_image_export_whose_originals_are_all_gone_keeps_the_last_one(cfg, store, tmp_path):
+    """2026-12-18 2차 리뷰 P2-06 — 원본 폴더(외장 드라이브)가 빠진 채 그림까지 다시 내보내면 모든 장이 '원본 없음' 으로 빠지고, 빈 결과가
+    지난번 내보내기를 바꿔 끼운 뒤 `finished: true` 로 남았다. 이제 한 장도 못 썼으면 바꿔 끼우지 않고 멈춘다(지난번 것과 표식 그대로)."""
+    import json
+
+    path = jpeg(cfg.unlabeled / "only.jpg", (10, 20, 30))
+    approved(store, path, "train", 0)
+    out = tmp_path / "out"
+    export_yolo(cfg, store, out, with_images=True)
+    before = (out / "export_info.json").read_text(encoding="utf-8")
+    path.unlink()
+
+    with pytest.raises(RuntimeError, match="원본을 하나도 쓰지 못했습니다"):
+        export_yolo(cfg, store, out, with_images=True)
+
+    assert (out / "export_info.json").read_text(encoding="utf-8") == before
+    assert json.loads(before)["images"] == 1
+    assert len(list((out / "images").iterdir())) == 1 and len(list((out / "labels").glob("only*.txt"))) == 1
+    assert not (out / ".export_building").exists()

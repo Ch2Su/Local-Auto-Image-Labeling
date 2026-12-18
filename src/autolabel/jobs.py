@@ -32,6 +32,7 @@ _MAX_LOG_LINES = 400
 # 조용히 느려지기만 한다(CLAUDE.md 함정 9). JobManager 는 프로젝트마다 따로 있으므로
 # 이 잠금만 프로세스 전역이다 (탭으로 프로젝트를 나누면서 추가).
 _GPU_KINDS = frozenset({"predict", "train", "resume", "train_wsl", "resume_wsl"})
+KEEP_JOBS = 100     # 끝난 작업을 새것부터 이만큼만 기억한다 — 로그를 든 채 서버가 켜져 있는 내내 쌓였다(2026-12-18 2차 리뷰 P3-03)
 _gpu_lock = threading.Lock()
 _gpu_owner: tuple[str, str] | None = None          # (프로젝트 이름, 작업 종류)
 
@@ -382,7 +383,21 @@ class JobManager:
         self._jobs[job.id] = job
         self._next_id += 1
         self._current = job
+        self._forget_old()
         return job
+
+    def _forget_old(self) -> None:
+        """self._lock 을 쥐고 부른다 — 끝난 작업은 새것부터 `KEEP_JOBS` 개만 남긴다. 도는 작업·지금 작업은 세지 않고 남긴다. 잊은 작업은
+        `get` 이 None(서버 404)이고 `started_from`·`from_queue` 에서 빠진다 — 화면이 보는 것은 지금 작업과 최근 것뿐이다."""
+        extra = len(self._jobs) - KEEP_JOBS
+        for jid in sorted(self._jobs):
+            if extra <= 0:
+                break
+            job = self._jobs[jid]
+            if job is self._current or job.status == "running":
+                continue
+            del self._jobs[jid]
+            extra -= 1
 
     def _launch(self, job: Job, fn: Callable[[Job], dict]) -> None:
         """작업 스레드를 띄운다(self._lock 을 쥔 채 불러도 된다 — 스레드의 끝 처리는 그 잠금을 기다린다). GPU 작업이면 부르는 쪽이

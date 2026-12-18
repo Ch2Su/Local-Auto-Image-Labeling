@@ -3698,6 +3698,14 @@ async function restoreEntry(h) {
     const r = await api(`/api/images/${id}/history/${h.id}/restore`,
       { method: "POST", body: { which: "before", rev: curRev() } });
     if (S.cur !== cur) return;
+    if (r.status && r.status !== S.cur.status) {
+      // 미라벨에 박스를 되살리면 서버가 검수 대기로 돌린다(2026-12-18 2차 리뷰 P2-01) — 상태는 사람이 고치는 값이 아니니 고친 것이 있어도
+      // 맞춘다(reloadCurrentBoxes 와 같다). 안 맞추면 '미라벨로' 단추·Space 가 옛 상태를 본다
+      S.cur.status = r.status;
+      const row = S.images.find((im) => im.id === id);
+      if (row) row.status = r.status;
+      renderStatusButtons();
+    }
     if (S.rev !== edits) {
       // 기다리는 사이 또 고쳤다 — 되돌린 것으로 덮으면 그 수정이 말없이 사라진다(2026-12-18 외부 리뷰 P2-02). 그린 것을 그대로 두고 저장
       // 충돌로 묻는다(resolveConflict — 확인이면 되돌린 것 위에 화면의 것을, 취소면 되돌린 것을 다시 읽는다)
@@ -4841,7 +4849,10 @@ async function setStatusNow(status, approving = status === "approved") {
       res = await api(`/api/images/${id}/status`, { method: "POST", body: { status, rev: curRev() } });
     } catch (err) {
       if (isConflict(err)) {
-        toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 상태를 바꾸지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
+        // 배치가 그새 '모아서 한꺼번에' 로 바뀌었으면(서버가 승인을 막았다 — 2026-12-18 2차 리뷰 P2-02) 다시 읽은 단추가 '검수 끝' 이 된다
+        toast(err.data && err.data.hold
+          ? "이 이미지의 작업 배치가 '모아서 한꺼번에' 로 바뀌어 승인하지 않았습니다 — 다시 읽었으니 '검수 끝' 으로 다시 누르세요"
+          : "다른 탭이나 작업이 이 이미지를 먼저 바꿔 상태를 바꾸지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
         if (S.cur && S.cur.id === id) await loadImage(id);
         return;
       }
@@ -5669,15 +5680,22 @@ $("#btn-to-pending").onclick = (e) => { e.currentTarget.blur(); backToPending();
 $("#btn-unlabel").onclick = (e) => { e.currentTarget.blur(); unlabelCurrent(); };
 $("#btn-purge").onclick = (e) => {
   e.currentTarget.blur();
-  const n = (S.counts && S.counts.trashed) || 0;
+  purgeTrash().catch((err) => toast(`휴지통을 읽지 못했습니다: ${err.message}`, true));
+};
+/** 휴지통 비우기 — 확인창에 보일 장을 서버에서 지금 받아(id·편집 버전) 그 목록을 그대로 싣는다. 서버는 그 장들 가운데 버전이 그대로인
+ * 것만 지운다(2026-12-18 2차 리뷰 P1-01 — 전에는 화면이 들고 있던 장수만 보이고 빈 요청을 보내, 그사이 다른 탭이 버린 장까지 지웠다). */
+async function purgeTrash() {
+  const { items } = await api("/api/trash");
+  const n = (items || []).length;
   if (!n) { toast("휴지통이 비어 있습니다."); return; }
   const msg = `휴지통의 ${n}장을 영구 삭제합니다.\n\n`
     + "· 원본 이미지 파일이 디스크에서 삭제됩니다\n"
     + "· 라벨과 검수 이력도 함께 사라집니다\n"
-    + "· 되돌릴 수 없습니다\n\n"
+    + "· 되돌릴 수 없습니다\n"
+    + "· 이 창을 연 뒤에 휴지통에 들어온 장은 지우지 않습니다\n\n"
     + "계속할까요?";
-  if (confirm(msg)) startJob("purge", {});
-};
+  if (confirm(msg)) startJob("purge", { items });
+}
 $("#btn-skip").onclick = (e) => { e.currentTarget.blur(); skipOrAdvance(); };   // 건너뜀은 묻는다 — 위 상태 단추와 같은 까닭
 // 그리는 도구 (2026-11-29 재배치) — 누른 도구로 간다(이미 그 도구면 그대로 — 전의 SAM·가릴 영역 단추는 다시 누르면 새 박스로
 // 돌아갔는데, 이제 새 박스 단추가 따로 있다). 포커스를 놓는다 — 남으면 Space 가 승인 대신 이 단추를 또 누를 수 있다

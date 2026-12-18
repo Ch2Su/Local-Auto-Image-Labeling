@@ -158,6 +158,27 @@ def test_the_record_follows_where_data_yaml_points(cfg, store, photos):
     assert trainer.dataset_record(cfg.dataset)["fingerprint"] not in seen
 
 
+
+def test_the_record_changes_when_data_yaml_points_at_another_folder(cfg, store, photos, tmp_path):
+    """2026-12-18 2차 리뷰 P2-03 — 지문은 이 세트 폴더의 파일과 train·val 글자만 쟀다. `path` 만 다른 폴더로 고치면 Ultralytics 는 그 폴더의
+    그림으로 학습하는데 지문은 같아, 이어 학습이 다른 세트로 말없이 이어졌다. 이제 다른 곳을 가리키는 `path` 는 지문에 섞인다. 이 폴더를
+    가리키는 것(만든 그대로·비움·같은 곳을 다르게 적은 것)은 지문이 전과 같다 — 옛 기록과 그대로 견준다. WSL 쪽 스크립트도 같은 값."""
+    build_dataset(cfg, store)
+    script = load_script("dataset_fingerprint")
+    before = trainer.dataset_record(cfg.dataset)
+    for same in (str(cfg.dataset), "", str(cfg.dataset) + "/", str(cfg.dataset).replace("\\", "/")):
+        point_at(cfg.dataset, path=same)
+        assert trainer.dataset_record(cfg.dataset) == script.dataset_record(cfg.dataset) == before, same
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    seen = {before["fingerprint"]}
+    for where in (str(other), str(tmp_path / "missing"), "datasets/visible"):
+        point_at(cfg.dataset, path=where)
+        now = trainer.dataset_record(cfg.dataset)
+        assert now["fingerprint"] not in seen and script.dataset_record(cfg.dataset) == now, where
+        assert now["names"] == before["names"] and now["version"] == before["version"]
+        seen.add(now["fingerprint"])
+
 def test_resume_warns_when_validation_points_elsewhere(cfg, store, photos, tmp_path, monkeypatch, capsys):
     run = started(cfg, store, tmp_path, monkeypatch)
     point_at(cfg.dataset, val="images/train")
@@ -287,6 +308,9 @@ def test_the_wsl_script_measures_the_set_like_windows(cfg, store, request, tmp_p
     shutil.copytree(cfg.dataset, copy)
     want = trainer.dataset_record(cfg.dataset)
     assert want["val_borrowed"] is (which == "lone")
+    # 복사만 하고 `path` 가 원본을 가리키면 학습은 원본을 읽는다 — 다른 세트로 잰다(2차 리뷰 P2-03)
+    assert load_script("dataset_fingerprint").dataset_record(copy)["fingerprint"] != want["fingerprint"]
+    point_at(copy, path=str(copy))                     # sync_dataset.sh 처럼 사본 자신의 절대경로로
     assert load_script("dataset_fingerprint").dataset_record(copy) == want
     r = subprocess.run([sys.executable, str(ROOT / "wsl" / "dataset_fingerprint.py"), str(copy), "--save"],
                        capture_output=True, text=True, encoding="utf-8", timeout=120,

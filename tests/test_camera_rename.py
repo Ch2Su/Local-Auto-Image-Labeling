@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from autolabel.camera_rename import RenameBlocked, plan_rename
+from autolabel import camera_rename
+from autolabel.camera_rename import RenameBlocked, backup_path, plan_rename
 
 
 def put(store, path) -> int:
@@ -55,3 +56,22 @@ def test_rows_without_files_still_get_new_paths(cfg, store):
     plan = plan_rename(cfg, store, "cam-01", "cam-09")
     assert plan.moves == [(i, str(day / "cam-01_120000_000.jpg"),
                            str(cfg.unlabeled.resolve() / "cam-09" / "20261129" / "cam-09_120000_000.jpg"))]
+
+
+def test_two_renames_in_the_same_second_keep_both_db_copies(cfg, store, monkeypatch):
+    """2026-12-18 2차 리뷰 P3-01 — 사본 이름이 초 단위 시각뿐이라 같은 초에 키를 두 번 바꾸면 둘째 사본이 첫 바꾸기 전의 사본을 덮었다.
+    이제 `_2`·`_3` 을 붙인다(뜨는 중의 `.tmp` 가 있는 이름도 피한다). 하루 사본 정리(`_YYYYMMDD`)에는 여전히 걸리지 않는다."""
+    import datetime as dt
+
+    class Frozen(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 18, 9, 0, 0)
+
+    monkeypatch.setattr(camera_rename, "datetime", Frozen)
+    first = store.backup_to(backup_path(cfg.db))
+    (first.parent / f"{cfg.db.stem}_camrename_20261218_090000_2.db.tmp").write_bytes(b"")     # 다른 쪽이 뜨는 중
+    second = store.backup_to(backup_path(cfg.db))
+    assert first.name == f"{cfg.db.stem}_camrename_20261218_090000.db"
+    assert second.name == f"{cfg.db.stem}_camrename_20261218_090000_3.db"
+    assert first.exists() and second.exists() and first.read_bytes()[:16] == b"SQLite format 3\x00"

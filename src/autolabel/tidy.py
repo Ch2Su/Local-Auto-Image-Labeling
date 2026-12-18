@@ -83,10 +83,11 @@ class PurgeReport:
     already_gone: int = 0
     errors: list[str] = field(default_factory=list)
     kept: int = 0               # 비우는 사이 휴지통에서 꺼낸(또는 옮겨진) 이미지 — 지우지 않았다
+    newer: int = 0              # 확인창을 본 뒤 휴지통에 들어온(또는 꺼냈다 다시 버린) 이미지 — 지우지 않았다(only=)
     outside: list[str] = field(default_factory=list)   # 프로젝트 데이터 폴더 밖의 파일 — 파일도 행도 그대로 두었다
 
     def summary(self) -> str:
-        if not self.rows_deleted and not self.errors and not self.kept and not self.outside:
+        if not self.rows_deleted and not self.errors and not self.kept and not self.outside and not self.newer:
             return "휴지통이 비어 있습니다."
         lines = [
             f"휴지통을 비웠습니다: 이미지 {self.rows_deleted}장 삭제 "
@@ -96,6 +97,8 @@ class PurgeReport:
             lines.append(f"  원본이 이미 없던 항목 {self.already_gone}개")
         if self.kept:
             lines.append(f"  비우는 사이 휴지통에서 꺼낸 이미지 {self.kept}장은 지우지 않았습니다")
+        if self.newer:
+            lines.append(f"  확인한 뒤 휴지통에 들어온(꺼냈다 다시 버린) 이미지 {self.newer}장은 지우지 않았습니다 — 다시 비우면 묻습니다")
         if self.outside:
             lines.append(f"  프로젝트 데이터 폴더(DB 폴더·설정 data 의 폴더) 밖의 파일 {len(self.outside)}개는 파일도 항목도 그대로 "
                          f"두었습니다 (예: {self.outside[:2]})")
@@ -119,14 +122,24 @@ def purge_trashed(
     *,
     delete_files: bool = True,
     progress: ProgressFn | None = None,
+    only: dict[int, int] | None = None,
 ) -> PurgeReport:
     """휴지통(trashed) 이미지를 영구 삭제한다.
 
     원본 파일과 DB 항목(라벨 포함)을 모두 지운다. 되돌릴 수 없다.
     파일 삭제에 실패해도 DB 항목은 지우지 않아, 다시 시도할 수 있게 남겨둔다.
+
+    `only`({id: 편집 버전} — 검수 화면의 확인창이 본 휴지통, `store.trashed_revs`)를 주면 그 장들 가운데 버전이 그대로인 것만 지운다
+    (2026-12-18 2차 리뷰 P1-01 — 전에는 확인창이 본 장수만 보이고 작업이 시작될 때의 휴지통 전부를 지워, 그사이 다른 탭이 버린 장까지
+    원본째 사라졌다). CLI `purge --yes` 는 주지 않는다 — '지금 휴지통 전부' 다.
     """
     report = PurgeReport()
     rows = store.list_images(status="trashed", limit=10**9)
+    if only is not None:
+        rows_now = len(rows)
+        rows = [r for r in rows if int(r["id"]) in only]
+        report.newer += rows_now - len(rows)
+        report.kept += len(set(only) - {int(r["id"]) for r in rows})       # 확인한 뒤 휴지통에서 꺼냈다
     if not rows:
         return report
 
@@ -162,12 +175,18 @@ def purge_trashed(
                 lbl.unlink(missing_ok=True)
 
         try:
-            done = store.purge_row(int(row["id"]), row["path"], unlink)
+            want = None if only is None else only[int(row["id"])]
+            done = store.purge_row(int(row["id"]), row["path"], unlink, rev=want)
         except OSError as exc:
             report.errors.append(f"{src.name}: {exc}")
             continue  # 파일이 남았으면 DB 항목도 남겨 재시도 가능하게
         if not done:
-            report.kept += 1          # 그새 되살렸거나 옮겨졌다 — 건드리지 않는다
+            # 그새 되살렸거나 옮겨졌다 — 건드리지 않는다. 버전만 다르면(꺼냈다 다시 버렸다) 확인한 장이 아니다
+            again = store.get_image(int(row["id"]))
+            if want is not None and again is not None and again["status"] == "trashed":
+                report.newer += 1
+            else:
+                report.kept += 1
             continue
         report.files_deleted += bool(did.get("file"))
         report.already_gone += bool(did.get("gone"))

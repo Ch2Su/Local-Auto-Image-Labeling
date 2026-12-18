@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
+import shutil
 import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -356,8 +359,8 @@ def test_tidying_does_not_start_while_a_bundle_is_being_added(client, cfg, store
     t.start()
     try:
         assert reached.wait(5)
-        for kind in ("tidy", "purge"):
-            r = client.post(f"/api/jobs/{kind}")
+        for kind in ("tidy", "purge"):                         # 휴지통 비우기는 확인창이 본 장의 목록을 싣는다(2차 리뷰 P1-01)
+            r = client.post(f"/api/jobs/{kind}", json={"items": [{"id": 1, "rev": 1}]} if kind == "purge" else None)
             assert r.status_code == 409 and "넣기" in r.json()["detail"], r.text
     finally:
         release.set()
@@ -411,16 +414,49 @@ def stage(man: UploadManager, sid: str, name: str, data: bytes) -> str:
     return final
 
 
+def age(folder: Path, seconds: float) -> None:
+    """세션 폴더와 그 안 전부의 수정 시각을 seconds 만큼 옛날로."""
+    old = time.time() - seconds
+    for p in [*folder.rglob("*"), folder]:
+        os.utime(p, (old, old))
+
+
 def test_starting_the_server_clears_bundles_that_were_never_added(cfg, cams):
-    """서버를 다시 켜면 넣지 않은 묶음은 지운다 — 사본일 뿐이다. 그 이름 꼴의 폴더만 지운다."""
+    """서버를 다시 켜면 넣지 않은 묶음 가운데 오래 손대지 않은 것은 지운다 — 사본일 뿐이다. 그 이름 꼴의 폴더만 지운다."""
     root = cfg.db.parent / "upload"
     (root / "20261123_101500_ab12" / "files").mkdir(parents=True)
     (root / "20261123_101500_ab12" / "files" / "a.jpg").write_bytes(jpeg(10))
+    age(root / "20261123_101500_ab12", upload.STALE_S + 60)
     (root / "내 폴더").mkdir()
     (root / "내 폴더" / "keep.jpg").write_bytes(jpeg(20))
+    age(root / "내 폴더", upload.STALE_S + 60)
     man = manager(cfg)
     assert not (root / "20261123_101500_ab12").exists() and (root / "내 폴더" / "keep.jpg").exists()
     assert man.list() == []
+
+
+def test_a_second_server_leaves_a_bundle_another_server_is_receiving(cfg, cams):
+    """2026-12-18 2차 리뷰 P2-08 — 같은 DB 폴더를 쓰는 서버를 하나 더 켜면(프로젝트 하나만 띄운 서버 + 여러 프로젝트 서버) 첫 서버가 받는 중인
+    묶음의 폴더까지 지웠고, 첫 서버의 넣기는 '받은 파일이 없어 건너뜀' 만 남긴 채 성공처럼 끝났다. 이제 최근 묶음은 두고, 그래도 폴더가
+    사라진 넣기는 오류로 알린다(아무것도 넣지 않았고 묶음은 버릴 수 있게 남는다). 파일을 받는 동안 손댄 때가 새로워진다."""
+    first = manager(cfg)
+    sid = first.begin("cam-01")["sid"]
+    stage(first, sid, "a.jpg", jpeg(10))
+    age(first.get(sid).dir, upload.STALE_S - 600)                 # 다섯 시간 넘게 열어 두었다가
+    stage(first, sid, "b.jpg", jpeg(20))                           # 방금 한 장 더 받았다
+    manager(cfg)                                                    # 둘째 서버가 켜졌다
+    assert sorted(p.name for p in first.get(sid).files_dir.iterdir()) == ["a.jpg", "b.jpg"]
+    assert first.commit(sid)["moved"] == 2
+
+    sid = first.begin("cam-01")["sid"]
+    stage(first, sid, "c.jpg", jpeg(30))
+    shutil.rmtree(first.get(sid).dir)                               # 그래도 밖에서 지워졌으면
+    with pytest.raises(UploadError) as err:
+        first.commit(sid)
+    assert err.value.status == 409 and "임시 폴더" in str(err.value)
+    assert first.get(sid).state == "open"
+    assert not (cfg.unlabeled / "cam-01" / upload._bundle_dir(sid)).exists()
+    first.discard(sid)
 
 
 def test_a_move_that_stops_halfway_can_be_finished_by_committing_again(cfg, cams, monkeypatch):
@@ -893,8 +929,8 @@ def test_a_registration_that_could_not_be_taken_back_is_used_again(cfg, cams, mo
 
 
 def test_a_registration_left_in_place_is_not_reported_as_taken_back(cfg, cams, monkeypatch):
-    """옮길 파일이 하나도 없어(임시 폴더에서 사라짐) 등록을 되돌리려다 실패했으면 'dropped'(화면: 등록을 되돌렸습니다)라고
-    하지 않는다 — 등록은 남아 있다(2026-11-29, 같은 리뷰를 고치며)."""
+    """옮길 파일이 하나도 없어(임시 폴더에서 사라짐) 등록을 되돌리려다 실패했으면 '되돌렸다' 고 하지 않는다 — 등록은 남아 있다
+    (2026-11-29, 같은 리뷰를 고치며). 2026-12-18 2차 리뷰 P2-08 부터 파일이 다 사라진 넣기는 오류이고, 그 글이 남은 등록을 말한다."""
     man = manager(cfg)
     sid = man.begin(None, new_camera=NEW)["sid"]
     stage(man, sid, "a.jpg", jpeg(10))
@@ -904,9 +940,10 @@ def test_a_registration_left_in_place_is_not_reported_as_taken_back(cfg, cams, m
         raise PermissionError("다른 프로그램이 쓰는 중")
 
     monkeypatch.setattr(upload, "remove_cameras", failing)
-    out = man.commit(sid)
-    assert (out["camera"], out["new_camera"], out["missing"], out["moved"]) == ("cam-02", "new", 1, 0)
-    assert "cam-02" in load_cameras(cfg.cameras)
+    with pytest.raises(UploadError) as err:
+        man.commit(sid)
+    assert "임시 폴더" in str(err.value) and "'cam-02' 는 되돌리지 못해 남았습니다" in str(err.value)
+    assert "cam-02" in load_cameras(cfg.cameras) and man.get(sid).camera == "cam-02"
 
 
 # ================================================================= Gemini 리뷰 묶음 9 (2026-11-29)

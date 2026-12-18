@@ -140,3 +140,26 @@ def test_the_tee_survives_a_missing_console():
     tee = _ThreadTee(None)
     assert tee.write("x\n") == 2
     tee.flush()
+
+
+def test_only_the_latest_finished_jobs_are_remembered(monkeypatch):
+    """2026-12-18 2차 리뷰 P3-03 — 끝난 작업(로그를 든 채)을 서버가 켜져 있는 내내 모두 기억했다. 이제 새것부터 `KEEP_JOBS` 개만 남긴다.
+    지금 작업은 세지 않고 남기며 번호는 계속 이어진다."""
+    import autolabel.jobs as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "KEEP_JOBS", 3)
+    man = JobManager()
+    done = []
+    for _ in range(5):
+        job = man.start("tidy", lambda job: {"ok": True})
+        wait(job)
+        done.append(job)
+    assert [man.get(j.id) is not None for j in done] == [False, False, True, True, True]
+    hold = threading.Event()
+    running = man.start("tidy", lambda job: hold.wait(10) and {})
+    try:
+        assert running.id == done[-1].id + 1 and man.get(running.id) is running
+        assert [man.get(j.id) is not None for j in done] == [False, False, False, True, True]
+    finally:
+        hold.set()
+        wait(running)

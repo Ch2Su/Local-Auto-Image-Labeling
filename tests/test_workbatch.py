@@ -457,6 +457,30 @@ def test_the_api_renames_a_batch_and_switches_how_it_adds(client, store, add_ima
     assert store.get_image(i)["status"] == "reviewed"
 
 
+
+def test_an_approval_from_a_tab_that_missed_the_hold_switch_is_refused(client, store, add_image):
+    """2026-12-18 2차 리뷰 P2-02 — 승인으로 갈지 검수 끝으로 갈지를 화면(approveTarget)만 정했다. 탭 A 가 '즉시 승인' 배치의 장을 연 뒤 탭 B 가
+    '모아서 한꺼번에' 를 켜면(배치 설정은 이미지의 편집 버전을 안 올린다) A 의 옛 화면이 보낸 승인이 200 으로 곧바로 데이터셋에 들어갔다.
+    이제 서버가 같은 트랜잭션에서 배치를 보고 409(hold)로 막는다. 검수 끝 → 승인(두 번째 승인)과 보류 없는 배치는 전과 같다."""
+    a = store.create_work_batch("scan")
+    i = add_image("a.jpg", status="pending")
+    free = add_image("f.jpg", status="pending")
+    store.set_work_batch([i, free], a)
+    seen = store.get_image(i)["rev"]                                          # 탭 A 가 본 버전
+    assert client.put(f"/api/work-batches/{a}", json={"hold": True}).status_code == 200       # 탭 B
+    assert store.get_image(i)["rev"] == seen
+
+    r = client.post(f"/api/images/{i}/status", json={"status": "approved", "rev": seen})
+    assert r.status_code == 409 and r.json()["hold"] is True and r.json()["conflict"] is True
+    assert store.get_image(i)["status"] == "pending"
+    r = client.post(f"/api/images/{i}/status", json={"status": "reviewed", "rev": seen})
+    assert r.status_code == 200
+    r = client.post(f"/api/images/{i}/status", json={"status": "approved", "rev": r.json()["rev"]})
+    assert r.status_code == 200 and store.get_image(i)["status"] == "approved"      # 검수 끝 → 승인은 된다
+
+    client.put(f"/api/work-batches/{a}", json={"hold": False})
+    assert client.post(f"/api/images/{free}/status", json={"status": "approved"}).status_code == 200
+
 def test_the_api_adds_reviewed_images_to_the_dataset(client, store, add_image):
     a = store.create_work_batch("upload", hold=True)
     done = add_image("d.jpg", status="pending", boxes=[box()])

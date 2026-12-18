@@ -246,7 +246,8 @@ def waiting(tmp_path_factory) -> dict:
         "  if (opts && opts.method === 'POST') {                  // 되돌리기 — 서버는 바로 되돌리고 답만 늦다",
         "    if (opts.body.rev !== server.rev) { await gate(); throw refuse(); }",
         "    server.boxes = [box(0.1)]; server.rev += 1;",
-        "    const r = copy({ n_boxes: 1, n_before: 1, n_history: 2, uncertainty: 0, rev: server.rev, boxes: server.boxes, masks: server.masks });",
+        "    const r = copy({ n_boxes: 1, n_before: 1, n_history: 2, uncertainty: 0, rev: server.rev, boxes: server.boxes, masks: server.masks,",
+        "      status: server.revive });                    // 미라벨에 박스를 되살리면 서버가 검수 대기로 돌린다(2차 리뷰 P2-01)",
         "    await gate(); return r; }",
         "  const meta = copy({ ...server, uncertainty: 0.2, n_history: 2, mask_poly: true });",
         "  await gate(); return meta;",
@@ -307,6 +308,10 @@ def waiting(tmp_path_factory) -> dict:
         "    await run(() => restoreEntry({ ...h, masks_before: [] }), async () => { drawOne(0.8); if (early) await saveBoxes(); });",
         "    answers = [true]; await resolveConflict(); out[`restore_masks_${early}`] = server.masks; }",
         "  start({}); answers = [true]; out.restore_plain = await run(() => restoreEntry(h), async () => {});",
+        "  // 미라벨 장을 되돌렸다 — 서버가 검수 대기로 돌렸다는 답을 화면의 상태·단추·목록 줄이 따른다(고친 것이 있어도)",
+        "  for (const drew of [false, true]) { start({ status: 'unlabeled', revive: 'pending' }); S.cur.status = 'unlabeled';",
+        "    S.images[0].status = 'unlabeled'; answers = [true];",
+        "    out[`restore_revived_${drew}`] = await run(() => restoreEntry(h), async () => { if (drew) drawOne(0.8); }); }",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
@@ -352,3 +357,11 @@ def test_restoring_without_edits_still_shows_the_restored_boxes(waiting):
     r = waiting["restore_plain"]
     assert r["cxs"] == [0.1] and r["rev"] == 4 and r["undo"] == 1 and r["conflict"] is None
     assert any("개로 되돌렸습니다" in t for t in r["toasts"])
+
+
+@pytest.mark.parametrize("drew", [False, True])
+def test_restoring_an_unlabeled_image_takes_the_pending_status_the_server_gave(waiting, drew):
+    """2026-12-18 2차 리뷰 P2-01 — 서버는 미라벨 장에 박스를 되살리며 검수 대기로 돌리고 답에 상태를 싣는다. 화면이 옛 상태(미라벨)를 두면
+    '미라벨로' 단추가 숨고 Space 가 그 장을 미라벨로 본다. 되돌리기를 기다리는 사이 고친 것이 있어도 상태는 맞춘다."""
+    r = waiting[f"restore_revived_{str(drew).lower()}"]
+    assert r["status"] == r["row"] == "pending" and ["buttons", "pending"] in r["calls"]

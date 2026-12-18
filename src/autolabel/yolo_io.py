@@ -114,7 +114,12 @@ def read_yolo_txt(path: Path, origin: str = "seed") -> list[Box]:
             box = _row_to_box(parts, origin).clamped()
         except ValueError as exc:
             raise ValueError(f"{path}:{lineno} 파싱 실패 ({exc}): {line!r}") from exc
-        if box.is_valid():
+        if not (box.w > 0 and box.h > 0):
+            # 너비·높이가 0 이하이거나 이미지와 전혀 안 겹친다(정규화 자리에 픽셀 좌표를 적은 줄 등) — 고쳐 읽지 않는다. 전에는 조용히
+            # 빼서, 그 박스뿐인 시드가 '배경' 으로 승인됐다(2026-12-18 2차 리뷰 P1-04). 일부만 밖이면 위에서 잘라 넣는다
+            raise ValueError(f"{path}:{lineno} 이미지 안에 넓이가 없는 박스입니다 — 너비·높이가 0 이하이거나 이미지 밖입니다"
+                             f"(픽셀 좌표가 아니라 0~1 로 적었는지 볼 것): {line!r}")
+        if box.is_valid():              # 넓이는 있지만 1e-4 이하(1px 남짓)인 박스는 전처럼 뺀다
             boxes.append(box)
     return boxes
 

@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterator, Mapping
+from typing import Callable, Collection, Iterator, Mapping
 
 from . import integrity
 from .masks import MAX_MASKS, as_mask, drops, from_row, is_poly, row_values, same_rects, to_wire
@@ -868,6 +868,11 @@ class EditConflict(Exception):
         self.stale = stale
 
 
+class HoldChanged(EditConflict):
+    """승인하려던 이미지의 작업 배치가 '모아서 한꺼번에'(hold) 다 — 검수 끝(reviewed)을 거쳐야 한다. 화면이 배치를 읽은 뒤 다른 탭이 그
+    설정을 켰다(배치 설정은 이미지의 편집 버전을 올리지 않는다 — 2026-12-18 2차 리뷰 P2-02). 아무것도 쓰지 않았다."""
+
+
 def schema_version(db_path: Path) -> int:
     """DB 의 스키마 버전(`PRAGMA user_version`) — 읽기 전용으로 본다. 파일이 없거나 비었으면 0."""
     db_path = Path(db_path)
@@ -1427,18 +1432,26 @@ class Store:
     # 파일 일(부르는 쪽이 준 함수)과 DB 일을 함께 한다. 파일 일이 도는 동안 다른 쓰기(상태
     # 바꾸기 포함)는 기다린다 — 한 장의 지우기·옮기기만큼이다.
 
-    def purge_row(self, image_id: int, path: str, unlink: Callable[[], None]) -> bool:
+    def purge_row(self, image_id: int, path: str, unlink: Callable[[], None], *, rev: int | None = None) -> bool:
         """휴지통의 한 장을 지운다 — 그 행이 지금도 휴지통이고 경로가 `path` 일 때만 `unlink()` 를 부르고 행을 지운다(True).
-        그새 되살렸거나 경로가 바뀌었으면 아무것도 하지 않는다(False). `unlink` 가 예외를 내면 행은 그대로 남는다(다시 시도).
+        그새 되살렸거나 경로가 바뀌었으면 아무것도 하지 않는다(False). `rev` 를 주면 편집 버전도 그때와 같아야 한다 — 확인창을
+        본 뒤 꺼냈다가 다시 버린 장은 사람이 본 그 장이 아니다. `unlink` 가 예외를 내면 행은 그대로 남는다(다시 시도).
         이력이 가리키던 목록은 지우지 않는다 — 다 끝난 뒤 `gc_history` 를 한 번 부를 것."""
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT status, path FROM images WHERE id=?", (image_id,)).fetchone()
+            row = con.execute("SELECT status, path, rev FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or row["status"] != "trashed" or row["path"] != path:
+                return False
+            if rev is not None and row["rev"] != rev:
                 return False
             unlink()
             con.execute("DELETE FROM images WHERE id=?", (image_id,))
         return True
+
+    def trashed_revs(self) -> dict[int, int]:
+        """휴지통의 {id: 편집 버전} — 휴지통 비우기 확인창이 '이 장들을 지운다' 고 붙잡는 목록(`purge_trashed(only=)`)."""
+        with self.connect() as con:
+            return {int(r[0]): int(r[1]) for r in con.execute("SELECT id, rev FROM images WHERE status='trashed'")}
 
     def gc_history(self) -> int:
         """아무 이력 줄도 가리키지 않는 목록을 지운다(`purge_row` 로 여러 장을 지운 뒤 한 번). 지운 수."""
@@ -1498,18 +1511,25 @@ class Store:
                 (int(width), int(height), _now(), image_id),
             )
 
-    def set_status(self, image_id: int, status: str, *, expect_rev: int | None = None) -> int:
+    def set_status(self, image_id: int, status: str, *, expect_rev: int | None = None, hold_check: bool = False) -> int:
         """상태를 바꾸고 바꾼 뒤의 편집 버전을 돌려준다(없는 id 면 0). expect_rev 를 주면 지금 버전과 다를 때 아무것도 안 쓰고
-        `EditConflict` — 화면이 본 뒤에 다른 탭·작업이 바꾼 이미지를 보지 않고 승인하지 않게."""
+        `EditConflict` — 화면이 본 뒤에 다른 탭·작업이 바꾼 이미지를 보지 않고 승인하지 않게. hold_check 면(검수 서버의 `/status`) 승인
+        요청인데 그 이미지의 작업 배치가 '모아서 한꺼번에' 이고 아직 검수 끝·승인이 아니면 아무것도 안 쓰고 `HoldChanged` — 같은
+        트랜잭션에서 배치 설정을 읽는다(2026-12-18 2차 리뷰 P2-02 — 전에는 승인으로 갈지 검수 끝으로 갈지를 화면만 정해, 배치 설정을 다른
+        탭이 켠 뒤의 옛 화면이 곧바로 승인했다)."""
         if status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}")
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+            cur = con.execute(
+                "SELECT i.rev, i.status, COALESCE(w.hold, 0) AS hold FROM images i "
+                "LEFT JOIN work_batches w ON w.id = i.work_batch WHERE i.id=?", (image_id,)).fetchone()
             if cur is None:                      # 그새 지워졌다 — 전에는 '200, rev 0' 으로 성공한 척했다
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
+            if hold_check and status == "approved" and cur["hold"] and cur["status"] not in ("reviewed", "approved"):
+                raise HoldChanged(image_id, int(cur["rev"]))
             con.execute(
                 "UPDATE images SET status=?, updated_at=? WHERE id=?",
                 (status, _now(), image_id),
@@ -2304,6 +2324,7 @@ class Store:
         check_classes: bool | Mapping[int, str] = False,
         score: Callable[[list[Box]], float] | None = None,
         status: str | None = None,
+        revive_unlabeled: bool = False,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
@@ -2312,7 +2333,9 @@ class Store:
         든 목록)이면 이름까지 보고 다르면 `ClassesChanged`(아무것도 안 씀 — `_check_classes`). score 를 주면 uncertainty 대신
         같은 트랜잭션에서 쓴 뒤의 가릴 영역으로 다시 매긴다(`_score_now` — 가려져 학습에서 빠지는 박스는 세지 않는다).
         status 를 주면 같은 쓰기에서 상태도 바꾼다 — 박스를 바꾸며 승인을 검수 대기로 돌리는 도구(`tools/import_proposals.py`)가
-        expect_rev 와 함께 써, 본 뒤에 휴지통·건너뜀으로 간 장을 되살리지 않는다(상태 바꾸기도 편집 버전을 올린다)."""
+        expect_rev 와 함께 써, 본 뒤에 휴지통·건너뜀으로 간 장을 되살리지 않는다(상태 바꾸기도 편집 버전을 올린다).
+        revive_unlabeled 면 박스가 하나라도 남는 저장에서 그 장이 미라벨이면 같은 쓰기로 검수 대기로 돌린다 — 이력 한 줄 되돌리기(서버
+        `restore_history`)가 `revert_batch` 와 같은 규칙을 따르게(박스가 든 미라벨은 다음 자동 라벨링이 덮는다 — 2026-12-18 2차 리뷰 P2-01)."""
         if status is not None and status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}")
         new = [b for b in boxes if b.is_valid()]
@@ -2341,6 +2364,8 @@ class Store:
             if status is not None:
                 fields.append("status=?")
                 args.append(status)
+            elif revive_unlabeled and new:
+                fields.append("status=CASE WHEN status='unlabeled' THEN 'pending' ELSE status END")
             args.append(image_id)
             con.execute(f"UPDATE images SET {', '.join(fields)} WHERE id=?", args)
             row = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
@@ -3018,7 +3043,7 @@ class Store:
         return {r["path"]: r["status"] for r in rows}
 
     def ingest_batch(self, items: list[dict], *, adopt: bool = False,
-                     check_classes: Mapping[int, str] | None = None) -> int:
+                     check_classes: Mapping[int, str] | None = None, allow_missing: Collection[int] = ()) -> int:
         """새 이미지 + 박스를 한 트랜잭션으로 몰아 넣는다.
 
         이미지 한 장마다 연결을 새로 여는 방식은 수천 장에서 몇 분씩 걸린다.
@@ -3037,8 +3062,9 @@ class Store:
         트랜잭션 안에서 본다**(없으면 `UnknownClass`, 이름이 다르면 `ClassesChanged` — 둘 다 아무것도 쓰지 않는다). 시드 COCO 넣기가 쓴다 — 카테고리 이름을 읽어 둔 목록의 번호로 잇는데, 그 사이
         다른 프로세스(CLI 스캔과 검수 서버)가 맨 끝 클래스를 지우면 그 번호의 박스가 목록 밖에 남아 다음에 더한 클래스가 말없이
         가져갔고, 지우고 새 클래스까지 더했으면 번호만 보는 확인을 지나 그 새 클래스로 승인됐다(같은 서버 안은 class_lock 이 막는다).
-        YOLO 시드는 여기서 보지 않는다 — 스캔이 읽을 때 목록과 견주고(`ingest._seed_class_numbers`), 첫 스캔은 넣은 뒤
-        `discover_classes` 가 목록을 짓는다.
+        YOLO 시드(.txt)도 같은 확인으로 넣는다(2026-12-18 2차 리뷰 P1-03 — 전에는 스캔이 읽을 때만 목록과 견줘, 그사이 맨 끝 클래스를
+        지우고 같은 번호로 새 클래스를 더하면 그 새 클래스로 승인됐다). **allow_missing** 은 아직 목록에 없어도 되는 번호다 — 스캔 뒤
+        `discover_classes` 가 설정의 이름으로 쓸 번호(`ingest._seed_class_expect`). 목록이 아예 없는 첫 스캔은 넣은 뒤 목록을 짓는다(확인 없음).
         """
         if not items:
             return 0
@@ -3055,6 +3081,9 @@ class Store:
             if check_classes is not None:
                 missing, renamed = _class_mismatch(
                     con, {b.cls for it in items for b in it.get("boxes") or () if b.is_valid()}, check_classes)
+                # 아직 목록에 없어도 되는 번호 — 스캔 뒤 discover_classes 가 설정의 이름으로 쓸 번호(YOLO 시드의 첫 스캔). 그새 누가 그 번호에
+                # 다른 이름을 넣었으면 위에서 renamed 로 걸린다
+                missing = [c for c in missing if c not in allow_missing]
                 if missing:
                     raise UnknownClass(missing)
                 if renamed:

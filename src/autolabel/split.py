@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config, official_weights
-from .grouping import close_pairs, dhash, group_images
+from .grouping import dhash, group_images, iter_close_pairs
 from .provenance import load_cameras
 from .store import Store
 
@@ -449,9 +449,8 @@ def leak_report(cfg: Config, store: Store, *, max_dist: int = 6) -> str:
     by_id = {it["id"]: it for it in items}
     ids = [it["id"] for it in items]
     hashes = [it["dhash"] for it in items]
-    pairs = close_pairs(ids, hashes, max_dist)
     near: dict[int, set[str]] = {}
-    for a, b in pairs:
+    for a, b in iter_close_pairs(ids, hashes, max_dist):
         near.setdefault(a, set()).add(by_id[b]["split"])
         near.setdefault(b, set()).add(by_id[a]["split"])
     lines = [f"[잔여 누수] dHash 거리 ≤{max_dist} 로 본 '비슷한 이미지' (묶음 기준은 ≤2)"]

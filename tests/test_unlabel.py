@@ -148,6 +148,26 @@ def test_endpoint_unlabels_one_image_with_its_rev_and_reverts(client, store, add
     assert status_of(store, a) == "pending" and n_boxes(store, a) == 2
 
 
+def test_restoring_one_history_entry_brings_an_unlabeled_image_back_to_pending(client, store, add_image):
+    """2026-12-18 2차 리뷰 P2-01 — 미라벨로 보낸 뒤 그 장의 '변경 내역' 에서 한 줄을 되돌리면 박스만 돌아오고 상태는 미라벨인 채라, 다음
+    자동 라벨링이 되살린 박스를 덮었다(묶음 되돌리기만 검수 대기로 돌렸다). 이제 같은 쓰기에서 검수 대기로 돌리고 답에 상태를 싣는다.
+    박스 없이 되돌리는 줄(빈 장으로)은 상태를 그대로 둔다."""
+    a = add_image("a.jpg", status="pending", boxes=[box(), box(cx=0.2)])
+    r = client.post("/api/bulk/unlabel", json={"ids": [a], "rev": rev_of(store, a)})
+    assert r.status_code == 200 and status_of(store, a) == "unlabeled"
+    entry = store.box_history(a)[0]
+    back = client.post(f"/api/images/{a}/history/{entry['id']}/restore", json={"which": "before", "rev": rev_of(store, a)})
+    assert back.status_code == 200, back.text
+    assert back.json()["status"] == "pending" and status_of(store, a) == "pending" and n_boxes(store, a) == 2
+    assert back.json()["rev"] == rev_of(store, a)
+
+    empty = add_image("e.jpg", status="pending", boxes=[box()])
+    assert client.post("/api/bulk/unlabel", json={"ids": [empty], "rev": rev_of(store, empty)}).status_code == 200
+    first = store.box_history(empty)[0]
+    back = client.post(f"/api/images/{empty}/history/{first['id']}/restore", json={"which": "after"})   # 빈 쪽으로
+    assert back.status_code == 200 and back.json()["status"] == "unlabeled" and n_boxes(store, empty) == 0
+
+
 def test_two_unlabels_in_the_same_second_are_separate_batches(client, store, add_image, monkeypatch):
     """같은 초에 같은 장수를 두 번 미라벨로 보내면(두 탭) 묶음 이름이 같아 변경 기록이 하나로 합치고, 하나를 되돌리면 다른 것까지
     되돌렸다(2026-12-09 Gemini 묶음 15 P3) — 다른 일괄 수정처럼 끝에 #xxxx 를 붙인다. 시각을 못 박아 같은 초를 만든다."""

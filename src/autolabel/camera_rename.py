@@ -9,7 +9,7 @@
 순서 — 중간에 꺼져도 **DB 행이 없는 파일을 가리키는 때가 없게** 한다(그러면 정리(tidy) 뒤의 prune 이 그 행을 라벨째 지운다):
 1. 계획(`plan_rename`): 옮길 파일마다 새 경로. 새 카메라 폴더에 파일이 있거나, DB 에 새 키 이미지가 있거나, 새 경로가 서로
    겹치거나 DB 의 다른 행이 쓰면 아무것도 안 하고 RenameBlocked.
-2. DB 를 `backups/<DB 이름>_camrename_<시각>.db` 로 뜬다(하루 사본 정리 대상이 아니다).
+2. DB 를 `backups/<DB 이름>_camrename_<시각>.db` 로 뜬다(하루 사본 정리 대상이 아니다 — 같은 초에 또 바꾸면 `_2`·`_3`).
 3. 새 경로에 **하드링크**를 만든다 — 같은 파일에 이름을 하나 더 다는 것이라 바로 끝나고, 수정 시각·크기가 같아 썸네일 캐시
    (`thumbs/<id>_<크기>_<수정 시각>_<바이트>.jpg`)도 그대로 맞는다. 하드링크가 안 되는 디스크면 복사한다. 하나라도 실패하면
    만든 것을 지우고 멈춘다(아무것도 안 바뀜).
@@ -206,11 +206,24 @@ def _drop_new(plan: RenamePlan, made: list[Path]) -> None:
         _prune_empty(n)
 
 
+def backup_path(db: Path) -> Path:
+    """키 바꾸기 전에 뜨는 DB 사본의 이름 — `backups/<DB 이름>_camrename_<초 단위 시각>.db`, 그 이름(이나 뜨는 중의 `.tmp`)이 이미
+    있으면 `_2`·`_3` … 을 붙인 첫 빈 이름(`store.free_backup_path` 와 같은 규칙 — 이름 꼴만 다르다). 같은 초에 키를 두 번 바꾸면 둘째
+    사본이 첫 바꾸기 전의 사본을 덮었다(2026-12-18 2차 리뷰 P3-01)."""
+    base = f"{db.stem}_camrename_{datetime.now():%Y%m%d_%H%M%S}"
+    folder = db.parent / "backups"
+    path, n = folder / f"{base}.db", 1
+    while path.exists() or path.with_name(path.name + ".tmp").exists():
+        n += 1
+        path = folder / f"{base}_{n}.db"
+    return path
+
+
 def apply_rename(cfg, store, plan: RenamePlan, *, edit_yaml: Callable[[], object],
                  log: Callable[[str], None] = print) -> dict:
     """계획대로 바꾼다(머리말의 순서). edit_yaml 은 cameras.yaml 의 키를 바꾸는 함수 — 그 결과를 'yaml' 로 돌려준다."""
     t0 = time.monotonic()
-    backup = store.backup_to(cfg.db.parent / "backups" / f"{cfg.db.stem}_camrename_{datetime.now():%Y%m%d_%H%M%S}.db")
+    backup = store.backup_to(backup_path(cfg.db))
     log(f"DB 사본: {backup.name}")
     made: list[Path] = []
     copied = 0

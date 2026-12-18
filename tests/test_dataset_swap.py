@@ -391,3 +391,30 @@ def test_training_records_the_set_it_used(cfg, store, photos, tmp_path, monkeypa
     with pytest.raises(KeyboardInterrupt):
         trainer.train(cfg, store)
     assert trainer._run_record(run)["fingerprint"] == trainer.dataset_fingerprint(cfg.dataset)
+
+
+def test_two_pictures_whose_set_names_collide_keep_their_own_labels(cfg, store, add_image, monkeypatch):
+    """2026-12-18 2차 리뷰 P2-09 — 세트의 파일 이름은 `<이름>__<경로 해시 8자리>` 다. 다른 폴더의 같은 이름 그림 둘의 해시가 겹치면(2^32
+    분의 1) 그림·라벨이 같은 파일로 가 한쪽 그림이 다른 쪽 라벨로 학습됐다. 이제 겹치면 해시를 다시 내 둘 다 제 라벨과 함께 남는다.
+    겹침은 dataset_stem 을 갈아 만든다(대소문자만 다른 이름도 같은 파일로 본다)."""
+    import autolabel.trainer as trainer
+
+    monkeypatch.setattr(trainer, "dataset_stem", lambda src: f"{src.stem.lower()}__deadbeef")
+    hashes = far_hashes(2)
+    ids = [add_image(name, camera="cam-0", boxes=[box(CAR, cx=cx)], dhash=h, split="train")
+           for name, cx, h in (("day1/F.jpg", 0.25, hashes[0]), ("day2/f.jpg", 0.75, hashes[1]))]
+    for k, i in enumerate(ids):
+        path = Path(store.get_image(i)["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (64, 36), (60 * k, 90, 150)).save(path, quality=90)
+    val = Path(store.get_image(add_image("v.jpg", camera="cam-1", boxes=[box(CAR)], dhash=far_hashes(3)[2], split="val"))["path"])
+    val.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 36), (9, 9, 9)).save(val)
+
+    build_dataset(cfg, store)
+    labels = sorted((cfg.dataset / "labels" / "train").glob("*.txt"))
+    assert len(labels) == 2 and len({p.name.casefold() for p in labels}) == 2
+    assert len(list((cfg.dataset / "images" / "train").iterdir())) == 2
+    got = sorted(float(p.read_text(encoding="utf-8").split()[1]) for p in labels)
+    assert got == [0.25, 0.75]                       # 둘 다 제 박스 — 나중 것이 앞 것을 덮지 않았다
+    assert all(trainer._SET_STEM.search(p.stem) for p in labels)

@@ -822,3 +822,37 @@ def test_seed_categories_naming_a_class_twice_stop_with_the_reason(cfg, store, s
     with store.connect() as con:
         assert sorted(int(r[0]) for r in con.execute("SELECT cls FROM boxes")) == [0, 0]
     assert class_rows(store) == [(0, "car")] and table_rows(store) == (1, 2)
+
+
+def test_a_coco_seed_is_checked_against_the_picture_it_names(cfg, store):
+    """2026-12-18 2차 리뷰 P2-04 — COCO 시드는 JSON 의 width·height 를 그대로 믿었다. 실제 640×480 인 그림을 1280×960 으로 적으면 DB 에
+    1280×960 이 들어가고 박스가 절반 크기로 나눠졌으며, 그림이 아닌 파일도 승인됐다. 이제 YOLO 시드처럼 그림의 헤더를 읽어 크기가 다르면
+    '넣지 않은 시드', 못 읽으면 '읽지 못한 파일' 로 알린다. EXIF 회전 그림은 회전을 적용한 크기로 적어도 받고, DB 에는 원시 크기를 적는다."""
+    from autolabel.ingest import ingest
+
+    seed = cfg.db.parent / "seed_coco_check"
+    (seed / "images").mkdir(parents=True)
+    Image.new("RGB", (64, 48), (200, 30, 30)).save(seed / "images" / "right.jpg")
+    Image.new("RGB", (64, 48), (30, 200, 30)).save(seed / "images" / "wrong.jpg")
+    (seed / "images" / "broken.jpg").write_bytes(b"not a picture")
+    exif = Image.Exif()
+    exif[0x0112] = 6                                   # 90도 회전 — 화면 크기 48×64
+    Image.new("RGB", (64, 48), (30, 30, 200)).save(seed / "images" / "turned.jpg", exif=exif)
+    images = [
+        {"id": 1, "file_name": "right.jpg", "width": 64, "height": 48},
+        {"id": 2, "file_name": "wrong.jpg", "width": 1280, "height": 960},
+        {"id": 3, "file_name": "broken.jpg", "width": 64, "height": 48},
+        {"id": 4, "file_name": "turned.jpg", "width": 48, "height": 64},
+    ]
+    anns = [{"id": k, "image_id": k, "category_id": 1, "bbox": [4, 4, 16, 16]} for k in range(1, 5)]
+    (seed / "_annotations.coco.json").write_text(json.dumps(
+        {"images": images, "annotations": anns, "categories": [{"id": 1, "name": "car"}]}), encoding="utf-8")
+    cfg.raw["data"]["seed_coco"] = str(seed)
+
+    report = ingest(cfg, store)
+
+    with store.connect() as con:
+        got = {r["name"]: (r["status"], r["width"], r["height"]) for r in con.execute("SELECT name, status, width, height FROM images")}
+    assert got == {"right.jpg": ("approved", 64, 48), "turned.jpg": ("approved", 64, 48)}
+    assert len(report.bad_labels) == 1 and "wrong.jpg" in report.bad_labels[0] and "1280×960" in report.bad_labels[0]
+    assert len(report.unreadable) == 1 and report.unreadable[0].startswith("broken.jpg")

@@ -196,6 +196,16 @@ def test_bad_numbers_are_rejected_not_saved(client, store, add_image, body):
     assert keys(store.get_boxes(i)) == keys([box()]) and store.history_count(i) == 0
 
 
+def test_a_box_entirely_outside_the_picture_is_refused_not_silently_dropped(client, store, add_image):
+    """2026-12-18 2차 리뷰 P1-04 — 박스 둘 중 하나의 중심을 2.0(이미지 오른쪽 밖)으로 보내면 200 이 오고 박스가 하나로 줄었다. 이제 몇 번째
+    박스인지 말하고 422(아무것도 안 씀). 화면은 박스를 이미지 안으로 잘라 보내므로 이 길은 도구·옛 화면이다."""
+    i = add_image("a.jpg", status="pending", boxes=[box(), box(cx=0.25)])
+    sent = [{"cls": 0, "cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.2}, {"cls": 0, "cx": 2.0, "cy": 0.5, "w": 0.2, "h": 0.2}]
+    r = client.put(f"/api/images/{i}/boxes", json={"boxes": sent})
+    assert r.status_code == 422 and "2번째 박스가 이미지와 겹치지 않습니다" in r.json()["detail"]
+    assert len(store.get_boxes(i)) == 2 and store.history_count(i) == 0
+
+
 def test_unknown_class_and_unknown_image(client, store, add_image):
     i = add_image("a.jpg", status="pending", boxes=[box()])
     assert client.put(f"/api/images/{i}/boxes", json={"boxes": [{**ONE, "cls": len(CLASSES)}]}).status_code == 400

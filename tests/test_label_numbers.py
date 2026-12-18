@@ -137,7 +137,7 @@ def test_an_export_that_dies_midway_leaves_the_last_one_alone(cfg, store, photos
     after = tree(out)
     assert rep.cleared and after["memo.txt"] == before["memo.txt"]              # 다른 파일은 지우지 않는다
     assert after["labels/train.txt"] != before["labels/train.txt"]
-    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".export")) == []
+    assert sorted(p.name for p in out.iterdir() if p.name.startswith(".export")) == [".export.lock"]   # 잠금 파일만 남는다(folder_lock)
 
 
 def test_a_swap_that_cannot_finish_puts_the_last_export_back(cfg, store, photos, tmp_path, monkeypatch):
@@ -168,5 +168,6 @@ def test_an_export_drops_what_the_last_one_had_and_this_one_does_not(cfg, store,
     (out / ".export_building" / "labels").mkdir(parents=True)
     store.set_status(photos["test"], "trashed")
     export.export_yolo(cfg, store, out, with_images=False)
-    assert sorted(p.name for p in out.iterdir()) == ["classes.txt", "data.yaml", "export_info.json", "labels", "train.txt", "val.txt"]
+    assert sorted(p.name for p in out.iterdir()) == [".export.lock", "classes.txt", "data.yaml", "export_info.json", "labels", "train.txt",
+                                                     "val.txt"]
     assert not (out / "labels" / "test.txt").exists()

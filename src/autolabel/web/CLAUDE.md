@@ -91,6 +91,8 @@
     같아야 한다.
   - 색: 채운 파랑(`--accent-2`)은 주 동작(`.btn-primary` = 승인 후 다음)에만 쓴다 — 토글·걸린 필터는 옅은 파랑, 고른 줄은 회색 바탕 +
     왼쪽 2px 파란 선.
+- **휴지통 비우기(`purgeTrash`)는 확인창을 열기 전에 `GET /api/trash` 로 받은 (id, rev) 만 싣는다** — 서버는 목록 없는 요청을 400 으로
+  막는다(그 사이 들어온 장을 보지 않고 지우지 않게 — `tests/test_js_purge.py`).
 - 라벨링 keydown 의 Space·Enter 는 Tab 으로 온 단추·링크면 그 단추에 맡긴다(`keyForControl`). **단추를 누른 뒤 `blur()` 하는 관례는
   그대로 둘 것**(Space 가 그 단추를 다시 누르지 않게).
 - **사람이 보지 않은 것은 승인되지 않게.** 승인·건너뛰기·Q·W·E·T·새로 고침은 서로 겹치지 않는다(`navBusy()` — 도는 중에 들어온 것은
@@ -108,9 +110,11 @@
 - **건너뛰기와 '검수 대기로' 는 한 번 묻는다(사용자 요청).** `skipOrAdvance` 는 건너뜀으로 내릴 때만 `confirm` 한다(상태를 바꾸지 않는
   '다음' 은 묻지 않는다). `검수 대기로`(`#btn-to-pending` → `backToPending`)는 승인됨·검수 끝·건너뜀·휴지통에서 보인다(`BACK_TO_PENDING`).
   둘 다 묻기 전에 `navBusy()` 를 보고, 답한 뒤 지금 이미지가 그대로인지 다시 본다. 서버의 `/status` 는 어느 상태로든 받는다 — 막는
-  것은 화면뿐이다. pending 으로 돌린 승인 이미지는 `label --all` 이 예측으로 덮는다(이력은 남는다).
+  것은 화면뿐이다('모아서 한꺼번에' 배치의 장을 곧바로 승인하는 것만 서버가 409(`hold: true`)로 막고, 화면은 다시 읽어 '검수 끝' 으로
+  누르게 한다 — `setStatusNow`). pending 으로 돌린 승인 이미지는 `label --all` 이 예측으로 덮는다(이력은 남는다).
 - 끄는 박스는 `drag.box` 로 붙잡고 되돌리기는 처음 바꿀 때 쌓는다(`editDragBox`), 그 박스가 없어지면 끌기를 끝낸다(`dragLost`).
-  크기 조절·새 박스는 1px 아래로 만들지 않는다(`tooSmall` — 서버는 w·h 0 을 422, 1e-4 이하를 조용히 버린다). 예측(P) 요청은
+  크기 조절·새 박스는 1px 아래로 만들지 않는다(`tooSmall` — 서버는 w·h 0 이나 이미지와 겹치지 않는 박스를 422, 1e-4 이하를 조용히
+  버린다. 화면은 `clipRect`·`rectToBox` 로 이미지 안으로 잘라 보낸다). 예측(P) 요청은
   200ms 미뤄 마지막 장만 보내고(`S.predSeq`) 이미지 보기에서는 보내지 않는다.
 - **박스·영역을 고르려고 누른 손의 떨림은 옮기기가 아니다** — 옮기기·크기 조절·꼭짓점 끌기는 누른 자리에서 `CLICK_SLOP`(6 화면 px —
   `pastClickSlop`)을 넘어야 시작한다(이유·실측은 그 주석 — 화면 끌기·다각형 첫 점의 4px 판정은 따로다). **mouseup 을 놓쳐도 끌기는 끝난다**(`stopNativeDrag`, `onMouseMove` 의
@@ -130,7 +134,8 @@
   409(아무것도 안 씀). 박스 저장의 409 는 그린 것을 화면에 둔 채 사람이 고를 때까지 다시 보내지 않고, 상태의 409 는 다시 읽고 다시
   누르게 한다(보지 않은 것을 승인하지 않게). **서버가 지금 이미지를 바꾼 뒤 그 화면에 머무는 새 길은 응답·다시 읽은 `rev` 를
   `S.cur.rev` 로 받을 것**(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`). 상태도
-  바뀌었을 수 있으면 `S.cur.status`·단추·정보 줄·목록의 그 줄까지(`reloadCurrentBoxes` — 되돌리기가 미라벨을 검수 대기로 돌린다).
+  바뀌었을 수 있으면 `S.cur.status`·단추·정보 줄·목록의 그 줄까지(`reloadCurrentBoxes` — 되돌리기가 미라벨을 검수 대기로 돌린다.
+  `restoreEntry` 는 답의 `status` 로).
   **다만 기다리는 사이 또 고쳤으면(`S.rev` 가 요청할 때와 다르면) `S.boxes`·`S.masks`·`S.cur.rev` 를 덮지 않는다** — 옛 버전을 둔 채
   저장 충돌로 사람이 고르게 한다(`reloadCurrentBoxes`·`restoreEntry`, 2026-12-18). 지금 이미지의 박스를 서버 것으로 바꾸는 새 길도.
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.

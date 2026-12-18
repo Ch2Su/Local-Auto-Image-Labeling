@@ -63,8 +63,8 @@ from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .tiling import settings as tile_settings
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
-                    ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, Store, TagFilter,
-                    TemplateExists, UnknownClass)
+                    ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, HoldChanged, Store,
+                    TagFilter, TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
 from .trainer import resume_train as run_resume
@@ -275,6 +275,17 @@ class TrainIn(BaseModel):
 class ResumeIn(BaseModel):
     # VRAM 이 모자라 공유 메모리로 페이징될 때 줄여서 이어가기 위한 값.
     batch: int | None = None
+
+
+class TrashItem(BaseModel):
+    id: int
+    rev: int
+
+
+class PurgeIn(BaseModel):
+    # 확인창이 본 휴지통({id, rev} — GET /api/trash). 이 장들 가운데 버전이 그대로인 것만 지운다(2026-12-18 2차 리뷰 P1-01).
+    # 없으면(목록을 안 싣는 옛 화면) 지우지 않는다 — 영구 삭제라 '지금 휴지통 전부' 로 넘겨짚지 않는다
+    items: list[TrashItem] | None = None
 
 
 class ExportIn(BaseModel):
@@ -696,7 +707,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
                    masks: list | None = None, expect_rev: int | None = None,
-                   class_names: dict[int, str] | None = None):
+                   class_names: dict[int, str] | None = None, revive_unlabeled: bool = False):
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
         expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
         아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다). class_names(화면이 번호를 고를
@@ -704,7 +715,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         # 우선순위는 store 가 쓴 뒤의 가릴 영역으로 매긴다(가려져 학습에서 빠지는 박스는 세지 않는다 — store.scored_boxes)
         return store.set_boxes_rev(image_id, boxes, score=score_of, source=source, batch=batch,
                                    masks=masks, expect_rev=expect_rev,
-                                   check_classes=True if class_names is None else class_names)
+                                   check_classes=True if class_names is None else class_names,
+                                   revive_unlabeled=revive_unlabeled)
 
     def saved_score(image_id: int):
         """저장한 뒤 이 이미지의 검수 우선순위 — 화면이 목록 줄의 색을 맞춘다(가릴 영역만 바꾼 저장도 값이 바뀐다)."""
@@ -1340,10 +1352,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         n_classes = len(store.get_classes())
         boxes: list[Box] = []
-        for b in payload.boxes:
+        for k, b in enumerate(payload.boxes, 1):
             if b.cls >= n_classes:
                 raise HTTPException(400, f"없는 클래스 인덱스입니다: {b.cls}")
             box = Box(b.cls, b.cx, b.cy, b.w, b.h, b.conf, b.origin).clamped()
+            if not (box.w > 0 and box.h > 0):
+                # 이미지와 전혀 안 겹치는 박스 — 전에는 조용히 빼고 200 이라 박스가 하나 준 채 저장됐다(2026-12-18 2차 리뷰 P1-04).
+                # 화면은 박스를 이미지 안으로 잘라 보내므로 이 길은 도구·옛 화면이다. 1e-4 이하의 아주 작은 박스는 전처럼 뺀다
+                raise HTTPException(422, f"{k}번째 박스가 이미지와 겹치지 않습니다(중심 {b.cx:.3f}, {b.cy:.3f}) — 아무것도 저장하지 "
+                                         "않았습니다.")
             if box.is_valid():
                 boxes.append(box)
         masks = clean_mask_input(row, payload.masks)
@@ -1408,8 +1425,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         masks = entry[f"masks_{which}"]
         try:
             # 화면이 본 편집 버전과 견준다(전에는 견주지 않아 다른 탭이 고친 것을 409 없이 덮었다)
+            # 미라벨에 박스를 되살리면 같은 쓰기로 검수 대기로(일괄 되돌리기 revert_batch 와 같은 규칙 — 2026-12-18 2차 리뷰 P2-01)
             n_before, n_after, rev = save_boxes(image_id, boxes, source="restore", masks=masks,
-                                                expect_rev=payload.rev if payload else None)
+                                                expect_rev=payload.rev if payload else None, revive_unlabeled=True)
         except LookupError:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다
@@ -1418,8 +1436,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             return JSONResponse(status_code=409, content={
                 "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 되돌리지 않았습니다 — 다시 읽어 확인할 것.",
                 "conflict": True, "rev": exc.rev})
+        now = store.get_image(image_id)
         return {"ok": True, "n_boxes": n_after, "n_before": n_before, "rev": rev, "uncertainty": saved_score(image_id),
-                "n_history": store.history_count(image_id),
+                "n_history": store.history_count(image_id), "status": now["status"] if now else None,
                 "boxes": [b.to_dict() for b in store.get_boxes(image_id)],
                 "masks": [to_wire(m) for m in store.get_masks(image_id)]}
 
@@ -1595,11 +1614,15 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         if store.get_image(image_id) is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
         try:
-            rev = store.set_status(image_id, payload.status, expect_rev=payload.rev)
+            rev = store.set_status(image_id, payload.status, expect_rev=payload.rev, hold_check=True)
         except LookupError:                     # 확인한 뒤 그새 지워졌다
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except HoldChanged as exc:              # 화면이 본 뒤 다른 탭이 배치를 '모아서 한꺼번에' 로 바꿨다(2026-12-18 2차 리뷰 P2-02)
+            return JSONResponse(status_code=409, content={
+                "detail": "이 이미지의 작업 배치가 '모아서 한꺼번에' 라 곧바로 승인하지 않았습니다 — 다시 읽어 '검수 끝' 으로 누를 것.",
+                "conflict": True, "hold": True, "rev": exc.rev})
         except EditConflict as exc:
             return JSONResponse(status_code=409, content={
                 "detail": "다른 탭이나 작업이 이 이미지를 먼저 바꿔서 상태를 바꾸지 않았습니다 — 다시 읽어 확인할 것.",
@@ -2197,17 +2220,27 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         finally:
             capman.commit_lock.release()
 
+    @app.get("/api/trash")
+    def get_trash() -> dict:
+        """휴지통의 장과 편집 버전 — 휴지통 비우기 확인창이 이것을 보이고 그대로 `POST /api/jobs/purge` 에 싣는다."""
+        return {"items": [{"id": i, "rev": r} for i, r in sorted(store.trashed_revs().items())]}
+
     @app.post("/api/jobs/purge")
-    def job_purge() -> dict:
-        """휴지통 비우기: 원본 파일과 DB 항목을 영구 삭제한다."""
+    def job_purge(payload: PurgeIn | None = None) -> dict:
+        """휴지통 비우기: 확인창이 본 장들(payload.items)의 원본 파일과 DB 항목을 영구 삭제한다."""
+        if payload is None or payload.items is None:
+            raise HTTPException(400, "지울 장의 목록이 없습니다 — 화면을 새로 고친 뒤 다시 비우세요(서버가 바뀌었습니다).")
+        if not payload.items:
+            raise HTTPException(400, "휴지통이 비어 있습니다.")
+        only = {it.id: it.rev for it in payload.items}
 
         def work(job) -> dict:
             def progress(n: int, total: int, name: str) -> None:
                 job.progress = f"{n}/{total}  {name}"
 
-            report = purge_trashed(cfg, store, progress=progress)
+            report = purge_trashed(cfg, store, progress=progress, only=only)
             print(report.summary())
-            return {"deleted": report.rows_deleted, "files": report.files_deleted}
+            return {"deleted": report.rows_deleted, "files": report.files_deleted, "kept": report.kept, "newer": report.newer}
 
         return _start_moving_files("purge", work)
 
