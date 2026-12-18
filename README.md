@@ -1671,6 +1671,8 @@ tools/                 보조 도구 — 저장소 루트에서 `.venv\Scripts\p
 | [locks/README.md](locks/README.md) | OS·GPU 별 설치 잠금 — 어디서 무엇을 확인했는지, 깔기·다시 만들기 |
 | [docs/portable/m01-survey.md](docs/portable/m01-survey.md) | 포터블 앱(Windows·macOS·Linux) 조사, 8단계 계획과 단계마다 한 것 |
 | [docs/vehicle-refiner.md](docs/vehicle-refiner.md) | VehicleRefiner — 차량 5종을 원본 크롭으로 다시 가르는 2단 분류기 설계 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 기여 안내 — 이슈·풀 리퀘스트·테스트, 올리면 안 되는 것 |
+| [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | 보안 취약점 비공개 신고와 검수 서버의 보안 전제 · 행동 강령 |
 
 ## 알아둘 점
 
