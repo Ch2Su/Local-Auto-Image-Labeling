@@ -303,3 +303,16 @@ def test_the_next_auto_camera_skips_numbers_taken_in_another_case(cfg):
     (cfg.unlabeled / "VID-02").mkdir(parents=True)
     taken = capture.taken_camera_keys(cfg, {"vid-01": object()}, {}, set())
     assert capture.next_auto_key(taken) == "vid-03"
+
+
+@pytest.mark.parametrize("t_from, t_to", [(float("nan"), None), (0.0, float("nan")), (float("inf"), None), (0.0, float("inf"))])
+def test_a_non_finite_extract_range_is_a_400_not_a_500(cfg, session, t_from, t_to):
+    """구간에 NaN 을 주면 크기 비교를 모두 지나 장수 어림의 int() 에서 ValueError(500)로 멈췄다(2026-12-18 Gemini 리뷰 — JSON 은
+    NaN·Infinity 를 받는다). 무한대도 같은 400 으로 막는다(열린 끝은 null 로 준다)."""
+    from autolabel.capture import CaptureError
+
+    man = manager(cfg)
+    man.get(SID).video["duration"] = 4.0
+    with pytest.raises(CaptureError) as err:
+        man.start_extract(SID, 1.0, t_from, t_to)
+    assert err.value.status == 400 and "유한한" in str(err.value)

@@ -252,3 +252,41 @@ def test_the_screen_leaves_out_masked_boxes_before_matching_too(tmp_path):
     cover = (f"(b) => Math.max(0, Math.min(b.cx + b.w / 2, {x2}) - Math.max(b.cx - b.w / 2, {x1}))"
              f" * Math.max(0, Math.min(b.cy + b.h / 2, {y2}) - Math.max(b.cy - b.h / 2, {y1})) / (b.w * b.h)")
     assert screen_findings(tmp_path, labels, preds, set(range(len(CLASSES))), cover, "[1]") == want
+
+
+def test_predictions_stay_with_their_picture_when_ultralytics_skips_an_unreadable_one(cfg, tmp_path, monkeypatch):
+    """Ultralytics 는 못 읽는 그림을 경고만 하고 건너뛰어 결과가 그만큼 짧다(8.4.228 `_append_image`). 결과를 차례로 짝지어(zip)
+    둘째 장(못 읽음)이 셋째 장의 예측을 받고 셋째 장은 빠졌다(2026-12-18 Gemini 리뷰). 이제 결과의 경로로 짝짓고, 못 읽은 장은
+    preds.jsonl 에 넣지 않고 알린다."""
+    import types
+    from pathlib import Path
+
+    class L(list):
+        def tolist(self):
+            return list(self)
+
+    class Res:
+        def __init__(self, path, x):
+            self.path, self.orig_shape = str(Path(path).absolute()), (720, 1280)
+            self.boxes = types.SimpleNamespace(xyxyn=L([[x, 0.1, x + 0.1, 0.2]]), cls=L([0]), conf=L([0.9]))
+
+    class FakeYOLO:
+        names = {0: "car"}
+
+        def __init__(self, _w):
+            pass
+
+        def predict(self, paths, **_k):                     # 'bad' 가 든 그림은 못 읽어 건너뛴다 — 진짜처럼 경로를 절대경로로
+            return [Res(p, 0.1 * (i + 1)) for i, p in enumerate(paths) if "bad" not in Path(p).name]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+    pics = []
+    for name in ("a.jpg", "bad.jpg", "c.jpg"):
+        (tmp_path / name).write_bytes(b"x")
+        pics.append({"id": len(pics) + 1, "path": str(tmp_path / name)})
+    out = tmp_path / "qa"
+    out.mkdir()
+    label_qa.predict_all(cfg, "fake.pt", pics, list(CLASSES), types.SimpleNamespace(batch=8, imgsz=640), out)
+    recs = [json.loads(line) for line in (out / "preds.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [r["id"] for r in recs] == [1, 3]
+    assert recs[1]["preds"][0][2] == pytest.approx(0.3)            # 셋째 장의 예측(넣은 차례 3번째 x=0.3)이 셋째 장에

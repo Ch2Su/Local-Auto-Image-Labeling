@@ -11,11 +11,17 @@
   데이터 폴더를 흩뿌리지 않게. projects.yaml 만 있고 config.yaml 이 없는 반쯤 된 폴더도 여기에 든다(사람이 볼 일이다).
 
 설정을 부르는 쪽은 `cli.main` 하나다 — `--config` 를 주지 않은 명령이 기본 자리(`config.DEFAULT_CONFIG`)에 설정이 없을 때만 부른다.
-파일은 하나씩 '없을 때만 만들기'(`x`) 로 쓴다 — 두 프로세스가 동시에 처음 실행해도 한쪽 것을 덮지 않는다.
+파일은 하나씩 옆 이름(`.<이름>.firstrun-<번호>.tmp`)에 다 쓴 뒤 '없을 때만' 제 이름으로 놓는다(`_publish` — Windows 는 rename, 그 밖은
+link: 둘 다 있는 이름을 덮지 않는다) — 두 프로세스가 동시에 처음 실행해도 한쪽 것을 덮지 않고, 쓰다 멈춰도 반쯤 쓴 config.yaml 이
+남지 않는다(2026-12-18 Gemini 리뷰 — 전에는 `x` 로 제 이름에 바로 써서, 쓰는 사이 다른 실행이 반쪽을 읽거나 멈춘 뒤 다음 실행이
+깨진 설정을 읽었다). 쓰는 중인 옆 이름은 빈 폴더 판단에서 뺀다(동시에 처음 실행한 쪽을 '다른 것이 있다' 로 거절하지 않게).
 """
 
 from __future__ import annotations
 
+import os
+import re
+import secrets
 from pathlib import Path
 
 from .paths import APP, AppPaths
@@ -23,6 +29,7 @@ from .paths import APP, AppPaths
 DEFAULTS_DIR = "defaults"                       # 리소스 폴더 안 — pyproject 의 package-data 에 넣었다
 FILES = ("config.yaml", "projects.yaml")        # 옮겨 쓰는 순서 — config.yaml 이 마지막이면 반쯤 쓴 폴더로 보이니 먼저
 IGNORED = frozenset({".DS_Store", "desktop.ini", "Thumbs.db", ".localized"})
+PART = re.compile(r"\.(config|projects)\.yaml\.firstrun-[0-9a-f]+\.tmp")   # 쓰는 중인 옆 이름(_publish)
 
 
 class FirstRunRefused(RuntimeError):
@@ -50,7 +57,7 @@ def setup_user_data(app: AppPaths = APP) -> list[Path]:
     if user.exists():
         if not user.is_dir():
             raise FirstRunRefused(f"사용자 데이터 자리가 폴더가 아닙니다: {user}")
-        others = sorted(p.name for p in user.iterdir() if p.name not in IGNORED)
+        others = sorted(p.name for p in user.iterdir() if p.name not in IGNORED and not PART.fullmatch(p.name))
         if others:
             shown = ", ".join(others[:5]) + (" …" if len(others) > 5 else "")
             raise FirstRunRefused(
@@ -64,14 +71,35 @@ def setup_user_data(app: AppPaths = APP) -> list[Path]:
     written = []
     for name in FILES:
         dest = user / name
-        data = (src / name).read_bytes()
-        try:
-            with open(dest, "xb") as f:            # 없을 때만 — 그사이 다른 프로세스가 쓴 것은 덮지 않는다
-                f.write(data)
-        except FileExistsError:
-            continue
-        written.append(dest)
+        if _publish(dest, (src / name).read_bytes()):   # 없을 때만 — 그사이 다른 프로세스가 쓴 것은 덮지 않는다
+            written.append(dest)
     return written
+
+
+def _publish(dest: Path, data: bytes) -> bool:
+    """dest 가 없을 때만 data 를 통째로 놓는다(썼으면 True, 이미 있었으면 False) — 옆 이름에 다 쓴 뒤 옮겨, 반쯤 쓴 파일이 dest 로
+    보이는 때가 없다. Windows 의 rename 과 POSIX 의 link 는 있는 이름을 덮지 않는다(POSIX 의 rename 은 덮는다). 링크를 못 만드는
+    디스크(FAT·exFAT 의 USB)에서는 예전처럼 dest 에 바로 'x' 로 쓴다."""
+    tmp = dest.with_name(f".{dest.name}.firstrun-{os.getpid():x}{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+        try:
+            if os.name == "nt":
+                os.rename(tmp, dest)
+            else:
+                try:
+                    os.link(tmp, dest)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    with open(dest, "xb") as f:
+                        f.write(data)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _same(a: Path, b: Path) -> bool:

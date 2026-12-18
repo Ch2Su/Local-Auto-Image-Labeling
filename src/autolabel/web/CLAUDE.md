@@ -165,6 +165,8 @@
 - 화면 `capReset` 은 타이머와 `C.startPending` 을 함께 버린다(`tests/test_js_capture.py`).
 - '캡처 시작'(`capRun`)은 답을 기다리는 동안 다시 보내지 않는다(`C.starting` — 그 영상의 `C.seq` 일 때만 막는다). 둘째 요청이 `C.seq` 를
   올리면 첫 요청의 성공한 답을 버려 화면이 진행을 받지 않는다.
+- **칸의 Enter 로 부르는 함수(`capRun`·`capCamSave`)와 넣기(`capCommit`)는 그 단추가 꺼진 때와 같은 때 스스로 막는다** — Enter 는 꺼진
+  단추를 거치지 않는다(2026-12-18). 단추를 끄는 조건을 바꾸면 그 함수 머리의 막기도(`tests/test_js_capture.py`).
 
 ## 데이터 점검·작업 배치 화면
 

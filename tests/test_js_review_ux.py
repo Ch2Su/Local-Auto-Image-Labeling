@@ -209,7 +209,7 @@ def done(node, app, tmp_path_factory) -> dict:
         "  await advanceFrom(5, [4, 5]); out.batchDone = { ...look(), toasts: [...toasts], loaded: [...loaded] };",
         "  for (const b of box.kids['.ld-body'].children[1].children) b.onclick();",
         "  out.calls = [...calls];",
-        "  S.total = 3; renderEmptyHint(); out.refilled = look();          // 목록이 다시 찼다 — 닫는다",
+        "  S.total = 3; renderEmptyHint(); out.refilled = look();          // 목록이 다시 찼다 — 끝낸 장을 보는 동안은 닫지 않는다",
         "  S.total = 0; S.works[0].counts = { ...C0, approved: 2, reviewed: 5 };     // 모아서 한꺼번에 — 검수 끝이 남았다",
         "  await advanceFrom(5, [5]); out.reviewedLeft = look();",
         "  S.cur = { id: 6 }; renderEmptyHint(); out.otherImage = look();   // 다른 장을 열었다",
@@ -234,9 +234,13 @@ def test_finishing_the_last_image_of_a_batch_shows_a_done_card_not_a_toast(done)
     assert done["calls"] == [["setView", "work"], ["clear"]] and done["html"] == 0
 
 
-def test_the_card_closes_when_the_list_fills_again_or_another_image_opens(done):
+def test_the_card_stays_while_the_finished_image_is_shown_and_closes_when_another_opens(done):
+    """목록이 다시 차도(그새 자동 라벨링·다른 탭이 배치에 장을 더했다) 끝낸 그 장을 보는 동안은 닫지 않는다 — 2026-12-18 Gemini 리뷰:
+    전에는 닫아서 승인 단추가 돌아와, 한 번 더 누른 Space 가 그 '검수 끝' 장을 데이터셋에 올렸다. 제목만 바꾼다."""
     r = done["refilled"]
-    assert r["hidden"] and r["listDone"] is None and r["approveHidden"] is False
+    assert not r["hidden"] and r["listDone"] == 5 and r["approveHidden"] is True
+    assert r["title"] == "✓ 이 장까지 다 봤습니다 — 목록에 새 이미지가 들어왔습니다"
+    assert r["text"] == "왼쪽 목록에서 이미지를 고르세요." and r["buttons"] == []
     o = done["otherImage"]
     assert o["hidden"] and o["listDone"] is None and o["approveHidden"] is False
 

@@ -1109,6 +1109,54 @@ def test_domain_review_keeps_the_old_embedding_cache_when_saving_fails(tmp_path,
         assert z["ids"].tolist() == [1]
 
 
+def test_domain_review_never_gives_one_picture_the_embedding_of_another(tmp_path, monkeypatch):
+    """Ultralytics 는 못 읽는 그림을 경고만 하고 건너뛰어 embed 결과가 짧다 — 차례로 짝지어(zip) 둘째 장(못 읽음)이 셋째 장의 임베딩을
+    받아 캐시에 굳었다(2026-12-18 Gemini 리뷰). 이제 그 묶음을 한 장씩 다시 재고, 읽은 장은 캐시에 남긴 뒤 못 읽은 장을 말하며 멈춘다."""
+    import types
+
+    import domain_review as dr
+
+    class E:
+        def __init__(self, v):
+            self.v = v
+
+        def detach(self):
+            return self
+        float = cpu = detach
+
+        def numpy(self):
+            return np.full(4, self.v, np.float32)
+
+    class FakeYOLO:
+        def __init__(self, _w):
+            pass
+
+        def embed(self, paths, **_k):                   # 'bad' 는 건너뛴다 — 값은 그림 이름의 첫 글자
+            return [E(ord(Path(p).name[0])) for p in paths if "bad" not in p]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+    cache = tmp_path / "emb.npz"
+    rows = [{"id": 1, "path": "a.jpg"}, {"id": 2, "path": "bad.jpg"}, {"id": 3, "path": "c.jpg"}]
+    with pytest.raises(SystemExit, match=r"\[중단\] 그림을 읽지 못한 1장 — id 2"):
+        dr.embeddings(rows, tmp_path / "w.pt", 64, cache)
+    with np.load(cache, allow_pickle=False) as z:
+        got = dict(zip(z["ids"].tolist(), z["emb"][:, 0].tolist()))
+    assert got == {1: ord("a"), 3: ord("c")}                         # 셋째 장은 제 임베딩, 둘째 장은 없다
+
+
+def test_domain_review_with_no_pictures_says_so(cfg, store, monkeypatch, capsys):
+    """볼 이미지가 0장이면 임베딩을 쌓다(np.stack 빈 목록) ValueError 로 멈췄다(2026-12-18 Gemini 리뷰) — 이제 그렇게 말하고 끝낸다."""
+    import yaml
+
+    import domain_review as dr
+
+    cfg.path.write_text(yaml.safe_dump(cfg.raw, allow_unicode=True), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["domain_review.py", "--config", str(cfg.path), "--out", str(cfg.db.parent / "dr"),
+                                      "--emb-cache", str(cfg.db.parent / "emb")])
+    dr.main()
+    assert "볼 이미지가 없습니다" in capsys.readouterr().out
+
+
 def test_baseline_history_prints_a_record_measured_with_data(tmp_path, capsys):
     """`test_baseline --data <yaml>` 의 기록은 장·박스 수가 None 이다 — 그런 기록이 하나라도 있으면 `--history` 가 표를 그리다
     TypeError 로 멈췄다 (2026-12-12 리뷰). 모르는 수는 '-' 로 적는다."""
@@ -1126,3 +1174,66 @@ def test_baseline_history_prints_a_record_measured_with_data(tmp_path, capsys):
     rows = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("2026-12-")]
     assert len(rows) == 2 and "77" in rows[0] and "900" in rows[0]
     assert rows[1].split()[3:5] == ["-", "-"]
+
+
+def test_baseline_camera_and_like_records_stay_out_of_the_tracked_history(tmp_path, capsys):
+    """`--domains` 의 카메라 도메인(`cam:<키>`, 이름표 '카메라 <키>')과 `--like` 의 기록은 git 밖 파일에 쌓는다 — 12-18 전에는 전부
+    runs/ 화이트리스트로 git 에 담기는 history.jsonl 에 써서, 새로 모은 카메라의 키(지명의 줄임말)가 자동 커밋으로 담길 수 있었다
+    (Gemini 리뷰 P1). `--history` 는 둘 다 보여 준다."""
+    import json
+
+    import test_baseline
+
+    key = "q" + "rs-k-0"                       # 지어낸 키를 이어 붙여 만든다(test_camera_key_privacy 가 이 파일을 본다)
+    base = {"weights_name": "best.pt", "sha256": "abcdef0123", "imgsz": 1280, "split": "test", "map": 0.5,
+            "classes": {"car": {"map": 0.6}}, "note": "", "images": 3, "boxes": 9, "at": "2026-12-18T10:00:00"}
+    recs = [{**base, "domain": "all", "domain_label": "전체"},
+            {**base, "domain": "kind:cctv", "domain_label": "형태 cctv"},
+            {**base, "domain": f"cam:{key}", "domain_label": f"카메라 {key}"},
+            {**base, "domain": "custom", "domain_label": f"조건 like=unlabeled/{key} not_like=None"}]
+    shared, local = tmp_path / "history.jsonl", tmp_path / "history_local.jsonl"
+    wrote = test_baseline.append_history(recs, shared, local)
+    assert wrote == [(shared, 2), (local, 2)]
+    assert key not in shared.read_text(encoding="utf-8")
+    assert [json.loads(ln)["domain"] for ln in local.read_text(encoding="utf-8").splitlines()] == [f"cam:{key}", "custom"]
+    test_baseline.print_history(shared, local)
+    out = capsys.readouterr().out
+    assert f"카메라 {key}" in out and "전체" in out
+    # 두 자리 모두 저장소의 .gitignore 와 맞는다 — git 밖 파일은 무시되고(화이트리스트보다 뒤의 줄), 공유 기록은 담긴다
+    assert test_baseline.HISTORY == "runs/test_baseline/history.jsonl"
+    assert ignored_by_repo(test_baseline.LOCAL_HISTORY) and not ignored_by_repo(test_baseline.HISTORY)
+
+
+def ignored_by_repo(rel: str) -> bool:
+    """저장소 .gitignore 가 그 경로(파일)를 빼는가 — git 없이 마지막에 걸린 줄로 본다(`!` 는 되살림, '/' 로 시작하면 루트 기준,
+    끝의 '/' 는 그 폴더 아래 전부, `**` 는 여러 단). 이 저장소가 runs/ 에 쓰는 꼴만 다룬다."""
+    import fnmatch
+
+    verdict = False
+    for raw in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        neg = line.startswith("!")
+        pat = line[1:] if neg else line
+        if not pat.startswith("/"):
+            continue                                            # 이 검사는 루트 기준 줄만 본다(runs/ 의 규칙은 다 그렇다)
+        pat = pat[1:]
+        if pat.endswith("/"):
+            if neg:
+                continue                                        # 폴더만 되살린다(`!/runs/**/`) — 그 안의 파일은 그대로
+            hit = any(fnmatch.fnmatch("/".join(rel.split("/")[:i]), pat[:-1].replace("**", "*"))
+                      for i in range(1, rel.count("/") + 1))
+        else:
+            hit = fnmatch.fnmatch(rel, pat.replace("**/", "*").replace("**", "*"))
+        if hit:
+            verdict = not neg
+    return verdict
+
+
+def test_label_qa_results_are_not_committed():
+    """label_qa 의 기본 결과 폴더(runs/label_qa/<날짜>_<가중치>)는 이미지 경로 목록(candidates.csv·preds.jsonl)이라 git 에 담지
+    않는다 — 12-18 전에는 runs/ 화이트리스트의 `*.csv`·`*.jsonl` 로 자동 커밋될 수 있었다(Gemini 리뷰 P1)."""
+    for name in ("candidates.csv", "preds.jsonl", "meta.json", "claude_session/judged.csv"):
+        assert ignored_by_repo(f"runs/label_qa/20261218_best/{name}"), name
+    assert not ignored_by_repo("runs/a0b_1128/f0_results.csv")         # 다른 학습 기록은 그대로 담긴다

@@ -137,7 +137,20 @@ def test_names_ultralytics_can_fetch_pass_without_a_file(cfg):
     assert "yolo26m.pt" in names and len(names) > 50
     assert [n for n in names if not official_weights(n)] == []
     assert official_weights("weights/yolo26m.pt") and official_weights("yolo26m.yaml") and official_weights("yolo26m")
-    for mine in ("weights/start_y26m_10cls_1124.pt", "models/best.pt", "models/best_y26m_8cls.pt", "yolo26m_mine.pt"):
+    for mine in ("weights/start_y26m_10cls_1124.pt", "models/best.pt", "models/best_y26m_8cls.pt", "yolo26m_mine.pt",
+                 # 12-18 Gemini 리뷰: 공식 계열 이름 뒤에 제 이름을 붙인 가중치·계열이 아닌 yaml 도 공식으로 봤다
+                 "weights/yolo26m-mine.pt", "yolov8n-10cls.pt", "yolo11s-cctv.pt", "rtdetr-mine.pt", "custom.yaml", "cfg/my-model.yml"):
         assert not official_weights(mine), mine
     cfg.raw["model"]["base"] = "weights/yolo26x.pt"
+    cfg.check_base_weights()
+
+
+def test_a_missing_self_named_weight_or_yaml_stops_before_the_set(cfg):
+    """12-18 Gemini 리뷰: `yolo26m-mine.pt`·`custom.yaml` 처럼 공식처럼 보이는 이름은 파일이 없어도 지나가, 분할을 DB 에 쓴 뒤에야
+    Ultralytics 의 오류로 멈췄다. 공식 목록에 없는 이름은 세트를 만들기 전에 멈춘다."""
+    for spec in ("weights/yolo26m-mine.pt", "custom.yaml"):
+        cfg.raw["model"]["base"] = spec
+        with pytest.raises(FileNotFoundError, match="출발 가중치 파일이 없습니다"):
+            cfg.check_base_weights()
+    cfg.raw["model"]["base"] = "yolo26m.yaml"                     # Ultralytics 가 만드는 모델 설정은 그대로 지나간다
     cfg.check_base_weights()

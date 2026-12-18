@@ -425,3 +425,14 @@ WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 �
     고르면 되돌린 박스 3개. 이미지 보기에서 세 장을 고른 뒤 한 장을 다른 요청으로 바꾸면 미라벨로가 아무것도 지우지 않고 목록을 새로
     받았고(확인창의 박스 수 9 → 10), 다시 누르면 세 장이 갔다. 파일 하나를 지우고 정리하면 그 행만 지우고 DB 사본 경로를 로그에 적었다.
   - 이 PC 전체 2,186 passed·건너뜀 0.
+- **붙여 넣은 Gemini 전수 리뷰 중 확인된 것(2026-12-18, 기준 `fe0b567` — 사용자 '확인된 것 모두')** — 개인정보 셋(`test_camera_key_privacy`
+  의 테스트 글에 실제 등록된 ITS 번호가 들어 있었고 검사가 확장자 목록 밖 파일을 안 봤다 · `test_baseline --domains` 의 카메라별 기록이
+  추적되는 `history.jsonl` 로 갈 뻔했다(지금까지 0줄) · `runs/label_qa/` 결과가 git 밖이 아니었다), 결함 여섯(`bulkUnlabel` 의 버전을 확인창
+  뒤에 뜸 · `#list-done` 이 목록을 다시 채우면 닫혀 다 본 장을 다시 승인할 수 있었다 · `_OFFICIAL` 이 `yolo26m-mine.pt`·아무 `.yaml` 을 공식으로
+  지나보냈다 · 뽑기 구간의 NaN 이 500 · `projects_added.yaml` 이 UTF-8 로 깨지면 서버가 안 떴다 · 처음 실행이 제 이름에 바로 써서 반쪽
+  설정이 남을 수 있었다), 미확인 셋 중 둘(`label_qa`·`domain_review` 가 Ultralytics 가 건너뛴 그림 뒤의 장에 남의 예측·임베딩을 줬다 —
+  8.4.228 `_append_image` 로 확인 · 영상 캡처 칸의 Enter·넣기 단추가 꺼진 단추 때에 요청을 보냈다). `wsl/eval_test.py` 의 KeyError 는
+  8.4.228 의 `DetectionValidator.get_dataloader` 가 모델이 모르는 클래스의 라벨을 먼저 빼서 닿지 않는다 — 고치지 않았다. 새 테스트를
+  `fe0b567` 의 임시 worktree 에서 돌려 열여덟이 실패하는 것을 봤다(`test_camera_key_privacy` 의 새 테스트는 고친 것이 테스트 파일 자신이라
+  옛 코드로 가를 수 없다). 저장소의 추적·새 파일 605개를 등록된 비일반 키 64개·ITS 번호 50개로 다시 훑어 0건. 화면은 node 로만 봤다
+  (브라우저로 누르지 않았다). 이 PC 전체 2,205 passed·건너뜀 0.

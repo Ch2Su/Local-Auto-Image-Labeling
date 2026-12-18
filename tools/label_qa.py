@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import sqlite3
 import sys
 from collections import Counter, defaultdict, namedtuple
@@ -129,6 +130,22 @@ def unmasked_preds(preds: list, rects) -> list:
             if not drops(_Box((p[2] + p[4]) / 2, (p[3] + p[5]) / 2, p[4] - p[2], p[5] - p[3]), rects)]
 
 
+def match_results(chunk: list[dict], results) -> tuple[list[tuple[dict, object]], list[dict]]:
+    """predict 결과를 그림 경로로 이미지와 짝짓는다 — (짝, 못 읽은 이미지). Ultralytics 는 못 읽는 그림을 경고만 하고 건너뛰어 결과가
+    그만큼 짧다 — 차례로 짝지으면(zip) 그 뒤의 장이 남의 예측을 받았다(2026-12-18 Gemini 리뷰, 8.4.228 `_append_image` 로 확인).
+    결과의 `path` 는 로더가 `Path(p).absolute()` 로 바꾼 글이다."""
+    key = lambda p: os.path.normcase(str(Path(p).absolute()))     # noqa: E731
+    by_path = {key(res.path): res for res in results}
+    pairs, unread = [], []
+    for im in chunk:
+        res = by_path.get(key(im["path"]))
+        if res is None:
+            unread.append(im)
+        else:
+            pairs.append((im, res))
+    return pairs, unread
+
+
 def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str], args, out: Path):
     from ultralytics import YOLO
 
@@ -141,13 +158,16 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
     missing = len(images) - len(todo)
     print(f"가중치 {weights} / imgsz {imgsz} / 대상 {len(todo)}장 (파일 없음 {missing})", flush=True)
 
+    unread: list[dict] = []
     with open(out / "preds.jsonl", "w", encoding="utf-8") as f:
         for start in range(0, len(todo), args.batch):
             chunk = todo[start:start + args.batch]
             results = model.predict(
                 [im["path"] for im in chunk], conf=STORE_CONF, iou=float(cfg.get("predict.iou", 0.6)),
                 max_det=300, imgsz=imgsz, device=cfg.device, verbose=False)
-            for im, res in zip(chunk, results):
+            pairs, missed = match_results(chunk, results)
+            unread += missed
+            for im, res in pairs:
                 h, w = res.orig_shape
                 preds = []
                 if res.boxes is not None:
@@ -160,6 +180,9 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
             done = min(start + args.batch, len(todo))
             if done % (args.batch * 50) < args.batch or done == len(todo):
                 print(f"  {done}/{len(todo)}", flush=True)
+    if unread:                       # 분석은 preds.jsonl 에 있는 장만 본다 — 빠진 장은 어긋남 후보가 아니라 고칠 파일이다
+        print(f"  [건너뜀] 그림을 읽지 못한 {len(unread)}장 — id {', '.join(str(im['id']) for im in unread[:10])}"
+              + (" …" if len(unread) > 10 else ""), flush=True)
     (out / "meta.json").write_text(json.dumps(
         {"weights": weights, "imgsz": imgsz, "store_conf": STORE_CONF, "date": str(date.today()),
          "model_classes": sorted(set(cmap.values()))},      # 모델이 낼 수 있는 클래스(DB 번호) — 모르는 클래스의 라벨은 안 견준다
@@ -370,7 +393,8 @@ def main():
         skipped_labels += len(gt[image_id]) - len(kept)
         gt[image_id] = kept
 
-    recs = [] if args.dup_only else [json.loads(line) for line in open(out / "preds.jsonl", encoding="utf-8")]
+    recs = [] if args.dup_only else [json.loads(line) for line in
+                                     (out / "preds.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     # 모델이 아는 클래스 — 예측할 때 meta.json 에 남긴 것(머리말). 없으면(옛 예측 폴더) 전부 아는 것으로 본다
     known = None
     if not args.dup_only and (out / "meta.json").exists():

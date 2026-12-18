@@ -66,6 +66,50 @@ def test_os_files_alone_still_count_as_empty(tmp_path):
     assert [p.name for p in firstrun.setup_user_data(_app(tmp_path))] == ["config.yaml", "projects.yaml"]
 
 
+def test_a_write_cut_short_leaves_no_half_written_setting(tmp_path, monkeypatch):
+    """처음 실행이 config.yaml 을 쓰다 멈추면 (2026-12-18 Gemini 리뷰) — 전에는 제 이름에 바로 써서(`x`) 반쪽 파일이 남았고, 다음
+    실행은 '설정이 있다' 로 보고 깨진 설정을 읽었다(같은 때 다른 실행이 읽어도 반쪽). 이제 옆 이름에 다 쓴 뒤 옮긴다."""
+    import builtins
+
+    class HalfWriter:
+        def __init__(self, f):
+            self.f = f
+
+        def write(self, data):
+            self.f.write(data[: len(data) // 2])
+            raise OSError("disk full")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.f.close()
+
+    user = tmp_path / "UserData"
+    with monkeypatch.context() as m:                                    # 이 블록에서만 갈아 끼운다(다른 픽스처의 것은 그대로)
+        m.setattr(firstrun, "open", lambda path, mode="r", *a, **k: HalfWriter(builtins.open(path, mode, *a, **k)), raising=False)
+        with pytest.raises(OSError, match="disk full"):
+            firstrun.setup_user_data(_app(user))
+    assert list(user.iterdir()) == []                                  # 반쪽 config.yaml 도, 쓰던 옆 이름도 없다
+    assert firstrun.needs_setup(_app(user))
+    written = firstrun.setup_user_data(_app(user))                     # 다시 실행하면 그대로 처음부터
+    assert [p.read_bytes() for p in written] == [(DEFAULTS / n).read_bytes() for n in firstrun.FILES]
+
+
+def test_another_first_run_still_writing_does_not_make_the_folder_look_used(tmp_path):
+    """동시에 처음 실행한 다른 쪽이 옆 이름에 쓰는 중이면 그 파일은 '다른 것' 이 아니다 — 거절하지 않고, 먼저 놓은 쪽 것은 덮지 않는다."""
+    (tmp_path / ".config.yaml.firstrun-1f2e3d4c.tmp").write_bytes(b"half")
+    (tmp_path / "projects.yaml").write_bytes(b"# other run\n")          # 다른 쪽이 먼저 놓았다(config.yaml 은 아직)
+    with pytest.raises(firstrun.FirstRunRefused):
+        firstrun.setup_user_data(_app(tmp_path))                        # projects.yaml 만 있는 반쯤 된 폴더는 그대로 거절
+    (tmp_path / "projects.yaml").unlink()
+    written = firstrun.setup_user_data(_app(tmp_path))
+    assert [p.name for p in written] == ["config.yaml", "projects.yaml"]
+    assert firstrun._publish(tmp_path / "config.yaml", b"other") is False        # 이미 있으면 덮지 않는다
+    assert (tmp_path / "config.yaml").read_bytes() == (DEFAULTS / "config.yaml").read_bytes()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".config.yaml.firstrun-1f2e3d4c.tmp", "config.yaml", "projects.yaml"]
+
+
 def test_a_folder_with_other_things_is_left_alone(tmp_path):
     (tmp_path / "my_photos").mkdir()
     (tmp_path / "notes.txt").write_text("x", encoding="utf-8")

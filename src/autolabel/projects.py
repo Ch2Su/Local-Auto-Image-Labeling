@@ -119,7 +119,8 @@ def load_projects(path: str | Path | None = None) -> list[Project]:
     if added.exists():
         try:
             _read_list(added, out, seen)
-        except (OSError, yaml.YAMLError) as exc:      # 만든 프로젝트 목록이 깨져도 원래 프로젝트는 떠야 한다
+        # 만든 프로젝트 목록이 깨져도 원래 프로젝트는 떠야 한다 — UTF-8 이 깨진 파일도(2026-12-18 Gemini 리뷰 — 전에는 서버가 안 떴다)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
             print(f"[{added.name}] 읽지 못해 건너뜁니다 — {exc}")
 
     if not out:
@@ -378,7 +379,13 @@ def _write_text(path: Path, text: str) -> None:
 def _register(added: Path, name: str, title: str, cfg_rel: str) -> None:
     items: list = []
     if added.exists():
-        raw = yaml.safe_load(added.read_text(encoding="utf-8")) or {}
+        # 못 읽는 목록을 새 줄 하나로 덮지 않는다(남이 만든 프로젝트의 줄이 사라진다) — 고칠 파일을 말하고 멈춘다(서버 400, 만들던 폴더는
+        # create_project 가 치운다 — 2026-12-18 Gemini 리뷰)
+        try:
+            raw = yaml.safe_load(added.read_text(encoding="utf-8")) or {}
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ValueError(f"{added} 를 읽지 못해 새 프로젝트를 목록에 넣지 않았습니다 — 그 파일을 고치거나 옮긴 뒤 다시 만드세요 "
+                             f"({str(exc).splitlines()[0]})") from None
         items = list(raw.get("projects") or []) if isinstance(raw, dict) else []
     # 같은 이름의 옛 줄은 뺀다 — 폴더를 손으로 지워 탭에서 빠진(설정이 없어 건너뛰는) 프로젝트를 같은
     # 이름으로 다시 만들면 줄이 둘이 되고, 읽을 때는 앞의 옛 줄(옛 제목)이 이겼다

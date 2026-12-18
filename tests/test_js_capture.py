@@ -335,6 +335,7 @@ def test_a_second_start_while_the_first_is_waiting_is_dropped(tmp_path):
         "const localStorage = { setItem() {} };",
         "const capEstimate = () => ({ ok: true, text: '', every: 1, from: 0, to: null });",
         "const capClosePreview = () => {}, capStartPoll = () => {}, capRenderAll = () => capRenderExtract(), capClock = String;",
+        "const capRenderCommit = () => {};",
         js_const_lines(src, "CAP_RUNNING"),
         js_const_lines(src, "CAP_EVERY_KEY"),
         "const C = { cur: { sid: 'a', state: 'ready', start: '', camera: '' }, frames: [], seq: 0, committing: false, starting: 0,",
@@ -376,3 +377,73 @@ def test_a_second_start_while_the_first_is_waiting_is_dropped(tmp_path):
     assert other["sent"] == ["/api/capture/a/extract", "/api/capture/b/extract"]
     assert other["stillB"] == "b" and other["startingKept"] is True      # 옛 영상의 답은 버리고, 새 영상의 기다림은 그대로
     assert other["end"] == {"sid": "b", "state": "extracting", "starting": 0}
+
+
+def test_enter_in_a_field_cannot_send_what_its_disabled_button_would_not(tmp_path):
+    """칸의 Enter 는 꺼진 단추를 거치지 않는다 (2026-12-18 Gemini 리뷰) — 그래서 세 곳이 단추가 꺼진 때에도 요청을 보냈다:
+    넣는 중 구간 칸의 Enter 가 '다시 뽑으면 지워집니다' 를 묻고 뽑기를 보냈고(capRun), 시작의 답을 기다리는 동안 넣기 단추가 켜져
+    지난 뽑기로 넣기를 보냈고(capCommit), 카메라 등록 요청이 도는 사이 칸의 Enter 가 같은 등록을 또 보냈다(capCamSave). 서버는 셋 다
+    409 로 막지만 화면이 묻고 보내지 않아야 한다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const sent = [], asked = [], waiting = [];",
+        "const api = (path, opts) => { sent.push(path); return new Promise((ok, no) => waiting.push({ ok, no })); };",
+        "const mk = () => { const c = new Set(); return { textContent: '', value: '', disabled: false, style: {}, focus() {},",
+        "  classList: { add: (n) => c.add(n), remove: (n) => c.delete(n), toggle: (n, on) => { if (on) c.add(n); else c.delete(n); } } }; };",
+        "const els = {}; const $ = (q) => (els[q] = els[q] || mk());",
+        "const toast = () => {}, confirm = (m) => { asked.push(String(m).slice(0, 12)); return true; };",
+        "const localStorage = { setItem() {} };",
+        "const capEstimate = () => ({ ok: true, text: '', every: 1, from: 0, to: null });",
+        "const capClosePreview = () => {}, capStartPoll = () => {}, capRenderAll = () => {}, capClock = String;",
+        "const capRenderExtract = () => {}, capRenderCommit = () => {}, capRenderCameras = () => {}, capCamFormClose = () => {};",
+        "const capParseStart = () => true, capAutoCamera = () => ({ key: 'vid-01', reuse: false }), capShowResult = () => {};",
+        "const capReset = () => {}, capLoadList = async () => {}, loadState = async () => {}, loadImageList = async () => {};",
+        "const capGone = () => {}, camKeyProblem = () => null, camNewSeries = () => null, capCamEditSave = async () => {};",
+        js_const_lines(src, "CAP_RUNNING"),
+        js_const_lines(src, "CAP_EVERY_KEY"),
+        "const C = { cur: null, frames: [{ i: 0, k: true }], seq: 0, committing: false, starting: 0, keepTimer: null, keepDirty: false,",
+        "  unlabeled: 'unlabeled', cameras: [], camMode: 'add' };",
+        js_function(src, "capRunning"),
+        js_function(src, "capRun"),
+        js_function(src, "capCommit"),
+        js_function(src, "capCamSave"),
+        "const tick = () => new Promise((done) => setImmediate(done));",
+        "(async () => {",
+        "  const out = {};",
+        # 넣는 중 — 구간 칸의 Enter
+        "  C.cur = { sid: 'a', state: 'done', name: 'v.mp4', start: '', camera: '' }; $('#cap-camera').value = 'cam-01';",
+        "  const commit = capCommit(); await tick();",
+        "  sent.length = 0; asked.length = 0;",
+        "  await capRun();",
+        "  out.runWhileCommitting = { sent: [...sent], asked: [...asked] };",
+        "  waiting.shift().ok({}); await commit;",
+        "  C.cur = { sid: 'a', state: 'committing', name: 'v.mp4', start: '', camera: '' };",
+        "  await capRun(); out.runInCommittingState = sent.length;",
+        # 시작의 답을 기다리는 동안 — 넣기
+        "  C.cur = { sid: 'a', state: 'done', name: 'v.mp4', start: '', camera: '' };",
+        "  const run = capRun(); await tick();",
+        "  sent.length = 0; asked.length = 0;",
+        "  await capCommit();",
+        "  out.commitWhileStarting = { sent: [...sent], asked: [...asked] };",
+        "  waiting.shift().ok({ sid: 'a', state: 'running', frames: [] }); await run;",
+        # 카메라 등록 — 요청이 도는 사이 칸의 Enter
+        "  sent.length = 0; $('#cc-key').value = 'zz-1'; $('#cc-place').value = '어딘가';",
+        "  $('#cc-save').disabled = false;",
+        "  const save = capCamSave(); await tick();",
+        "  await capCamSave();",
+        "  out.camSaves = [...sent];",
+        "  waiting.shift().ok({ cameras: [{ key: 'zz-1' }], key: 'zz-1' }); await save;",
+        "  out.camButtonBack = $('#cc-save').disabled;",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    assert out["runWhileCommitting"] == {"sent": [], "asked": []}
+    assert out["runInCommittingState"] == 0
+    assert out["commitWhileStarting"] == {"sent": [], "asked": []}
+    assert out["camSaves"] == ["/api/cameras"] and out["camButtonBack"] is False
+    commit = js_function(src, "capRenderCommit")                     # 넣기 단추도 그동안 꺼진다
+    assert '|| (!!C.starting && C.starting === C.seq);' in commit

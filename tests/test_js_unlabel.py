@@ -49,7 +49,9 @@ def got(tmp_path_factory) -> dict:
         "  classList: { toggle(n, on) { if (on) c.add(n); else c.delete(n); } } }; };",
         "let els = {}; const $ = (q) => (els[q] = els[q] || mk());",
         "const navBusy = () => !!sc.busy, panDrawing = () => !!sc.drawing;",
-        "const saveBeforeLeaving = async () => { calls.push(['save']); if (sc.savedRev) S.cur.rev = sc.savedRev; return sc.save !== false; };",
+        "const saveBeforeLeaving = async () => { calls.push(['save']); if (sc.savedRev) S.cur.rev = sc.savedRev;",
+        "  if (sc.reload) G.items = JSON.parse(JSON.stringify(sc.reload));   // 저장을 기다리는 사이 목록을 다시 받았다(필터 바꾸기 등)",
+        "  return sc.save !== false; };",
         "const toast = (m) => toasts.push(String(m));",
         "const confirm = (m) => { calls.push(['confirm']); return sc.confirm; };",
         "const isConflict = (e) => !!(e && e.conflict);",
@@ -112,6 +114,8 @@ def got(tmp_path_factory) -> dict:
         "  await bulkUnlabel(); out.gal_saved = calls.find((c) => c[0] === 'api')[2];",
         "  sc = { confirm: true, savedRev: 15 }; gal(); S = { cur: { id: 2, status: 'pending', rev: 14 } };   // 목록은 12 때 것",
         "  await bulkUnlabel(); out.gal_saved_stale = calls.find((c) => c[0] === 'api')[2];",
+        "  sc = { confirm: true, reload: [{ id: 1, status: 'pending', n_boxes: 5, rev: 30 }] }; gal(); S = { cur: null };",
+        "  await bulkUnlabel(); out.gal_reloaded = calls.find((c) => c[0] === 'api')[2];",
         "  gal(); gTakeRevs({ 1: [11, 14], 2: [13, 20], 99: [1, 2] }); out.take = G.items.map((im) => im.rev); gTakeRevs(undefined);",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
@@ -188,6 +192,13 @@ def test_versions_this_screen_raised_itself_are_not_a_conflict(got):
     assert got["gal_saved"]["revs"] == {"1": 11, "2": 15}
     assert got["gal_saved_stale"]["revs"] == {"1": 11, "2": 12}
     assert got["take"] == [14, 12]                                 # 바꾸기 전 버전이 목록과 같은 줄만
+
+
+def test_versions_are_the_ones_the_confirm_box_showed_even_if_the_list_reloads_while_saving(got):
+    """2026-12-18 Gemini 리뷰: 버전을 저장(await) 뒤에 모아, 그사이 목록을 다시 받으면 이 화면이 보지 못한 버전(다른 탭이 더한 박스 —
+    확인창의 박스 수 3 이 아니라 5)을 싣고, 새 목록에서 빠진 줄(2)은 아예 안 실어 서버가 덮었다. 확인창을 띄울 때의 것을 싣는다."""
+    assert got["gal_reloaded"]["ids"] == [1, 2]
+    assert got["gal_reloaded"]["revs"] == {"1": 11, "2": 12}
 
 
 def test_the_toast_points_to_the_change_log_only_when_there_is_a_batch_to_revert(got):

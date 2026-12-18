@@ -348,6 +348,18 @@ def test_official_start_weights_need_no_such_notice(cfg, store, add_image, singl
     assert report.fresh_eval == {} and report.cameras["cam-01"] == {"test": 2}
 
 
+@pytest.mark.parametrize("base, notice", [
+    ("weights/yolo26m-mine.pt", True),       # 12-18 Gemini 리뷰: 공식 계열 이름 뒤에 제 이름을 붙인 가중치를 공식으로 봐 알림이 꺼졌다
+    ("custom.yaml", False),                  # 모델 설정(처음부터 만든다)은 계열 이름이 아니어도 우리 장소를 배운 적이 없다
+    ("yolo26m.yaml", False),
+])
+def test_the_notice_follows_what_the_start_weights_could_have_seen(cfg, store, add_image, singles, base, notice):
+    cfg.raw["model"]["base"] = base
+    _two_rounds(cfg, store, add_image, singles)
+    _, report = ensure_splits(cfg, store)
+    assert report.fresh_eval == ({"cam-01": {"test": 2}} if notice else {})
+
+
 def test_resplitting_announces_every_camera_it_puts_in_val_or_test(cfg, store, add_image, singles):
     cfg.raw["model"]["base"] = "weights/start_mine_10cls.pt"
     _two_rounds(cfg, store, add_image, singles)

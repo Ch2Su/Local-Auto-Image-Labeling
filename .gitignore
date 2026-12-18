@@ -40,12 +40,17 @@ __pycache__/
 !/runs/**/*.md
 # test_baseline 의 날짜 폴더는 잴 때마다 만드는 임시 데이터셋이다 — 기록은 history.jsonl 하나다
 /runs/test_baseline/*/
+# 이름표에 카메라 키·경로 조각이 드는 기록(cam:<키>·--like)은 이 파일에 — 카메라 키는 git 에 넣지 않는다 (2026-12-18)
+/runs/test_baseline/history_local.jsonl
 # Runpod 폴더의 json 은 담지 않는다 — pod 조회 결과에는 공인 IP·포트·환경 변수가 들어갈 수 있다 (2026-10-31).
 # 스크립트(.sh·.py)와 메모는 그대로 담기므로 거기에 키를 적지 말 것.
 /runs/runpod/**/*.json
 /runs/runpod/**/*.jsonl
 # OWLv2 후보(tools/ovd_propose.py·import_proposals.py, 2026-11-09)는 이미지 경로·이름 목록이다 — 데이터 목록을 public 에 올리지 않는다
 /runs/ovd/
+# label_qa(·label_qa_claude)의 결과도 이미지 경로 목록이다 — 경로에 카메라 키(지명의 줄임말)가 든다 (2026-12-18 Gemini 리뷰 P1).
+# 그 전에 담긴 20260918_best 는 옛 데이터의 것이라 그대로 추적한다(무시 줄은 이미 추적하는 파일을 빼지 않는다)
+/runs/label_qa/
 
 # IDE 설정
 .idea/

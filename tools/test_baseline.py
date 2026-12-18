@@ -11,7 +11,8 @@
     python tools/test_baseline.py --data data/visible/dataset/data.yaml   # 이미 만들어 둔 데이터셋으로
     python tools/test_baseline.py --keep                            # 만든 test 폴더를 남긴다
 
-**기록**: 잴 때마다 `runs/test_baseline/history.jsonl` 에 한 줄씩 쌓는다 — 가중치
+**기록**: 잴 때마다 `runs/test_baseline/history.jsonl` 에 한 줄씩 쌓는다(카메라 도메인 `cam:<키>` 와 `--like` 의 기록은 git 밖의
+`history_local.jsonl` 에 — 카메라 키는 git 에 넣지 않는다. `--history` 는 둘 다 읽는다) — 가중치
 이름·SHA-256·해상도·도메인·장수·박스 수와 전체·**클래스별** mAP50-95/mAP50/P/R. 새로 잰 것은
 같은 도메인의 직전 기록과 클래스별로 나란히 보여 준다. **test 장수·박스 수가 직전과 다르면
 라벨·분할이 바뀐 것이라 점수 차이에 그 몫이 섞인다고 알린다.** 클래스가 7개에서 9개로 늘면서
@@ -67,6 +68,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
 
 HISTORY = "runs/test_baseline/history.jsonl"
+# 이름표에 카메라 키(`cam:<키>` — `--domains` 가 그 분할의 카메라마다 잰다)나 경로 조각(`--like`·`--not-like`)이 드는 기록은 git 밖의
+# 이 파일에 쌓는다 — history.jsonl 은 runs/ 화이트리스트로 git 에 담기고(자동 커밋 훅은 카메라 키를 보지 않는다), 새로 모은 카메라의
+# 키는 지명의 줄임말이다(루트 CLAUDE.md 'git', 2026-12-18 Gemini 리뷰 P1). `--history`·직전 기록 견주기는 둘 다 읽는다
+LOCAL_HISTORY = "runs/test_baseline/history_local.jsonl"
+
+
+def record_is_local(domain: str) -> bool:
+    """그 도메인 키의 기록을 git 밖 기록(LOCAL_HISTORY)에 둘까 — 카메라 도메인과 임시 조건."""
+    return domain.startswith("cam:") or domain == "custom"
+
+
+def append_history(recs: list[dict], shared: Path, local: Path) -> list[tuple[Path, int]]:
+    """기록을 git 에 담기는 파일(shared)과 git 밖 파일(local)에 나눠 덧붙인다 — (파일, 줄 수) 의 목록."""
+    wrote = []
+    for path, part in ((shared, [r for r in recs if not record_is_local(r["domain"])]),
+                       (local, [r for r in recs if record_is_local(r["domain"])])):
+        if not part:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            for rec in part:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        wrote.append((path, len(part)))
+    return wrote
 # build_split 이 쓰는 폴더 — 이미 있는 폴더는 이 둘의 **아래**(기본 자리)이거나 이 표식이 있을 때만 비운다(`clear_out`)
 OWN_ROOTS = ("runs/test_baseline", "runs/test_tiles")
 SPLIT_MARK = ".test_split_out.json"
@@ -357,10 +382,10 @@ def print_result(rec: dict, prev: dict | None, names: list[str]) -> None:
         print(line)
 
 
-def print_history(path: Path) -> None:
-    recs = load_history(path)
+def print_history(*paths: Path) -> None:
+    recs = [r for path in paths for r in load_history(path)]
     if not recs:
-        print(f"기록이 없습니다: {path}")
+        print(f"기록이 없습니다: {', '.join(map(str, paths))}")
         return
     names = []
     for r in recs:
@@ -389,9 +414,9 @@ def print_history(path: Path) -> None:
 def main():
     args = parse_args()
     cfg = Config.load(args.config)
-    hist_path = resolve(HISTORY)
+    hist_path, local_path = resolve(HISTORY), resolve(LOCAL_HISTORY)
     if args.history:
-        print_history(hist_path)
+        print_history(hist_path, local_path)
         return
 
     weights = str(resolve(args.weights)) if args.weights else cfg.active_weights()
@@ -452,7 +477,7 @@ def main():
     check_class_order(model.names, names, weights)
     digest = sha256(Path(weights))
     print(f"가중치 {weights} (sha256 {digest[:12]}…) / imgsz {imgsz} / split {args.split}", flush=True)
-    history = load_history(hist_path)
+    history = load_history(hist_path) + load_history(local_path)
     new_recs = []
     for key, label, sub, data in plan:
         # 이 도구가 만든 yaml 은 train·val·test 가 같은 목록이라 val 로 잰다. --data 로 받은 yaml 은 --split 의 분할을 잰다 —
@@ -486,11 +511,9 @@ def main():
         new_recs.append(rec)
 
     if not args.no_record:
-        hist_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(hist_path, "a", encoding="utf-8") as f:
-            for rec in new_recs:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        print(f"\n기록에 {len(new_recs)}줄을 더했습니다: {hist_path}  (표로 보기: --history)")
+        for path, n in append_history(new_recs, hist_path, local_path):
+            where = "  (git 밖 — 카메라·임시 조건)" if path == local_path else ""
+            print(f"\n기록에 {n}줄을 더했습니다: {path}{where}  (표로 보기: --history)")
 
     if not args.keep and not args.data:
         shutil.rmtree(out / "images", ignore_errors=True)

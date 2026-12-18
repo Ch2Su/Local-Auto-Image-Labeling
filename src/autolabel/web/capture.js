@@ -388,15 +388,18 @@ function capEstimate() {
 /** '캡처 시작'(단추·구간 칸의 Enter). 답을 기다리는 동안 다시 누른 것은 버린다(C.starting — 2026-12-09, Gemini 리뷰 묶음 15). 전에는
  *  빨리 두 번 누르면 둘째가 C.seq 를 올려 첫 요청의 성공한 답을 버리고, 둘째는 서버가 409('이미 뽑는 중')로 막아 — 서버는 뽑는데
  *  화면은 진행을 받지 않았다(첫 뽑기가 벌써 끝났으면 둘째가 묻지 않고 다시 뽑았다). 다른 영상을 열거나 비우면(C.seq 가 오름) 그
- *  영상의 시작은 막지 않는다. */
+ *  영상의 시작은 막지 않는다. 넣는 중(C.committing·올리기·넣기 상태)에도 단추처럼 막는다 — 구간 칸의 Enter 는 꺼진 단추를 거치지 않아,
+ *  넣는 사이 '다시 뽑으면 지워집니다' 를 묻고 요청을 보냈다(서버가 409 로 막지만 — 2026-12-18 Gemini 리뷰). */
 async function capRun() {
-  if (!C.cur || capRunning() || (C.starting && C.starting === C.seq)) return;
+  if (!C.cur || capRunning() || (C.starting && C.starting === C.seq) || C.committing
+    || ["uploading", "committing"].includes(C.cur.state)) return;
   const est = capEstimate();
   if (!est.ok) { toast(est.text, true); return; }
   if (C.frames.length && !confirm(`다시 뽑으면 지금 뽑은 ${C.frames.length}장과 넣기/빼기 고른 것이 지워집니다. 계속할까요?`)) return;
   const sid = C.cur.sid, seq = ++C.seq;
   C.starting = seq;
   capRenderExtract();
+  capRenderCommit();              // 넣기 단추도 시작의 답을 기다리는 동안 꺼진다
   try {
     const d = await api(`/api/capture/${sid}/extract`, {
       method: "POST", body: { every: est.every, t_from: est.from, t_to: est.to },
@@ -418,7 +421,7 @@ async function capRun() {
   } catch (err) {
     toast(err.message, true);
   } finally {
-    if (C.starting === seq) { C.starting = 0; capRenderExtract(); }
+    if (C.starting === seq) { C.starting = 0; capRenderExtract(); capRenderCommit(); }
   }
 }
 
@@ -485,8 +488,11 @@ function capRange(a, b) {
 
 /* ───────────────────────── 넣기·닫기 ───────────────────────── */
 
+/** 고른 프레임 넣기. 단추의 disabled 와 같은 때에 막는다 — 시작(capRun)의 답을 기다리는 동안 단추가 켜져 있어, 지난 뽑기의 프레임으로
+ *  넣기를 묻고 보냈다(서버는 그사이 시작한 뽑기를 409 로 막는다 — 2026-12-18 Gemini 리뷰). */
 async function capCommit() {
-  if (!C.cur || C.committing) return;
+  if (!C.cur || C.committing || capRunning() || (C.starting && C.starting === C.seq)
+    || ["uploading", "committing"].includes(C.cur.state)) return;
   const keep = C.frames.filter((f) => f.k).map((f) => f.i);
   const cam = $("#cap-camera").value, start = $("#cap-start").value.trim();
   if (!keep.length) { toast("넣을 프레임을 고르지 않았습니다", true); return; }
@@ -785,8 +791,8 @@ function capRenderCommit() {
   btn.textContent = C.committing ? "넣는 중…" : `고른 ${kept}장 넣기`;
   const badStart = !noTime && !st;
   btn.disabled = !c || C.committing || capRunning() || !kept || badStart || !!C.cameraError
-    || ["uploading", "committing"].includes(c.state);
-  btn.title = !c ? "" : capRunning() ? "뽑는 중에는 넣을 수 없습니다 — 끝나거나 멈춘 뒤"
+    || ["uploading", "committing"].includes(c.state) || (!!C.starting && C.starting === C.seq);
+  btn.title = !c ? "" : capRunning() || (C.starting && C.starting === C.seq) ? "뽑는 중에는 넣을 수 없습니다 — 끝나거나 멈춘 뒤"
     : !kept ? "넣을 프레임을 고르세요" : C.cameraError ? "카메라 등록 파일을 먼저 고치세요"
       : badStart ? "촬영 시작 시각을 고치거나 비우세요"
         : "고른 프레임을 unlabeled/<카메라>/ 로 옮기고 스캔합니다" + (cam ? "" : " — 카메라를 고르지 않아 이 영상용 카메라를 자동 등록합니다");
@@ -1173,7 +1179,10 @@ async function capCamEditSave() {
   }
 }
 
+/** 카메라 등록·고치기(단추·칸의 Enter). 요청이 도는 동안(단추가 꺼진 동안) 칸의 Enter 는 버린다 — 꺼진 단추를 거치지 않아 같은 등록을
+ *  두 번 보냈다(둘째는 '이미 있는 키' 409, 키 바꾸기면 첫 요청이 옮기는 사이 옛 키로 다시 — 2026-12-18 Gemini 리뷰). */
 async function capCamSave() {
+  if ($("#cc-save").disabled) return;
   if (C.camMode === "edit") { await capCamEditSave(); return; }
   const val = (id) => $(id).value.trim();
   const key = val("#cc-key");

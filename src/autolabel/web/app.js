@@ -5278,16 +5278,19 @@ function renderEmptyHint() {
  *  캔버스 위쪽에 띄운다. 전에는 왼쪽 목록은 '다 끝냄' 안내, 가운데는 방금 승인한 장, 아래는 '승인 후 다음', 토스트는 '표시할 이미지가
  *  없습니다' 라 끝났는지 헷갈렸다. 마지막 장은 그대로 보이고, 그동안 승인 단추는 숨고(done-hide) Space·Enter 는 승인하지 않는다
  *  (onKeydown — 모아서 한꺼번에 배치의 '검수 끝' 장을 한 번 더 누른 Space 가 데이터셋에 올리지 않게). 글과 단추는 빈 화면 안내 h
- *  (emptyHint)와 같다 — 배치를 다 끝냈는지·필터에 맞는 장만 다 봤는지도 거기서 가른다. 목록이 다시 차거나 다른 장을 열면 닫는다.
+ *  (emptyHint)와 같다 — 배치를 다 끝냈는지·필터에 맞는 장만 다 봤는지도 거기서 가른다. 다른 장을 열면(또는 × 로) 닫는다.
+ *  **목록이 다시 차도 끝낸 그 장을 보는 동안은 닫지 않고 제목만 바꾼다** — 전에는 닫아서 승인 단추가 돌아와, 그새 자동 라벨링·다른 탭이
+ *  배치에 장을 더하면 한 번 더 누른 Space 가 그 '검수 끝' 장을 데이터셋에 올렸다(2026-12-18 Gemini 리뷰). ↓ 는 새 목록의 첫 장으로 간다.
  *  renderEmptyHint 가 부른다(목록·배치 장수가 올 때마다 고쳐 그린다). 배치 이름은 사람이 적으니 글자로만. */
 function renderListDone(h, work) {
   if (S.listDone == null) return;
-  if (S.total > 0 || !S.cur || S.cur.id !== S.listDone) { closeListDone(); return; }
+  if (!S.cur || S.cur.id !== S.listDone) { closeListDone(); return; }
   const box = $("#list-done");
   if (!box) return;
   const c = (work && work.counts) || {};
   const done = !!work && workTodo(work) === 0;
-  box.querySelector(".ld-title").textContent = done ? "✓ 이 작업 배치의 할 일을 다 끝냈습니다" : "✓ 이 목록의 이미지를 다 봤습니다";
+  box.querySelector(".ld-title").textContent = S.total > 0 ? "✓ 이 장까지 다 봤습니다 — 목록에 새 이미지가 들어왔습니다"
+    : done ? "✓ 이 작업 배치의 할 일을 다 끝냈습니다" : "✓ 이 목록의 이미지를 다 봤습니다";
   const parts = [["approved", "승인됨"], ["reviewed", "검수 끝"], ["skipped", "건너뜀"], ["pending", "검수 대기"], ["unlabeled", "미라벨"],
     ["trashed", "휴지통"]].filter(([k]) => c[k] > 0).map(([k, nm]) => `${nm} ${c[k].toLocaleString()}`);
   const total = Object.values(c).reduce((n, v) => n + (Number(v) || 0), 0);
@@ -5299,7 +5302,7 @@ function renderListDone(h, work) {
   $("#btn-approve").classList.add("done-hide");
 }
 
-/** 끝 안내를 닫는다 — 목록이 다시 찼거나 다른 장을 열었거나(loadImageNow) 사람이 × 를 눌렀을 때. 승인 단추도 돌려놓는다. */
+/** 끝 안내를 닫는다 — 다른 장을 열었거나(loadImageNow) 사람이 × 를 눌렀을 때. 승인 단추도 돌려놓는다. */
 function closeListDone() {
   S.listDone = null;
   $("#list-done")?.classList.add("hidden");
@@ -6298,7 +6301,7 @@ function onKeydown(e) {
       if (keyForControl(e)) break;      // Tab 으로 온 단추·링크 — 그 단추를 누른다
       e.preventDefault();
       // 끝 안내가 떠 있으면 승인하지 않는다 — 이미 끝낸 장이다(renderListDone)
-      if (S.listDone != null) { if (!e.repeat) toast("이 목록은 다 봤습니다 — 위 안내의 단추로 옮기거나, × 로 닫고 이 장을 계속 보세요"); break; }
+      if (S.listDone != null) { if (!e.repeat) toast("이 장은 이미 끝냈습니다 — 다른 이미지를 열거나(↓·목록·위 안내의 단추), × 로 안내를 닫고 이 장을 계속 보세요"); break; }
       if (!e.repeat) setStatus("approved"); break;
     case "s": case "S": case "ㄴ":
       e.preventDefault(); if (!e.repeat) skipOrAdvance(); break;

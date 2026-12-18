@@ -322,11 +322,15 @@ function gTakeRevs(revs) {
   }
 }
 
-/** 여러 장을 바꾸기 앞의 저장(saveBeforeLeaving) — 그 저장이 라벨링 쪽 지금 이미지의 버전을 올렸으면 목록의 그 줄도 맞춘다. */
-async function gSaveFirst() {
+/** 여러 장을 바꾸기 앞의 저장(saveBeforeLeaving) — 그 저장이 라벨링 쪽 지금 이미지의 버전을 올렸으면 목록의 그 줄도 맞춘다.
+ *  seen(id → 확인창이 본 버전)을 주면 거기도 같은 규칙으로 맞춘다(bulkUnlabel — 본 버전이 저장 전 것과 같을 때만). */
+async function gSaveFirst(seen = null) {
   const id = S.cur ? S.cur.id : null, was = curRev();
   if (!(await saveBeforeLeaving())) return false;
-  if (S.cur && S.cur.id === id) gTakeRevs({ [id]: [was, curRev()] });
+  if (S.cur && S.cur.id === id) {
+    gTakeRevs({ [id]: [was, curRev()] });
+    if (seen && seen[id] === was) seen[id] = curRev();
+  }
   return true;
 }
 
@@ -593,6 +597,14 @@ async function bulkUnlabel() {
   if (G.busy) return;
   const ids = gPendingIds();
   if (!ids.length) { toast("고른 이미지 가운데 검수 대기인 것이 없습니다", true); return; }
+  // 확인창이 보인 그대로의 편집 버전을 싣는다 — 목록을 받은 뒤 다른 탭·자동 라벨링이 바꾼 장이 하나라도 있으면 서버가 아무것도 지우지
+  // 않고 409 를 준다(2026-12-18 외부 리뷰 P1-03). 박스 수와 같은 때에 뜬다 — 전에는 저장(await) 뒤에 모아, 그사이 목록을 다시 받으면
+  // 이 화면이 보지 못한 버전(그 박스)을 싣거나 빠진 줄은 아예 안 실었다(같은 날 Gemini 리뷰). 이 화면의 저장이 올린 것만 gSaveFirst 가 맞춘다
+  const revs = {};
+  for (const id of ids) {
+    const it = G.items[G.pos.get(id)];
+    if (it && Number.isInteger(it.rev)) revs[id] = it.rev;
+  }
   const boxes = ids.reduce((s, id) => s + (G.items[G.pos.get(id)].n_boxes || 0), 0);
   const other = G.sel.size - ids.length;
   if (!confirm(`고른 이미지 가운데 검수 대기 ${ids.length.toLocaleString()}장의 박스 ${boxes.toLocaleString()}개를 모두 지우고 `
@@ -604,14 +616,7 @@ async function bulkUnlabel() {
   G.busy = true;
   try {
     // 라벨링 쪽 지금 이미지의 저장부터 끝낸다 — 늦게 끝난 그 저장이 지운 박스를 되살리지 않게
-    if (!(await gSaveFirst())) return;
-    // 목록이 보인 편집 버전을 싣는다 — 목록을 받은 뒤 다른 탭·자동 라벨링이 바꾼 장이 하나라도 있으면 서버가 아무것도 지우지 않고
-    // 409 를 준다(2026-12-18 외부 리뷰 P1-03 — 전에는 확인창의 박스 수와 다른, 보지 못한 사람 박스까지 지웠다)
-    const revs = {};
-    for (const id of ids) {
-      const it = G.items[G.pos.get(id)];
-      if (it && Number.isInteger(it.rev)) revs[id] = it.rev;
-    }
+    if (!(await gSaveFirst(revs))) return;
     let r;
     try {
       r = await api("/api/bulk/unlabel", { method: "POST", body: { ids, revs } });

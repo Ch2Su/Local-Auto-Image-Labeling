@@ -89,19 +89,36 @@ def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.n
         from ultralytics import YOLO
         model = YOLO(str(weights))
         step = 32
+        unread: list[dict] = []
         for i in range(0, len(todo), step):
             chunk = todo[i:i + step]
             out = model.embed([r["path"] for r in chunk], imgsz=imgsz, verbose=False)
+            if len(out) != len(chunk):
+                # Ultralytics 는 못 읽는 그림을 경고만 하고 건너뛰어 결과가 짧다 — 차례로 짝지으면(zip) 뒤의 장이 남의 임베딩을 받아 캐시에
+                # 굳었다(2026-12-18 Gemini 리뷰). embed 는 경로를 돌려주지 않으니 그 묶음만 한 장씩 다시 잰다
+                out = []
+                for r in chunk:
+                    one = model.embed([r["path"]], imgsz=imgsz, verbose=False)
+                    if one:
+                        out.append(one[0])
+                    else:
+                        unread.append(r)
+                chunk = [r for r in chunk if r not in unread]
             for r, e in zip(chunk, out):
                 have[r["id"]] = e.detach().float().cpu().numpy().ravel()
             print(f"\r  임베딩 {min(i + step, len(todo))}/{len(todo)}", end="", flush=True)
         print()
-        ids = np.array(sorted(have))
-        # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다(embed_overlap 과 같다). 파일 객체로 넘긴다(경로면 .npz 가 붙는다)
-        tmp = cache.with_name(cache.name + ".tmp")
-        with open(tmp, "wb") as fh:
-            np.savez(fh, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
-        os.replace(tmp, cache)
+        if have:
+            ids = np.array(sorted(have))
+            # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다(embed_overlap 과 같다). 파일 객체로 넘긴다(경로면 .npz 가 붙는다)
+            tmp = cache.with_name(cache.name + ".tmp")
+            with open(tmp, "wb") as fh:
+                np.savez(fh, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
+            os.replace(tmp, cache)
+        if unread:                   # 그 장 없이 이웃 투표를 하면 묶음의 다수결이 달라진다 — 고칠 파일을 말하고 멈춘다
+            raise SystemExit(f"[중단] 그림을 읽지 못한 {len(unread)}장 — id {', '.join(str(r['id']) for r in unread[:10])}"
+                             + (" …" if len(unread) > 10 else "")
+                             + " : 파일을 고치거나 휴지통으로 보낸 뒤 다시 돌릴 것(읽은 장의 임베딩은 캐시에 남겼다)")
     emb = np.stack([have[r["id"]] for r in rows]).astype(np.float32)
     emb /= np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-8)
     emb -= emb.mean(0)
@@ -338,6 +355,9 @@ def main() -> None:
         print(f"  파일 없음 {len(missing)}장 — 뺀다 (예: {missing[0]['path']})")
         rows = [r for r in rows if Path(r["path"]).exists()]
     print(f"{len(rows)}장 · 장면 묶음 {len({r['grp'] for r in rows})}개 · 태그 {len(tag_name)}개")
+    if not rows:                     # 임베딩을 쌓을 것이 없다(np.stack 이 빈 목록에서 멈췄다 — 2026-12-18 Gemini 리뷰)
+        print("볼 이미지가 없습니다.")
+        return
 
     for r in rows:
         read_exif(r)

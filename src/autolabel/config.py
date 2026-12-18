@@ -95,9 +95,23 @@ def pretrained_path(spec: str) -> str:
 
 
 # 파일이 없어도 Ultralytics 가 스스로 받거나(공식 자산 `yolo26m.pt`·`yolov8s-world.pt` …) 만드는(`yolo26m.yaml`) 이름의 꼴. 목록
-# (`GITHUB_ASSETS_NAMES`)을 부르지 않고 꼴로 본다 — 분할·명령이 그 확인 하나로 Ultralytics(torch)를 올리지 않게. 꼴이 같은 다른
-# 이름(`yolo26m-mine.pt`)은 지나가지만 그때는 전처럼 Ultralytics 의 오류로 멈춘다(`tests/test_start_weights.py` 가 공식 이름이 다 드는지 본다).
-_OFFICIAL = re.compile(r"(yolo|rtdetr)[a-z0-9-]*(\.pt)?|.+\.ya?ml", re.IGNORECASE)
+# (`GITHUB_ASSETS_NAMES`)을 부르지 않고 꼴로 본다 — 분할·명령이 그 확인 하나로 Ultralytics(torch)를 올리지 않게. **검출 모델 계열과 그
+# 꼬리를 하나씩 적는다** — 12-18 Gemini 리뷰 전에는 `yolo` 뒤에 아무 글자나 받아, 직접 학습해 `yolo26m-mine.pt` 처럼 이름 지은 가중치를
+# 공식으로 봤다(없으면 분할을 DB 에 쓴 뒤에야 멈추고, 있으면 분할의 '처음 val·test 로 간 카메라' 알림이 꺼졌다). Ultralytics 를 올려
+# 목록에 검출 모델이 늘면 `tests/test_start_weights.py` 가 실패한다 — 여기에 더할 것. yaml(모델 설정 — 처음부터 만든다)은 계열 이름으로
+# 시작하는 것만 받는다(`custom.yaml` 이 없으면 세트를 만들기 전에 멈추게).
+_OFFICIAL = re.compile(
+    r"(rtdetr-[lx]"
+    r"|yolov3(u|-sppu|-tinyu)"
+    r"|yolov5[nsmlx]6?u"
+    r"|yolov8[nsmlx](-(cls|obb|oiv7|pose|pose-p6|seg|world|worldv2))?"
+    r"|yolov9[tsmce](-seg)?"
+    r"|yolov10[nsmblx]"
+    r"|yolo1[12][nsmlx](-(cls|obb|pose|seg|grayscale))?"
+    r"|yolo26[nsmlx](-(cls|depth|distill|obb|objv1-150|objv1-seg|pose|seg|sem|sem-ade20k|text))?"
+    r")(\.pt)?"
+    r"|(yolo|rtdetr)[a-z0-9-]*\.ya?ml",
+    re.IGNORECASE)
 
 
 def official_weights(spec: str | Path) -> bool:

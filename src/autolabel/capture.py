@@ -41,6 +41,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -497,6 +498,9 @@ class CaptureManager:
             t_to = None if t_to is None else float(t_to)
         except (TypeError, ValueError):
             raise CaptureError(400, "간격·구간은 숫자(초)로 주세요.") from None
+        # NaN 은 아래 크기 비교를 모두 지나 장수 어림의 int() 에서 500 으로 멈췄다(2026-12-18 Gemini 리뷰 — JSON 은 NaN·Infinity 를 받는다)
+        if not all(math.isfinite(v) for v in (every, t_from, 0.0 if t_to is None else t_to)):
+            raise CaptureError(400, "간격·구간은 유한한 숫자(초)로 주세요.")
         if not (MIN_EVERY <= every <= MAX_EVERY):
             raise CaptureError(400, f"간격은 {MIN_EVERY:g}~{MAX_EVERY:g}초 사이로 주세요.")
         if t_from < 0 or (t_to is not None and t_to <= t_from):

@@ -415,8 +415,10 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
         store.set_splits(changed)
 
     # 출발 가중치가 이 프로젝트의 옛 데이터로 학습한 것이면(2026-12-16 부터 개발 설정이 그렇다) 새 카메라가 그 학습에 든 장소일 수 있다 —
-    # 배정은 그대로 두고 알리기만 한다. cameras.yaml 에 사람이 고정한 카메라는 뺀다. 공식(COCO) 가중치면 우리 장소를 배운 적이 없다.
-    if not official_weights(cfg.base_weights):
+    # 배정은 그대로 두고 알리기만 한다. cameras.yaml 에 사람이 고정한 카메라는 뺀다. 공식(COCO) 가중치나 모델 설정(yaml — 처음부터
+    # 만든다)이면 우리 장소를 배운 적이 없다.
+    base = str(cfg.base_weights)
+    if not (official_weights(base) or base.lower().endswith((".yaml", ".yml"))):
         seen = set() if reset else {it["camera"] for it in items if it["id"] in pinned} | {
             cam for cam, have in held.items() if any(s in ratios for s in have)}
         for g, members in groups.items():

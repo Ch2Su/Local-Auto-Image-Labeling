@@ -336,6 +336,19 @@ def test_recreating_a_project_whose_folder_was_removed_replaces_its_old_registry
     assert [(p.name, p.title) for p in listed] == [("visible", "가시광"), ("cones", "라바콘")]
 
 
+def test_a_registry_broken_as_utf8_neither_stops_the_server_nor_gets_overwritten(root, template, monkeypatch):
+    """만든 프로젝트 목록(projects_added.yaml)이 UTF-8 로 깨졌으면 (2026-12-18 Gemini 리뷰) — 전에는 `UnicodeDecodeError` 를 못 잡아
+    서버가 아예 안 떴다. 원래 프로젝트만 띄우고, 새 프로젝트 만들기는 그 파일을 새 줄 하나로 덮지 않고 무엇을 고칠지 말하며 멈춘다."""
+    added = root / "data" / "projects_added.yaml"
+    added.parent.mkdir(parents=True, exist_ok=True)
+    broken = b"projects:\n- name: other\n  title: \xff\xfe\n"
+    added.write_bytes(broken)
+    assert [p.name for p in load_projects(root / "projects.yaml")] == ["visible"]
+    with pytest.raises(ValueError, match="projects_added.yaml"):
+        make_o365_project(root, template, monkeypatch)
+    assert added.read_bytes() == broken and not (root / "data" / "cones").exists()
+
+
 def test_the_checkpoint_info_cache_survives_two_requests_evicting_at_once(tmp_path, monkeypatch):
     """미리 보기 캐시(`read_info_cached`)는 요청 스레드 여럿이 고친다 — 둘이 같은 첫 키를 내보내려 하면 전에는 둘째가 KeyError
     (2026-11-29, Gemini 리뷰). 사전의 pop 을 느리게 해 그 틈을 넓힌다."""
