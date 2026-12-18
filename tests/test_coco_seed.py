@@ -856,3 +856,63 @@ def test_a_coco_seed_is_checked_against_the_picture_it_names(cfg, store):
     assert got == {"right.jpg": ("approved", 64, 48), "turned.jpg": ("approved", 64, 48)}
     assert len(report.bad_labels) == 1 and "wrong.jpg" in report.bad_labels[0] and "1280×960" in report.bad_labels[0]
     assert len(report.unreadable) == 1 and report.unreadable[0].startswith("broken.jpg")
+
+
+@pytest.mark.parametrize("bbox, why", [
+    ([4, 4, 0, 16], "넓이가 없습니다"),               # 너비 0
+    ([200, 4, 16, 16], "넓이가 없습니다"),            # 통째로 그림 밖(64×48)
+    (["a", 4, 16, 16], "숫자 네 개가 아닙니다"),
+    ([4, 4, 16], "숫자 네 개가 아닙니다"),
+    (None, "숫자 네 개가 아닙니다"),
+])
+def test_a_coco_seed_whose_box_has_no_area_is_not_approved_as_background(cfg, store, bbox, why):
+    """2026-12-18 Gemini 2차 리뷰 — YOLO 시드(P1-04)와 달리 COCO 시드는 넓이 없는 박스·숫자 아닌 좌표를 그 박스만 빼고(또는 파이썬 예외로
+    스캔째 멈추고) 넣어, 박스가 그것뿐인 장이 '배경' 으로 승인됐다. 이제 그 장은 넣지 않고 '넣지 않은 시드' 로 알린다 — 같은 JSON 의 다른
+    장은 그대로 들어간다. 1e-4 이하의 아주 작은 박스는 전처럼 빼고 센다(dropped_invalid)."""
+    from autolabel.ingest import ingest
+
+    seed = cfg.db.parent / "seed_coco_area"
+    (seed / "images").mkdir(parents=True)
+    Image.new("RGB", (64, 48), (200, 30, 30)).save(seed / "images" / "bad.jpg")
+    Image.new("RGB", (64, 48), (30, 200, 30)).save(seed / "images" / "good.jpg")
+    images = [{"id": 1, "file_name": "bad.jpg", "width": 64, "height": 48},
+              {"id": 2, "file_name": "good.jpg", "width": 64, "height": 48}]
+    anns = [{"id": 1, "image_id": 1, "category_id": 1, "bbox": bbox},
+            {"id": 2, "image_id": 2, "category_id": 1, "bbox": [4, 4, 16, 16]},
+            {"id": 3, "image_id": 2, "category_id": 1, "bbox": [30, 30, 0.001, 0.001]}]     # 아주 작다 — 전처럼 뺀다
+    (seed / "_annotations.coco.json").write_text(json.dumps(
+        {"images": images, "annotations": anns, "categories": [{"id": 1, "name": "car"}]}), encoding="utf-8")
+    cfg.raw["data"]["seed_coco"] = str(seed)
+
+    report = ingest(cfg, store)
+
+    with store.connect() as con:
+        got = {r["name"]: r["status"] for r in con.execute("SELECT name, status FROM images")}
+        n_boxes = con.execute("SELECT COUNT(*) FROM boxes").fetchone()[0]
+    assert got == {"good.jpg": "approved"} and n_boxes == 1
+    assert len(report.bad_labels) == 1 and "bad.jpg" in report.bad_labels[0] and why in report.bad_labels[0]
+    assert report.coco.dropped_invalid == 1 and report.coco.images == 1
+
+
+@pytest.mark.parametrize("body, part", [
+    (b"{not json", "읽지 못했습니다"),
+    ("\ufeff{}".encode("utf-16"), "읽지 못했습니다"),
+    (b"[1, 2]", "COCO 꼴"),
+    (json.dumps({"images": [{"id": 1}], "annotations": [], "categories": []}).encode(), "칸이 COCO 꼴이 아닙니다"),
+])
+def test_a_broken_coco_json_stops_the_scan_naming_the_file(cfg, store, body, part):
+    """깨진 JSON·UTF-8, 맨 위가 사전이 아닌 것, 빠진 칸(file_name 없는 image)은 파이썬 예외(JSONDecodeError·KeyError)로 스캔이 멈췄다 —
+    어느 파일인지 말하지 않았다. 이제 그 파일을 짚는 글로 멈추고 아무것도 넣지 않는다."""
+    from autolabel.coco_io import CocoFormatError
+    from autolabel.ingest import ingest
+
+    seed = cfg.db.parent / "seed_coco_broken"
+    seed.mkdir(parents=True)
+    (seed / "_annotations.coco.json").write_bytes(body)
+    cfg.raw["data"]["seed_coco"] = str(seed)
+
+    with pytest.raises(CocoFormatError, match=part) as info:
+        ingest(cfg, store)
+    assert "_annotations.coco.json" in str(info.value)
+    with store.connect() as con:
+        assert con.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0

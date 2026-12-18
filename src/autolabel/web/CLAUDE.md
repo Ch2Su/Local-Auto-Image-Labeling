@@ -92,7 +92,8 @@
   - 색: 채운 파랑(`--accent-2`)은 주 동작(`.btn-primary` = 승인 후 다음)에만 쓴다 — 토글·걸린 필터는 옅은 파랑, 고른 줄은 회색 바탕 +
     왼쪽 2px 파란 선.
 - **휴지통 비우기(`purgeTrash`)는 확인창을 열기 전에 `GET /api/trash` 로 받은 (id, rev) 만 싣는다** — 서버는 목록 없는 요청을 400 으로
-  막는다(그 사이 들어온 장을 보지 않고 지우지 않게 — `tests/test_js_purge.py`).
+  막는다(그 사이 들어온 장을 보지 않고 지우지 않게 — `tests/test_js_purge.py`). 목록을 받기 전에 `purgeAsking` 을 쥐고 끝나면 놓는다
+  (또 누른 것은 버린다 — 확인창·작업 요청이 두 번 갔다).
 - 라벨링 keydown 의 Space·Enter 는 Tab 으로 온 단추·링크면 그 단추에 맡긴다(`keyForControl`). **단추를 누른 뒤 `blur()` 하는 관례는
   그대로 둘 것**(Space 가 그 단추를 다시 누르지 않게).
 - **사람이 보지 않은 것은 승인되지 않게.** 승인·건너뛰기·Q·W·E·T·새로 고침은 서로 겹치지 않는다(`navBusy()` — 도는 중에 들어온 것은
@@ -136,6 +137,9 @@
   `S.cur.rev` 로 받을 것**(지금 받는 곳: `saveBoxes`·`restoreEntry`·`reloadCurrentBoxes`·`syncCurrentAfterJob`·`setStatusNow`). 상태도
   바뀌었을 수 있으면 `S.cur.status`·단추·정보 줄·목록의 그 줄까지(`reloadCurrentBoxes` — 되돌리기가 미라벨을 검수 대기로 돌린다.
   `restoreEntry` 는 답의 `status` 로).
+  `restoreEntry` 가 상태를 바꾸면 정보 줄은 `refreshCurMeta` 로 다시 받는다(그 줄은 서버의 원시 크기로 그린다 — `S.cur` 의 가로·세로는
+  사진이 뜬 뒤 화면 크기다). 서버가 막은(409) 뒤 다시 읽는 길은 **다시 읽기의 실패를 잡아 '다시 읽지도 못했습니다' 로 알린다**
+  (`setStatusNow`·`unlabelCurrent` — 그 실패가 '상태는 바꿨지만 …' 이나 처리 안 된 거부로 새지 않게).
   **다만 기다리는 사이 또 고쳤으면(`S.rev` 가 요청할 때와 다르면) `S.boxes`·`S.masks`·`S.cur.rev` 를 덮지 않는다** — 옛 버전을 둔 채
   저장 충돌로 사람이 고르게 한다(`reloadCurrentBoxes`·`restoreEntry`, 2026-12-18). 지금 이미지의 박스를 서버 것으로 바꾸는 새 길도.
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
@@ -183,5 +187,7 @@
 - 데이터 점검은 키를 쓰지 않는다(`VIEWS` 표에 `key` 없음).
 - `setStatus` 는 승인 전 확인을 **먼저** 하고 그 뒤에 `approveTarget` 으로 갈 상태를 정한다(순서를 바꾸면 `tests/test_js_work.py` 가
   실패한다 — reviewed 는 위 폴더 CLAUDE.md '작업 배치').
+- 이미지 넣기는 넣는 중(`W.up.sending`)에 창을 닫으려 하면 한 번 묻는다(`workLeaving` — 닫으면 올린 것은 서버에 넣지 않은 묶음으로
+  남는다. 닫을 때 버리는 코드는 없다).
 - 배치 열기(`workOpen`)는 `hcOpenFiltered` 와 같은 약속이다(저장 먼저 · 못 받으면 필터 되돌리기 · 받는 사이 다른 보기로 갔으면 끌고
   오지 않기). 남은 올린 묶음 넣기·버리기(`workLeft`)는 `W.leftBusy` 로 한 번만 돌고, 넣은 것이 있으면 라벨링 목록도 다시 받는다.

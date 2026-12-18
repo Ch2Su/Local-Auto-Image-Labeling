@@ -3705,6 +3705,9 @@ async function restoreEntry(h) {
       const row = S.images.find((im) => im.id === id);
       if (row) row.status = r.status;
       renderStatusButtons();
+      // 정보 줄(#img-meta)의 상태 글도 — 그 줄은 서버의 칸(원시 크기·분할·불확실도…)으로 그리니 다시 받는다(S.cur 의 가로·세로는 사진이
+      // 뜬 뒤 화면 크기다). 이미지는 다시 열지 않는다(Gemini 2차 리뷰 — 전에는 단추만 바뀌고 정보 줄은 '미라벨' 로 남았다)
+      refreshCurMeta().catch(() => {});
     }
     if (S.rev !== edits) {
       // 기다리는 사이 또 고쳤다 — 되돌린 것으로 덮으면 그 수정이 말없이 사라진다(2026-12-18 외부 리뷰 P2-02). 그린 것을 그대로 두고 저장
@@ -4819,8 +4822,8 @@ async function setStatusNow(status, approving = status === "approved") {
       const now = await api(`/api/images/${id}`);
       if (!S.cur || S.cur.id !== id) return;
       if (!sameBoxes(now.boxes, S.boxes)) {
+        await loadImage(id);          // 못 읽으면 아래 catch 가 '상태를 바꾸지 않았습니다' 로 알린다 — '다시 읽었으니' 를 먼저 띄우지 않는다
         toast("자동 라벨링이 그새 이 이미지에 박스를 넣었습니다 — 다시 읽었으니 확인한 뒤 승인하세요", true);
-        await loadImage(id);
         return;
       }
     } catch (err) {
@@ -4850,10 +4853,21 @@ async function setStatusNow(status, approving = status === "approved") {
     } catch (err) {
       if (isConflict(err)) {
         // 배치가 그새 '모아서 한꺼번에' 로 바뀌었으면(서버가 승인을 막았다 — 2026-12-18 2차 리뷰 P2-02) 다시 읽은 단추가 '검수 끝' 이 된다
-        toast(err.data && err.data.hold
-          ? "이 이미지의 작업 배치가 '모아서 한꺼번에' 로 바뀌어 승인하지 않았습니다 — 다시 읽었으니 '검수 끝' 으로 다시 누르세요"
-          : "다른 탭이나 작업이 이 이미지를 먼저 바꿔 상태를 바꾸지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
-        if (S.cur && S.cur.id === id) await loadImage(id);
+        const why = err.data && err.data.hold
+          ? "이 이미지의 작업 배치가 '모아서 한꺼번에' 로 바뀌어 승인하지 않았습니다"
+          : "다른 탭이나 작업이 이 이미지를 먼저 바꿔 상태를 바꾸지 않았습니다";
+        const then = err.data && err.data.hold ? "'검수 끝' 으로 다시 누르세요" : "확인한 뒤 다시 누르세요";
+        // 다시 읽기가 실패하면 그렇게 말한다 — 전에는 그 실패가 setStatus 의 '상태는 바꿨지만 다음 이미지로 넘어가지 못했습니다' 로
+        // 떠, 상태가 바뀐 줄 알았다(Gemini 2차 리뷰)
+        if (S.cur && S.cur.id === id) {
+          try {
+            await loadImage(id);
+          } catch (e2) {
+            toast(`${why} — 다시 읽지도 못했습니다(${e2.message}). 목록에서 이 이미지를 다시 여세요`, true);
+            return;
+          }
+        }
+        toast(`${why} — 다시 읽었으니 ${then}`, true);
         return;
       }
       toast(`상태를 바꾸지 못했습니다: ${err.message}`, true);
@@ -4972,8 +4986,14 @@ async function unlabelCurrent() {
       res = await api("/api/bulk/unlabel", { method: "POST", body: { ids: [id], rev: curRev() } });
     } catch (err) {
       if (isConflict(err)) {
-        toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 미라벨로 보내지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 누르세요", true);
-        if (S.cur && S.cur.id === id) await loadImage(id);
+        // 다시 읽기가 실패해도 처리 안 된 거부로 남기지 않는다(부르는 쪽이 기다리지 않는다 — Gemini 2차 리뷰)
+        const why = "다른 탭이나 작업이 이 이미지를 먼저 바꿔 미라벨로 보내지 않았습니다";
+        try {
+          if (S.cur && S.cur.id === id) await loadImage(id);
+          toast(`${why} — 다시 읽었으니 확인한 뒤 다시 누르세요`, true);
+        } catch (e2) {
+          toast(`${why} — 다시 읽지도 못했습니다(${e2.message}). 목록에서 이 이미지를 다시 여세요`, true);
+        }
         return;
       }
       toast(`미라벨로 보내지 못했습니다: ${err.message}`, true);
@@ -4981,8 +5001,13 @@ async function unlabelCurrent() {
     }
     if (!res.done || !res.done.includes(id)) {
       // 그새 검수 대기가 아니게 됐다 — 다시 읽어 지금 상태를 보인다
-      toast(`검수 대기가 아니어서(지금 ${res.skipped && res.skipped[id] || "?"}) 미라벨로 보내지 않았습니다 — 다시 읽었습니다`, true);
-      if (S.cur && S.cur.id === id) await loadImage(id);
+      const why = `검수 대기가 아니어서(지금 ${res.skipped && res.skipped[id] || "?"}) 미라벨로 보내지 않았습니다`;
+      try {
+        if (S.cur && S.cur.id === id) await loadImage(id);
+        toast(`${why} — 다시 읽었습니다`, true);
+      } catch (e2) {
+        toast(`${why} — 다시 읽지도 못했습니다(${e2.message}). 목록에서 이 이미지를 다시 여세요`, true);
+      }
       return;
     }
     if (S.cur && S.cur.id === id) {
@@ -5682,19 +5707,28 @@ $("#btn-purge").onclick = (e) => {
   e.currentTarget.blur();
   purgeTrash().catch((err) => toast(`휴지통을 읽지 못했습니다: ${err.message}`, true));
 };
+let purgeAsking = false;      // 휴지통 목록을 받거나 확인창을 띄운 동안 — 또 누른 것은 버린다(purgeTrash)
 /** 휴지통 비우기 — 확인창에 보일 장을 서버에서 지금 받아(id·편집 버전) 그 목록을 그대로 싣는다. 서버는 그 장들 가운데 버전이 그대로인
  * 것만 지운다(2026-12-18 2차 리뷰 P1-01 — 전에는 화면이 들고 있던 장수만 보이고 빈 요청을 보내, 그사이 다른 탭이 버린 장까지 지웠다). */
+// 목록을 받는 동안 또 누르면 확인창이 두 번 뜨고 비우기 작업을 두 번 보냈다 — 첫 await 앞에서 쥐고 끝나면 놓는다(Gemini 2차 리뷰.
+// 이미지 보기의 G.busy 와 같은 관례)
 async function purgeTrash() {
-  const { items } = await api("/api/trash");
-  const n = (items || []).length;
-  if (!n) { toast("휴지통이 비어 있습니다."); return; }
-  const msg = `휴지통의 ${n}장을 영구 삭제합니다.\n\n`
-    + "· 원본 이미지 파일이 디스크에서 삭제됩니다\n"
-    + "· 라벨과 검수 이력도 함께 사라집니다\n"
-    + "· 되돌릴 수 없습니다\n"
-    + "· 이 창을 연 뒤에 휴지통에 들어온 장은 지우지 않습니다\n\n"
-    + "계속할까요?";
-  if (confirm(msg)) startJob("purge", { items });
+  if (purgeAsking) return;
+  purgeAsking = true;
+  try {
+    const { items } = await api("/api/trash");
+    const n = (items || []).length;
+    if (!n) { toast("휴지통이 비어 있습니다."); return; }
+    const msg = `휴지통의 ${n}장을 영구 삭제합니다.\n\n`
+      + "· 원본 이미지 파일이 디스크에서 삭제됩니다\n"
+      + "· 라벨과 검수 이력도 함께 사라집니다\n"
+      + "· 되돌릴 수 없습니다\n"
+      + "· 이 창을 연 뒤에 휴지통에 들어온 장은 지우지 않습니다\n\n"
+      + "계속할까요?";
+    if (confirm(msg)) await startJob("purge", { items });
+  } finally {
+    purgeAsking = false;
+  }
 }
 $("#btn-skip").onclick = (e) => { e.currentTarget.blur(); skipOrAdvance(); };   // 건너뜀은 묻는다 — 위 상태 단추와 같은 까닭
 // 그리는 도구 (2026-11-29 재배치) — 누른 도구로 간다(이미 그 도구면 그대로 — 전의 SAM·가릴 영역 단추는 다시 누르면 새 박스로

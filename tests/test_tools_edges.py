@@ -249,6 +249,7 @@ def test_baseline_with_a_given_dataset_measures_the_split_it_records(tmp_path, m
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
     monkeypatch.setattr(tb, "ignore_validator", lambda: None)
     monkeypatch.setattr(tb, "HISTORY", str(tmp_path / "history.jsonl"))
+    monkeypatch.setattr(tb, "LOCAL_HISTORY", str(tmp_path / "history_local.jsonl"))   # 안 갈면 저장소의 runs/ 에 쓴다
 
     def run(*extra):
         monkeypatch.setattr(sys, "argv", ["test_baseline.py", "--config", str(conf), "--weights", str(weights),
@@ -258,7 +259,9 @@ def test_baseline_with_a_given_dataset_measures_the_split_it_records(tmp_path, m
     run()
     run("--split", "val")
     assert asked == ["test", "val"]
-    recs = [json.loads(ln) for ln in (tmp_path / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+    # `--data` 기록(`data:<yaml 이름>`)은 git 밖 기록으로 간다(Gemini 2차 리뷰, 12-19)
+    assert not (tmp_path / "history.jsonl").exists()
+    recs = [json.loads(ln) for ln in (tmp_path / "history_local.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [r["split"] for r in recs] == ["test", "val"]
     del spec["test"]
     data.write_text(yaml.safe_dump(spec), encoding="utf-8")
@@ -539,6 +542,56 @@ def test_auto_capture_stops_when_the_config_classes_is_not_a_name_list(tmp_path,
         assert ac.main() == 1, bad
         out = capsys.readouterr().out
         assert "설정 파일(c.yaml)의 classes" in out and "DB 에 클래스가 아직 없어 설정의 classes 를 쓰려 했습니다" in out, out
+
+
+def test_auto_capture_waits_for_a_video_that_vanished_and_came_back(tmp_path, monkeypatch):
+    """Gemini 2차 리뷰 — `settled` 는 기다리는 사이 영상이 잠깐 없어지면(옮기는 중) 그 확인 값을 None 으로 두고, 다시 나타나면
+    `None[:2]` 로 TypeError 를 내며 멈췄다. 이제 다시 나타난 것을 새 값으로 받아 한 번 더 보고, 그대로면 처리할 영상으로 돌려준다.
+    시계는 대역이다(잠자는 동안 파일을 지우고 되살린다)."""
+    import os
+    import types
+
+    import auto_capture as ac
+
+    v = tmp_path / "c.mp4"
+    v.write_bytes(b"x" * 10)
+    t0 = 1_000_000.0
+    os.utime(v, (t0, t0))                               # 방금 바뀐 영상 — 기다린다
+    clock = {"now": t0, "naps": 0}
+
+    def nap(s):
+        clock["now"] += s
+        clock["naps"] += 1
+        if clock["naps"] == 1:
+            v.unlink()                                  # 옮기는 중 — 잠깐 없다
+        elif clock["naps"] == 2:
+            v.write_bytes(b"y" * 12)
+            os.utime(v, (t0 - 100, t0 - 100))           # 다 옮겼다(오래된 수정 시각)
+
+    monkeypatch.setattr(ac, "time", types.SimpleNamespace(time=lambda: clock["now"], sleep=nap))
+    assert ac.settled([v], fresh=10.0) == [v]
+    assert clock["naps"] == 3                            # 없어짐 · 되살아남 · 그대로 — 세 번 보고 끝났다
+
+
+def test_auto_capture_treats_an_empty_frame_reply_as_an_unreadable_frame(monkeypatch):
+    """서버가 프레임을 빈 본문으로 주면 `cv2.imdecode` 가 cv2.error 로 멈췄다(파일로 읽는 `read_image` 는 이미 막았다 — Gemini 2차 리뷰).
+    이제 못 읽은 프레임(None)이다. 서버는 대역이다."""
+    import io
+    import types
+
+    import auto_capture as ac
+
+    class Reply(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(ac.urllib.request, "urlopen", lambda url, timeout=0: Reply(b""))
+    job = types.SimpleNamespace(srv=types.SimpleNamespace(base="http://127.0.0.1:7860", prefix=""))
+    load = ac.Job._loader_http(job, "s1")
+    assert load({"i": 3}) is None
 
 
 def freeze_store_clock(monkeypatch) -> str:
@@ -1202,6 +1255,24 @@ def test_baseline_camera_and_like_records_stay_out_of_the_tracked_history(tmp_pa
     # 두 자리 모두 저장소의 .gitignore 와 맞는다 — git 밖 파일은 무시되고(화이트리스트보다 뒤의 줄), 공유 기록은 담긴다
     assert test_baseline.HISTORY == "runs/test_baseline/history.jsonl"
     assert ignored_by_repo(test_baseline.LOCAL_HISTORY) and not ignored_by_repo(test_baseline.HISTORY)
+
+
+def test_baseline_records_of_a_given_dataset_stay_out_of_git(tmp_path):
+    """`--data <yaml>` 로 잰 기록(도메인 `data:<yaml 이름>`)도 git 밖 파일에 둔다 — 아무 세트나 줄 수 있어 이름표에 무엇이 들지 모르는데,
+    전에는 공개 저장소에 담기는 history.jsonl 에 갔다(Gemini 2차 리뷰). 전체·형태·출처 기록은 그대로 공유 기록이다."""
+    import json
+
+    import test_baseline
+
+    base = {"weights_name": "best.pt", "split": "test", "map": 0.5, "classes": {}, "at": "2026-12-19T10:00:00"}
+    recs = [{**base, "domain": "all", "domain_label": "전체"},
+            {**base, "domain": "data:place_subset.yaml", "domain_label": "데이터셋 place_subset.yaml"}]
+    shared, local = tmp_path / "history.jsonl", tmp_path / "history_local.jsonl"
+    assert test_baseline.append_history(recs, shared, local) == [(shared, 1), (local, 1)]
+    assert "place_subset" not in shared.read_text(encoding="utf-8")
+    assert json.loads(local.read_text(encoding="utf-8"))["domain"] == "data:place_subset.yaml"
+    assert [test_baseline.record_is_local(d) for d in ("all", "kind:cctv", "data:x.yaml", "cam:x", "custom", "database")] \
+        == [False, False, True, True, True, False]
 
 
 def ignored_by_repo(rel: str) -> bool:

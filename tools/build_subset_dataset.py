@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import hashlib
 import json
 import os
 import shutil
@@ -60,7 +59,7 @@ from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.integrity import open_readonly as open_checked  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
 from autolabel.store import Store  # noqa: E402
-from autolabel.trainer import build_dataset  # noqa: E402
+from autolabel.trainer import build_dataset, unique_stem  # noqa: E402
 from autolabel.yolo_io import write_yolo_txt  # noqa: E402
 
 SPLITS = ("train", "val", "test")
@@ -153,12 +152,15 @@ def describe(info: dict) -> str:
 def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> dict:
     """고른 이미지를 전부 test 로. 가릴 영역은 채점에서 뺄 자리다(머리말) — 반 이상 가려진 박스는 라벨에서 빼고 칠할 자리를
     ignore/test/ 그림으로 남긴다. 그림은 원본 그대로이고, paint_masks 면 학습 세트처럼 칠한다(ignore 그림도 남긴다).
-    이름은 `trainer.build_dataset` 과 같은 꼴(`<이름>__<경로 sha1 8자>`)."""
+    이름은 `trainer.build_dataset` 과 같은 꼴·같은 함수(`trainer.unique_stem` — `<이름>__<경로 sha1 8자>`, 겹치면 해시를 다시 낸다)."""
     records, masks, names = store.approved_snapshot()      # 한 시점으로 — 클래스 번호가 어긋나면 여기서 멈춘다
     n = boxes_n = masked = dropped_n = 0
+    used: set[str] = set()
     for row, boxes in records:
         src = Path(row["path"])
-        stem = f"{src.stem}__{hashlib.sha1(str(src).encode('utf-8')).hexdigest()[:8]}"
+        # 이름·해시 앞 8자리가 같은 두 그림이 한 파일로 가 한쪽 라벨로 채점되지 않게(Gemini 2차 리뷰 — 전에는 이름을 여기서 따로 지어
+        # build_dataset 의 겹침 처리(2차 리뷰 P2-09)를 거치지 않았다)
+        stem = unique_stem(src, used)
         rects = masks.get(row["id"])
         if rects:
             boxes, dropped = split_boxes(boxes, rects)

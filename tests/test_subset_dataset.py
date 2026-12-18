@@ -425,3 +425,32 @@ def test_a_negative_class_number_is_not_counted_as_the_last_class(source):
     finally:
         con.close()
     assert info["boxes"]["cls_-1"] == 1 and names[-1] not in info["boxes"], dict(info["boxes"])
+
+
+def test_test_only_names_go_through_the_same_collision_check_as_the_dataset(source, tmp_path, monkeypatch):
+    """Gemini 2차 리뷰 — 평가 전용 세트(`--force-split test`)는 이름을 `write_test_only` 안에서 따로 지어, 학습 세트의 겹침 처리
+    (`trainer.unique_stem`, 2차 리뷰 P2-09)를 거치지 않았다. 이름(대소문자 무시)과 경로 해시 앞 8자리가 같은 두 그림은 한 파일로 가 한쪽이
+    다른 쪽 라벨로 채점됐다. 겹침은 dataset_stem 을 갈아 만든다 — 이제 둘 다 제 라벨과 함께 남는다."""
+    import autolabel.trainer as trainer
+
+    monkeypatch.setattr(trainer, "dataset_stem", lambda src: f"{src.stem.lower()}__deadbeef")
+    store, root = source["store"], source["root"]
+    for folder, name, cx, colour in (("day1", "F", 0.25, (10, 200, 10)), ("day2", "f", 0.75, (10, 10, 200))):
+        path = root / folder / f"{name}.jpg"
+        path.parent.mkdir()
+        Image.new("RGB", (64, 48), colour).save(path, quality=95)
+        store.ingest_batch([{"path": str(path), "source": "seed", "width": 64, "height": 48, "status": "approved",
+                             "boxes": [box(cls=CAR, cx=cx)]}])
+        with store.connect() as con:
+            i = int(con.execute("SELECT id FROM images WHERE path=?", (str(path),)).fetchone()[0])
+        store.set_domain([i], "cctv")
+
+    out = tmp_path / "exp_twins"
+    info = bsd.build(source["db"], out, force_split="test")
+    lab = out / "dataset" / "labels" / "test"
+    twins = sorted(p for p in lab.iterdir() if p.stem.casefold().startswith("f__"))
+    assert len(twins) == 2 and len({p.name.casefold() for p in twins}) == 2
+    assert any(p.stem == "f__deadbeef" for p in twins)          # 학습 세트와 같은 함수로 지었다
+    got = sorted(float(p.read_text(encoding="utf-8").split()[1]) for p in twins)
+    assert got == [0.25, 0.75] and info["test"] == 6
+    assert len([p for p in (out / "dataset" / "images" / "test").iterdir() if p.stem.casefold().startswith("f__")]) == 2

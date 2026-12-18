@@ -11,6 +11,7 @@ Roboflow 의 YOLO 세그 내보내기는 폴리곤을 한 줄에 하나만 담�
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,10 @@ class CocoRecord:
     width: int
     height: int
     boxes: list[Box]
+    # 넣으면 안 되는 까닭(박스 하나라도 이미지 안에 넓이가 없거나 좌표가 숫자가 아니면) — 있으면 넣는 쪽이 그 장을 넣지 않고 알린다
+    # (2026-12-18 Gemini 2차 리뷰 — YOLO 시드(yolo_io.read_yolo_txt, P1-04)와 같다. 전에는 그 박스만 빼고 승인해, 그것뿐인 장이 빈 장으로
+    # 들어갔다)
+    bad: str | None = None
 
 
 @dataclass
@@ -51,7 +56,7 @@ class CocoReport:
                 f" (예: {self.missing_images[:2]})"
             )
         if self.dropped_invalid:
-            lines.append(f"  크기가 0 이라 버린 박스 {self.dropped_invalid}개")
+            lines.append(f"  너무 작아(한 변이 1e-4 이하) 버린 박스 {self.dropped_invalid}개")
         return "\n".join(lines)
 
 
@@ -120,6 +125,26 @@ def _below(path: Path, folder: Path) -> bool:
         return False
 
 
+class CocoFormatError(RuntimeError):
+    """COCO JSON 을 읽을 수 없다(깨진 JSON·UTF-8, 빠진 칸) — 어느 파일인지 말한다. 아무것도 넣지 않았다."""
+
+
+def _load(f: Path) -> dict:
+    try:
+        data = json.loads(Path(f).read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CocoFormatError(f"시드 COCO {f} 를 읽지 못했습니다 ({type(exc).__name__}: {exc}) — 그 파일을 고치거나 시드 폴더에서 빼세요. "
+                              "아무것도 넣지 않았습니다.") from exc
+    if not isinstance(data, dict):
+        raise CocoFormatError(f"시드 COCO {f} 가 COCO 꼴(맨 위가 사전)이 아닙니다 — 그 파일을 고치거나 시드 폴더에서 빼세요.")
+    return data
+
+
+def _form_error(f: Path, exc: Exception) -> CocoFormatError:
+    return CocoFormatError(f"시드 COCO {f} 의 칸이 COCO 꼴이 아닙니다 ({type(exc).__name__}: {exc}) — 그 파일을 고치거나 시드 폴더에서 "
+                           "빼세요. 아무것도 넣지 않았습니다.")
+
+
 def category_names(files: list[Path]) -> list[str]:
     """COCO 카테고리에서 클래스 이름을 순서대로 뽑는다.
 
@@ -127,16 +152,42 @@ def category_names(files: list[Path]) -> list[str]:
     1번부터 매기는 일이 잦다. supercategory 가 'none' 인 항목은 그 더미로 보고 건너뛴다.
     """
     for f in files:
-        data = json.loads(Path(f).read_text(encoding="utf-8"))
-        cats = sorted(data.get("categories", []), key=lambda c: c["id"])
-        names = [
-            str(c["name"])
-            for c in cats
-            if str(c.get("supercategory", "")).lower() != "none" or len(cats) == 1
-        ]
+        data = _load(f)
+        try:
+            cats = sorted(data.get("categories", []), key=lambda c: c["id"])
+            names = [
+                str(c["name"])
+                for c in cats
+                if str(c.get("supercategory", "")).lower() != "none" or len(cats) == 1
+            ]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise _form_error(f, exc) from exc
         if names:
             return names
     return []
+
+
+def _size(v) -> int:
+    """이미지의 width·height 칸 — 정수로 못 읽거나 유한하지 않으면 0(크기 없음으로 알린다)."""
+    try:
+        f = float(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return int(f) if math.isfinite(f) else 0
+
+
+def _to_box(cls: int, bbox, w: int, h: int) -> tuple[Box | None, str | None]:
+    """COCO bbox(픽셀 x·y·너비·높이) → (박스, 넣으면 안 되는 까닭). 아주 작은 박스(1e-4 이하)는 (None, None) — 전처럼 뺀다."""
+    try:
+        x, y, bw, bh = (float(v) for v in bbox)
+    except (TypeError, ValueError):
+        return None, f"bbox {bbox!r} 가 숫자 네 개가 아닙니다"
+    if not all(math.isfinite(v) for v in (x, y, bw, bh)):
+        return None, f"bbox {bbox!r} 에 유한하지 않은 값이 있습니다"
+    box = Box(cls, (x + bw / 2) / w, (y + bh / 2) / h, bw / w, bh / h, None, "seed").clamped()
+    if not (box.w > 0 and box.h > 0):
+        return None, (f"bbox {bbox!r} 가 이미지({w}×{h}) 안에 넓이가 없습니다 — 너비·높이가 0 이하이거나 이미지 밖입니다")
+    return (box, None) if box.is_valid() else (None, None)
 
 
 def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord], CocoReport]:
@@ -149,47 +200,45 @@ def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord]
 
     for jf in find_annotation_files(Path(root)):
         report.files.append(jf)
-        data = json.loads(jf.read_text(encoding="utf-8"))
+        data = _load(jf)
         base = jf.parent
+        try:
+            cats = {c["id"]: str(c["name"]) for c in data.get("categories", [])}
+            by_image: dict[int, list] = {}
 
-        cats = {c["id"]: str(c["name"]) for c in data.get("categories", [])}
-        by_image: dict[int, list[Box]] = {}
+            for a in data.get("annotations", []):
+                name = cats.get(a["category_id"], "")
+                cls = class_index.get(name.strip().lower())
+                if cls is None:
+                    report.unknown_categories[name] = report.unknown_categories.get(name, 0) + 1
+                    continue
+                by_image.setdefault(a["image_id"], []).append((cls, a.get("bbox")))
 
-        for a in data.get("annotations", []):
-            name = cats.get(a["category_id"], "")
-            cls = class_index.get(name.strip().lower())
-            if cls is None:
-                report.unknown_categories[name] = report.unknown_categories.get(name, 0) + 1
-                continue
-            by_image.setdefault(a["image_id"], []).append((cls, a["bbox"]))  # type: ignore[arg-type]
-
-        for im in data.get("images", []):
-            path = _resolve_image(base, im["file_name"])
-            if path is None:
-                report.missing_images.append(im["file_name"])
-                continue
-            w, h = int(im.get("width") or 0), int(im.get("height") or 0)
-            if w <= 0 or h <= 0:                       # 크기가 0·없음이면 좌표를 나눌 수 없다(전에는 ZeroDivisionError 로 스캔이 멈췄다)
-                report.missing_images.append(f"{im['file_name']} (크기 {w}×{h})")
-                continue
-            boxes: list[Box] = []
-            for cls, bbox in by_image.get(im["id"], []):  # type: ignore[misc]
-                x, y, bw, bh = (float(v) for v in bbox)
-                box = Box(
-                    cls,
-                    (x + bw / 2) / w,
-                    (y + bh / 2) / h,
-                    bw / w,
-                    bh / h,
-                    None,
-                    "seed",
-                ).clamped()
-                if box.is_valid():
-                    boxes.append(box)
-                else:
-                    report.dropped_invalid += 1
-            records.append(CocoRecord(path=path, width=w, height=h, boxes=boxes))
-            report.images += 1
-            report.boxes += len(boxes)
+            for im in data.get("images", []):
+                path = _resolve_image(base, str(im["file_name"]))
+                if path is None:
+                    report.missing_images.append(im["file_name"])
+                    continue
+                w, h = _size(im.get("width")), _size(im.get("height"))
+                if w <= 0 or h <= 0:                   # 크기가 0·없음이면 좌표를 나눌 수 없다(전에는 ZeroDivisionError 로 스캔이 멈췄다)
+                    report.missing_images.append(f"{im['file_name']} (크기 {im.get('width')}×{im.get('height')})")
+                    continue
+                boxes: list[Box] = []
+                bad = None
+                for cls, bbox in by_image.get(im["id"], []):
+                    box, why = _to_box(cls, bbox, w, h)
+                    if why:
+                        bad = bad or why
+                    elif box is None:
+                        report.dropped_invalid += 1
+                    else:
+                        boxes.append(box)
+                records.append(CocoRecord(path=path, width=w, height=h, boxes=boxes, bad=bad))
+                if bad:
+                    continue                           # 넣는 쪽이 넣지 않고 알린다 — 이미지·박스 수에 세지 않는다
+                report.images += 1
+                report.boxes += len(boxes)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise _form_error(jf, exc) from exc
 
     return records, report

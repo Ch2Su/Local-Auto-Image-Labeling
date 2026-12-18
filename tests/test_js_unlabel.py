@@ -27,6 +27,9 @@ CASES = {
     "save_fails": {"confirm": True, "save": False},
     "conflict": {"confirm": True, "conflict": True},
     "not_pending_any_more": {"confirm": True, "skipped": "approved"},
+    # 막힌 뒤 다시 읽기마저 실패 — 처리 안 된 거부로 남기지 않고 '다시 읽지도 못했습니다' 로 알린다(Gemini 2차 리뷰)
+    "conflict_reload_fails": {"confirm": True, "conflict": True, "loadFails": True},
+    "not_pending_reload_fails": {"confirm": True, "skipped": "approved", "loadFails": True},
     "stays": {"confirm": True, "stay": True},
     "busy": {"confirm": True, "busy": True},
     "drawing": {"confirm": True, "drawing": True},
@@ -64,7 +67,7 @@ def got(tmp_path_factory) -> dict:
         "  if (sc.empty) return { done: ids, skipped: {}, boxes: 0, batch: null };",
         "  return { done: ids, skipped: {}, boxes: 2, batch: '12-09 미라벨로' };",
         "};",
-        "const loadImage = async (id) => { calls.push(['loadImage', id]); };",
+        "const loadImage = async (id) => { calls.push(['loadImage', id]); if (sc.loadFails) throw new Error('읽기 오류'); };",
         "const loadState = async () => { calls.push(['loadState', S.cur && S.cur.status]); };",
         "const loadImageList = async () => {}, openChunkWith = async () => {}, keepCurrentRow = async (fn) => fn();",
         "const nextAfter = () => 6;",
@@ -86,8 +89,9 @@ def got(tmp_path_factory) -> dict:
         "  for (const [name, c] of Object.entries(CASES)) {",
         "    sc = c; calls = []; toasts = []; els = {};",
         "    S = { cur: { id: 5, status: 'pending', rev: 7 }, boxes: [{}, {}], undo: [1], sel: 0, images: [{ id: 5 }, { id: 6 }], statusBusy: false };",
-        "    await unlabelCurrent();",
-        "    out.label[name] = { calls, toasts, cur: S.cur, busy: S.statusBusy, boxes: S.boxes.length };",
+        "    let rejected = null;",
+        "    try { await unlabelCurrent(); } catch (err) { rejected = err.message; }     // 부르는 쪽은 기다리지 않는다 — 새면 처리 안 된 거부",
+        "    out.label[name] = { calls, toasts, cur: S.cur, busy: S.statusBusy, boxes: S.boxes.length, rejected };",
         "  }",
         "  // 이미지 보기 — 고른 셋 가운데 검수 대기 둘",
         "  sc = { confirm: true }; calls = []; toasts = []; els = {};",
@@ -253,3 +257,14 @@ def test_reloading_after_a_revert_takes_the_status_back_from_the_server(tmp_path
     away = out["away"]                                  # 받는 사이 다른 이미지로 갔다 — 그 이미지·목록을 건드리지 않는다
     assert away["cur"] == {"id": 6, "status": "approved"} and away["loaded"] == 0
     assert away["row"]["status"] == "unlabeled" and [c[0] for c in away["calls"]] == ["api"]
+
+
+@pytest.mark.parametrize("name", ["conflict_reload_fails", "not_pending_reload_fails"])
+def test_a_failed_reload_after_a_refusal_is_reported_not_leaked(got, name):
+    """Gemini 2차 리뷰 — 서버가 막은(409·검수 대기 아님) 뒤의 다시 읽기가 실패하면 그 오류가 `unlabelCurrent` 밖으로 샜다(단추 처리기는
+    기다리지 않아 처리 안 된 거부). 알림은 '다시 읽었으니' 였다. 이제 잡아서 다시 읽지 못했다고 말한다 — 상태·박스는 그대로."""
+    case = got["label"][name]
+    assert case["rejected"] is None and case["busy"] is False
+    assert case["cur"]["status"] == "pending" and case["boxes"] == 2 and "advance" not in kinds(case)
+    assert len(case["toasts"]) == 1 and "다시 읽지도 못했습니다" in case["toasts"][0] and "읽기 오류" in case["toasts"][0]
+    assert "다시 읽었" not in case["toasts"][0]

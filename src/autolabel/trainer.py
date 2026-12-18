@@ -18,15 +18,19 @@ import re
 import sys
 import os
 import shutil
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Callable
 
 import yaml
 
 from .config import Config, inside, resolve
 from .eta import EpochClock
+from .folder_lock import hold as _hold_folder
 from .masks import IGNORE_DIR, UNREADABLE, paints, split_boxes, write_ignore, write_masked
 from .split import SplitReport, ensure_splits
 from .store import Store
@@ -132,6 +136,35 @@ def _link_or_copy(src: Path, dst: Path, *, hardlink: bool = False) -> None:
 def _beside(root: Path, tag: str) -> Path:
     """데이터셋 폴더 옆의 작업 폴더 — 같은 디스크라 이름 바꾸기로 바꿔 끼울 수 있다(`dataset.building`·`dataset.old`)."""
     return root.with_name(f"{root.name}.{tag}")
+
+
+_lock_held = threading.local()      # 이 스레드가 쥔 세트 잠금(경로) — 같은 스레드 안의 겹친 쥐기(train → build_dataset)는 그대로 지나간다
+
+
+@contextmanager
+def dataset_lock(cfg: Config) -> Iterator[None]:
+    """학습 세트(`cfg.dataset`)를 만들거나 그것으로 학습하는 동안 쥐는 잠금 — 옆의 `<이름>.lock` 파일(OS 파일 잠금, 남겨 둔다 —
+    folder_lock.py 머리말). 이미 다른 프로세스·스레드가 쥐었으면 기다리지 않고 `FolderBusy`.
+
+    작업 큐의 GPU 자리(`jobs._claim_gpu`)는 한 프로세스 안의 잠금이라, 검수 서버가 학습하는 동안 명령줄 `labeler.py train` 을 돌리거나
+    서버를 둘 띄우면 둘이 같은 `<세트>.building` 을 지우고 쓰고, 한쪽이 학습하는 세트를 다른 쪽이 바꿔 끼웠다(원본·DB 는 그대로 —
+    2026-12-18 Gemini 2차 리뷰; 그 전 리뷰에서 'GPU 자리로 이미 하나만 돈다' 고 넘긴 것은 틀렸다)."""
+    path = _beside(cfg.dataset, "lock")
+    key = os.path.normcase(os.path.abspath(path))
+    held = getattr(_lock_held, "paths", None)
+    if held is None:
+        held = _lock_held.paths = set()
+    if key in held:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _hold_folder(path, f"다른 학습(검수 서버나 명령줄)이 학습 세트 {cfg.dataset} 를 만들거나 그것으로 학습하는 중입니다 — "
+                            "아무것도 바꾸지 않았습니다. 그 학습이 끝난 뒤 다시 하세요."):
+        held.add(key)
+        try:
+            yield
+        finally:
+            held.discard(key)
 
 
 # 학습이 데이터셋 안에 남기는 캐시 — 지워도 다음 학습이 다시 만든다(.npy 는 Windows `cache: disk` 의 이미지 캐시로 수 GB,
@@ -525,20 +558,22 @@ def build_dataset(cfg: Config, store: Store) -> BuildReport:
             "검수 UI에서 이미지를 승인하세요."
         )
 
-    _check_dataset_folders(cfg)             # 지우는 세 자리가 원본과 겹치거나 남의 폴더면 아무것도 지우기 전에 멈춘다(2026-12-12 리뷰 01)
-    work = _beside(root, "building")
-    if work.exists():
-        shutil.rmtree(work)                 # 지난번에 멈춘 만들기의 잔재
-    _drop_caches(root)
-    try:
-        work.mkdir(parents=True)
-        # 표식을 **먼저** 남긴다 — 도중에 멈춘 잔재도 다음 만들기가 제 것으로 알아보고 치운다(export._prepare 와 같은 까닭)
-        (work / DATASET_MARKER).write_text(json.dumps(_marker_for(cfg, root), ensure_ascii=False), encoding="utf-8")
-        report = _write_dataset(cfg, store, work, root)
-        _swap_in(work, root)
-    except BaseException:
-        shutil.rmtree(work, ignore_errors=True)       # 바꿔 끼우기 전에 멈췄으면 옛 세트는 그대로다(_swap_in 이 되돌린다)
-        raise
+    # 다른 프로세스가 같은 세트를 만들거나 그것으로 학습하는 중이면 아무것도 지우기 전에 멈춘다(dataset_lock — train 이 이미 쥐었으면 그대로)
+    with dataset_lock(cfg):
+        _check_dataset_folders(cfg)         # 지우는 세 자리가 원본과 겹치거나 남의 폴더면 아무것도 지우기 전에 멈춘다(2026-12-12 리뷰 01)
+        work = _beside(root, "building")
+        if work.exists():
+            shutil.rmtree(work)             # 지난번에 멈춘 만들기의 잔재
+        _drop_caches(root)
+        try:
+            work.mkdir(parents=True)
+            # 표식을 **먼저** 남긴다 — 도중에 멈춘 잔재도 다음 만들기가 제 것으로 알아보고 치운다(export._prepare 와 같은 까닭)
+            (work / DATASET_MARKER).write_text(json.dumps(_marker_for(cfg, root), ensure_ascii=False), encoding="utf-8")
+            report = _write_dataset(cfg, store, work, root)
+            _swap_in(work, root)
+        except BaseException:
+            shutil.rmtree(work, ignore_errors=True)   # 바꿔 끼우기 전에 멈췄으면 옛 세트는 그대로다(_swap_in 이 되돌린다)
+            raise
     return report
 
 
@@ -1192,9 +1227,17 @@ def train(
     것이 아니라 Ultralytics 의 trainer.stop 을 세우는 방식이라, 최종 검증과 가중치
     저장까지 정상적으로 끝난 뒤 결과가 돌아온다. on_eta 는 epoch 마다 남은 시간 어림을 받는다(`attach_eta`).
     """
+    cfg.check_base_weights()            # 세트를 만들기(분할을 DB 에 쓰기) 전에
+    # 세트를 만들고 그것으로 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 다시 만들어 바꿔 끼우지 않게(dataset_lock)
+    with dataset_lock(cfg):
+        return _train_locked(cfg, store, epochs=epochs, should_stop=should_stop, on_eta=on_eta)
+
+
+def _train_locked(cfg: Config, store: Store, *, epochs: int | None, should_stop: Callable[[], bool] | None,
+                  on_eta: Callable[[dict], None] | None) -> dict:
+    """`train` 의 본체 — 세트 잠금(dataset_lock)을 쥔 채로 부른다."""
     from ultralytics import YOLO
 
-    cfg.check_base_weights()            # 세트를 만들기(분할을 DB 에 쓰기) 전에
     build = build_dataset(cfg, store)
     print(build.summary(), flush=True)
 
@@ -1326,39 +1369,41 @@ def resume_train(
 
     print(point.summary(), flush=True)
     # 클래스가 바뀌었으면 여기서 막는다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(운영 가중치 — _finish)
-    borrowed = ensure_resume_dataset(cfg, store, point.run_dir, ckpt=point.ckpt)
+    # 세트를 고르고(없으면 다시 만들고) 그것으로 이어 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 바꿔 끼우지 않게(dataset_lock)
+    with dataset_lock(cfg):
+        borrowed = ensure_resume_dataset(cfg, store, point.run_dir, ckpt=point.ckpt)
 
-    trimmed = trim_results_csv(point.run_dir, point.done)
-    if trimmed:
-        print(
-            f"results.csv 에서 {point.done} epoch 이후의 {trimmed}행을 잘라냈습니다 "
-            f"(원본은 results.csv.bak). 이어 학습이 같은 번호를 다시 쓰기 때문입니다.",
-            flush=True,
+        trimmed = trim_results_csv(point.run_dir, point.done)
+        if trimmed:
+            print(
+                f"results.csv 에서 {point.done} epoch 이후의 {trimmed}행을 잘라냈습니다 "
+                f"(원본은 results.csv.bak). 이어 학습이 같은 번호를 다시 쓰기 때문입니다.",
+                flush=True,
+            )
+
+        model = YOLO(str(point.ckpt))
+        state = attach_callbacks(model, should_stop)
+        attach_eta(model, on_eta)
+        # resume 에는 파일 경로를 넘겨야 한다. resume=True 로 두면 Ultralytics 가
+        # get_latest_run() 으로 가장 최근 last.pt 를 집는데, 그 파일은 strip 된 것일 수 있다.
+        args = dict(
+            resume=str(point.ckpt),
+            device=cfg.device,
+            workers=int(cfg.get("train.workers", 4)),
         )
+        if batch:
+            args["batch"] = int(batch)
+            print(f"배치 크기를 {batch} 로 바꿔 이어갑니다 (VRAM 절약).", flush=True)
 
-    model = YOLO(str(point.ckpt))
-    state = attach_callbacks(model, should_stop)
-    attach_eta(model, on_eta)
-    # resume 에는 파일 경로를 넘겨야 한다. resume=True 로 두면 Ultralytics 가
-    # get_latest_run() 으로 가장 최근 last.pt 를 집는데, 그 파일은 strip 된 것일 수 있다.
-    args = dict(
-        resume=str(point.ckpt),
-        device=cfg.device,
-        workers=int(cfg.get("train.workers", 4)),
-    )
-    if batch:
-        args["batch"] = int(batch)
-        print(f"배치 크기를 {batch} 로 바꿔 이어갑니다 (VRAM 절약).", flush=True)
-
-    results = model.train(**args)
-    return _finish(
-        cfg, results, state,
-        {
-            "resumed_from": str(point.ckpt),
-            "resumed_at_epoch": point.done,
-            "total_epochs": point.total_epochs,
-            "discarded_epochs": point.lost,
-            "batch": batch,
-        },
-        borrowed=borrowed,
-    )
+        results = model.train(**args)
+        return _finish(
+            cfg, results, state,
+            {
+                "resumed_from": str(point.ckpt),
+                "resumed_at_epoch": point.done,
+                "total_epochs": point.total_epochs,
+                "discarded_epochs": point.lost,
+                "batch": batch,
+            },
+            borrowed=borrowed,
+        )

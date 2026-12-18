@@ -75,8 +75,9 @@ LOCAL_HISTORY = "runs/test_baseline/history_local.jsonl"
 
 
 def record_is_local(domain: str) -> bool:
-    """그 도메인 키의 기록을 git 밖 기록(LOCAL_HISTORY)에 둘까 — 카메라 도메인과 임시 조건."""
-    return domain.startswith("cam:") or domain == "custom"
+    """그 도메인 키의 기록을 git 밖 기록(LOCAL_HISTORY)에 둘까 — 카메라 도메인과 임시 조건, `--data` 로 준 세트(`data:<yaml 이름>` —
+    아무 세트나 줄 수 있어 이름표에 무엇이 들지 모른다, Gemini 2차 리뷰)."""
+    return domain.startswith(("cam:", "data:")) or domain == "custom"
 
 
 def append_history(recs: list[dict], shared: Path, local: Path) -> list[tuple[Path, int]]:

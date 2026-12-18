@@ -71,6 +71,13 @@ def approve(node, tmp_path_factory) -> dict:
         # 자동 라벨링 중 서버 박스 다시 보기가 실패 — 상태는 그대로라 '상태는 바꿨지만' 이라고 하지 않는다(2026-12-09 Gemini 묶음 15 P3)
         "hold_predict_check_fails": {"work": HOLD, "status": "pending", "job": "predict", "serverFails": True},
         "none_advance_fails": {"work": None, "status": "pending", "advanceFails": True},     # 보낸 뒤의 실패 — 그 글이 맞다
+        # 서버가 막았다(409) — 다시 읽고 알린다. 다시 읽기마저 실패하면 '상태는 바꿨지만' 이 아니라 그렇게 말한다(Gemini 2차 리뷰)
+        "none_conflict": {"work": None, "status": "pending", "conflict": True},
+        "none_conflict_reload_fails": {"work": None, "status": "pending", "conflict": True, "loadFails": True},
+        "hold_conflict_reload_fails": {"work": HOLD, "status": "pending", "conflict": True, "holdConflict": True, "loadFails": True},
+        # 자동 라벨링이 박스를 넣었는데 다시 읽기가 실패 — '다시 읽었으니' 를 먼저 띄우지 않는다
+        "hold_predict_changed_reload_fails": {"work": HOLD, "status": "pending", "job": "predict", "serverBoxes": 3,
+                                              "loadFails": True},
         # 승인이 아닌 것은 그대로
         "hold_skip": {"work": HOLD, "status": "pending", "to": "skipped", "imgId": None},
         "hold_back": {"work": HOLD, "status": "reviewed", "to": "pending"},
@@ -91,10 +98,13 @@ def approve(node, tmp_path_factory) -> dict:
         "const renderStatusButtons = () => { log.rendered.push(S.cur.status); };",
         "const loadState = async () => {}, loadImageList = async () => {}, openChunkWith = async () => {};",
         "const keepCurrentRow = async (fn) => fn();",
-        "const loadImage = async (id) => { log.loaded.push(id); };",
+        "const loadImage = async (id) => { log.loaded.push(id); if (sc.loadFails) throw new Error('읽기 오류'); };",
         "const advanceFrom = async (id) => { log.advanced.push(id); if (sc.advanceFails) throw new Error('목록 오류'); };",
         "const api = async (path, opts) => {",
-        "  if (opts && opts.method === 'POST') { log.posts.push([path, opts.body.status]); return { ok: true }; }",
+        "  if (opts && opts.method === 'POST') { log.posts.push([path, opts.body.status]);",
+        "    if (sc.conflict) { const e = new Error('충돌'); e.status = 409; e.data = { conflict: true, rev: 4, hold: !!sc.holdConflict };",
+        "      throw e; }",
+        "    return { ok: true }; }",
         "  if (sc.serverFails) throw new Error('서버 오류');",
         "  return { boxes: new Array(sc.serverBoxes ?? 2).fill({}) };     // 자동 라벨링 중의 '서버 박스 다시 보기'",
         "};",
@@ -565,3 +575,38 @@ def test_upload_camera_search_is_wired():
     assert 'camMatches(S.camReg || [], e.target.value)[0]' in keyed and '$("#wk-up-camera").value = hit.key; workRenderUp();' in keyed
     assert "workUpload" not in keyed                                                    # Enter 는 고르기만 — 넣지 않는다
     assert 'e.key === "Escape" && e.target.value' in keyed and 'W.camQuery = "";' in keyed
+
+
+def test_a_refused_status_change_says_whether_it_could_reload(approve):
+    """Gemini 2차 리뷰 — 상태 바꾸기가 409 로 막힌 뒤 다시 읽기가 실패하면 그 오류가 setStatus 로 올라가 '상태는 바꿨지만 다음 이미지로
+    넘어가지 못했습니다' 가 떴다(상태는 그대로인데). 이제 다시 읽지 못했다고 말한다. 다시 읽었으면 전처럼 '다시 읽었으니'."""
+    ok = approve["none_conflict"]
+    assert ok["posts"] == [["/api/images/5/status", "approved"]] and ok["loaded"] == [5] and ok["status"] == "pending"
+    assert len(ok["toasts"]) == 1 and "다시 읽었으니" in ok["toasts"][0] and ok["advanced"] == []
+    for name in ("none_conflict_reload_fails", "hold_conflict_reload_fails"):
+        got = approve[name]
+        assert got["status"] == "pending" and got["advanced"] == [] and got["busy"] is False, name
+        assert len(got["toasts"]) == 1, (name, got["toasts"])
+        assert "다시 읽지도 못했습니다" in got["toasts"][0] and "바꿨지만" not in got["toasts"][0], name
+        assert "다시 읽었으니" not in got["toasts"][0], name
+    assert "모아서 한꺼번에" in approve["hold_conflict_reload_fails"]["toasts"][0]
+    changed = approve["hold_predict_changed_reload_fails"]
+    assert changed["posts"] == [] and len(changed["toasts"]) == 1 and "다시 읽었으니" not in changed["toasts"][0]
+    assert "바꾸지 않았습니다" in changed["toasts"][0]
+
+
+def test_closing_the_window_while_uploading_asks_first(node, tmp_path):
+    """Gemini 2차 리뷰 — README 는 '올리는 중에 창을 닫으면 넣지 않은 묶음은 버립니다' 라고 했지만 닫을 때 버리는 코드도, 묻는 코드도
+    없었다(올린 것은 서버에 묶음으로 남아 다음에 '그대로 넣기'·'버리기' 로 뜬다). 이제 넣는 중(`W.up.sending`)에만 브라우저가 한 번
+    묻는다 — 고른 채 기다리는 중이나 넣기 칸이 빈 때는 묻지 않는다. 처리기가 창에 걸려 있는지도 글자로 본다."""
+    work = (WEB / "work.js").read_text(encoding="utf-8")
+    assert 'window.addEventListener("beforeunload", workLeaving);' in work.splitlines()
+    script = "\n".join([
+        "let W;",
+        js_function(work, "workLeaving"),
+        "const ask = (up) => { W = { up }; const e = { prevented: false, returnValue: undefined,",
+        "  preventDefault() { this.prevented = true; } }; workLeaving(e); return [e.prevented, e.returnValue === ''];",
+        "};",
+        "console.log(JSON.stringify([ask({ sending: true }), ask({ sending: false }), ask(null)]));",
+    ])
+    assert run_node(node, script, tmp_path) == [[True, True], [False, False], [False, False]]

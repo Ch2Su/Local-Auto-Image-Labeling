@@ -39,7 +39,8 @@ def files(root: Path) -> list[str]:
 
 
 def leftovers(root: Path) -> list[str]:
-    return sorted(p.name for p in root.parent.iterdir() if p.name.startswith(root.name + "."))
+    """세트 옆에 남은 작업 폴더 — 잠금 파일(`<이름>.lock`, trainer.dataset_lock)은 일부러 남기니 빼고 센다."""
+    return sorted(p.name for p in root.parent.iterdir() if p.name.startswith(root.name + ".") and p.name != root.name + ".lock")
 
 
 def test_a_rebuild_replaces_the_set_and_leaves_nothing_beside_it(cfg, store, photos):
@@ -418,3 +419,69 @@ def test_two_pictures_whose_set_names_collide_keep_their_own_labels(cfg, store, 
     got = sorted(float(p.read_text(encoding="utf-8").split()[1]) for p in labels)
     assert got == [0.25, 0.75]                       # 둘 다 제 박스 — 나중 것이 앞 것을 덮지 않았다
     assert all(trainer._SET_STEM.search(p.stem) for p in labels)
+
+
+def test_a_build_while_another_process_holds_the_set_changes_nothing(cfg, store, photos):
+    """2026-12-18 Gemini 2차 리뷰 — 작업 큐의 GPU 자리는 한 프로세스 안의 잠금이라, 서버가 학습하는 동안 명령줄 `labeler.py train`(또는 서버
+    둘)이 같은 `<세트>.building` 을 지우고 쓰고 학습 중인 세트를 바꿔 끼웠다. 이제 세트 옆 `<이름>.lock` 의 OS 잠금을 다른 쪽이 쥐고
+    있으면 아무것도 지우기 전에 멈춘다. '다른 프로세스' 는 다른 스레드가 같은 파일을 따로 열어 잠가 흉내 낸다(OS 잠금은 열기마다다 —
+    folder_lock.py 머리말)."""
+    import threading
+
+    from autolabel.folder_lock import FolderBusy, hold
+    import autolabel.trainer as trainer
+
+    build_dataset(cfg, store)
+    root = cfg.dataset
+    before = files(root)
+    (root / "images" / "train" / "kept.npy").write_bytes(b"cache")       # 만들기가 지우는 캐시 — 멈추면 그대로여야 한다
+    held, release = threading.Event(), threading.Event()
+
+    def other() -> None:
+        with hold(trainer._beside(root, "lock"), "busy"):
+            held.set()
+            release.wait(10)
+
+    th = threading.Thread(target=other, daemon=True)
+    th.start()
+    try:
+        assert held.wait(10)
+        with pytest.raises(FolderBusy, match="다른 학습"):
+            build_dataset(cfg, store)
+        assert files(root) == sorted(before + ["images/train/kept.npy"]) and leftovers(root) == []
+    finally:
+        release.set()
+        th.join(10)
+    build_dataset(cfg, store)                        # 놓은 뒤에는 그대로 만든다
+    assert "images/train/kept.npy" not in files(root)
+
+
+def test_training_holds_the_set_so_another_build_waits_its_turn(cfg, store, photos, monkeypatch):
+    """학습(train)은 세트를 만든 뒤 그것으로 학습하는 동안 잠금을 쥔다 — 그 안의 build_dataset 은 같은 스레드라 지나가고, 그 사이 다른
+    쪽의 만들기는 멈춘다. 학습 본체(`_train_locked`)를 대역으로 갈아 그 안에서 세트를 만들고 다른 스레드의 만들기를 부른다."""
+    import threading
+
+    from autolabel.folder_lock import FolderBusy
+    import autolabel.trainer as trainer
+
+    monkeypatch.setattr(type(cfg), "check_base_weights", lambda self: None)
+    seen: list = []
+
+    def fake_train(cfg_, store_, **kw):
+        build_dataset(cfg_, store_)                  # 같은 스레드 — 잠금을 다시 쥐지 않고 지나간다
+        def other():
+            try:
+                build_dataset(cfg_, store_)
+                seen.append("built")
+            except FolderBusy:
+                seen.append("busy")
+        th = threading.Thread(target=other, daemon=True)
+        th.start()
+        th.join(10)
+        return {"ok": True}
+
+    monkeypatch.setattr(trainer, "_train_locked", fake_train)
+    assert trainer.train(cfg, store) == {"ok": True}
+    assert seen == ["busy"]
+    build_dataset(cfg, store)                        # 학습이 끝나면 놓는다
+    assert (cfg.dataset / "data.yaml").is_file() and leftovers(cfg.dataset) == []

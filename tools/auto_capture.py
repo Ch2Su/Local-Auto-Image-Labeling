@@ -406,7 +406,8 @@ class Job:
                     data = np.frombuffer(r.read(), np.uint8)
             except (urllib.error.URLError, TimeoutError, OSError):
                 return None
-            return cv2.imdecode(data, cv2.IMREAD_COLOR)
+            # 빈 본문이면 cv2.imdecode 가 cv2.error 로 멈춘다 — 못 읽은 프레임(None)으로(read_image 와 같다, Gemini 2차 리뷰)
+            return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
 
         return load
 
@@ -642,7 +643,8 @@ def settled(videos: list[Path], fresh: float) -> list[Path]:
             still = []
             for v in wait:
                 k = key(v)
-                if k and k[:2] == keys[v][:2] and k[0] > 0 and time.time() - k[2] >= fresh:
+                # 앞 확인 때 없던 파일(옮기는 중 등 — keys[v] 가 None)이 다시 나타나도 견줄 수 있게(전에는 None[:2] 로 TypeError, Gemini 2차 리뷰)
+                if k and keys[v] and k[:2] == keys[v][:2] and k[0] > 0 and time.time() - k[2] >= fresh:
                     continue                              # 다 썼다
                 keys[v] = k
                 still.append(v)

@@ -172,3 +172,47 @@ def test_download_rejects_cut_short_transfer(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
     monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4, length=len(MP4)))
     assert T.download("https://h/1/t", tmp_path / "b.mp4") == len(MP4)
+
+
+def _list_body(*ids: str) -> bytes:
+    import json
+
+    rows = [{"cctvurl": f"https://h/{i}/tok", "coordx": 127.0, "coordy": 37.0, "cctvname": f"cam{i}"} for i in ids]
+    return json.dumps({"response": {"data": rows}}).encode("utf-8")
+
+
+@pytest.mark.parametrize("bad", [b"<html>503 Service Unavailable</html>", b"", b"[1, 2]",
+                                 b'{"response": {"resultCode": "99", "data": []}}'])
+def test_an_error_reply_is_never_cached_as_the_camera_list(tmp_path, monkeypatch, capsys, bad):
+    """Gemini 2차 리뷰 — 목록 응답을 읽기 전에 캐시에 써서, 오류 응답(HTML·빈 본문·카메라 없는 JSON)이 20시간 동안 목록으로 쓰였다(그동안
+    고를 카메라가 없다). 이제 JSON 이 아니면 어느 API 인지 말하고 멈추고, 카메라가 없으면 알리기만 한다 — 어느 쪽이든 캐시는 쓰지
+    않아 다음 실행이 다시 부른다. 카메라 번호는 지어낸 999… 다."""
+    calls = []
+    monkeypatch.setattr(T, "call", lambda path, **kw: calls.append(path) or bad)
+    cache = tmp_path / "cache"
+    if bad.startswith(b"{"):
+        obj, called = T.load_list("ex", cache, refresh=False)
+        assert called is True and T.parse_cams(obj, "ex") == [] and "카메라가 없습니다" in capsys.readouterr().out
+    else:
+        with pytest.raises(SystemExit, match=r"cctvInfo\(ex\) 의 응답이 JSON 사전이 아닙니다"):
+            T.load_list("ex", cache, refresh=False)
+    assert not (cache / "list_ex_5.json").exists() and not list(cache.glob("*.tmp"))
+    # 좋은 응답은 쓰고, 다음 실행은 API 를 부르지 않는다
+    monkeypatch.setattr(T, "call", lambda path, **kw: calls.append(path) or _list_body("999001"))
+    obj, called = T.load_list("ex", cache, refresh=False)
+    assert called is True and [c["id"] for c in T.parse_cams(obj, "ex")] == ["999001"]
+    obj, called = T.load_list("ex", cache, refresh=False)
+    assert called is False and [c["id"] for c in T.parse_cams(obj, "ex")] == ["999001"]
+    assert sorted(p.name for p in cache.iterdir()) == ["list_ex_5.json"]
+
+
+def test_a_poisoned_cache_left_by_the_old_version_is_fetched_again(tmp_path, monkeypatch):
+    """전의 판이 남긴 깨진 캐시(오류 응답 그대로 — 20시간 안이라 그대로 쓰였다)는 버리고 다시 받는다."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "list_its_5.json").write_bytes(b"<html>error</html>")
+    calls = []
+    monkeypatch.setattr(T, "call", lambda path, **kw: calls.append(path) or _list_body("999002"))
+    obj, called = T.load_list("its", cache, refresh=False)
+    assert called is True and calls == ["cctvInfo"] and [c["id"] for c in T.parse_cams(obj, "its")] == ["999002"]
+    assert T.parse_cams(T.json.loads((cache / "list_its_5.json").read_text(encoding="utf-8")), "its")

@@ -296,7 +296,9 @@ def main() -> int:
             continue
         old_lbl = tidied_label(cfg, old)     # 정리된 이미지면 라벨 파일도 짝을 맞춘다(옛 것은 보관, 새 이름으로 새 박스)
         has_lbl = old_lbl is not None and old_lbl.exists()
-        clash = label_clash(new, old_lbl.with_name(new.stem + ".txt")) if has_lbl else None
+        # 정리된 이미지면 제 라벨 파일이 없어도 본다 — 새 그림이 이미 있던 `<새 이름>.txt` 와 짝이 되면 그 라벨이 새 그림의 라벨처럼 읽힌다
+        # (2026-12-18 Gemini 2차 리뷰 — 전에는 제 라벨이 있을 때만 봤다)
+        clash = label_clash(new, old_lbl.with_name(new.stem + ".txt")) if old_lbl is not None else None
         if clash:                            # 새 라벨이 남의 라벨을 덮거나 같은 이름의 다른 그림과 짝이 된다 — 쓰기 전에 멈춘다
             stuck.append(f"{r['id']}({clash})")
             continue

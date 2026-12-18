@@ -202,15 +202,43 @@ def clip_name(cam: str, start: datetime) -> str:
 
 
 # ---------------------------------------------------------------- 받기
+def parse_body(body: bytes, what: str) -> dict:
+    """API 응답 바이트 → 사전. JSON 사전이 아니면(오류 페이지 등) 어느 API 인지 말하고 멈춘다 — 키가 든 글은 지운다."""
+    try:
+        obj = json.loads(body.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        obj = None
+    if not isinstance(obj, dict):
+        raise SystemExit(f"API {what} 의 응답이 JSON 사전이 아닙니다({len(body)}바이트: "
+                         f"{scrub(body[:160].decode('utf-8', 'replace'))}) — 저장하지 않았습니다")
+    return obj
+
+
 def load_list(road: str, cache: Path, refresh: bool) -> tuple[dict, bool]:
-    """목록(cctvType 5). 캐시가 LIST_TTL 안이면 다시 쓴다 → (응답, API 를 불렀나)."""
+    """목록(cctvType 5). 캐시가 LIST_TTL 안이면 다시 쓴다 → (응답, API 를 불렀나).
+
+    **캐시에는 읽어 본 응답만 쓴다** — 카메라가 한 대라도 든 JSON 이어야 하고, 옆 이름에 다 쓴 뒤 바꿔 놓는다. 전에는 받은 바이트를
+    읽기 전에 그대로 써서, 오류 응답(HTML·빈 본문·한도 초과 JSON)이 20시간 동안 캐시로 쓰였다(Gemini 2차 리뷰). 읽지 못하거나 카메라가
+    없는 캐시는 버리고 다시 받는다."""
     p = cache / f"list_{road}_5.json"
     if not refresh and p.is_file() and time.time() - p.stat().st_mtime < LIST_TTL:
-        return json.loads(p.read_bytes().decode("utf-8", "replace")), False
+        try:
+            old = json.loads(p.read_bytes().decode("utf-8", "replace"))
+        except json.JSONDecodeError:
+            old = None
+        if isinstance(old, dict) and parse_cams(old, road):
+            return old, False
     body = call("cctvInfo", type=road, cctvType="5")
+    obj = parse_body(body, f"cctvInfo({road})")
+    if not parse_cams(obj, road):
+        print(f"[경고] API cctvInfo({road}) 의 응답에 카메라가 없습니다 — 캐시에 쓰지 않았습니다(다음 실행이 다시 부릅니다): "
+              f"{scrub(body[:160].decode('utf-8', 'replace'))}")
+        return obj, True
     cache.mkdir(parents=True, exist_ok=True)
-    p.write_bytes(body)
-    return json.loads(body.decode("utf-8", "replace")), True
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_bytes(body)
+    os.replace(tmp, p)
+    return obj, True
 
 
 def duration_of(path: Path) -> float | None:
@@ -283,9 +311,9 @@ def main() -> int:
     else:
         body = call("eventInfo", type="all", eventType="all")
         calls += 1
+        ev_obj = parse_body(body, "eventInfo")          # 읽은 뒤에 남긴다 — 오류 응답을 '마지막 돌발' 로 남기지 않게
         a.cache.mkdir(parents=True, exist_ok=True)
         (a.cache / "events_last.json").write_bytes(body)
-        ev_obj = json.loads(body.decode("utf-8", "replace"))
     events = parse_events(ev_obj)
     cams: list[dict] = []
     for road in ("ex", "its"):

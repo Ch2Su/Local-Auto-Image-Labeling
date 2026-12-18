@@ -56,7 +56,8 @@ from .eta import EpochClock, parse_mark
 from .paths import APP
 from .store import Store
 from .trainer import (
-    ResumePoint, _run_record, build_dataset, check_resume_record, dataset_record, promote_if_finished, resume_point_in,
+    ResumePoint, _run_record, build_dataset, check_resume_record, dataset_lock, dataset_record, promote_if_finished,
+    resume_point_in,
     train_args, uses_dataset,
 )
 
@@ -507,14 +508,17 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
                 "--name", point.run_dir.name, "--resume", "--workers", str(s.workers)]
     else:
         args = train_cmd(cfg, s)     # 넘길 수 없는 값이면 빌드·복사 전에 멈춘다
-        print(f"1/3 데이터셋 만드는 중 (DB -> {cfg.dataset}) ...", flush=True)
-        report = build_dataset(cfg, store)
-        print(report.summary(), flush=True)
-        if job is not None and job.cancel_requested:
-            return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
+        # 만들고 WSL 로 복사하는 동안 세트를 잠근다 — 다른 프로세스(명령줄·다른 서버)가 그 사이 세트를 다시 만들어 반쪽을 복사하지
+        # 않게(trainer.dataset_lock). WSL 학습은 복사한 사본을 읽으니 잠금은 복사까지다
+        with dataset_lock(cfg):
+            print(f"1/3 데이터셋 만드는 중 (DB -> {cfg.dataset}) ...", flush=True)
+            report = build_dataset(cfg, store)
+            print(report.summary(), flush=True)
+            if job is not None and job.cancel_requested:
+                return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
 
-        print(f"\n2/3 WSL 로 복사 중 ({s.dataset}) ...", flush=True)
-        copy = _copy_to_wsl(cfg, s, job)
+            print(f"\n2/3 WSL 로 복사 중 ({s.dataset}) ...", flush=True)
+            copy = _copy_to_wsl(cfg, s, job)
         if copy is None:
             return {"stopped_early": True, "note": "복사 중에 중단했습니다.", "where": "wsl"}
         borrowed = bool(report.val_borrowed or copy.get("val_borrowed"))

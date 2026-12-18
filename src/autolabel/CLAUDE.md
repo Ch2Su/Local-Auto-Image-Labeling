@@ -26,6 +26,10 @@
   `weights/<같은 이름>` 으로 대신하지 않는다 — 거기서 찾는 것은 이름만 적었을 때뿐이다(`config.pretrained_path`).
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
+  - **세트를 만들거나 그것으로 학습하는 동안은 세트 옆 `<이름>.lock` 의 OS 파일 잠금을 쥔다**(`trainer.dataset_lock` — `build_dataset`·
+    `train`(만들기부터 학습 끝까지)·`resume_train`(세트 고르기부터)·WSL(만들기와 복사까지)). 다른 프로세스(명령줄·둘째 서버)가 쥐었으면
+    아무것도 지우기 전에 `FolderBusy`. 같은 스레드는 다시 쥐지 않고 지나간다(train → build_dataset). `jobs._claim_gpu` 는 한 프로세스 안의
+    잠금이라 이것을 대신하지 못한다(Gemini 2차 리뷰). 잠금 파일은 남는다(folder_lock.py). **세트를 쓰는 새 길도 이 잠금 안에서.**
   - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`·`_folder_problem`, 2026-12-12 리뷰 01·12-13 후속 리뷰 P1): 그림
     폴더(`Config.image_roots()`)와 같거나 그 위·안이면, 또는 이 DB 가 만든 세트로 알아볼 수 없으면 아무것도 지우지 않고 멈춘다(사용자
     결정 — **소유가 불분명하면 지우기보다 멈춘다**). 표식 `.autolabel_dataset.json` 은 이 DB 를 가리켜야 한다(절대경로나 세트 기준
@@ -110,7 +114,9 @@
   `read_yolo_txt` 는 잘못된 줄을 고쳐 읽지 않고 `ValueError` 를 낸다 — 부르는 새 길은 잡을 것. 서버의 박스 저장도 이미지와 겹치지
   않는 박스는 422 다(2차 리뷰 P1-04). YOLO 시드의 번호는 **쓰는 트랜잭션 안에서** 스캔을 시작할 때의 이름과 견준다(`ingest_batch(
   check_classes=, allow_missing=)` — 2차 리뷰 P1-03). **COCO 시드는 그림 헤더의 크기와 견준다** — JSON 의 크기가 원시·EXIF 회전 크기
-  어느 쪽과도 다르면 넣지 않고, 못 여는 파일은 '읽지 못한 파일' 이다(DB 에는 원시 크기 — 2차 리뷰 P2-04).
+  어느 쪽과도 다르면 넣지 않고, 못 여는 파일은 '읽지 못한 파일' 이다(DB 에는 원시 크기 — 2차 리뷰 P2-04). **COCO 의 박스도 YOLO 와
+  같다** — 이미지 안에 넓이가 없거나 숫자가 아닌 bbox 가 하나라도 있는 장은 넣지 않고 `bad_labels`(`CocoRecord.bad`), 깨진 JSON·UTF-8·
+  빠진 칸은 그 파일을 짚는 `coco_io.CocoFormatError` 로 아무것도 넣지 않고 멈춘다(Gemini 2차 리뷰).
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버

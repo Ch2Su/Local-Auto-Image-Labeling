@@ -697,6 +697,9 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
             report.seed_images += 1
             report.seed_already += 1
             continue
+        if rec.bad:               # 넓이 없는 박스·숫자 아닌 좌표 — 그 박스만 빼고 승인하면 그것뿐인 장이 빈 장으로 들어간다(coco_io.CocoRecord.bad)
+            report.bad_labels.append(f"{rec.path}: {rec.bad} — 그 장을 넣지 않았습니다(JSON 을 고쳐 다시 스캔하면 넣습니다)")
+            continue
         # 그림을 열어 본다 — JSON 의 크기를 그대로 믿으면, 실제 크기가 다른 그림에 박스가 엉뚱한 비율로 들어가고 그림이 아닌 파일도
         # 승인됐다(2026-12-18 2차 리뷰 P2-04 — YOLO 시드처럼 헤더를 읽는다). JSON 의 크기는 원시 크기나 EXIF 회전을 적용한 크기여야 한다
         # (좌표는 그 크기로 나눈다 — 전과 같다). DB 에는 원시 크기를 적는다(EXIF 회전 이미지의 약속)
@@ -774,6 +777,9 @@ def _count_coco(cfg, store, known, report, guard, why: str) -> None:
         if key in known:
             report.seed_images += 1
             report.seed_already += 1
+            continue
+        if rec.bad:               # 넣는 길에서도 안 들어간다(_ingest_coco) — 넣을 새 시드로 세지 않고 알린다
+            report.bad_labels.append(f"{rec.path}: {rec.bad} — 그 장을 넣지 않았습니다(JSON 을 고쳐 다시 스캔하면 넣습니다)")
             continue
         if guard.blocked(resolved):
             continue              # 내용이 같은 이미지가 이미 있다 — 넣는 길에서도 안 들어간다(리포트에 남는다, 박스는 견주지 않음)

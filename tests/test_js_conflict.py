@@ -261,6 +261,7 @@ def waiting(tmp_path_factory) -> dict:
         "const loadState = async () => {}, draw = () => {}, renderBoxList = () => {}, refresh = () => {}, polyCancel = () => {};",
         "const maskFromWire = (m) => m, maskToBody = (m) => m, renderMaskTemplates = () => {}, renderImgMeta = () => {};",
         "const renderStatusButtons = () => calls.push(['buttons', S.cur.status]);",
+        "const refreshCurMeta = async () => calls.push(['meta', S.cur.status]);     // 정보 줄을 다시 받아 그린다",
         "const loadImage = async (id) => { S.cur = { id, rev: server.rev, status: server.status }; S.boxes = copy(server.boxes);",
         "  S.masks = copy(server.masks); S.dirty = false; S.conflict = null; S.masksTouched = false; };",
         "let S = null;",
@@ -365,3 +366,6 @@ def test_restoring_an_unlabeled_image_takes_the_pending_status_the_server_gave(w
     '미라벨로' 단추가 숨고 Space 가 그 장을 미라벨로 본다. 되돌리기를 기다리는 사이 고친 것이 있어도 상태는 맞춘다."""
     r = waiting[f"restore_revived_{str(drew).lower()}"]
     assert r["status"] == r["row"] == "pending" and ["buttons", "pending"] in r["calls"]
+    # 정보 줄(#img-meta)의 상태 글도 새로 그린다 — 전에는 단추만 바뀌고 그 줄은 '미라벨' 로 남았다(Gemini 2차 리뷰)
+    assert ["meta", "pending"] in r["calls"]
+    assert ["meta", "pending"] not in waiting["restore_plain"]["calls"]          # 상태가 그대로면 다시 받지 않는다

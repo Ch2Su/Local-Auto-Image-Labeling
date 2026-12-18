@@ -657,6 +657,15 @@ function workShowResult(r, failed) {
   toast(main ? `작업 ${main.id}: ${main.n}장을 넣었습니다` : "넣은 것이 없습니다", !main || !!r.scan_error);
 }
 
+/** 넣는 중(올리기·넣기)에 창을 닫거나 새로 고치려 하면 브라우저가 한 번 묻게 한다 — 닫으면 남은 파일은 올라가지 않고, 이미 올린
+ *  것은 서버에 넣지 않은 묶음으로 남아 다음에 이 화면을 열면 '그대로 넣기'·'버리기' 로 뜬다(workRenderLeft). 묻기만 하고 막지는 않는다
+ *  (Gemini 2차 리뷰 — README 는 '창을 닫으면 버립니다' 라고 했지만 닫을 때 버리는 코드는 없었다. 영상 캡처의 올리기와 같은 관례). */
+function workLeaving(e) {
+  if (!(W.up && W.up.sending)) return;
+  e.preventDefault();
+  e.returnValue = "";
+}
+
 function workUpCancel() {
   const up = W.up;
   if (!up) return;
@@ -727,6 +736,7 @@ $("#wk-up-cam-search").addEventListener("keydown", (e) => {
 $("#wk-new-key").addEventListener("input", () => workRenderUp());    // 안내·경로 줄을 키에 맞춘다
 $("#wk-up-go").onclick = () => workUpload().catch((err) => toast(err.message, true));
 $("#wk-up-cancel").onclick = workUpCancel;
+window.addEventListener("beforeunload", workLeaving);
 $("#wk-up-name").addEventListener("keydown", (e) => {
   if (e.isComposing || e.keyCode === 229) return;     // 한글 조합 중의 Enter
   if (e.key === "Enter") { e.preventDefault(); $("#wk-up-go").click(); }
