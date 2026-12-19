@@ -270,6 +270,166 @@ def test_baseline_with_a_given_dataset_measures_the_split_it_records(tmp_path, m
     assert asked == ["test", "val"]                                         # 재지 않았다
 
 
+def _data_run(tmp_path, monkeypatch, db_classes):
+    """`test_baseline --data` 를 가짜 YOLO 로 돌리는 준비 — (돌리기, 잰 분할 목록, 설정 파일). 모델 이름은 DB 와 같다."""
+    import types
+
+    import yaml
+
+    import test_baseline as tb
+    from autolabel.config import Config
+
+    db = tmp_path / "data" / "labeling.db"
+    Store(db).set_classes(list(db_classes))
+    Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    conf = tmp_path / "conf.yaml"
+    conf.write_text(yaml.safe_dump({"data": {"db": str(db)}}), encoding="utf-8")
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"weights")
+    asked: list = []
+
+    class Res:
+        box = types.SimpleNamespace(map=0.5, map50=0.6, mp=0.7, mr=0.8)
+        ap_class_index: list = []
+
+    class YOLO:
+        names = dict(enumerate(db_classes))
+
+        def __init__(self, w):
+            pass
+
+        def val(self, **kw):
+            asked.append(kw["data"])
+            return Res()
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=YOLO))
+    monkeypatch.setattr(tb, "ignore_validator", lambda: None)
+    monkeypatch.setattr(tb, "HISTORY", str(tmp_path / "history.jsonl"))
+    monkeypatch.setattr(tb, "LOCAL_HISTORY", str(tmp_path / "history_local.jsonl"))   # 안 갈면 저장소의 runs/ 에 쓴다
+
+    def run(data, *extra):
+        monkeypatch.setattr(sys, "argv", ["test_baseline.py", "--config", str(conf), "--weights", str(weights),
+                                          "--data", str(data), "--out", str(tmp_path / "out"), *extra])
+        tb.main()
+
+    return run, asked
+
+
+def _make_set(folder, names, labels: dict[str, str]):
+    """작은 세트 — images/test 의 그림(바이트만)과 labels/test 의 짝 라벨, data.yaml."""
+    import yaml
+
+    for name, text in labels.items():
+        (folder / "images" / "test").mkdir(parents=True, exist_ok=True)
+        (folder / "labels" / "test").mkdir(parents=True, exist_ok=True)
+        (folder / "images" / "test" / f"{name}.jpg").write_bytes(b"jpg-" + name.encode())
+        (folder / "labels" / "test" / f"{name}.txt").write_text(text, encoding="utf-8")
+    data = folder / "data.yaml"
+    data.write_text(yaml.safe_dump({"path": str(folder), "test": "images/test", "names": names}), encoding="utf-8")
+    return data
+
+
+def test_baseline_with_a_given_dataset_stops_when_its_class_order_differs(tmp_path, monkeypatch):
+    """`--data` 세트의 data.yaml names 가 DB 클래스 목록의 앞부분과 번호까지 같아야 잰다 (2026-12-19 3차 리뷰 P1-04) — 전에는 모델과 DB
+    만 견주고 세트의 names 는 읽지 않아, 순서가 다른 세트(person 이 0번)를 재면 라벨 번호를 다른 클래스로 맞춰 점수가 조용히 틀렸다.
+    뒤쪽 클래스를 뺀 세트(부분 세트)·대소문자만 다른 이름·{번호: 이름} 꼴은 괜찮다."""
+    import test_baseline as tb
+
+    run, asked = _data_run(tmp_path, monkeypatch, ["car", "person", "bus"])
+    lab = {"a": "0 0.5 0.5 0.1 0.1\n"}
+    for i, names in enumerate(({0: "person", 1: "car"}, ["car", "person", "bus", "truck"], {0: "car", 2: "bus"}, [], None)):
+        data = _make_set(tmp_path / f"bad{i}", names, lab)
+        with pytest.raises(SystemExit, match="평가는 번호로 견주므로"):
+            run(data)
+    assert asked == []                                                     # 하나도 재지 않았다
+    for i, names in enumerate((["car", "person"], {0: "Car ", 1: "person", 2: "bus"}, ["car"])):
+        run(_make_set(tmp_path / f"ok{i}", names, lab))
+    assert len(asked) == 3
+    assert tb.yaml_names({"1": "b", "0": "a"}) == ["a", "b"] and tb.yaml_names({"x": "a"}) is None
+
+
+def test_baseline_compares_a_given_dataset_only_with_records_of_the_same_set(tmp_path, monkeypatch, capsys):
+    """`--data` 기록의 키는 yaml 의 자리까지 담고(3차 리뷰 P2-05 — 전에는 `data:data.yaml` 이라 다른 세트끼리 '직전 기록' 으로 견줬다), 그
+    분할의 내용 지문이 같을 때만 직전 기록과 견준다(같은 자리의 세트를 다시 만들면 다른 test 다)."""
+    import json
+
+    run, asked = _data_run(tmp_path, monkeypatch, ["car", "person"])
+    a = _make_set(tmp_path / "set_a", ["car", "person"], {"x": "0 0.5 0.5 0.1 0.1\n"})
+    b = _make_set(tmp_path / "set_b", ["car", "person"], {"y": "1 0.5 0.5 0.1 0.1\n"})
+    run(a)
+    run(b)                                                                 # 이름이 같은 다른 세트 — 견주지 않는다
+    assert "직전 기록" not in capsys.readouterr().out
+    run(a)                                                                 # 같은 세트 — 견준다
+    assert "직전 기록" in capsys.readouterr().out
+    (tmp_path / "set_a" / "labels" / "test" / "x.txt").write_text("1 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+    run(a)                                                                 # 같은 자리를 다시 만든 세트(라벨이 바뀜) — 견주지 않는다
+    assert "직전 기록" not in capsys.readouterr().out
+    recs = [json.loads(ln) for ln in (tmp_path / "history_local.jsonl").read_text(encoding="utf-8").splitlines()]
+    keys = [r["domain"] for r in recs]
+    assert keys[0] == keys[2] == keys[3] != keys[1] and all(k.startswith("data:set_") for k in keys)
+    fps = [r["data_fingerprint"] for r in recs]
+    assert fps[0] == fps[2] != fps[3] and len(fps[0]) == 16
+
+
+def test_build_split_reads_one_snapshot_of_the_db(tmp_path, monkeypatch):
+    """test 세트는 이미지·박스·영역을 한 읽기 트랜잭션으로 읽는다 (3차 리뷰 P2-01) — 전에는 따로 읽어, 이미지 목록을 읽은 뒤 박스가 지워지면
+    그 장이 빈 라벨로 채점됐다. 앞서 읽은 클래스 이름이 그사이 바뀌었으면 멈춘다."""
+    import sqlite3
+
+    import test_baseline as tb
+    from autolabel.config import Config
+    from autolabel.yolo_io import Box
+    from PIL import Image
+
+    db = tmp_path / "data" / "labeling.db"
+    store = Store(db)
+    store.set_classes(["car"])
+    pic = tmp_path / "img" / "a.jpg"
+    pic.parent.mkdir()
+    Image.new("RGB", (32, 24), (90, 20, 20)).save(pic)
+    store.ingest_batch([{"path": str(pic), "source": "seed", "width": 32, "height": 24, "status": "approved",
+                         "boxes": [Box(0, 0.5, 0.5, 0.25, 0.25)]}])
+    with store.connect() as con:
+        image_id = int(con.execute("SELECT id FROM images WHERE path=?", (str(pic),)).fetchone()[0])
+    store.set_splits([(image_id, "test")])
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    real = tb.open_readonly
+
+    class Racing:
+        """이미지 목록을 읽은 바로 뒤에 다른 연결이 그 장의 박스를 지운다."""
+
+        def __init__(self, con):
+            object.__setattr__(self, "con", con)
+
+        def __getattr__(self, name):
+            return getattr(self.con, name)
+
+        def __setattr__(self, name, value):
+            setattr(self.con, name, value)
+
+        def execute(self, sql, *args):
+            cur = self.con.execute(sql, *args)
+            if sql.startswith("SELECT id, path"):
+                rows = cur.fetchall()
+                store.set_boxes(image_id, [])
+
+                class Done:
+                    def fetchall(self):
+                        return rows
+                return Done()
+            return cur
+
+    monkeypatch.setattr(tb, "open_readonly", lambda path: Racing(real(path)))
+    items = tb.build_split(cfg, "test", tmp_path / "out", names=["car"])
+    assert [it["id"] for it in items] == [image_id] and sum(items[0]["counts"].values()) == 1
+    assert store.get_boxes(image_id) == []                                 # 지우기는 됐다 — 읽은 것은 그 전의 한 때다
+    monkeypatch.setattr(tb, "open_readonly", real)
+    with pytest.raises(SystemExit, match="클래스 목록이 읽는 사이 바뀌었습니다"):
+        tb.build_split(cfg, "test", tmp_path / "out2", names=["truck"])
+    assert not (tmp_path / "out2").exists()
+    assert isinstance(real(db), sqlite3.Connection)
+
+
 def test_baseline_yaml_keeps_odd_paths_and_names_as_they_are(tmp_path):
     """이 도구가 쓰는 data yaml 은 yaml.safe_dump 로 (2026-12-09, Gemini 리뷰 묶음 15 P3) — 글자를 이어 붙이던 때는 ': '·'#' 가 든
     경로·클래스 이름이 다른 값으로 읽혔다."""
@@ -1195,6 +1355,95 @@ def test_domain_review_never_gives_one_picture_the_embedding_of_another(tmp_path
     with np.load(cache, allow_pickle=False) as z:
         got = dict(zip(z["ids"].tolist(), z["emb"][:, 0].tolist()))
     assert got == {1: ord("a"), 3: ord("c")}                         # 셋째 장은 제 임베딩, 둘째 장은 없다
+
+
+def test_domain_review_measures_again_when_the_picture_or_the_weights_change(tmp_path, monkeypatch):
+    """임베딩 캐시는 장마다 그림의 열쇠(자리·크기·고친 시각)를 함께 두고, 파일 이름에 가중치 내용의 지문을 넣는다 (2026-12-19 3차 리뷰
+    P2-06) — 전에는 id 와 가중치 이름만 보아, 그림을 바꿔 끼운 장(crop_images)·새로 만든 DB 의 같은 번호·같은 이름의 다른 가중치가 옛
+    임베딩을 그대로 받았다. 열쇠가 없는 옛 캐시의 줄은 쓰지 않는다."""
+    import os
+    import types
+
+    import domain_review as dr
+
+    calls: list = []
+
+    class E:
+        def __init__(self, v):
+            self.v = v
+
+        def detach(self):
+            return self
+        float = cpu = detach
+
+        def numpy(self):
+            return np.full(4, self.v, np.float32)
+
+    class FakeYOLO:
+        def __init__(self, _w):
+            pass
+
+        def embed(self, paths, **_k):                   # 값 = 그 파일의 첫 바이트
+            calls.extend(Path(p).name for p in paths)
+            return [E(Path(p).read_bytes()[0]) for p in paths]
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=FakeYOLO))
+    a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    a.write_bytes(b"\x0a")
+    b.write_bytes(b"\x0b")
+    w1, w2 = tmp_path / "one" / "best.pt", tmp_path / "two" / "best.pt"
+    for w, data in ((w1, b"first"), (w2, b"second")):
+        w.parent.mkdir()
+        w.write_bytes(data)
+    folder = tmp_path / "cache"
+    folder.mkdir()
+    cache = dr.cache_file(folder, w1, 64)
+    assert cache != dr.cache_file(folder, w2, 64)                    # 같은 이름의 다른 가중치는 다른 캐시
+    rows = [{"id": 1, "path": str(a)}, {"id": 2, "path": str(b)}]
+    np.savez(cache, ids=np.array([1, 2]), emb=np.full((2, 4), 99, np.float32))     # 열쇠가 없는 옛 꼴
+    dr.embeddings(rows, w1, 64, cache)
+    assert sorted(calls) == ["a.jpg", "b.jpg"]                       # 옛 꼴은 쓰지 않았다
+    calls.clear()
+    dr.embeddings(rows, w1, 64, cache)
+    assert calls == []                                               # 열쇠가 같으면 다시 재지 않는다
+    a.write_bytes(b"\x0c\x0c")                                       # 그림을 바꿔 끼웠다(크기가 다르다)
+    os.utime(a, ns=(10**18, 10**18))
+    dr.embeddings(rows, w1, 64, cache)
+    assert calls == ["a.jpg"]
+    with np.load(cache, allow_pickle=False) as z:
+        got = dict(zip(z["ids"].tolist(), z["emb"][:, 0].tolist()))
+    assert got == {1: 0x0c, 2: 0x0b}
+
+
+def test_domain_review_clears_only_its_own_sheets(cfg, store, add_image, monkeypatch):
+    """시트 폴더에서는 이 도구가 짓는 이름(`<검사>_NN.jpg`)만 지운다 (3차 리뷰 P2-07) — 전에는 그 폴더의 jpg 를 모두 지웠다."""
+    import yaml
+
+    import domain_review as dr
+
+    from PIL import Image
+
+    for k in range(2):
+        i = add_image(f"pic{k}.jpg", status="approved", size=(32, 24))
+        pic = Path(store.get_image(i)["path"])
+        pic.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (32, 24), (40 * k, 90, 20)).save(pic)
+    cfg.path.write_text(yaml.safe_dump(cfg.raw, allow_unicode=True), encoding="utf-8")
+    out = cfg.db.parent / "dr"
+    sheets = out / "sheets"
+    sheets.mkdir(parents=True)
+    check = next(iter(dr.CHECKS))
+    (sheets / f"{check}_01.jpg").write_bytes(b"old sheet")
+    (sheets / "holiday.jpg").write_bytes(b"someone else's")
+    (sheets / f"{check}_notes.jpg").write_bytes(b"someone else's")
+    monkeypatch.setattr(dr, "embeddings", lambda rows, *a: np.eye(len(rows), 4, dtype=np.float32))
+    monkeypatch.setattr(sys, "argv", ["domain_review.py", "--config", str(cfg.path), "--out", str(out),
+                                      "--emb-cache", str(cfg.db.parent / "emb")])
+    dr.main()
+    assert (out / "report.md").is_file()                             # 시트 단계까지 갔다
+    assert not (sheets / f"{check}_01.jpg").exists() or (sheets / f"{check}_01.jpg").read_bytes() != b"old sheet"
+    assert (sheets / "holiday.jpg").read_bytes() == b"someone else's"
+    assert (sheets / f"{check}_notes.jpg").exists()
 
 
 def test_domain_review_with_no_pictures_says_so(cfg, store, monkeypatch, capsys):

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import sys
@@ -425,6 +426,22 @@ def test_a_negative_class_number_is_not_counted_as_the_last_class(source):
     finally:
         con.close()
     assert info["boxes"]["cls_-1"] == 1 and names[-1] not in info["boxes"], dict(info["boxes"])
+
+
+def test_a_subset_without_val_is_not_built_on_a_borrowed_train_picture(source, tmp_path):
+    """고른 이미지에 val 이 없으면 build_dataset 이 train 한 장을 val 로 빌린다 — 전에는 부분 세트가 그것을 'val 1장' 으로 세고
+    요약에도 말하지 않아 pod 로 보낸 세트의 검증이 학습한 그림이었다(2026-12-19 3차 리뷰 P1-05). 기본은 멈추고 아무것도 남기지
+    않으며, --allow-borrowed-val 이면 만들고 그렇다고 적는다. val 이 있는 평소 세트도 독립 val 수를 적는다."""
+    out = tmp_path / "no_val"
+    with pytest.raises(RuntimeError, match="val 로 빌리게 됩니다"):
+        bsd.build(source["db"], out, tags=["plaza"])          # plaza 는 train 한 장뿐 — val 이 없다
+    assert not out.exists()
+    info = bsd.build(source["db"], out, tags=["plaza"], allow_borrowed_val=True)
+    assert (info["train"], info["val"], info["val_borrowed"], info["val_independent"]) == (1, 1, True, 0)
+    saved = json.loads((out / "subset_info.json").read_text(encoding="utf-8"))
+    assert saved["val_borrowed"] is True and saved["val_independent"] == 0
+    info = bsd.build(source["db"], tmp_path / "with_val")
+    assert (info["val"], info["val_borrowed"], info["val_independent"]) == (1, False, 1)
 
 
 def test_test_only_names_go_through_the_same_collision_check_as_the_dataset(source, tmp_path, monkeypatch):

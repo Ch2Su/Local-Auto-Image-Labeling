@@ -794,11 +794,18 @@ def _read_ckpt_meta(path: Path) -> tuple[int, int, str] | None:
         return None
     if not isinstance(ckpt, dict):
         return None
-    epoch = int(ckpt.get("epoch", -1))
+    # 칸이 숫자가 아닌(None·글자) 체크포인트는 그 파일만 건너뛴다 — 전에는 int() 의 TypeError·ValueError 가 이어하기 찾기 전체를 멈춰,
+    # 다른 폴더의 멀쩡한 이어하기까지 못 찾았다(2026-12-19 3차 리뷰 P3-02)
+    try:
+        epoch = int(ckpt.get("epoch", -1))
+        targs = ckpt.get("train_args") or {}
+        if not isinstance(targs, dict):
+            return None
+        total = int(targs.get("epochs") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
     if epoch < 0 or ckpt.get("optimizer") is None:
         return None
-    targs = ckpt.get("train_args") or {}
-    total = int(targs.get("epochs", 0))
     if total and epoch + 1 >= total:
         return None  # 이미 끝까지 간 학습
     return epoch, total, str(targs.get("data") or "")
@@ -837,7 +844,12 @@ def _ckpt_finished(path: Path) -> bool:
         ckpt = torch_load(path, map_location="cpu")
     except Exception:
         return False
-    return isinstance(ckpt, dict) and int(ckpt.get("epoch", 0)) == -1
+    if not isinstance(ckpt, dict):
+        return False
+    try:
+        return int(ckpt.get("epoch", 0)) == -1
+    except (TypeError, ValueError, OverflowError):
+        return False            # 칸을 못 읽으면 '끝났다' 고 단정하지 않는다(위와 같은 까닭, 3차 리뷰 P3-02)
 
 
 def _csv_last_epoch(run_dir: Path) -> int:

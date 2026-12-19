@@ -258,6 +258,34 @@ def test_moved_originals_match_by_name_only_when_one_to_one(cfg, store, run, tmp
     assert "[주의] 4장" in text and "원래 이름으로만 맞췄습니다" in text
 
 
+def test_a_test_picture_renamed_since_the_ref_set_still_stays_out_of_the_folds(cfg, store, run, tmp_path):
+    """카메라 키를 바꾸면 파일 이름의 키도 바뀌어 기준 세트의 이름·해시 어느 것으로도 맞지 않는다 — 전에는 그 test 그림이 `new` 로
+    학습 fold 에 들어갔다(2026-12-19 3차 리뷰 P1-02). DB 의 분할(test)은 그대로니 그 그룹도 뺀다. 기준 세트를 안 주면 DB 분할로
+    빼지 않는다(전과 같다)."""
+    r = put(store, tmp_path / "img" / "cam-new" / "cam-new_0001.jpg", (64, 64), [box(CAR)], camera="cam-new")
+    r2 = put(store, tmp_path / "img" / "cam-new" / "cam-new_0002.jpg", (64, 64), [box(BUS)], camera="cam-new")
+    store.set_splits([(r, "test"), (r2, "test")])
+    others = [put(store, tmp_path / "img" / f"cam-{k}" / "o.jpg", (64, 64), [box(CAR)], camera=f"cam-{k}") for k in range(3)]
+    store.set_splits([(o, "train") for o in others])
+    ref = tmp_path / "ref"
+    for split, name in (("test", "cam-old_0001__0badc0de"), ("train", "o__12345678")):
+        (ref / "images" / split).mkdir(parents=True, exist_ok=True)
+        (ref / "images" / split / f"{name}.jpg").write_bytes(b"")
+    out = tmp_path / "crops"
+    code, text = run("--out", str(out), "--folds", "2", "--ref-dataset", str(ref), "--apply")
+    assert code == 0, text
+    rows = {int(row["image_id"]): row for row in manifest(out)}
+    assert rows[r]["split_ref"] == rows[r2]["split_ref"] == "new"
+    assert rows[r]["fold"] == rows[r2]["fold"] == "test"
+    assert all(rows[o]["fold"] in ("0", "1") for o in others)
+    info = json.loads((out / bvc.MARKER).read_text(encoding="utf-8"))
+    assert info["excluded_by_db"] == 2 and info["unmatched_ref"] == 1
+    assert "지금 DB 의 분할이 뺄 분할이라" in text
+    code, text = run("--out", str(out), "--folds", "2", "--apply")              # 기준 세트 없이 — 전처럼 모두 fold 에
+    assert code == 0, text
+    assert {row["fold"] for row in manifest(out)} <= {"0", "1"}
+
+
 def test_ref_set_with_one_name_in_two_splits_stops(tmp_path):
     """세트를 만들 때의 이름은 그림마다 하나다 — 같은 이름이 두 분할에 있으면 깨진 세트라 멈춘다."""
     ref = tmp_path / "ref"

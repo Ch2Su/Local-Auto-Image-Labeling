@@ -18,7 +18,8 @@
 - 새 경로에 이미 파일이 있거나 DB 의 다른 이미지가 쓰거나, 옮길 것끼리 새 이름이 겹친다.
 
 순서는 camera_rename.py 와 같다 — **DB 행이 없는 파일을 가리키는 때가 없게**: 새 이름을 하드링크로 만들고(안 되는 디스크면
-복사) → DB 를 한 트랜잭션으로 고치고(store.move_camera_rows — 그사이 경로·카메라가 바뀐 행이 있으면 아무것도 안 바꾼다) →
+복사) → DB 를 한 트랜잭션으로 고치고(store.move_camera_rows — 그사이 경로·카메라·분할이 바뀐 행이 있거나 새 카메라가 두 분할에
+걸치게 되면 아무것도 안 바꾼다) →
 옛 이름을 지운다. 앞의 둘 중 하나가 실패하면 만든 이름을 지운다(바뀐 것 없음). 옛 이름을 못 지우면(다른 프로그램이 열어 둠)
 알린다 — 그 파일은 옛 카메라 폴더에 남아 다음 scan 이 새 이미지로 보려 하지만 바이트가 같아 등록하지 않는다(dupcheck.py).
 몇 장짜리라 DB 를 통째로 뜨지 않고, 옮긴 것(id·옛/새 경로·옛/새 카메라·옛 촬영 시각·옛 묶음)을
@@ -59,6 +60,7 @@ class MoveItem:
     captured_at: str | None     # 지금 값
     grp: str | None
     has_file: bool = True
+    split: str | None = None    # 계획할 때 본 분할 — 쓰기가 같은 트랜잭션에서 다시 본다(store.move_camera_rows)
 
 
 @dataclass
@@ -139,14 +141,15 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
         if got is None:
             plan.kept += 1
             plan.items.append(MoveItem(r["id"], r["camera"], r["path"], r["path"], r["captured_at"], r["grp"],
-                                       has_file=Path(r["path"]).is_file()))
+                                       has_file=Path(r["path"]).is_file(), split=r["split"]))
             continue
         dst, lbl_src, lbl_dst = got
         has_file = Path(r["path"]).is_file()
         if has_file and not inside(r["path"], list(camera_roots(cfg, r["camera"]))):
             # 글자로는 카메라 폴더 안인데 링크·정션을 풀면 밖이다 — 옮기면 바깥 파일을 옮기거나 지운다
             raise MoveBlocked(f"카메라 폴더 밖을 가리키는 링크 너머의 파일입니다(id {r['id']}): {r['path']}")
-        plan.items.append(MoveItem(r["id"], r["camera"], r["path"], str(dst), r["captured_at"], r["grp"], has_file=has_file))
+        plan.items.append(MoveItem(r["id"], r["camera"], r["path"], str(dst), r["captured_at"], r["grp"], has_file=has_file,
+                                   split=r["split"]))
         plan.renamed += dst.name != Path(r["path"]).name
         if has_file:
             plan.files.append((Path(r["path"]), dst))
@@ -220,7 +223,9 @@ def apply_move(cfg, store, plan: MovePlan, cameras: dict, *, log: Callable[[str]
             # 새 이름으로 다시 센다(파일 이름의 시각 → EXIF). 시간대가 같으면 같은 값이고, 다시 셀 수 없으면 그대로 둔다
             at = capture_time(Path(it.dst), tz) or it.captured_at
             rows.append((it.id, it.src, it.dst, it.old, plan.new, at))
-        templates = store.move_camera_rows(rows)
+        # 계획할 때 본 분할이 그대로인지·새 카메라가 한 분할에만 있는지 쓰기 트랜잭션이 다시 본다(아니면 RuntimeError — 위 except 가 새
+        # 이름을 지운다)
+        templates = store.move_camera_rows(rows, splits={it.id: it.split for it in plan.items})
     except BaseException:
         _drop_new(cfg, plan, made)
         raise

@@ -27,7 +27,8 @@
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
   - **세트를 만들거나 그것으로 학습하는 동안은 세트 옆 `<이름>.lock` 의 OS 파일 잠금을 쥔다**(`trainer.dataset_lock` — `build_dataset`·
-    `train`(만들기부터 학습 끝까지)·`resume_train`(세트 고르기부터)·WSL(만들기와 복사까지)). 다른 프로세스(명령줄·둘째 서버)가 쥐었으면
+    `train`(만들기부터 학습 끝까지)·`resume_train`(세트 고르기부터)·WSL(`wsl_train.train` — 만들기·복사부터 WSL 학습 끝까지, 이어 학습은
+    체크포인트 고르기부터 — 3차 리뷰 P2-04)). 다른 프로세스(명령줄·둘째 서버)가 쥐었으면
     아무것도 지우기 전에 `FolderBusy`. 같은 스레드는 다시 쥐지 않고 지나간다(train → build_dataset). `jobs._claim_gpu` 는 한 프로세스 안의
     잠금이라 이것을 대신하지 못한다(Gemini 2차 리뷰). 잠금 파일은 남는다(folder_lock.py). **세트를 쓰는 새 길도 이 잠금 안에서.**
   - **지우기 전에 그 세 자리를 본다**(`trainer._check_dataset_folders`·`_folder_problem`, 2026-12-12 리뷰 01·12-13 후속 리뷰 P1): 그림
@@ -165,6 +166,10 @@
 - **설정의 classes 를 읽는 곳(패키지와 tools/)은 모두 `ingest.config_classes` 로** — `cfg.get("classes") or []` 처럼 읽지 말 것. 이름은
   `classmap.norm` 으로 견준다.
 - **`set_classes` 를 부르는 새 길은 `ClassNameClash` 를 잡을 것**(안 잡으면 `sqlite3.IntegrityError` 로 스캔이 한 장도 못 넣는다).
+- **새 프로젝트·시작 모델 바꾸기는 화면이 클래스를 읽을 때 받은 지문(`/api/projects/inspect`·`/api/model/plan` 의 `sha256`)을 싣는다** —
+  지금 파일이나 복사한 사본이 다르면 `projects.WeightsChanged`(409, 아무것도 안 남김 — 3차 리뷰 P1-03). 지문을 안 싣는 옛 화면·도구는
+  읽기·복사 사이의 변화만 본다. 만든 프로젝트 목록(`data/projects_added.yaml`)은 옆 `.lock` 을 쥐고 읽고 더하고 쓴다(`projects._register`
+  — 서버 둘이 동시에 만들면 한쪽 줄이 사라졌다, 3차 리뷰 P2-08), 꼴이 다른 목록은 덮지 않고 읽을 때는 그 파일만 건너뛴다(P3-01).
 - 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이고, 쓴 뒤 `cfg.raw` 를 통째로 바꿔 끼운다. **없는 파일을 Ultralytics 에 넘기지 말 것**
   (공식 자산 이름이면 인터넷에서 받는다), 체크포인트는 `classmap.read_model_info` 로만 읽는다.
 - **서버에 클래스 번호를 쓰는 새 길은 그 쓰기 트랜잭션 안에서 번호가 지금 목록에 있는지 볼 것**(`set_boxes_rev(check_classes=True)`
@@ -179,7 +184,9 @@
 - 영상 캡처는 **작업 큐를 쓰지 않는다**(학습 중에도 캡처). 세션 id 는 `SID_RE` 로만, 파일은 세션·번호로만 내준다.
 - 카메라 등록·고치기·지우기는 `cameras.yaml` 을 다시 쓰지 않고 그 줄만 고친 뒤 다시 읽어 확인한다. **장소는 서버 로그·git 에 넣지 않는다**
   (화면에만 쓴다 — 테스트의 장소는 지어낸 것).
-- 카메라 키 바꾸기·몇 장 옮기기는 **DB 행이 없는 파일을 가리키는 때가 없게**(정리 뒤의 prune 이 라벨째 지운다). 카메라를 고른 채 기다리는
+- 카메라 키 바꾸기·몇 장 옮기기는 **DB 행이 없는 파일을 가리키는 때가 없게**(정리 뒤의 prune 이 라벨째 지운다). 몇 장 옮기기의 DB
+  쓰기는 계획 때 본 분할을 같은 트랜잭션에서 다시 보고, 새 카메라가 두 분할에 걸치게 되면 아무것도 안 바꾼다(`store.move_camera_rows(
+  splits=)`, 3차 리뷰 P2-02). 카메라를 고른 채 기다리는
   새 세션 종류를 만들면 `server._rename_sessions`·`upman` 두 곳에 넣을 것. `set_splits` 는 서버 API·잠금이 없다(서버에서 부르게 되면 잠금
   둘과 `use["assigned"]` 검사를 함께).
 
@@ -224,7 +231,9 @@
 
 ## 예측 비교·타일
 
-- **못 읽는 그림은 오류다**(`predictor` — 예측 0개로 치지 말 것: 그 장의 박스를 지우고 검수 대기로 보냈다).
+- **못 읽는 그림은 오류다**(`predictor` — 예측 0개로 치지 말 것: 그 장의 박스를 지우고 검수 대기로 보냈다). **검출 모델이 아니면
+  멈춘다** — 올린 모델의 task 가 detect 가 아니면 돌리기 전에(`predictor.require_detector`), 결과에 박스가 없으면(`boxes is None`) 그
+  장을 오류로(`NO_BOXES` — 빈 예측으로 auto 박스를 지웠다, 3차 리뷰 P1-01). 모델을 여는 새 길도.
 - **예측 비교(P)** 는 운영 가중치로 한 장 추론만 하고 DB 에 쓰지 않는다. 모델이 모르는 클래스의 라벨과 영역이 반 이상 덮은 자리는
   견주지 않는다(예측 하한만 label_qa 0.10, P 는 `predict.conf`). 안 쓰는 모델 클래스 거르기(`classes=keep_ids`)·합친 클래스의 겹친
   박스 지우기(`_nms_merged`)는 자동 라벨링과 같게 건다(차량 겹침 정리는 아래대로 걸지 않는다). 가려진 라벨·예측은 label_qa 처럼

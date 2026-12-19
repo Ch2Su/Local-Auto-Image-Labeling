@@ -6,7 +6,7 @@
 고치는 것은 사람이 검수 UI 에서 한다.
 
     python tools/domain_review.py              # → data/visible/domain_review/
-    python tools/domain_review.py --no-sheets  # 표만 (임베딩은 legacy_groups 의 캐시를 같이 쓴다)
+    python tools/domain_review.py --no-sheets  # 표만 (임베딩 캐시는 data/visible/legacy_groups 에)
     python tools/domain_review.py --mark-seen  # 다 본 뒤 — 지금 걸린 것을 seen.csv 에 적어 다음부터 새로 걸린 것만 낸다
     python tools/domain_review.py --mark-tag "<태그 이름>"   # '일부가 빠진 태그' 표에서 그 태그 줄을 다 본 뒤
 
@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import os
 import re
 import sqlite3
@@ -71,20 +72,52 @@ from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.yolo_io import plain_image_open
 
 
-# 아래 셋은 tools/legacy_groups.py(2026-12-06 에 뺐다)에 있던 것을 옮겨 왔다 — 임베딩 캐시 파일의 꼴(ids·emb)과 자리
-# (`--emb-cache` 의 기본 data/visible/legacy_groups)는 그대로라 전에 잰 캐시를 그대로 읽는다.
+# 아래 셋은 tools/legacy_groups.py(2026-12-06 에 뺐다)에 있던 것을 옮겨 왔다 — 캐시 자리(`--emb-cache` 의 기본 data/visible/legacy_groups)는
+# 그대로다. 2026-12-19(3차 리뷰 P2-06)부터 캐시 파일 이름에 가중치 지문이, 파일 안에 장마다 그림의 열쇠(keys)가 들어 — 그 전 캐시는 읽지
+# 않고 한 번 다시 잰다.
 def family(path: str) -> str:
     """이름 계열 — 꼬리표를 떼고 숫자를 # 로."""
     return re.sub(r"\d+", "#", base_name(path))[:40]
 
 
+def picture_key(path: str) -> str:
+    """임베딩 캐시가 그 장을 알아보는 열쇠 — 자리·크기·고친 시각(ns). 같은 id 라도 그림이 바뀌면(crop_images 가 바꿔 끼움·DB 를 새로
+    만들어 같은 번호가 다른 사진) 다른 열쇠라 다시 잰다(2026-12-19 3차 리뷰 P2-06). 못 보는 파일은 늘 다시 잰다."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return f"{path}|missing"
+    return f"{os.path.normcase(os.path.abspath(path))}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def cache_file(folder: Path, weights: Path, imgsz: int) -> Path:
+    """임베딩 캐시 파일 — 이름에 가중치 내용의 SHA-256 앞 12자를 넣는다(3차 리뷰 P2-06: 전에는 `emb_<가중치 이름>_<크기>` 라, 같은 이름의
+    다른 가중치(학습마다 새로 나오는 best.pt)가 옛 가중치의 임베딩을 그대로 읽었다). 열쇠가 없는 옛 캐시 파일은 읽지 않는다."""
+    if weights.is_file():
+        h = hashlib.sha256()
+        with open(weights, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        tag = h.hexdigest()[:12]
+    else:                            # 공식 이름만 적은 것(Ultralytics 가 받는다) — 이름으로
+        tag = "name-" + hashlib.sha256(str(weights).encode("utf-8")).hexdigest()[:7]
+    return folder / f"emb_{weights.stem}_{tag}_{imgsz}.npz"
+
+
 def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.ndarray:
-    """(n, d) 임베딩 — 정규화 → 전체 평균을 빼고 → 다시 정규화. 캐시에 있는 id 는 다시 재지 않는다."""
+    """(n, d) 임베딩 — 정규화 → 전체 평균을 빼고 → 다시 정규화. 캐시에 있는 장(id 와 `picture_key` 가 같은 것)은 다시 재지 않는다."""
     have: dict[int, np.ndarray] = {}
+    keys: dict[int, str] = {}
     if cache.exists():
         with np.load(cache, allow_pickle=False) as z:      # 닫는다(Windows 는 연 파일을 바꿔 끼우지 못한다), 피클은 읽지 않는다
             have = dict(zip(z["ids"].tolist(), z["emb"]))
-    todo = [r for r in rows if r["id"] not in have]
+            # 열쇠가 없는 옛 꼴은 어느 그림의 것인지 모른다 — 남겨 두되(다시 쓸 때 지워진다) 쓰지 않는다
+            keys = dict(zip(z["ids"].tolist(), z["keys"].tolist())) if "keys" in z.files else {}
+    now = {r["id"]: picture_key(r["path"]) for r in rows}
+    todo = [r for r in rows if r["id"] not in have or keys.get(r["id"]) != now[r["id"]]]
+    for r in todo:                   # 바뀐 장의 옛 임베딩은 버린다(못 읽어 멈춰도 남의 그림의 것을 쓰지 않게)
+        have.pop(r["id"], None)
+        keys.pop(r["id"], None)
     if todo:
         from ultralytics import YOLO
         model = YOLO(str(weights))
@@ -106,14 +139,17 @@ def embeddings(rows: list[dict], weights: Path, imgsz: int, cache: Path) -> np.n
                 chunk = [r for r in chunk if r not in unread]
             for r, e in zip(chunk, out):
                 have[r["id"]] = e.detach().float().cpu().numpy().ravel()
+                keys[r["id"]] = now[r["id"]]
             print(f"\r  임베딩 {min(i + step, len(todo))}/{len(todo)}", end="", flush=True)
         print()
+        have = {i: e for i, e in have.items() if i in keys}  # 열쇠가 없는 옛 줄은 이번에 버린다
         if have:
             ids = np.array(sorted(have))
             # 옆 이름에 다 쓴 뒤 바꿔 끼운다 — 도중에 멈춰도 옛 캐시가 그대로다(embed_overlap 과 같다). 파일 객체로 넘긴다(경로면 .npz 가 붙는다)
             tmp = cache.with_name(cache.name + ".tmp")
             with open(tmp, "wb") as fh:
-                np.savez(fh, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]))
+                np.savez(fh, ids=ids, emb=np.stack([have[i] for i in ids.tolist()]),
+                         keys=np.array([keys[i] for i in ids.tolist()], dtype=str))
             os.replace(tmp, cache)
         if unread:                   # 그 장 없이 이웃 투표를 하면 묶음의 다수결이 달라진다 — 고칠 파일을 말하고 멈춘다
             raise SystemExit(f"[중단] 그림을 읽지 못한 {len(unread)}장 — id {', '.join(str(r['id']) for r in unread[:10])}"
@@ -364,7 +400,7 @@ def main() -> None:
     weights = Path(args.weights) if Path(args.weights).exists() else Path(pretrained_path(args.weights))
     cache = resolve(args.emb_cache)
     cache.mkdir(parents=True, exist_ok=True)
-    emb = embeddings(rows, weights, args.imgsz, cache / f"emb_{weights.stem}_{args.imgsz}.npz")
+    emb = embeddings(rows, weights, args.imgsz, cache_file(cache, weights, args.imgsz))
     vote = knn_vote(rows, emb, args.k)
     for r, v in zip(rows, vote):
         r["vote"] = {d: float(x) for d, x in zip(DOMS, v)}
@@ -527,8 +563,12 @@ def main() -> None:
 
     if not args.no_sheets:
         sd = out / "sheets"
+        # 이 도구가 짓는 이름(`<검사>_NN.jpg`)만 지운다(3차 리뷰 P2-07 — 전에는 그 폴더의 jpg 를 모두 지워, `--out` 을 다른 시트가 든 폴더로
+        # 주면 남의 그림까지 지웠다)
+        mine = re.compile(r"(?:" + "|".join(re.escape(c) for c in CHECKS) + r")_\d{2,}\.jpg")
         for old in sd.glob("*.jpg"):
-            old.unlink()
+            if mine.fullmatch(old.name):
+                old.unlink()
 
         def cap(check):
             def f(r):

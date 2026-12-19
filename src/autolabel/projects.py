@@ -75,6 +75,10 @@ class Project:
 def _read_list(path: Path, out: list[Project], seen: set[str]) -> None:
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     items = raw.get("projects") if isinstance(raw, dict) else None
+    if items is not None and not isinstance(items, list):
+        # `projects: 42` 처럼 목록이 아니면 그 파일을 건너뛴다 — 전에는 TypeError 로 서버가 켜지지 않았다(2026-12-19 3차 리뷰 P3-01)
+        print(f"[{path.name}] projects 는 항목의 목록이어야 합니다({type(items).__name__}). 이 파일을 건너뜁니다.")
+        return
     for item in items or []:
         if not isinstance(item, dict):
             print(f"[{path.name}] 항목 {item!r} 은 name·title·config 를 가진 사전이어야 합니다. 건너뜁니다.")
@@ -376,7 +380,31 @@ def _write_text(path: Path, text: str) -> None:
     _write_bytes(path, text.encode("utf-8"))        # 줄끝은 글 그대로(\n) — newline="\n" 으로 쓰던 것과 같은 바이트
 
 
+# 목록 파일을 다른 프로세스가 쓰는 동안 기다리는 시간 — 읽고 한 줄 더해 쓰는 데 1초도 안 걸린다
+REGISTER_WAIT_S = 10.0
+
+
 def _register(added: Path, name: str, title: str, cfg_rel: str) -> None:
+    """목록 파일(`data/projects_added.yaml`)에 한 줄을 더한다 — 읽고 더하고 쓰는 동안 옆 `<이름>.lock` 의 OS 잠금을 쥔다(2026-12-19 3차
+    리뷰 P2-08: 서버 둘·서버와 명령줄이 동시에 만들면 둘 다 옛 목록을 읽고 제 줄만 더해 써서 먼저 쓴 쪽의 줄이 사라졌다 — 그 앞 리뷰에서
+    '한 서버 안의 잠금으로 충분하다' 고 넘긴 것은 틀렸다). 다른 쪽이 쥐었으면 `REGISTER_WAIT_S` 까지 기다리고, 그래도 못 쥐면 FolderBusy."""
+    from .folder_lock import FolderBusy, hold
+
+    added.parent.mkdir(parents=True, exist_ok=True)
+    lock = added.with_name(added.name + ".lock")
+    deadline = time.monotonic() + REGISTER_WAIT_S
+    while True:
+        try:
+            with hold(lock, f"다른 프로그램이 프로젝트 목록 {added} 를 쓰는 중입니다 — 아무것도 만들지 않았습니다. 잠시 뒤 다시 만드세요."):
+                _register_locked(added, name, title, cfg_rel)
+            return
+        except FolderBusy:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _register_locked(added: Path, name: str, title: str, cfg_rel: str) -> None:
     items: list = []
     if added.exists():
         # 못 읽는 목록을 새 줄 하나로 덮지 않는다(남이 만든 프로젝트의 줄이 사라진다) — 고칠 파일을 말하고 멈춘다(서버 400, 만들던 폴더는
@@ -386,24 +414,34 @@ def _register(added: Path, name: str, title: str, cfg_rel: str) -> None:
         except (UnicodeDecodeError, yaml.YAMLError) as exc:
             raise ValueError(f"{added} 를 읽지 못해 새 프로젝트를 목록에 넣지 않았습니다 — 그 파일을 고치거나 옮긴 뒤 다시 만드세요 "
                              f"({str(exc).splitlines()[0]})") from None
-        items = list(raw.get("projects") or []) if isinstance(raw, dict) else []
+        # 꼴이 다른 목록(사전이 아닌 맨 위·목록이 아닌 projects)을 새 줄 하나로 덮지 않는다 — 전에는 맨 위가 목록이면 통째로 덮고,
+        # `projects: 42` 면 TypeError, 글자면 글자마다 한 줄로 다시 썼다(3차 리뷰 P3-01)
+        got = raw.get("projects") if isinstance(raw, dict) else None
+        if (raw and not isinstance(raw, dict)) or (got is not None and not isinstance(got, list)):
+            raise ValueError(f"{added} 의 꼴이 프로젝트 목록(projects: [ … ])이 아니라 새 프로젝트를 목록에 넣지 않았습니다 — 그 파일을 "
+                             "고치거나 옮긴 뒤 다시 만드세요")
+        items = list(got or [])
     # 같은 이름의 옛 줄은 뺀다 — 폴더를 손으로 지워 탭에서 빠진(설정이 없어 건너뛰는) 프로젝트를 같은
     # 이름으로 다시 만들면 줄이 둘이 되고, 읽을 때는 앞의 옛 줄(옛 제목)이 이겼다
     items = [it for it in items if not (isinstance(it, dict) and str(it.get("name") or "") == name)]
     items.append({"name": name, "title": title, "config": cfg_rel})
     head = ("# 검수 UI '새 프로젝트' 로 만든 프로젝트 목록 (src/autolabel/projects.py). projects.yaml 뒤에 탭으로 붙는다.\n"
             "# 항목을 지우면 탭에서만 빠진다 — 데이터 폴더(data/<이름>/)·가중치(models/<이름>/)는 그대로 남는다.\n")
-    added.parent.mkdir(parents=True, exist_ok=True)
     _write_text(added, head + yaml.safe_dump({"projects": items}, allow_unicode=True, sort_keys=False))
 
 
 def create_project(*, name: str, title: str, weights: str, picks: list[dict], template: Config,
                    projects: list[Project], projects_yaml: Path | None = None,
-                   read_info: Callable[[Path], dict] | None = None) -> tuple[Project, dict]:
+                   read_info: Callable[[Path], dict] | None = None,
+                   expect_sha256: str | None = None) -> tuple[Project, dict]:
     """새 프로젝트를 만들고 목록 파일에 덧붙인다. (프로젝트, 요약) — 요약은 화면에 보일 것(클래스·별칭·시작 가중치).
 
     picks 는 `classmap.plan_classes` 의 그것(프로젝트 순서대로 `{name, model}`). 틀린 값은 ValueError, 이미 있는 이름·폴더는
     FileExistsError — 어느 것이든 아무것도 쓰지 않는다. 도중에 실패하면 이번에 만든 폴더를 지운다(처음에 없던 것만이다).
+
+    expect_sha256 은 화면이 클래스를 읽을 때 받은 지문(`/api/projects/inspect` 의 sha256) — picks 의 모델 번호는 그 파일의 것이다. 지금
+    파일이 다르거나, 클래스를 읽는 사이·복사하는 사이 바뀌었으면 WeightsChanged(3차 리뷰 P1-03 — 전에는 읽은 뒤 바뀐 파일의 번호로
+    만들었다). None 이면(지문을 안 싣는 옛 화면·도구) 읽기·복사 사이의 변화만 본다.
     """
     name = str(name or "").strip()
     title = str(title or "").strip() or name
@@ -417,6 +455,14 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
         why = name_taken(name, projects)
         if why:
             raise FileExistsError(why)
+        try:
+            sha = _sha256(src)
+        except FileNotFoundError:
+            raise
+        except OSError as exc:
+            raise ValueError(f"시작 모델({src.name})을 읽지 못했습니다({exc})") from exc
+        if expect_sha256 and sha != expect_sha256:
+            raise WeightsChanged(weights_changed_text(src))
         # 없는 파일·검출 모델이 아님 → FileNotFoundError·ValueError. 시험은 classmap.read_model_info 를 가짜로 바꾼다
         info = (read_info or _classmap.read_model_info)(src)
         classes, aliases = plan_classes(info["names"], picks)
@@ -430,7 +476,7 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
         # 키)은 name_problem 을 거치지 않아, 그 이름에 U+0085 가 들면 다시 읽을 때 빈칸이 되어 그 모델 클래스의 예측이 말없이
         # 버려졌다(2026-12-04 8c34aa0 검증 A1)
         when = datetime.now().astimezone().isoformat(timespec="seconds")
-        record = {"created": when, "start_weights": rel or str(src), "start_sha256": _sha256(src),
+        record = {"created": when, "start_weights": rel or str(src), "start_sha256": sha,
                   "start_classes": len(info["names"])}
         raw = project_config(template, name=name, title=title, base=base, classes=classes,
                              aliases=aliases, record=record)
@@ -447,6 +493,9 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
                 models_dir.mkdir(parents=True)
                 made.append(models_dir)
                 _copy_bytes(src, models_dir / "start.pt")     # 내용만 — 읽기 전용·잠금이 옮으면 아래 rmtree 가 못 치운다
+            # 클래스를 읽거나 복사하는 사이 파일이 바뀌었으면 읽은 클래스와 둔 파일이 다른 모델이다 — 만들지 않는다(아래가 폴더를 치운다)
+            if not _hash_is(src if in_weights else models_dir / "start.pt", sha):
+                raise WeightsChanged(weights_changed_text(src))
             _write_text(cfg_path, text)
             cfg = Config.load(cfg_path)
             cfg.unlabeled.mkdir(parents=True, exist_ok=True)
@@ -496,6 +545,16 @@ class ConfigWriteFailed(RuntimeError):
     바뀌었는지(대개 아무것도 — 실패한 쓰기 앞의 것은 되돌린다)를 말한다. 서버는 500 에 그 글을 싣는다."""
 
 
+class WeightsChanged(RuntimeError):
+    """고른 가중치 파일이 화면이 읽은(미리 보기·클래스 읽기) 뒤 바뀌었다 — 화면이 고른 모델 출력 번호(picks)가 다른 모델의 번호가 된다
+    (2026-12-19 3차 리뷰 P1-03). 아무것도 만들거나 바꾸지 않았다. 서버는 409 — 다시 읽고 고르게 한다."""
+
+
+def weights_changed_text(path: Path) -> str:
+    return (f"시작 모델 파일({path.name})이 화면이 클래스를 읽은 뒤 바뀌었습니다 — 고른 번호가 다른 모델의 번호가 되어 아무것도 "
+            "만들거나 바꾸지 않았습니다. '클래스 읽기' 로 다시 읽고 고른 뒤 하세요")
+
+
 class ModelAdopts(RuntimeError):
     """시작 모델 바꾸기가 붙일 새 클래스 번호를 이미 쓰는 박스(목록 밖 번호 — 앱 밖에서 쓴 줄·이름을 잃은 클래스)가 있는데, 요청의
     adopt(사람이 미리 보기에서 확인한 {번호: 개수})가 없거나 지금 센 수와 다르다 — 아무것도 바꾸지 않았다(가중치를 복사하기 전에
@@ -542,6 +601,34 @@ def read_info_cached(src: Path, read_info: Callable[[Path], dict] | None = None)
                 _info_cache.pop(next(iter(_info_cache)))
             _info_cache[key] = hit
     return hit
+
+
+_sha_cache: dict[tuple, str] = {}
+
+
+def sha256_cached(src: Path) -> str:
+    """가중치의 sha256 을 파일(자리·크기·수정 시각)마다 한 번만 — 미리 보기·클래스 읽기가 화면에 돌려주는 지문(3차 리뷰 P1-03). 만들기·
+    바꾸기는 이것과 견주되 제 해시는 캐시 없이 다시 잰다(`_sha256`) — 크기·시각이 같은 다른 파일이어도 어긋남이 잡힌다."""
+    st = src.stat()
+    key = (os.path.normcase(str(src.resolve())), st.st_size, st.st_mtime_ns)
+    with _info_lock:
+        hit = _sha_cache.get(key)
+    if hit is None:
+        hit = _sha256(src)                              # 잠금 밖 — 큰 파일의 해시가 다른 미리 보기를 막지 않게
+        with _info_lock:
+            while len(_sha_cache) >= 8 and key not in _sha_cache:
+                _sha_cache.pop(next(iter(_sha_cache)))
+            _sha_cache[key] = hit
+    return hit
+
+
+def _sha_or_none(src: Path) -> str | None:
+    """미리 보기의 지문 — 못 읽으면(잠긴 파일·네트워크 드라이브) None. 미리 보기는 캐시한 클래스로 그리니 여기서 멈추지 않고, 바꾸기가
+    제 해시에서 '읽지 못했습니다' 로 말한다(ConfigWriteFailed). 지문이 없는 바꾸기는 지문 견주기를 건너뛴다."""
+    try:
+        return sha256_cached(src)
+    except OSError:
+        return None
 
 
 def current_classes(cfg: Config, store) -> list[str]:
@@ -611,7 +698,7 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         except (TypeError, ValueError):
             pass
     out = {
-        "path": rel or str(src), "file": src.name, "size": src.stat().st_size,
+        "path": rel or str(src), "file": src.name, "size": src.stat().st_size, "sha256": _sha_or_none(src),
         "task": info.get("task"), "arch": info.get("arch", ""), "nc": len(info["names"]),
         "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())],
         "picks": ok_picks, **plan,
@@ -759,14 +846,17 @@ def _hash_is(path: Path, sha: str) -> bool:
         return False
 
 
-def _copy_start(src: Path, dest: Path) -> None:
+def _copy_start(src: Path, dest: Path, sha: str | None = None) -> None:
     """시작 가중치를 dest 로 — 옆의 임시 파일에 내용만 복사해(`_copy_bytes`) 바꿔 끼운다. 못 하면 반쯤 쓴 임시 파일을 지우고
     (체크포인트는 수백 MB 라 디스크가 찬 때 그대로 남았다 — 2026-12-04 세 번째 리뷰 검증) ConfigWriteFailed. 임시 파일마저 못
-    지우면 그 이름을 글에 넣는다(8c34aa0 검증 A5 — 전에는 말없이 남았다)."""
+    지우면 그 이름을 글에 넣는다(8c34aa0 검증 A5 — 전에는 말없이 남았다). sha 를 주면 임시 파일이 그 내용인지 보고 다르면(해시를
+    잰 뒤 복사하는 사이 원본이 바뀌었다) 바꿔 끼우지 않고 WeightsChanged(3차 리뷰 P1-03 — 이름(sha)과 내용이 다른 사본을 두지 않게)."""
     tmp = dest.with_name(dest.name + ".tmp")
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         _copy_bytes(src, tmp)
+        if sha is not None and not _hash_is(tmp, sha):
+            raise WeightsChanged(weights_changed_text(src))
         os.replace(tmp, dest)
     except BaseException as exc:
         left = "" if _unlink_quiet(tmp) else (f" 반쯤 쓴 임시 파일({_rel_to_root(tmp) or tmp})을 지우지 못했습니다 — 그 파일을 쥔 "
@@ -844,7 +934,8 @@ def _read_back(text: str, raw: dict) -> dict:
 
 
 def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_aliases: Iterable[str] = (),
-                 read_info: Callable[[Path], dict] | None = None, adopt: dict[int, int] | None = None) -> dict:
+                 read_info: Callable[[Path], dict] | None = None, adopt: dict[int, int] | None = None,
+                 expect_sha256: str | None = None) -> dict:
     """시작 모델과 class_map 을 바꾸고(새 클래스는 뒤에 붙인다) 설정 파일을 다시 쓴다. `cfg.raw` 도 바꿔 끼워 서버가 곧바로 쓴다.
 
     DB 목록 뒤에 붙을 번호를 이미 쓰는 박스(미리 보기의 adopt)가 있으면 adopt(사람이 확인한 {번호: 개수})가 지금 센 것과 꼭 같을
@@ -909,6 +1000,10 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
             # 미리 보기는 캐시한 정보로 그렸으니 여기서 처음 못 읽을 수 있다(네트워크 드라이브·잠긴 파일) — 전에는 글 없는 500(B1 검증)
             raise ConfigWriteFailed(f"시작 모델({src.name})을 읽지 못했습니다({exc}) — 아무것도 바꾸지 않았습니다. 그 파일을 쥔 "
                                     "프로그램이나 네트워크 드라이브를 본 뒤 다시 하세요") from exc
+        # 화면이 클래스를 읽은 그 파일인가 — picks 의 모델 번호는 그 파일의 것이다(3차 리뷰 P1-03). 위 plan 은 캐시(크기·시각)로 읽었을
+        # 수 있지만 이 해시는 새로 쟀다 — 바뀐 파일이면 크기·시각이 같아도 여기서 멈춘다. 지문을 안 싣는 옛 화면은 전처럼
+        if expect_sha256 and sha != expect_sha256:
+            raise WeightsChanged(weights_changed_text(src))
         base, dest = plan["base"], None
         if base is None:
             dest = cfg.weights.parent / f"start_{sha[:12]}.pt"
@@ -942,7 +1037,8 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
         copied = fresh = False
         if dest is not None and not _hash_is(dest, sha):
             existed = os.path.lexists(dest)
-            _copy_start(src, dest)                      # 못 하면 임시 파일을 지우고 ConfigWriteFailed
+            # 못 하면 임시 파일을 지우고 ConfigWriteFailed. 해시를 잰 뒤 복사하는 사이 원본이 바뀌었으면 바꿔 끼우지 않고 WeightsChanged
+            _copy_start(src, dest, sha)
             # 이번에 새로 만든 파일만 지울 수 있다(fresh) — 이름과 내용이 어긋난 채 있던 사본(손으로 바꿈·깨짐)은 설정이 그 자리를
             # 가리킬 수 있으니, 덮어쓴 것(이제 이름에 맞는 내용)을 남긴다(B1 검증: 전에는 지워 설정이 없는 파일을 가리켰다)
             copied, fresh = True, not existed

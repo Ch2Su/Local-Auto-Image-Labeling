@@ -3,7 +3,9 @@ CCTV 이미지로 큰 모델·큰 해상도 학습을 재 보려고).
 
 **프로젝트의 DB·데이터와 원본 DB 는 건드리지 않는다.** 원본 DB(보관 폴더의 옛 DB 든 지금 DB 든)를 읽기 전용으로 열어
 `<out>/labeling.db` 로 사본을 뜨고, 그 사본에서 고른 이미지만 남긴 뒤 평소 학습과 같은 길(`trainer.build_dataset` — 분할은
-DB 에 적힌 그대로, train·val 의 가릴 영역은 회색으로 칠하고 test 는 실제 화면 그대로)로 `<out>/dataset/` 을 쓴다.
+DB 에 적힌 그대로, train·val 의 가릴 영역은 회색으로 칠하고 test 는 실제 화면 그대로)로 `<out>/dataset/` 을 쓴다. 고른
+이미지에 val 이 한 장도 없으면(그 길은 train 한 장을 val 로 빌린다) **멈춘다** — `--allow-borrowed-val` 일 때만 만들고
+`subset_info.json` 에 `val_borrowed`·`val_independent` 를 적는다(2026-12-19 3차 리뷰 P1-05).
 
 **고르는 기준** (전부 AND, 승인 이미지만):
 - `--domain`(기본 cctv — `images.domain`, `any` 면 보지 않는다)
@@ -188,7 +190,7 @@ def write_test_only(store: Store, root: Path, *, paint_masks: bool = False) -> d
 def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: list[str] = ("responder", "cone"),
           tags: list[str] = (), not_tags: list[str] = (), path_map: list[tuple[str, str]] = (),
           force_split: str | None = None, paint_masks: bool = False, tar: bool = False,
-          config: Path | None = None) -> dict:
+          config: Path | None = None, allow_borrowed_val: bool = False) -> dict:
     """사본을 떠 고르고 `<out>/dataset` 을 쓴다. 쓴 것의 요약(dict)을 돌려준다 — `<out>/subset_info.json` 과 같다.
 
     멈출 때는 `<out>` 에 아무것도 남기지 않는다(머리말): 인자·`<out>`·원본 DB 손상 확인은 `<out>` 을
@@ -213,7 +215,8 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
     out.mkdir(parents=True, exist_ok=True)
     try:
         return _build(source_db, out, domain=domain, drop_classes=drop_classes, tags=tags, not_tags=not_tags,
-                      path_map=path_map, force_split=force_split, paint_masks=paint_masks, tar=tar, config=config)
+                      path_map=path_map, force_split=force_split, paint_masks=paint_masks, tar=tar, config=config,
+                      allow_borrowed_val=allow_borrowed_val)
     except BaseException as exc:
         left = _undo_out(out, made)
         if left:
@@ -261,7 +264,7 @@ def _retry_writable(func, path, exc: BaseException) -> None:
 
 
 def _build(source_db: Path, out: Path, *, domain: str, drop_classes, tags, not_tags, path_map, force_split: str | None,
-           paint_masks: bool, tar: bool, config: Path | None) -> dict:
+           paint_masks: bool, tar: bool, config: Path | None, allow_borrowed_val: bool = False) -> dict:
     """`build()` 가 확인을 마치고 `<out>` 을 만든 뒤의 일 — 사본을 떠 고르고 세트를 쓴다."""
     src = open_readonly(source_db)
     dst = sqlite3.connect(out / "labeling.db")
@@ -317,7 +320,14 @@ def _build(source_db: Path, out: Path, *, domain: str, drop_classes, tags, not_t
             after = {int(r["id"]): r["split"] for r in con.execute("SELECT id, split FROM images")}
         if after != before or report.missing:
             raise RuntimeError("세트를 만드는 사이 분할이 바뀌었거나 빠진 이미지가 있습니다 — 결과를 쓰지 말 것")
-        counts = {"train": report.train, "val": report.val, "test": report.test, "boxes": report.boxes}
+        # 고른 이미지에 val 이 없으면 build_dataset 이 train 한 장을 val 로 빌린다(첫 학습용) — 그 val 점수는 학습한 그림이라
+        # pod 로 보내면 검증을 부풀린다. 전에는 요약에도 말하지 않았다(2026-12-19 3차 리뷰 P1-05). 옵션을 줄 때만 만든다
+        if report.val_borrowed and not allow_borrowed_val:
+            raise RuntimeError("고른 이미지에 val 이 한 장도 없어 train 한 장을 val 로 빌리게 됩니다 — 그 val 점수는 학습한 그림이라 "
+                               "만들지 않았습니다. 고르는 조건(--domain·--tag·--drop-classes)을 바꾸거나, 알고 쓰려면 "
+                               "--allow-borrowed-val 을 줄 것")
+        counts = {"train": report.train, "val": report.val, "test": report.test, "boxes": report.boxes,
+                  "val_borrowed": report.val_borrowed, "val_independent": report.val - int(report.val_borrowed)}
         extra = {"masked": report.masked, "mask_dropped": report.mask_dropped, "masked_test": report.masked_test,
                  "per_class": dict(sorted(report.per_class.items()))}
 
@@ -348,6 +358,8 @@ def main() -> int:
     ap.add_argument("--paint-masks", action="store_true",
                     help="--force-split test 와 함께: 평가 세트의 그림에도 가릴 영역을 칠한다(기본은 칠하지 않고 채점에서만 뺀다)")
     ap.add_argument("--tar", action="store_true", help="dataset.tar 도 만든다")
+    ap.add_argument("--allow-borrowed-val", action="store_true",
+                    help="고른 이미지에 val 이 없으면 train 한 장을 val 로 빌려 만든다(그 val 점수는 학습한 그림 — 기본은 멈춤)")
     ap.add_argument("--apply", action="store_true", help="실제로 만든다 (아니면 보기만)")
     args = ap.parse_args()
 
@@ -386,8 +398,10 @@ def main() -> int:
         return 1
     made = build(args.source_db, args.out, domain=args.domain, drop_classes=args.drop_classes, tags=args.tag,
                  not_tags=args.not_tag, path_map=path_map, force_split=args.force_split,
-                 paint_masks=args.paint_masks, tar=args.tar)
+                 paint_masks=args.paint_masks, tar=args.tar, allow_borrowed_val=args.allow_borrowed_val)
     print(f"\n만들었습니다: {args.out}")
+    if made.get("val_borrowed"):
+        print("  [주의] val 은 train 에서 빌린 한 장뿐이다(독립 val 0장) — 그 세트의 val 점수로 모델을 고르거나 견주지 말 것")
     print(f"  train {made['train']:,} / val {made['val']:,} / test {made['test']:,} (박스 {made['boxes']:,}개)"
           + (f" · 가릴 영역이 있는 이미지 {made['masked']}장, 반 이상 가려져 라벨에서 뺀 박스 {made['mask_dropped']}개"
              if made.get("masked") else ""))

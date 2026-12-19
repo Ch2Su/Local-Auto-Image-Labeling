@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -58,11 +59,12 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ -> 저장소 루트
 
+from autolabel.classmap import norm
 from autolabel.config import Config, resolve
 from autolabel.integrity import RefusedDB, open_readonly
 from autolabel.masks import IGNORE_DIR, from_row, split_boxes, write_ignore
 from autolabel.provenance import load_cameras
-from autolabel.yolo_io import Box, write_yolo_txt
+from autolabel.yolo_io import IMG_EXTS, Box, write_yolo_txt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
 from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
@@ -210,19 +212,26 @@ def clear_out(out: Path) -> None:
 
 
 def build_split(cfg: Config, split: str, out: Path,
-                like: str | None = None, not_like: str | None = None) -> list[dict]:
+                like: str | None = None, not_like: str | None = None, names: list[str] | None = None) -> list[dict]:
     """DB(읽기 전용)에서 그 분할만 복사해 Ultralytics 가 읽을 수 있는 폴더로 만든다.
 
     복사한 이미지마다 {id, path, source, img(복사본), counts(클래스별 박스 수), ignored(가릴 영역 때문에 뺀 정답 박스 수),
     masked(영역이 있나)} 를 돌려준다. 가릴 영역이 있으면 반 이상 덮인 박스를 라벨에서 빼고 칠할 자리를 ignore/ 그림으로 남긴다
     (머리말 — 그림은 칠하지 않는다).
     도메인별 목록은 이걸 걸러 txt 로 만든다 — 이미지를 도메인마다 다시 복사하지 않는다.
+
+    이미지·박스·영역은 **한 읽기 트랜잭션**으로 읽는다(2026-12-19 3차 리뷰 P2-01 — 전에는 따로 읽어, 그 사이 승인·분할·박스가 바뀌면
+    목록과 라벨이 다른 때의 것이었다). names 를 주면(앞서 읽은 클래스 이름) 같은 트랜잭션에서 지금 이름과 견주고 다르면 멈춘다.
     """
     try:
         con = open_readonly(cfg.db)  # 앱 밖에서 쓴 꼴의 줄이 있으면 폴더를 비우거나 쓰기 전에 멈춘다(integrity.py)
     except RefusedDB as exc:
         raise SystemExit(f"[중단] {exc}") from exc
     con.row_factory = sqlite3.Row
+    con.execute("BEGIN")             # 읽기 트랜잭션 — 아래 SELECT 가 모두 같은 때의 DB 를 본다(읽기 전용 연결이라 쓰지 않는다)
+    if names is not None and [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")] != list(names):
+        con.close()
+        raise SystemExit("[중단] 클래스 목록이 읽는 사이 바뀌었습니다 — 다시 돌릴 것")
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     cam_sql = "camera" if "camera" in cols else "NULL AS camera"   # 출처 열이 생기기 전 DB 도 읽는다
     dom_sql = "domain" if "domain" in cols else "NULL AS domain"   # 도메인 열(11-03)도 마찬가지
@@ -250,6 +259,7 @@ def build_split(cfg: Config, split: str, out: Path,
             masks.setdefault(r[0], []).append(from_row(*tuple(r)[1:]))
     except sqlite3.OperationalError:
         pass
+    con.rollback()
     con.close()
 
     img_dir, lab_dir = out / "images" / split, out / "labels" / split
@@ -290,6 +300,89 @@ def class_names(cfg: Config) -> list[str]:
         return [r[0] for r in con.execute("SELECT name FROM classes ORDER BY idx")]
     finally:
         con.close()
+
+
+def yaml_names(raw) -> list[str] | None:
+    """data.yaml 의 names — 목록이거나 {번호: 이름}(0 부터 빈 자리 없이). 그 밖이면 None."""
+    if isinstance(raw, list):
+        return [str(n) for n in raw]
+    if isinstance(raw, dict):
+        try:
+            by = {int(k): v for k, v in raw.items()}
+        except (TypeError, ValueError):
+            return None
+        if len(by) != len(raw) or sorted(by) != list(range(len(by))):
+            return None
+        return [str(by[i]) for i in range(len(by))]
+    return None
+
+
+def data_names_problem(data_names: list[str] | None, names: list[str]) -> str | None:
+    """`--data` 세트의 클래스(data.yaml 의 names)가 DB 클래스 목록의 **앞부분과 번호까지 같은가** — 다르면 그 까닭(2026-12-19 3차 리뷰
+    P1-04). 라벨 파일은 번호만 적으니, 순서가 다른 세트를 재면 다른 클래스끼리 맞춰 점수가 조용히 틀린다. 모델은 따로
+    `check_class_order` 가 DB 와 견준다 — 둘 다 DB 의 앞부분이면 서로도 맞는다. 이름은 `classmap.norm` 으로 견준다. 부분 세트처럼 뒤쪽
+    클래스를 뺀 세트는 괜찮다."""
+    if data_names is None:
+        return "names 를 읽지 못했습니다(목록이나 0 부터 빈 자리 없는 {번호: 이름}이어야 한다)"
+    if not data_names:
+        return "names 가 비었습니다"
+    if len(data_names) > len(names):
+        return f"클래스가 DB 보다 많습니다 ({len(data_names)}개 > {len(names)}개)"
+    if [norm(n) for n in data_names] != [norm(n) for n in names[:len(data_names)]]:
+        return "클래스 번호가 DB 와 다릅니다"
+    return None
+
+
+def data_key(data: Path) -> str:
+    """`--data` 기록의 도메인 키 — 폴더 이름·파일 이름과 **자리의 해시**(2026-12-19 3차 리뷰 P2-05: 전에는 `data:<파일 이름>` 이라
+    다른 세트의 data.yaml 끼리 같은 키가 되어 '직전 기록' 이 다른 세트였다). 기록은 git 밖이다(`record_is_local`)."""
+    real = data.resolve()
+    tag = hashlib.sha256(os.path.normcase(str(real)).encode("utf-8")).hexdigest()[:8]
+    return f"data:{real.parent.name}/{real.name}#{tag}"
+
+
+def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int]:
+    """`--data` 세트의 그 분할의 지문과 그림 수 — 그림마다 (자리, 크기, 짝 라벨의 바이트)를 이은 SHA-256 앞 16자(3차 리뷰 P2-05: 같은
+    자리의 세트를 다시 만들면(학습 세트는 학습마다 다시 만든다) 키가 같아도 다른 test 다). 직전 기록은 지문까지 같을 때만 견준다.
+    분할은 폴더·그림 목록(.txt)·그 목록 — Ultralytics 처럼 `path` 기준으로 풀고, 라벨은 마지막 `/images/` 를 `/labels/` 로 바꾼 자리다."""
+    base = Path(str(spec.get("path") or ""))
+    base = base if base.is_absolute() else (data.parent / base)
+    entries = spec.get(split)
+    pictures: list[Path] = []
+    for entry in entries if isinstance(entries, list) else [entries]:
+        where = Path(str(entry))
+        where = where if where.is_absolute() else base / where
+        if where.is_dir():
+            pictures += [f for f in where.rglob("*") if f.is_file() and f.suffix.lower() in IMG_EXTS]
+        elif where.suffix.lower() == ".txt" and where.is_file():
+            for line in where.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                item = Path(line)
+                if line.startswith("./"):
+                    item = where.parent / line[2:]
+                elif not item.is_absolute():
+                    item = base / item
+                pictures.append(item)
+        elif where.is_file():
+            pictures.append(where)
+    h = hashlib.sha256()
+    for pic in sorted(pictures, key=lambda q: q.as_posix()):
+        text = pic.as_posix()
+        cut = text.rfind("/images/")
+        label = Path(text[:cut] + "/labels/" + text[cut + len("/images/"):]).with_suffix(".txt") if cut >= 0 else None
+        try:
+            size = pic.stat().st_size
+        except OSError:
+            size = -1
+        try:
+            lab = label.read_bytes() if label is not None else b"<no labels dir>"
+        except OSError:
+            lab = b"<none>"
+        rel = text[len(base.as_posix()) + 1:] if text.startswith(base.as_posix() + "/") else text
+        h.update(f"{rel}\0{size}\0".encode("utf-8") + hashlib.sha256(lab).digest())
+    return h.hexdigest()[:16], len(pictures)
 
 
 def check_class_order(model_names, names: list[str], weights: str) -> None:
@@ -428,6 +521,7 @@ def main():
 
     # 무엇을 잴지: [(도메인 키, 보여 줄 이름, 이미지 목록 또는 None=폴더 전체, 데이터 yaml)]
     plan = []
+    data_fp = None                  # --data 세트의 그 분할 지문 — 직전 기록은 지문까지 같을 때만 견준다
     if args.data:
         data = resolve(args.data)
         try:
@@ -436,10 +530,16 @@ def main():
             raise SystemExit(f"데이터셋 {data} 를 읽지 못했습니다: {exc}") from None
         if not isinstance(spec, dict) or not spec.get(args.split):
             raise SystemExit(f"데이터셋 {data} 에 '{args.split}' 분할이 없습니다 — 그 yaml 에 있는 분할을 --split 으로 고르세요.")
-        print(f"데이터셋 {data} (이미 있는 것) — {args.split} 분할")
-        plan.append((f"data:{data.name}", f"데이터셋 {data.name}", None, data))
+        problem = data_names_problem(yaml_names(spec.get("names")), names)
+        if problem:
+            raise SystemExit(f"데이터셋 {data}: {problem} — 평가는 번호로 견주므로 그대로 재면 점수가 틀립니다.\n"
+                             f"  세트: {spec.get('names')}\n  DB  : {names}")
+        data_fp, n_pic = data_split_fingerprint(data, spec, args.split)
+        print(f"데이터셋 {data} (이미 있는 것) — {args.split} 분할 그림 {n_pic}장 (지문 {data_fp})")
+        key = data_key(data)
+        plan.append((key, f"데이터셋 {key[5:].split('#')[0]}", None, data))
     else:
-        items = build_split(cfg, args.split, out, args.like, args.not_like)
+        items = build_split(cfg, args.split, out, args.like, args.not_like, names=names)
         n_box = sum(sum(it["counts"].values()) for it in items)
         print(f"{args.split} {len(items)}장 / 박스 {n_box}개 -> {out}")
         reg = registry(cfg, items)
@@ -505,9 +605,12 @@ def main():
             rec["ignore"] = {**ig, "conf": op_conf}
         if key in MANUAL:
             rec["domain_rule"] = DOMAIN_RULE
+        if data_fp:
+            rec["data_fingerprint"] = data_fp
         prev = next((r for r in reversed(history)       # 같은 규칙으로 가른 기록끼리만 (11-04 전 cctv 는 옛 규칙)
                      if r["domain"] == key and r["split"] == args.split
-                     and r.get("domain_rule") == rec.get("domain_rule")), None)
+                     and r.get("domain_rule") == rec.get("domain_rule")
+                     and r.get("data_fingerprint") == rec.get("data_fingerprint")), None)
         print_result(rec, prev, names)
         new_recs.append(rec)
 

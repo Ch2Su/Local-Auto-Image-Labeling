@@ -124,6 +124,20 @@ def _nms_merged(boxes: list[Box], merged: set[int], iou: float) -> list[Box]:
 KEEP_IOU = 0.5   # predict.keep_iou 의 기본값
 
 
+def require_detector(model, weights) -> None:
+    """검출 모델이 아니면 멈춘다 (2026-12-19 3차 리뷰 P1-01). 새 프로젝트·시작 모델 바꾸기는 `classmap.read_model_info` 가 검출 모델만
+    받지만, config.yaml 의 `model.weights` 를 손으로 적거나 `models/best.pt` 를 바꿔 넣으면 분류 모델도 여기까지 왔다 — 클래스 이름이
+    겹치면(ImageNet 의 'pickup') 클래스 잇기도 지나가고, 결과의 `boxes=None` 을 '검출 0개' 로 읽어 있던 자동 박스를 지웠다.
+    task 를 모르는 모델(시험의 가짜)은 지나가고, 박스가 없는 결과는 부르는 쪽이 오류로 센다."""
+    task = getattr(model, "task", None)
+    if task is not None and task != "detect":
+        raise RuntimeError(f"{Path(str(weights)).name} 은 검출 모델이 아닙니다(task {task}) — 박스를 내지 않는 모델로 돌리면 있던 "
+                           "자동 박스가 지워져 멈췄습니다. 설정의 model.weights(또는 models/best.pt)를 검출 모델로 바꾸세요.")
+
+
+NO_BOXES = "모델이 박스를 내지 않았습니다(검출 모델이 아님) — 이 장은 그대로 둡니다"
+
+
 def keep_iou_setting(cfg: Config) -> float:
     """`predict.keep_iou` — 사람 박스와 이만큼(IoU) 겹친 예측은 더하지 않는다. 0 초과 1 이하가 아니면 모델을 올리기 전에 멈춘다."""
     raw = cfg.get("predict.keep_iou", KEEP_IOU)
@@ -236,6 +250,7 @@ class AutoLabeler:
 
         aliases = self.cfg.class_map           # 틀린 class_map 이면 모델을 올리기 전에 멈춘다
         model = self._load()
+        require_detector(model, self.weights)
         # 모델 출력 번호 → 프로젝트 클래스 번호. **이번에 올린 모델의 names 로 그때 잇는다** — 가중치가 바뀌어도 옛 번호를 쓰지 않는다
         cmap = build_class_map(model.names, our_classes, aliases)
         if not cmap:
@@ -342,10 +357,11 @@ class AutoLabeler:
                     if len(results) != 1:
                         report.errors.append(f"{path.name}: 그림을 읽지 못함")
                         continue
+                    if results[0].boxes is None:     # 분류 모델 등 — '검출 0개' 로 읽으면 자동 박스를 지운다(require_detector)
+                        report.errors.append(f"{path.name}: {NO_BOXES}")
+                        continue
                     found = []
                     for res in results:
-                        if res.boxes is None:
-                            continue
                         cls_l, conf_l = res.boxes.cls.tolist(), res.boxes.conf.tolist()
                         keep = tiling.cross_class_keep(res.boxes.xyxy.tolist(), conf_l, cls_l, group, class_iou)
                         report.merged += int(len(keep) - keep.sum())
@@ -443,6 +459,7 @@ class LiveDetector:
             self._model = None
             self.cfg.check_base_weights(w)
             model = YOLO(w)
+            require_detector(model, w)
             # 빈 이미지로 한 번 예열한다. 첫 추론은 CUDA 초기화로 10초 넘게 걸리는데, 그 안에서
             # NMS 가 시간 제한(약 2초)을 넘기면 Ultralytics 가 **검출을 도중에 자르고** 경고만
             # 낸다(2026-09-23 시험에서 'NMS time limit exceeded' 를 봤다). 실제 이미지는 예열 뒤에.
@@ -497,19 +514,20 @@ class LiveDetector:
             if not results:             # 못 읽는 그림은 예외 없이 빈 결과다(AutoLabeler.run 의 같은 자리)
                 raise RuntimeError(f"그림을 읽지 못했습니다: {path.name}")
             res = results[0]
+            if res.boxes is None:
+                raise RuntimeError(f"{path.name}: {NO_BOXES}")
             ms = (time.perf_counter() - t0) * 1000
             weights = Path(self._key[0]).name
 
         found: list[Box] = []
-        if res.boxes is not None:
-            for (cx, cy, w, h), c, cf in zip(res.boxes.xywhn.tolist(), res.boxes.cls.tolist(),
-                                              res.boxes.conf.tolist()):
-                mapped = cmap.get(int(c))
-                if mapped is None:
-                    continue
-                b = Box(mapped, cx, cy, w, h, float(cf), "auto").clamped()
-                if b.is_valid():
-                    found.append(b)
+        for (cx, cy, w, h), c, cf in zip(res.boxes.xywhn.tolist(), res.boxes.cls.tolist(),
+                                          res.boxes.conf.tolist()):
+            mapped = cmap.get(int(c))
+            if mapped is None:
+                continue
+            b = Box(mapped, cx, cy, w, h, float(cf), "auto").clamped()
+            if b.is_valid():
+                found.append(b)
         if merged:
             found = _nms_merged(found, merged, iou)
         preds = [{"cls": b.cls, "cx": b.cx, "cy": b.cy, "w": b.w, "h": b.h, "conf": round(b.conf, 4)} for b in found]

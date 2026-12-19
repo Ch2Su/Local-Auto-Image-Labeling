@@ -1946,18 +1946,26 @@ class Store:
                                " GROUP BY split", (camera,)).fetchall()
         return {r["split"]: int(r["n"]) for r in rows}
 
-    def move_camera_rows(self, rows: list[tuple[int, str, str, str, str, str | None]]) -> int:
+    def move_camera_rows(self, rows: list[tuple[int, str, str, str, str, str | None]], *,
+                         splits: dict[int, str | None] | None = None) -> int:
         """고른 이미지를 다른 카메라로 (camera_move.py) — 한 트랜잭션: (id, 지금 경로, 새 경로, 지금 카메라,
         새 카메라, 새 촬영 시각)마다 path·name·camera·captured_at 을 바꾸고 **grp 를 비운다**(묶음은 카메라째라 옛 카메라의
         묶음 키를 달고 가면 안 된다 — 비워 두면 다음 분할이 묶음을 다시 센다). 지금 경로·카메라가 그사이 바뀐 행이 하나라도
         있으면 아무것도 안 바꾸고 RuntimeError. updated_at 은 그대로다(rename_camera_rows 와 같은 이유). 그 이미지에서 만든
-        가릴 영역 템플릿의 camera 도 따라 바꾼다 — 돌려주는 것은 그렇게 바꾼 템플릿 수."""
+        가릴 영역 템플릿의 camera 도 따라 바꾼다 — 돌려주는 것은 그렇게 바꾼 템플릿 수.
+
+        splits({id: 계획할 때 본 분할})를 주면 같은 트랜잭션에서 그 분할도 그대로인지, 옮긴 뒤 새 카메라가 한 분할에만 있는지 다시
+        보고 아니면 RuntimeError(2026-12-19 3차 리뷰 P2-02 — 계획(`camera_move.plan_move`)과 쓰기 사이에 분할이 정해지면 한 카메라가
+        train 과 val·test 에 걸쳤다)."""
         if not rows:
             return 0
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 읽고 쓰는 사이에 다른 연결이 끼지 않게 처음부터 쓰기 잠금
             templates = 0
             for i, src, dst, old, new, captured_at in rows:
+                if splits is not None and con.execute("SELECT 1 FROM images WHERE id=? AND split IS ?",
+                                                      (i, splits.get(i))).fetchone() is None:
+                    raise RuntimeError(f"이미지 id {i} 의 분할이 그사이 바뀌었습니다 — 아무것도 바꾸지 않았습니다. 다시 하세요.")
                 cur = con.execute("UPDATE images SET path=?, rel=?, name=?, camera=?, captured_at=?, grp=NULL"
                                   " WHERE id=? AND path=? AND camera=?",
                                   (dst, self.rel_path(dst), Path(dst).name, new, captured_at, i, src, old))
@@ -1965,6 +1973,13 @@ class Store:
                     raise RuntimeError(f"이미지 id {i} 의 경로나 카메라가 그사이 바뀌었습니다 — 아무것도 바꾸지 않았습니다. 다시 하세요.")
                 templates += con.execute("UPDATE mask_templates SET camera=? WHERE image_id=? AND camera=?",
                                          (new, i, old)).rowcount
+            if splits is not None:
+                for new in sorted({r[4] for r in rows}):
+                    got = [r[0] for r in con.execute("SELECT DISTINCT split FROM images WHERE camera=? AND split IS NOT NULL"
+                                                     " ORDER BY split", (new,))]
+                    if len(got) > 1:
+                        raise RuntimeError(f"옮기면 카메라 '{new}' 가 두 분할({', '.join(got)})에 걸칩니다 — 그사이 분할이 정해졌습니다. "
+                                           "아무것도 바꾸지 않았습니다. 다시 하세요.")
         return templates
 
     def backup_to(self, dst: Path) -> Path:
@@ -3238,12 +3253,25 @@ class Store:
                 out.setdefault(r["camera"], {})[r["split"]] = int(r["n"])
         return out
 
-    def clear_unapproved_splits(self) -> int:
+    def clear_unapproved_splits(self, keep: Collection[int] | None = None) -> int:
         """승인이 아닌 이미지의 분할·묶음을 비운다(분할 다시 나누기 `--reset` 때) — 남겨 두면 나중에 다시 승인할 때 리셋 전 분할이
-        섞였다. 비운 장수."""
+        섞였다. 비운 장수.
+
+        keep(다시 나눌 이미지 id — `split.ensure_splits` 가 읽은 승인 이미지)을 주면 상태와 상관없이 **그 밖의 모든 이미지**를 비운다
+        (2026-12-19 3차 리뷰 P2-03 — 승인 목록을 읽은 뒤 이 쓰기 전에 승인된 이미지는 다시 나눌 목록에도, '승인 아님' 에도 들지 않아
+        리셋 전 분할이 남았다)."""
         with _write_lock, self.connect() as con:
-            return con.execute("UPDATE images SET split=NULL, grp=NULL WHERE status <> 'approved'"
-                               " AND (split IS NOT NULL OR grp IS NOT NULL)").rowcount
+            if keep is None:
+                return con.execute("UPDATE images SET split=NULL, grp=NULL WHERE status <> 'approved'"
+                                   " AND (split IS NOT NULL OR grp IS NOT NULL)").rowcount
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("CREATE TEMP TABLE IF NOT EXISTS keep_split_ids (id INTEGER PRIMARY KEY)")
+            con.execute("DELETE FROM keep_split_ids")
+            con.executemany("INSERT OR IGNORE INTO keep_split_ids (id) VALUES (?)", [(int(i),) for i in keep])
+            n = con.execute("UPDATE images SET split=NULL, grp=NULL WHERE (split IS NOT NULL OR grp IS NOT NULL)"
+                            " AND id NOT IN (SELECT id FROM keep_split_ids)").rowcount
+            con.execute("DELETE FROM keep_split_ids")
+            return n
 
     def set_dhashes(self, pairs: list[tuple[int, str]]) -> None:
         """이미지 dHash 를 저장한다. 한 번 구하면 다시 계산하지 않는다."""

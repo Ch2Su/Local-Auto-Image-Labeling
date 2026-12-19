@@ -233,7 +233,7 @@ def main():
         f"runs/test_tiles/{date.today():%Y%m%d}_{Path(weights).stem}_{args.split}")
     names = class_names(cfg)
 
-    items = build_split(cfg, args.split, out)
+    items = build_split(cfg, args.split, out, names=names)
     fill_domains(items, registry(cfg, items))       # it['dom'] — test_baseline 과 같은 도메인 기준
     if args.limit:
         items = items[:args.limit]

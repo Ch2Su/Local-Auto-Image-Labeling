@@ -17,6 +17,7 @@ const NP = {
   sel: new Map(),       // 고른 모델 번호 → 프로젝트에서 쓸 이름
   manual: [],           // 모델에 없는 손 라벨 클래스
   weights: "",          // 클래스를 읽은 가중치 경로(사람이 적은 그대로)
+  sha: "",              // 그 파일의 지문(inspect 의 sha256) — 만들기에 실어, 읽은 뒤 바뀐 파일이면 서버가 409(3차 리뷰 P1-03)
   readSeq: 0,           // 마지막 읽기 요청 — 늦게 온 옛 응답은 버린다
   busy: false,          // 만들기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 만들지 않게, V7[4])
   dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
@@ -145,7 +146,7 @@ async function rootApi(path, opts = {}) {
 const npMB = (b) => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)}MB`;
 
 async function openNewProject() {
-  NP.names = []; NP.sel = new Map(); NP.manual = []; NP.weights = ""; NP.readSeq++;   // busy 는 그대로(위 NP)
+  NP.names = []; NP.sel = new Map(); NP.manual = []; NP.weights = ""; NP.sha = ""; NP.readSeq++;   // busy 는 그대로(위 NP)
   NP.dlg = openModal("새 프로젝트 — 시작 모델에서 클래스 가져오기", `
     <div class="np">
       <div class="np-grid">
@@ -242,6 +243,7 @@ async function npRead() {
     NP.names = info.names || [];
     NP.sel = new Map(); NP.manual = NP.manual.filter((m) => !NP.names.some((n) => npNorm(n.name) === npNorm(m)));
     NP.weights = info.path;
+    NP.sha = info.sha256 || "";
     const arch = info.arch ? ` · ${info.arch}` : "";
     $("#np-info").innerHTML = `<b>${esc(info.file)}</b> — 검출 모델${esc(arch)} · 클래스 ${info.nc}개 (체크포인트의 model.names) · ${npMB(info.size)}`;
     $("#np-cols").classList.remove("hidden");
@@ -250,7 +252,7 @@ async function npRead() {
     npRender();
   } catch (err) {
     if (seq !== NP.readSeq || !$("#np-info")) return;
-    NP.names = []; NP.sel = new Map(); NP.weights = "";
+    NP.names = []; NP.sel = new Map(); NP.weights = ""; NP.sha = "";
     $("#np-info").innerHTML = `<span class="err">읽지 못했습니다: ${esc(err.message)}</span>`;
     $("#np-cols").classList.add("hidden");
     npRender();
@@ -378,7 +380,8 @@ async function npCreate() {
   NP.busy = true;
   npRender();
   try {
-    const r = await rootApi("/api/projects", { method: "POST", body: { name, title, weights: NP.weights, classes: picks } });
+    const body = { name, title, weights: NP.weights, classes: picks, ...(NP.sha ? { sha256: NP.sha } : {}) };
+    const r = await rootApi("/api/projects", { method: "POST", body });
     toast(`'${r.title}' 프로젝트를 만들었습니다 — 그 탭으로 갑니다`);
     if (modalIs(dlg)) closeModal();
     // 넘어가기를 부른 뒤 busy 를 푼다 — 이 탭에 남으면(저장 안 된 이미지·올리는 중인 영상이 '사이트에서 나가시겠습니까?' 를 띄워
@@ -418,6 +421,8 @@ const MC = {
   sel: new Map(),       // 고른 모델 번호 → 받을 프로젝트 클래스 이름
   drop: new Set(),      // 지울 옛 별칭 키(이 모델에 없는 것)
   weights: "",          // 읽은 가중치 경로(서버가 돌려준 대로)
+  sha: "",              // 그 파일의 지문(읽은 답의 sha256 — MC.names 가 이 파일의 것이다). 바꾸기에 실어, 읽은 뒤 바뀐 파일이면 서버가
+                        // 409(3차 리뷰 P1-03). mcBody 에는 넣지 않는다(미리 보기 본문 견주기와 상관없다)
   plan: null,           // 마지막 미리 보기
   planFor: "",          // 그 미리 보기가 답한 본문(mcBody 의 JSON) — 지금 본문과 같을 때만 바꾸기를 켜고 보낸다(mcRenderFoot·mcApply)
   seq: 0,               // 마지막 읽기·미리 보기 요청 — 고칠 때 올린다(mcSchedule)
@@ -463,7 +468,7 @@ function mcGroups(classes, nOld, rows) {
 
 /** 시작 모델 창을 연다. typed — 다시 연 창에 그대로 둘 경로 칸의 글(바꾸기가 끝나 다시 연 창 — mcRefresh. 사람이 적은 글이다). */
 async function openModelChange(typed = "") {
-  Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "", plan: null,
+  Object.assign(MC, { cur: null, names: [], fixed: new Set(), sel: new Map(), drop: new Set(), weights: "", sha: "", plan: null,
                       planFor: "", pending: false, reading: "", keep: false, chosen: false, filled: new Set(), typed: !!typed,
                       mine: new Map(), rekeep: "" });   // busy 는 그대로(위 MC)
   MC.seq++;
@@ -706,6 +711,7 @@ async function mcRead(want, keep = false) {
     MC.mine = new Map();
     MC.rekeep = "";
     MC.weights = r.path;
+    MC.sha = r.sha256 || "";
     MC.plan = r;
     MC.planFor = JSON.stringify(mcBody());              // 이 답은 서버가 처음 고른 것의 미리 보기다
     const gone = [];
@@ -750,7 +756,7 @@ async function mcRead(want, keep = false) {
       mcRenderFoot();
       return;
     }
-    MC.names = []; MC.plan = null; MC.planFor = ""; MC.weights = ""; MC.pending = false;
+    MC.names = []; MC.plan = null; MC.planFor = ""; MC.weights = ""; MC.sha = ""; MC.pending = false;
     $("#mc-info").innerHTML = `<span class="err">읽지 못했습니다: ${esc(err.message)}</span>`;
     $("#mc-cols").classList.add("hidden");
     $("#mc-snippet").classList.add("hidden");
@@ -938,7 +944,8 @@ async function mcApply() {
     adLine +
     (ad ? `\n지금 클래스 번호는 그대로입니다. ${p.effect}.` : `\n지금 클래스 번호와 박스는 그대로입니다. ${p.effect}.`);
   if (!confirm(msg)) return;
-  const put = !ad ? body : { ...body, adopt: Object.fromEntries((ad.boxes || []).map((b) => [String(b.index), Number(b.n)])) };
+  const put = { ...body, ...(ad ? { adopt: Object.fromEntries((ad.boxes || []).map((b) => [String(b.index), Number(b.n)])) } : {}),
+                ...(MC.sha ? { sha256: MC.sha } : {}) };
   // 이 요청을 낸 창 — 바꾸는 동안(해시·복사로 몇 초) 닫고 다시 열면 그 창은 이 답으로 닫거나 서버 글을 넣지 않는다. busy 는 창을 다시
   // 열어도 그대로라 다시 연 창에서 두 번째 바꾸기를 보내지 못한다(전에는 다시 연 창의 단추가 켜져 두 번째
   // PUT 을 보낼 수 있었고, 첫 답이 다시 연 창을 닫아 고르던 것을 버리거나 그 창에 서버 글을 넣었다)

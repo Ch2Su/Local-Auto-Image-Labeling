@@ -370,6 +370,7 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
         "busy": {"plan": {**base, "adopt": adopt}, "yes": True, "answer": busy},
         "declined": {"plan": {**base, "adopt": adopt}, "yes": False, "answer": done},
         "two": {"plan": {**base, "adopt": two}, "yes": True, "answer": done},
+        "sha": {"plan": {**base, "adopt": {}}, "yes": True, "answer": done, "sha": "ab12"},   # 읽은 파일의 지문을 싣는다(P1-03)
     }
     script = "\n".join([
         "let calls = [], SCENE = null, MC = null;",
@@ -401,7 +402,7 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
         "  for (const [name, s] of Object.entries(SCENES)) {",
         "    SCENE = s;",
         "    MC = { plan: s.plan, busy: false, pending: false, weights: 'weights/x.pt', names: [], sel: new Map(),",
-        "           fixed: new Set(), drop: new Set(), dlg: 1 };",
+        "           fixed: new Set(), drop: new Set(), dlg: 1, sha: s.sha ?? '' };",
         "    MC.planFor = JSON.stringify(mcBody());",
         "    calls = []; BTN.disabled = false;",
         "    await mcApply();",
@@ -446,6 +447,58 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
     ask = next(c[1] for c in t if c[0] == "confirm")                  # 장면만 있어 첫 번호만 싣는 돌연변이가 살아남았다)
     assert "번호 1 → 'cone' 2개" in ask and "번호 2 → 'bus' 1개" in ask, ask
     assert ["api", "/api/model", "PUT", {**body, "adopt": {"1": 2, "2": 1}}] in t, t
+
+    s = got["sha"]["calls"]                    # 클래스를 읽은 파일의 지문(MC.sha)을 싣는다 — 서버가 읽은 뒤 바뀐 파일이면 409(3차 리뷰 P1-03).
+    assert ["api", "/api/model", "PUT", {**body, "sha256": "ab12"}] in s, s     # 지문이 없으면(위 장면들) 싣지 않는다
+
+
+def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
+    """새 프로젝트 만들기(`npCreate`)는 클래스를 읽을 때(`npRead`) 받은 가중치 지문을 싣는다 — 고른 모델 번호는 그 파일의 것이라, 서버가
+    읽은 뒤 바뀐 파일이면 409 로 막는다(2026-12-19 3차 리뷰 P1-03). 읽기가 실패하면 지문도 비운다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "let calls = [], ANSWER = null;",
+        "const log = (...a) => calls.push(a);",
+        "const mkEl = () => ({ value: '', textContent: '', innerHTML: '', disabled: false,",
+        "                      classList: { add() {}, remove() {} }, insertAdjacentHTML() {} });",
+        "const ELS = { '#np-path': mkEl(), '#np-info': mkEl(), '#np-read': mkEl(), '#np-cols': mkEl(), '#np-find': mkEl(),",
+        "              '#np-name': mkEl(), '#np-title': mkEl(), '#np-problems': mkEl() };",
+        "const $ = (sel) => ELS[sel] ?? null;",
+        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, busy: false, dlg: 1 };",
+        "const rootApi = async (url, o) => { log('api', url, o.body); if (ANSWER instanceof Error) throw ANSWER; return ANSWER; };",
+        "const toast = () => {}, npRenderList = () => {}, npRender = () => {}, closeModal = () => {};",
+        "const modalIs = () => true, confirm = () => true, npMB = () => '1 MB';",
+        "const npPicks = () => [{ name: 'car', model: 2 }];",
+        "const npPlan = () => ({ classes: ['car'], aliases: {}, problems: [] });",
+        "const npProjectNameProblem = () => '';",
+        "const npNorm = (s) => String(s).toLowerCase();",
+        "const location = { href: '' };",
+        "const setTimeout = () => 0;",
+        js_const_lines(app, "esc"),
+        js_function(src, "npRead"),
+        js_function(src, "npCreate"),
+        "(async () => {",
+        "  ELS['#np-path'].value = 'weights/m.pt'; ELS['#np-name'].value = 'cones';",
+        "  ANSWER = { path: 'weights/m.pt', file: 'm.pt', sha256: 'ab12', names: [{ id: 2, name: 'car' }], nc: 1, size: 1 };",
+        "  await npRead();",
+        "  const read = NP.sha;",
+        "  ANSWER = { title: 'cones', base_url: '/p/cones/' };",
+        "  await npCreate();",
+        "  const sent = calls.filter((c) => c[1] === '/api/projects').map((c) => c[2]);",
+        "  ANSWER = new Error('읽지 못함');",
+        "  await npRead();",
+        "  console.log(JSON.stringify({ read, sent, after: NP.sha, weights: NP.weights }));",
+        "})();",
+    ])
+    got = run_node(node, script, tmp_path)
+    assert got["read"] == "ab12"
+    assert got["sent"] == [{"name": "cones", "title": "", "weights": "weights/m.pt", "classes": [{"name": "car", "model": 2}],
+                            "sha256": "ab12"}]
+    assert got["after"] == "" and got["weights"] == ""
 
 
 # ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다

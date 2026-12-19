@@ -425,6 +425,58 @@ def test_live_prediction_says_the_picture_could_not_be_read(cfg, store, add_imag
         live.predict(Path("bad.jpg"), CLASSES)
 
 
+def test_a_classification_model_stops_before_it_can_wipe_auto_boxes(cfg, store, add_image):
+    """분류 모델(task classify — 결과의 boxes 가 None)로 자동 라벨링하면 멈춘다 (2026-12-19 3차 리뷰 P1-01). 전에는 클래스 이름이
+    겹치면(ImageNet 의 'pickup') 클래스 잇기도 지나가고 boxes=None 을 '검출 0개' 로 읽어 검수 대기의 자동 박스를 지웠다."""
+    auto = px_box(400, 500, 500, 600, CAR, origin="auto")
+    image_id = image_with(store, add_image, "cls.jpg", [auto], status="pending")
+    before = store.get_image(image_id)
+    labeler = labeler_for(cfg, store)
+    labeler._model.task = "classify"
+    labeler._model.predict = lambda source=None, **kw: [SimpleNamespace(boxes=None)]
+    with pytest.raises(RuntimeError, match="검출 모델이 아닙니다"):
+        labeler.run(statuses=("pending",))
+    assert saved_of(store, image_id) == [(CAR, "auto", None)] and store.get_image(image_id)["rev"] == before["rev"]
+
+
+def test_a_result_without_boxes_is_an_error_not_an_empty_prediction(cfg, store, add_image):
+    """task 를 모르는 모델이 박스 없는 결과(boxes=None)를 주면 그 장은 오류로 세고 그대로 둔다 — '검출 0개'(박스 0개)와 다르다
+    (3차 리뷰 P1-01)."""
+    auto = px_box(400, 500, 500, 600, CAR, origin="auto")
+    image_id = image_with(store, add_image, "nobox.jpg", [auto], status="pending")
+    before = store.get_image(image_id)
+    labeler = labeler_for(cfg, store)
+    real = labeler._model.predict
+
+    def predict(source=None, **kw):
+        res = real(source, **kw)
+        if str(source).endswith("nobox.jpg"):
+            res[0].boxes = None
+        return res
+
+    labeler._model.predict = predict
+    report = labeler.run(statuses=("pending",))
+    assert report.errors == ["nobox.jpg: 모델이 박스를 내지 않았습니다(검출 모델이 아님) — 이 장은 그대로 둡니다"]
+    assert report.processed == 0
+    assert saved_of(store, image_id) == [(CAR, "auto", None)] and store.get_image(image_id)["rev"] == before["rev"]
+
+
+def test_live_prediction_refuses_a_model_without_boxes(cfg, monkeypatch):
+    """예측 비교(P)도 박스 없는 결과를 '예측 없음' 으로 보이지 않는다 — 올릴 때 검출 모델인지도 본다(3차 리뷰 P1-01)."""
+    from autolabel.predictor import require_detector
+
+    live = LiveDetector(cfg)
+    live._key = ("best.pt",)
+    monkeypatch.setattr(live, "_load", lambda device: SimpleNamespace(
+        names=FakeModel.names, predict=lambda **kw: [SimpleNamespace(boxes=None)]))
+    with pytest.raises(RuntimeError, match="박스를 내지 않았습니다"):
+        live.predict(Path("p.jpg"), CLASSES)
+    with pytest.raises(RuntimeError, match="검출 모델이 아닙니다"):
+        require_detector(SimpleNamespace(task="classify"), "yolo11n-cls.pt")
+    require_detector(SimpleNamespace(task="detect"), "m.pt")
+    require_detector(SimpleNamespace(), "fake.pt")                  # task 를 모르면 지나간다(박스 없는 결과는 위에서 막는다)
+
+
 def test_overlap_with_a_hand_drawn_box_ignores_the_class(cfg, store, add_image):
     """사람이 같은 차를 truck 으로 그렸으면 그 자리의 car 예측은 클래스가 달라도 더하지 않는다(사람 박스가 정답)."""
     image_id = image_with(store, add_image, "h2.jpg", [px_box(102, 98, 298, 262, TRUCK)])

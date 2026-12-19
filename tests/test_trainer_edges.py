@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +46,30 @@ def test_periodic_checkpoints_without_a_number_are_ignored(tmp_path, monkeypatch
     monkeypatch.setattr(trainer, "_read_ckpt_meta", lambda p: (int(p.stem[5:]), 100, None) if p.stem[5:].isdigit() else None)
     point = trainer.resume_point_in(tmp_path / "run")
     assert point is not None and point.ckpt.name == "epoch10.pt"
+
+
+def test_a_checkpoint_with_odd_fields_is_skipped_not_fatal(tmp_path, monkeypatch):
+    """체크포인트의 epoch·epochs 칸이 숫자가 아니면(None·글자) 그 파일만 건너뛴다 (2026-12-19 3차 리뷰 P3-02) — 전에는 int() 의
+    TypeError·ValueError 가 이어하기 찾기 전체를 멈췄다. 그 옆의 멀쩡한 주기 체크포인트로 내려간다."""
+    import types
+
+    w = tmp_path / "run" / "weights"
+    w.mkdir(parents=True)
+    ckpts = {
+        "resume.pt": {"epoch": None, "optimizer": {}, "train_args": {"epochs": 10}},
+        "last.pt": {"epoch": 3, "optimizer": {}, "train_args": {"epochs": "많이"}},
+        "epoch5.pt": {"epoch": 5, "optimizer": {}, "train_args": ["not", "a", "dict"]},
+        "epoch2.pt": {"epoch": 2, "optimizer": {}, "train_args": {"epochs": 10, "data": "d.yaml"}},
+    }
+    for name in ckpts:
+        (w / name).write_bytes(b"x")
+    patches = types.ModuleType("ultralytics.utils.patches")
+    patches.torch_load = lambda path, map_location=None: ckpts[Path(path).name]
+    monkeypatch.setitem(sys.modules, "ultralytics.utils.patches", patches)
+    point = trainer.resume_point_in(tmp_path / "run")
+    assert point is not None and (point.ckpt.name, point.epoch, point.data) == ("epoch2.pt", 2, "d.yaml")
+    ckpts["last.pt"] = {"epoch": "끝"}
+    assert trainer._ckpt_finished(w / "last.pt") is False
 
 
 def test_resume_looks_where_training_writes(cfg, tmp_path, monkeypatch):

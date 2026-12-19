@@ -324,7 +324,7 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
         if reset:
             # 승인 이미지가 하나도 없어도 다시 나누기는 승인 아닌 이미지의 옛 분할·묶음을 비운다 — 전에는 여기서 먼저 돌아가 남은
             # 옛 분할이 다음에 승인할 때 섞였다(아래 else 와 같은 까닭, 2026-12-09 Gemini 묶음 15 P3)
-            report.cleared = store.clear_unapproved_splits()
+            report.cleared = store.clear_unapproved_splits(keep=())     # 읽은 뒤 승인된 이미지의 옛 분할도(3차 리뷰 P2-03)
         return {}, report
     # 이미 배정된 분할이 지금 비율 설정에 없으면 **아무것도 쓰기 전에** 멈춘다. test_ratio 를 0 으로
     # 바꾸면 _ratios 가 test 를 빼서, 예전에는 test 이미지가 경고 없이('새로 배정' 으로 세어) train·val 로 다시
@@ -385,7 +385,9 @@ def ensure_splits(cfg: Config, store: Store, *, reset: bool = False,
     else:
         # 다시 나누면 승인이 아닌 이미지의 옛 분할·묶음도 비운다 — 남으면 나중에 승인할 때 리셋 전 분할이 섞이고, 없앤 분할(test_ratio 0)이
         # 남아 있으면 그 뒤 학습·분할이 위의 '비율 설정에 없는 분할' 로 멈췄다
-        report.cleared = store.clear_unapproved_splits()
+        # 다시 나눌 목록(items) 밖은 상태와 상관없이 — 위에서 승인 목록을 읽은 뒤 승인된 이미지도 옛 분할이 남지 않게(3차 리뷰 P2-03).
+        # 그 이미지는 분할 없이 남아 다음 분할이 새로 나눈다
+        report.cleared = store.clear_unapproved_splits(keep={it["id"] for it in items})
     # cameras.yaml 의 split: 은 다수결보다 앞선다 — 새 이미지는 그리로 간다. 이미 다른 분할에 있던 이미지는
     # 위의 pinned 규칙대로 제자리에 두고 알리기만 한다.
     for g, s in pins.items():

@@ -466,3 +466,17 @@ WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 �
   않아 저장소의 `runs/test_baseline/history_local.jsonl` 에 가짜 기록 두 줄을 썼다** — 그 파일은 이 실행이 만든 것(12-18 백업·git 에
   없음)이라 지우고, 테스트가 임시 폴더로 갈게 고쳤다(tools/ 의 기록 자리를 바꾸면 그것을 부르는 테스트가 새 자리도 가는지 볼 것).
   화면은 node 로만 봤다(브라우저로 누르지 않았다). 실제 DB·WSL·학습은 건드리지 않았다. 이 PC 전체 2,263 passed·건너뜀 0.
+- **3차 전체 코드 리뷰(`17be763` 기준) 15건(2026-12-19 — 사용자 'Fix all 15')** — P1: 분류·세그 모델이나 박스 없는 결과가 auto 박스를
+  지움(`predictor.require_detector`·`NO_BOXES` — 예측 비교도), `build_vehicle_crops` 가 기준 세트 뒤 이름이 바뀐 test 사진을 fold 에
+  넣음(지금 DB 분할로도 뺀다), 클래스를 읽은 뒤(복사 중 포함) 바뀐 시작 모델로 프로젝트를 만들거나 바꿈(화면이 지문 `sha256` 을 싣고
+  `WeightsChanged` 409), `test_baseline --data` 가 클래스 번호가 다른 세트를 그대로 잼, `build_subset_dataset` 이 train 을 빌린 val 로 세트를
+  만듦(`--allow-borrowed-val`). P2: `test_baseline` 의 test 를 따로 읽음(한 읽기 트랜잭션)·`--data` 기록 키가 yaml 이름뿐(자리 해시·내용
+  지문), 카메라 옮기기가 계획 뒤 정해진 분할을 안 봄, 분할 다시 나누기가 목록을 읽은 뒤 승인된 장의 옛 분할을 남김, WSL 학습이 복사까지만
+  세트를 잠금(이어 학습은 잠그지 않음 — 이제 학습 끝까지), `domain_review` 캐시가 id·가중치 이름만 봄·시트 폴더의 jpg 를 모두 지움, 만든
+  프로젝트 목록의 프로세스 사이 경합(위 2차 줄의 '`project_create` 동시성은 고칠 것 없음' 이 틀렸다 — `projects._register` 가 `.lock` 을
+  쥔다). P3: 꼴이 다른 목록 파일(`projects: 42`)이 서버를 세우거나 덮임, 칸이 숫자가 아닌 체크포인트가 이어하기 찾기를 멈춤. C-01(배치
+  자동 라벨링 도중 다른 배치로 옮긴 장도 라벨링됨)은 설계대로로 보고 README 에 한 줄만 적었다. 새 테스트와 고친 테스트를 `17be763` 의 임시
+  worktree 에서 돌려 21개가 실패하는 것을 봤다 — 그 가운데 새 함수·인자가 없어 실패하는 `build_split`(names=)·`domain_review`(cache_file)
+  둘은 옛 꼴로 부르게 고쳐 다시 돌려 본래 버그(그사이 지운 박스로 빈 라벨·옛 캐시를 그대로 씀)로 실패하는 것을 봤다. 목록 경합
+  테스트는 옛 코드에 `_register_locked` 가 없어 실패한다(옛 코드에는 잠금이 아예 없다). 화면은 node 로만 봤다(브라우저로 누르지 않았다).
+  실제 DB·WSL·학습은 건드리지 않았다. 이 PC 전체 2,283 passed·건너뜀 0.

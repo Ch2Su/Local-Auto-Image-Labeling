@@ -21,7 +21,9 @@
 설계 4.4). 목록의 `split_ref` 는 그 세트에서의 분할(없으면 `new`). **세트의 그림은 만들 때의 이름(`trainer.dataset_stem` —
 `<stem>__<경로 해시>`)으로 맞춘다**(`match_ref`, 2026-11-29 — 해시를 떼고 맞추던 때는 다른 카메라의 같은 이름이 한 키로 겹쳤다).
 그새 옮긴 원본은 원래 이름이 한 장 대 한 장일 때만 이름으로 맞추고, 가를 수 없으면 `ambiguous` 로 알리며 후보에 뺄 분할이
-있으면 그 그룹을 뺀다.
+있으면 그 그룹을 뺀다. **지금 DB 의 분할이 `--ref-exclude` 인 이미지의 그룹도 함께 뺀다**(2026-12-19 3차 리뷰 P1-02 — 카메라 키
+바꾸기는 파일 이름의 키도 바꿔, 이름·해시 어느 것으로도 세트와 맞지 않은 test 그림이 `new` 로 학습 fold 에 들어갔다. 분할은 DB 에
+고정돼 키를 바꿔도 그대로다). 그렇게만 뺀 장 수는 요약의 `excluded_by_db` 다.
 
 **AI Hub(카메라 `ah-*`·출처 `aihub_pm`)** 크롭은 `local_only=1` 로 적는다(`label_qa_claude.local_only` 와 같은 규칙). 이 도구는
 아무것도 밖으로 보내지 않는다 — 이 폴더를 Runpod·git·Roboflow 로 옮기지 말 것(루트 CLAUDE.md '먼저 물을 것'). 저장소 안에
@@ -301,7 +303,12 @@ def plan(items: list[dict], classes: list[str], names: list[str], *, ref: dict[s
     m = {"by_name": 0, "ambiguous": {}, "unmatched_ref": 0}
     if ref is not None:
         split_ref, m = match_ref(items, ref)
-    excluded = {group[i] for i in ref_excluded(split_ref, m, ref_exclude)}
+    out_ids = ref_excluded(split_ref, m, ref_exclude)
+    by_db: set[int] = set()
+    if ref is not None:
+        # 세트와 맞지 않아도(카메라 키를 바꿔 이름이 바뀜) DB 의 분할은 그대로다 — 학습에 test 그림이 섞이는 것보다 덜 쓰는 편이 낫다
+        by_db = {r["id"] for r in items if r.get("split") == ref_exclude and r["id"] not in out_ids}
+    excluded = {group[i] for i in out_ids | by_db}
     counts: dict[int, collections.Counter] = collections.defaultdict(collections.Counter)
     for r in items:
         g = group[r["id"]]
@@ -311,7 +318,8 @@ def plan(items: list[dict], classes: list[str], names: list[str], *, ref: dict[s
             counts[g][names[b.cls]] += 1
     fold_of = assign_folds(dict(counts), k, seed) if counts else {}
     return {"group": group, "split_ref": split_ref, "excluded": excluded, "fold_of": fold_of,
-            "unmatched_ref": m["unmatched_ref"], "by_name": m["by_name"], "ambiguous": m["ambiguous"]}
+            "unmatched_ref": m["unmatched_ref"], "by_name": m["by_name"], "ambiguous": m["ambiguous"],
+            "by_db": len(by_db)}
 
 
 def build(items: list[dict], meta: dict, classes: list[str], p: dict, *, out: Path | None, pad: float, quality: int,
@@ -421,7 +429,7 @@ def summary(rows: list[dict], classes: list[str], k: int, meta: dict, p: dict) -
             "groups": {f: len({r["group"] for r in rs if str(r["fold"]) == f}) for f in folds},
         }
     return {"classes": table, "crops": len(rows), "excluded_groups": len(p["excluded"]),
-            "unmatched_ref": p["unmatched_ref"], "ref_by_name": p.get("by_name", 0),
+            "unmatched_ref": p["unmatched_ref"], "ref_by_name": p.get("by_name", 0), "excluded_by_db": p.get("by_db", 0),
             "ref_ambiguous": {str(i): c for i, c in sorted(p.get("ambiguous", {}).items())}}
 
 
@@ -436,6 +444,9 @@ def describe(s: dict, classes: list[str], k: int) -> str:
     out.append(f"(fold 칸은 크롭/그룹 수. 합 {s['crops']}개, test 로 뺀 그룹 {s['excluded_groups']}개)")
     if s["unmatched_ref"]:
         out.append(f"[알림] 기준 세트의 그림 {s['unmatched_ref']}장은 지금 DB 의 승인 이미지에 없습니다 — 그새 바뀐 이미지일 수 있습니다")
+    if s.get("excluded_by_db"):
+        out.append(f"[알림] {s['excluded_by_db']}장은 기준 세트에서 찾지 못했지만 지금 DB 의 분할이 뺄 분할이라 그 그룹을 test 로 뺐습니다"
+                   " — 카메라 키를 바꿔 이름이 바뀐 그림일 수 있습니다")
     if s.get("ref_by_name"):
         out.append(f"[알림] {s['ref_by_name']}장은 경로가 세트를 만들 때와 달라(원본을 옮김) 원래 이름으로만 맞췄습니다 — 이름이 한 장 "
                    "대 한 장일 때만")

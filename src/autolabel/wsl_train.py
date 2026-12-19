@@ -487,12 +487,22 @@ def _copy_to_wsl(cfg: Config, s: WslSettings, job) -> dict | None:
 
 
 def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
-    """WSL 에서 학습한다. job 은 jobs.Job — 중단 요청을 보려고 받는다."""
+    """WSL 에서 학습한다. job 은 jobs.Job — 중단 요청을 보려고 받는다.
+
+    세트 잠금(`trainer.dataset_lock`)은 만들기·복사부터 **WSL 학습이 끝날 때까지** 쥔다 — 이어 학습도 체크포인트를 고를 때부터(2026-12-19
+    3차 리뷰 P2-04: 전에는 복사까지만 쥐어, 학습하는 동안 다른 프로세스(명령줄·둘째 서버)가 같은 세트를 다시 만들고 WSL 사본을 덮어
+    도는 학습이 다른 그림을 읽었다). 잠금은 이 프로세스의 것이라 서버를 죽이면 풀리고 WSL 학습은 계속 돈다(그때는 STOP 파일 — 루트
+    CLAUDE.md 'WSL 학습'). `train_wsl.py` 를 직접 부르는 길(DetectView)은 이 잠금을 모른다."""
     ok, why = check(cfg)
     if not ok:
         raise RuntimeError(why)
     s = WslSettings.from_cfg(cfg)
+    with dataset_lock(cfg):
+        return _train_locked(cfg, store, job, s, resume)
 
+
+def _train_locked(cfg: Config, store: Store, job, s: WslSettings, resume: bool) -> dict:
+    """`train` 의 본체 — 세트 잠금(dataset_lock)을 쥔 채로 부른다."""
     if resume:
         point = find_resume(cfg)
         if point is None:
@@ -508,17 +518,15 @@ def train(cfg: Config, store: Store, job, *, resume: bool = False) -> dict:
                 "--name", point.run_dir.name, "--resume", "--workers", str(s.workers)]
     else:
         args = train_cmd(cfg, s)     # 넘길 수 없는 값이면 빌드·복사 전에 멈춘다
-        # 만들고 WSL 로 복사하는 동안 세트를 잠근다 — 다른 프로세스(명령줄·다른 서버)가 그 사이 세트를 다시 만들어 반쪽을 복사하지
-        # 않게(trainer.dataset_lock). WSL 학습은 복사한 사본을 읽으니 잠금은 복사까지다
-        with dataset_lock(cfg):
-            print(f"1/3 데이터셋 만드는 중 (DB -> {cfg.dataset}) ...", flush=True)
-            report = build_dataset(cfg, store)
-            print(report.summary(), flush=True)
-            if job is not None and job.cancel_requested:
-                return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
+        # 세트 잠금은 train 이 쥐었다 — 만들기·복사·학습 내내(다른 프로세스가 반쪽을 복사하거나 도는 학습의 사본을 덮지 않게)
+        print(f"1/3 데이터셋 만드는 중 (DB -> {cfg.dataset}) ...", flush=True)
+        report = build_dataset(cfg, store)
+        print(report.summary(), flush=True)
+        if job is not None and job.cancel_requested:
+            return {"stopped_early": True, "note": "학습 시작 전에 중단했습니다.", "where": "wsl"}
 
-            print(f"\n2/3 WSL 로 복사 중 ({s.dataset}) ...", flush=True)
-            copy = _copy_to_wsl(cfg, s, job)
+        print(f"\n2/3 WSL 로 복사 중 ({s.dataset}) ...", flush=True)
+        copy = _copy_to_wsl(cfg, s, job)
         if copy is None:
             return {"stopped_early": True, "note": "복사 중에 중단했습니다.", "where": "wsl"}
         borrowed = bool(report.val_borrowed or copy.get("val_borrowed"))

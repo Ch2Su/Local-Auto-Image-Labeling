@@ -349,6 +349,66 @@ def test_a_registry_broken_as_utf8_neither_stops_the_server_nor_gets_overwritten
     assert added.read_bytes() == broken and not (root / "data" / "cones").exists()
 
 
+def test_a_registry_of_the_wrong_shape_neither_stops_the_server_nor_gets_overwritten(root, template, monkeypatch, capsys):
+    """목록 파일의 꼴이 다르면(`projects: 42`·글자·맨 위가 목록) 서버는 그 파일만 건너뛰고 뜨고, 새 프로젝트 만들기는 그 파일을 덮지
+    않고 멈춘다 (2026-12-19 3차 리뷰 P3-01) — 전에는 42 면 TypeError 로 서버가 안 떴고, 글자면 글자마다 한 줄로 다시 썼고, 맨 위가
+    목록이면 통째로 덮었다."""
+    added = root / "data" / "projects_added.yaml"
+    added.parent.mkdir(parents=True, exist_ok=True)
+    for text in ("projects: 42\n", "projects: abc\n", "- name: other\n  title: x\n"):
+        added.write_text(text, encoding="utf-8")
+        assert [p.name for p in load_projects(root / "projects.yaml")] == ["visible"]
+        with pytest.raises(ValueError, match="꼴이 프로젝트 목록"):
+            make_o365_project(root, template, monkeypatch)
+        assert added.read_text(encoding="utf-8") == text and not (root / "data" / "cones").exists()
+    assert "목록이어야 합니다" in capsys.readouterr().out
+
+
+def test_two_programs_registering_at_once_keep_both_lines(root, monkeypatch):
+    """목록 파일에 한 줄을 더하는 동안 옆 잠금 파일을 쥔다 (3차 리뷰 P2-08) — 서버 둘(또는 서버와 명령줄)이 동시에 만들면 둘 다 옛 목록을
+    읽고 제 줄만 더해, 먼저 쓴 쪽의 줄이 사라졌다. 다른 쪽(여기서는 다른 스레드가 따로 연 잠금 — OS 잠금은 열기마다다)이 쥔 동안은
+    기다렸다가 그 쪽이 쓴 목록에 더하고, 끝내 못 쥐면 FolderBusy(서버 409)."""
+    import threading
+
+    from autolabel import projects as projects_mod
+    from autolabel.folder_lock import FolderBusy, hold
+
+    added = root / "data" / "projects_added.yaml"
+    added.parent.mkdir(parents=True, exist_ok=True)
+    lock = added.with_name(added.name + ".lock")
+    held, release = threading.Event(), threading.Event()
+
+    def other() -> None:                              # 다른 프로그램 — 잠금을 쥔 채 제 줄을 쓴다
+        with hold(lock, "busy"):
+            held.set()
+            release.wait(10)
+            projects_mod._register_locked(added, "first", "먼저", "data/first/project.yaml")
+
+    th = threading.Thread(target=other, daemon=True)
+    th.start()
+    try:
+        assert held.wait(10)
+        done = threading.Event()
+        mine = threading.Thread(target=lambda: (projects_mod._register(added, "second", "나중", "data/second/project.yaml"),
+                                                done.set()), daemon=True)
+        mine.start()
+        assert not done.wait(0.3)                     # 쥔 동안은 기다린다
+        release.set()
+        th.join(10)
+        mine.join(10)
+        assert done.is_set()
+    finally:
+        release.set()
+    items = yaml.safe_load(added.read_text(encoding="utf-8"))["projects"]
+    assert [it["name"] for it in items] == ["first", "second"]
+
+    monkeypatch.setattr(projects_mod, "REGISTER_WAIT_S", 0.2)
+    with hold(lock, "busy"):
+        with pytest.raises(FolderBusy, match="프로젝트 목록"):
+            projects_mod._register(added, "third", "셋째", "data/third/project.yaml")
+    assert [it["name"] for it in yaml.safe_load(added.read_text(encoding="utf-8"))["projects"]] == ["first", "second"]
+
+
 def test_the_checkpoint_info_cache_survives_two_requests_evicting_at_once(tmp_path, monkeypatch):
     """미리 보기 캐시(`read_info_cached`)는 요청 스레드 여럿이 고친다 — 둘이 같은 첫 키를 내보내려 하면 전에는 둘째가 KeyError
     (2026-11-29, Gemini 리뷰). 사전의 pop 을 느리게 해 그 틈을 넓힌다."""
@@ -442,6 +502,66 @@ def test_failed_create_leaves_nothing_behind(root, template, monkeypatch):
         create_project(name="keep", title="", weights="weights/m.pt", picks=[{"name": "car", "model": 2}],
                        template=template.cfg, projects=[template])
     assert (root / "data" / "keep" / "x.txt").read_text() == "mine"
+
+
+def test_create_refuses_weights_that_changed_after_their_classes_were_read(root, template, monkeypatch, tmp_path):
+    """화면이 클래스를 읽은 뒤(지문 sha256) 가중치 파일이 바뀌었으면 만들지 않는다 — picks 의 모델 번호는 읽은 파일의 것이라, 바뀐
+    파일의 그 번호는 다른 클래스다(2026-12-19 3차 리뷰 P1-03). 클래스를 읽는 사이·복사하는 사이 바뀐 것도 막는다(지문 없는 옛
+    요청도). 어느 경우든 폴더·목록을 남기지 않는다."""
+    import hashlib
+
+    from autolabel import projects
+
+    w = root / "weights" / "m.pt"
+    w.write_bytes(b"coco-v1")
+    seen = hashlib.sha256(b"coco-v1").hexdigest()
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"m.pt": COCO, "best.pt": COCO}))
+    picks = [{"name": "car", "model": 2}]
+
+    def nothing_left(name):
+        assert not (root / "data" / name).exists() and not (root / "models" / name).exists()
+        assert not (root / "data" / "projects_added.yaml").exists()
+
+    w.write_bytes(b"o365-v2")                                          # 읽은 뒤 다른 모델로 바뀌었다
+    with pytest.raises(projects.WeightsChanged, match="클래스를 읽은 뒤 바뀌었습니다"):
+        create_project(name="p1", title="", weights="weights/m.pt", picks=picks, template=template.cfg,
+                       projects=[template], expect_sha256=seen)
+    nothing_left("p1")
+
+    w.write_bytes(b"coco-v1")
+    real = fake_reader({"m.pt": COCO, "best.pt": COCO})
+
+    def swap_while_reading(path):                                      # 클래스를 읽는 사이 바뀐다(지문 없는 옛 요청)
+        out = real(path)
+        Path(path).write_bytes(b"swapped")
+        return out
+
+    monkeypatch.setattr(classmap, "read_model_info", swap_while_reading)
+    with pytest.raises(projects.WeightsChanged):
+        create_project(name="p2", title="", weights="weights/m.pt", picks=picks, template=template.cfg, projects=[template])
+    nothing_left("p2")
+
+    src = tmp_path / "elsewhere" / "best.pt"                           # weights/ 밖 — 복사하는 사이 바뀐다
+    src.parent.mkdir()
+    src.write_bytes(b"trained")
+    monkeypatch.setattr(classmap, "read_model_info", real)
+    real_copy = projects._copy_bytes
+
+    def copy_then_swap(a, b):
+        Path(a).write_bytes(b"retrained")
+        real_copy(a, b)
+
+    monkeypatch.setattr(projects, "_copy_bytes", copy_then_swap)
+    with pytest.raises(projects.WeightsChanged):
+        create_project(name="p3", title="", weights=str(src), picks=picks, template=template.cfg, projects=[template],
+                       expect_sha256=hashlib.sha256(b"trained").hexdigest())
+    nothing_left("p3")
+
+    monkeypatch.setattr(projects, "_copy_bytes", real_copy)            # 같은 파일 — 그대로 만들고 그 지문을 적는다
+    w.write_bytes(b"coco-v1")
+    project, _ = create_project(name="p4", title="", weights="weights/m.pt", picks=picks, template=template.cfg,
+                                projects=[template], expect_sha256=seen)
+    assert project.cfg.get("project.start_sha256") == seen
 
 
 # ───────────────────────────── 서버 ─────────────────────────────
@@ -689,6 +809,51 @@ def test_change_model_writes_nothing_when_it_should_not(root, template, monkeypa
     tstore.set_classes(["person", "car"], drop_extra=True)
     with pytest.raises(ValueError, match="앞에서부터 다릅니다"):
         projects.plan_change(template.cfg, tstore, weights="weights/yolo26n.pt")
+
+
+def test_change_model_refuses_weights_that_changed_after_their_classes_were_read(root, template, monkeypatch, tmp_path):
+    """시작 모델 바꾸기도 화면이 클래스를 읽은 파일인지 지문으로 본다(3차 리뷰 P1-03) — 미리 보기는 캐시(크기·수정 시각)로 읽어, 같은
+    크기의 다른 파일이면 옛 클래스로 그린 채였다. 다르면 설정·DB·사본 모두 그대로. 해시를 잰 뒤 복사하는 사이 바뀐 사본도 설정에 적지
+    않고 지운다. 미리 보기는 지문을 돌려준다."""
+    import hashlib
+    import os
+
+    from autolabel import projects
+
+    project, o365 = coco_project(root, template, monkeypatch, tmp_path)
+    cfg = project.cfg
+    store = Store(cfg.db)
+    picks = [{"model": 0, "name": "walker"}, {"model": 2, "name": "cone"}]
+    seen = projects.plan_change(cfg, store, weights=str(o365))["sha256"]
+    assert seen == hashlib.sha256(b"o365-weights").hexdigest()
+
+    def snapshot():
+        return (cfg.path.read_bytes(), store.get_classes(), start_copies(cfg))
+
+    before = snapshot()
+    st = o365.stat()
+    o365.write_bytes(b"o365-other!!")                                  # 같은 크기·같은 시각 — 캐시는 옛 클래스를 준다
+    os.utime(o365, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with pytest.raises(projects.WeightsChanged):
+        projects.change_model(cfg, store, weights=str(o365), picks=picks, expect_sha256=seen)
+    assert snapshot() == before
+
+    o365.write_bytes(b"o365-weights")
+    real = projects._copy_bytes
+
+    def copy_then_swap(src, dest):
+        Path(src).write_bytes(b"retrained")
+        real(src, dest)
+
+    monkeypatch.setattr(projects, "_copy_bytes", copy_then_swap)
+    with pytest.raises(projects.WeightsChanged):
+        projects.change_model(cfg, store, weights=str(o365), picks=picks, expect_sha256=seen)
+    assert snapshot() == before                                        # 바뀐 사본(임시 파일)을 바꿔 끼우지 않고 지웠다
+
+    monkeypatch.setattr(projects, "_copy_bytes", real)
+    o365.write_bytes(b"o365-weights")
+    out = projects.change_model(cfg, store, weights=str(o365), picks=picks, expect_sha256=seen)
+    assert out["added"] == ["cone"] and cfg.get("project.model_history")[-1]["sha256"] == seen
 
 
 def test_change_model_finishes_when_classes_txt_cannot_be_written(root, template, monkeypatch, tmp_path):
@@ -1304,6 +1469,40 @@ def test_server_changes_the_start_model(multi, root, monkeypatch):
     assert cur["base"] == "weights/yolo26n.pt" and cur["class_map"] == {"Traffic cone": "cone"}
     assert multi.post("/p/cones/api/classes", json={"name": "traffic cone"}).status_code == 400
     assert multi.get("/p/visible/api/state").json()["classes"] == ["car", "person"]
+
+
+def test_server_answers_409_when_the_weights_changed_after_inspect(multi, root, monkeypatch):
+    """서버도 지문을 견준다(3차 리뷰 P1-03) — inspect·미리 보기가 sha256 을 돌려주고, 만들기·바꾸기가 그것을 실어 오면 다른 파일일 때
+    409(아무것도 안 만들고 안 바꾼다). 맞으면 그대로 된다."""
+    import hashlib
+
+    from autolabel import projects
+
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    info = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    assert info["sha256"] == hashlib.sha256(w.read_bytes()).hexdigest()
+    body = {"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt", "sha256": info["sha256"],
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    w.write_bytes(b"another model")
+    r = multi.post("/api/projects", json=body)
+    assert r.status_code == 409 and "클래스를 읽은 뒤 바뀌었습니다" in r.json()["detail"]
+    assert not (root / "data" / "cones").exists()
+    w.write_bytes(b"o365")
+    assert multi.post("/api/projects", json=body).status_code == 200
+
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(classmap, "read_model_info", fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO}))
+    monkeypatch.setattr(projects, "_info_cache", {})
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()
+    assert plan["sha256"] == hashlib.sha256(b"coco").hexdigest()
+    put = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}], "sha256": plan["sha256"]}
+    coco.write_bytes(b"other")
+    r = multi.put("/p/cones/api/model", json=put)
+    assert r.status_code == 409 and "클래스를 읽은 뒤 바뀌었습니다" in r.json()["detail"]
+    assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone"]
+    coco.write_bytes(b"coco")
+    assert multi.put("/p/cones/api/model", json=put).status_code == 200
 
 
 def test_get_model_names_the_start_model_the_way_its_read_answers(root, cfg, store, monkeypatch, tmp_path):

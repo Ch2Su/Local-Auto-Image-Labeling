@@ -290,6 +290,29 @@ def test_reset_clears_unapproved_images_even_with_nothing_approved(cfg, store, a
     assert set(db_splits(store).values()) == {None} and set(db_groups(store).values()) == {None}
 
 
+def test_reset_clears_an_image_approved_after_the_list_was_read(cfg, store, add_image, singles, monkeypatch):
+    """다시 나누기가 승인 목록을 읽은 뒤 승인된 이미지도 옛 분할을 남기지 않는다 (2026-12-19 3차 리뷰 P2-03) — 전에는 다시 나눌 목록에도,
+    '승인 아님' 비우기에도 들지 않아 리셋 전 test 분할이 그대로 남았다(학습한 장이 평가로·평가 장이 그대로). 그 장은 분할 없이 남아
+    다음 분할이 새로 나눈다."""
+    ids = singles(30)
+    ensure_splits(cfg, store)
+    late = next(i for i, s in db_splits(store).items() if s == "test")
+    store.set_status(late, "pending")
+    real = store.approved_class_counts
+
+    def read_then_approve(*a, **k):
+        items = real(*a, **k)
+        store.set_status(late, "approved")                  # 목록을 읽은 바로 뒤에 승인했다
+        return items
+
+    monkeypatch.setattr(store, "approved_class_counts", read_then_approve)
+    assign, rep = ensure_splits(cfg, store, reset=True)
+    assert late not in assign and db_splits(store)[late] is None and db_groups(store)[late] is None
+    monkeypatch.setattr(store, "approved_class_counts", real)
+    assign, _ = ensure_splits(cfg, store)
+    assert assign[late] in ("train", "val", "test") and len(assign) == len(ids)
+
+
 def test_the_split_score_weighs_image_counts_without_any_box():
     """박스가 하나도 없으면(배경만) 장수 몫의 무게가 0 이라 어느 배정이든 점수가 0 으로 같았다 (2026-12-09 Gemini 묶음 15 P3) —
     흔들어 본 배정 가운데 장수 비율에 가까운 것을 고르게 무게는 1 을 남긴다."""

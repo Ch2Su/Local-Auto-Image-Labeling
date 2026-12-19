@@ -45,6 +45,7 @@ from .config import ROOT, Config, resolve
 from .config import write_classes_txt as write_classes_txt_file
 from .paths import APP
 from .export import default_export_dir, export_yolo
+from .folder_lock import FolderBusy
 from .health import GRID as HEALTH_GRID
 from .health import SCOPES as HEALTH_SCOPES
 from .health import cell_images as health_cell_images
@@ -235,6 +236,9 @@ class ProjectIn(BaseModel):
     title: str = Field(default="", max_length=200)
     weights: str = Field(max_length=1024)
     classes: list[ProjectClassIn] = Field(max_length=2000)
+    # 클래스를 읽을 때 받은 가중치 지문(inspect 의 sha256) — classes 의 model 번호는 그 파일의 것이다. 다르면 409(3차 리뷰 P1-03).
+    # 없으면(옛 화면·도구) 읽기·복사 사이의 변화만 본다
+    sha256: str | None = Field(default=None, max_length=64)
 
 
 class ModelPickIn(BaseModel):
@@ -250,6 +254,9 @@ class ModelChangeIn(BaseModel):
     # 붙일 새 클래스 번호를 이미 쓰는 박스를 그 클래스 박스로 두고 바꾼다 — 미리 보기의 adopt.boxes 번호별 수 {"<번호>": n}(ClassIn 의
     # adopt 와 같다. 바꾸기만 본다). 없는데 그런 박스가 있으면 409
     adopt: dict[int, int] | None = None
+    # 클래스를 읽을 때 받은 가중치 지문(plan 의 sha256 — 바꾸기만 본다). picks 의 model 번호는 그 파일의 것이다 — 다르면 409(3차 리뷰
+    # P1-03). 없으면(옛 화면) 전처럼
+    sha256: str | None = Field(default=None, max_length=64)
 
 
 class PredictIn(BaseModel):
@@ -1988,7 +1995,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             with jobs.idle(), class_lock:
                 summary = _projects.change_model(cfg, store, weights=payload.weights,
                                                  picks=[p.model_dump() for p in payload.picks],
-                                                 drop_aliases=payload.drop_aliases, adopt=payload.adopt)
+                                                 drop_aliases=payload.drop_aliases, adopt=payload.adopt,
+                                                 expect_sha256=payload.sha256)
         except _projects.ModelAdopts as exc:
             # 붙일 새 번호를 이미 쓰는 박스가 있는데 확인한 수(adopt)가 없거나 지금 센 것과 다르다 — 아무것도 바꾸지 않았다(설정 파일을
             # 되돌리고 이번에 복사한 가중치도 지운 뒤). 클래스 더하기와 같은 409
@@ -1996,7 +2004,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc
-        except (_projects.NotEditable, _projects.ConfigChanged) as exc:
+        except (_projects.NotEditable, _projects.ConfigChanged, _projects.WeightsChanged) as exc:
             raise HTTPException(409, str(exc)) from exc
         except _projects.ConfigWriteFailed as exc:
             # 설정 파일을 못 썼다 — 아무것도 바꾸지 않았다고 알린다(2026-12-04 다시 리뷰: 전에는 맨 500 인데 DB 에는 클래스가 붙었다)
@@ -2856,7 +2864,13 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"path": payload.path.strip().strip('"').strip("'").strip(), "file": path.name,
+        try:
+            sha = _projects.sha256_cached(path)         # 만들기가 견주는 지문 — 읽은 클래스가 이 파일의 것이다(3차 리뷰 P1-03)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(400, f"{path.name} 을 읽지 못했습니다({exc})") from exc
+        return {"path": payload.path.strip().strip('"').strip("'").strip(), "file": path.name, "sha256": sha,
                 "size": path.stat().st_size, "task": info["task"], "arch": info["arch"], "nc": info["nc"],
                 "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())]}
 
@@ -2865,8 +2879,9 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
         try:
             p, summary = _projects.create_project(
                 name=payload.name, title=payload.title, weights=payload.weights,
-                picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=known)
-        except FileExistsError as exc:
+                picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=known,
+                expect_sha256=payload.sha256)
+        except (FileExistsError, _projects.WeightsChanged, FolderBusy) as exc:     # FolderBusy — 목록 파일을 다른 프로그램이 쓰는 중
             raise HTTPException(409, str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc

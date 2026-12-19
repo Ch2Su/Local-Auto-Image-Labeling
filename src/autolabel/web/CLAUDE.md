@@ -57,7 +57,9 @@
 - **시작 모델 창(`web/project.js`)의 다시 열기·읽기 규칙은 `mcRefresh`·`mcReadChosen`·`mcRead` 위의 주석에 있다 — 고치기 전에 읽을 것**
   (`tests/test_js_project.py`·`tests/test_js_modal.py`). 요점: 코드가 채워 읽은 지금 시작 모델은 사람이 다시 읽어도 고른 것이 아니다
   (`MC.filled`), 바꾸기가 끝난 뒤 다시 여는 창에는 **사람이 고친 줄과 지울 별칭만** 다시 얹는다(`mcRead(…, true)`), **'바꾸기' 는 미리
-  보기가 답한 본문(`MC.planFor`)이 지금 고른 것(`mcBody()`)과 같을 때만 켜지고 보낸다**(`mcRenderFoot`·`mcApply`).
+  보기가 답한 본문(`MC.planFor`)이 지금 고른 것(`mcBody()`)과 같을 때만 켜지고 보낸다**(`mcRenderFoot`·`mcApply`). 새 프로젝트·시작 모델
+  창은 클래스를 읽은 답의 `sha256` 을 `NP.sha`·`MC.sha` 에 두고 만들기·바꾸기에 싣는다(읽기가 실패하거나 창을 새로 열면 비운다 — 서버는
+  지금 파일이 다르면 409. `MC.sha` 는 `mcBody` 에 넣지 않는다 — 미리 보기 본문 견주기와 상관없게, 3차 리뷰 P1-03).
 - 상단 수치(`#counts`)는 한 줄이고 넘치는 칸은 통째로 빠진다 — 수치를 더하면 핵심인지 `.minor`(먼저 빠짐)인지 정할 것. 위 줄
   (`.stage-head`)에 단추를 더하면 1024px 창(가운데 504px)에서 '맞춤' 이 보이는지 볼 것.
 - **오른쪽 칸의 높이(style.css `.sec.grow`·`.hist-list`)** — 박스 칸이 남는 높이를 갖고 변경 내역·예측 목록이 먼저 줄어든다. **오른쪽에

@@ -260,6 +260,32 @@ def test_a_row_that_changed_after_planning_undoes_the_new_names(cfg, store, cams
     assert not (cfg.db.parent / "backups" / LOG_NAME).exists()
 
 
+def test_splits_assigned_after_planning_stop_the_move(cfg, store, cams, frame):
+    """계획(plan_move)과 쓰기 사이에 분할이 정해지면 아무것도 바꾸지 않는다 (2026-12-19 3차 리뷰 P2-02) — 전에는 쓰기가 경로·카메라만
+    다시 보아, 옮기는 장이 train 이 되거나(그 장의 분할이 바뀜) 새 카메라의 다른 장이 val 이 되면(옮긴 train 장과 함께) 한 카메라가 두
+    분할에 걸쳤다(학습한 장면이 평가로 샌다). 미배정 장끼리·같은 분할끼리는 그대로 간다."""
+    go = frame("cam-01", "164428", status="approved")
+    there = frame("cam-02", "101010", status="approved")
+    cases = (
+        (None, [(go, "train")]),                       # 미배정으로 계획했는데 옮기는 장이 train 이 됐다
+        ("train", [(there, "val")]),                   # train 장을 미배정 카메라로 계획했는데 그 카메라의 장이 val 이 됐다
+    )
+    for planned, change in cases:
+        store.set_splits([(go, planned), (there, None)])
+        plan = plan_move(cfg, store, [go], "cam-02", cams)
+        assert plan.items[0].split == planned
+        store.set_splits(change)                                       # 그사이 분할을 정했다(split.py)
+        before = row(store, go)
+        with pytest.raises(RuntimeError, match="분할"):
+            apply_move(cfg, store, plan, cams, log=lambda _: None)
+        assert unchanged(store, go, before)
+        assert not (cfg.unlabeled / "cam-02" / "20261115" / Path(before["path"]).name.replace("cam-01", "cam-02")).exists()
+        assert not (cfg.db.parent / "backups" / LOG_NAME).exists()
+    store.set_splits([(go, "val"), (there, "val")])                    # 같은 분할로 정해진 것은 계획대로 간다
+    assert move(cfg, store, cams, [go], "cam-02")["rows"]
+    assert row(store, go)["camera"] == "cam-02"
+
+
 def test_a_mask_template_made_from_the_image_follows_it(cfg, store, cams, frame):
     go = frame("cam-01")
     tid, _ = store.save_mask_template("화면 A", [(0.1, 0.1, 0.2, 0.2)], width=1920, height=1080, image_id=go, camera="cam-01")

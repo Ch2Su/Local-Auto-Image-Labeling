@@ -396,15 +396,63 @@ def wsl_resume(cfg, run: Path, monkeypatch, now: dict, *, stopped: bool = False)
 
     def stream(cmd, job, on_cancel=None, keep_cancel=None):
         started.append(cmd)
+        if on_cancel is not None:                     # 학습 단계 — 그동안 다른 쪽이 세트를 쥘 수 있는가
+            started.append(("other", other_takes_the_set(cfg)))
         return 0, f"RESULT_DIR=/runs/visible\nSTOPPED={int(stopped)}\n", False
 
     monkeypatch.setattr(wsl_train, "_stream", stream)
     out = wsl_train.train(cfg, None, SimpleNamespace(cancel_requested=False), resume=True)
-    return out, measured + [("started", len(started))]
+    return out, measured + [("started", sum(1 for c in started if not isinstance(c, tuple)))] + \
+        [c for c in started if isinstance(c, tuple)]
+
+
+def other_takes_the_set(cfg) -> str:
+    """다른 프로세스가 세트 잠금을 쥐어 보는 흉내 — 다른 스레드(OS 잠금은 열기마다다). 'took' 이나 'busy'."""
+    import threading
+
+    from autolabel.folder_lock import FolderBusy
+
+    got: list = []
+
+    def other() -> None:
+        try:
+            with trainer.dataset_lock(cfg):
+                got.append("took")
+        except FolderBusy:
+            got.append("busy")
+
+    th = threading.Thread(target=other, daemon=True)
+    th.start()
+    th.join(10)
+    return got[0] if got else "hung"
 
 
 def then(**kw) -> dict:
     return {"version": trainer.RECORD_VERSION, "fingerprint": "a" * 64, "names": list(CLASSES), "val_borrowed": False, **kw}
+
+
+def test_wsl_training_holds_the_set_until_it_ends(cfg, run, monkeypatch):
+    """WSL 학습은 세트 잠금을 학습이 끝날 때까지 쥔다 — 새 학습(만들기·복사·학습)도 이어 학습(체크포인트 고르기부터)도 (2026-12-19
+    3차 리뷰 P2-04). 전에는 복사가 끝나면 놓아, 학습하는 동안 다른 프로세스가 같은 세트를 다시 만들고 WSL 사본을 덮었다. 끝나면 놓는다."""
+    (run / RUN_DATASET).write_text(json.dumps(then()), encoding="utf-8")
+    _, seen = wsl_resume(cfg, run, monkeypatch, then())
+    assert ("other", "busy") in seen
+    assert other_takes_the_set(cfg) == "took"
+
+    # 새 학습 — 만들기·복사는 대역, 학습 단계에서 다른 쪽이 쥐어 본다
+    monkeypatch.setattr(wsl_train, "train_cmd", lambda cfg, s: ["train"])
+    monkeypatch.setattr(wsl_train, "build_dataset",
+                        lambda cfg, store: SimpleNamespace(summary=lambda: "요약", val_borrowed=False))
+    monkeypatch.setattr(wsl_train, "_copy_to_wsl", lambda cfg, s, job: {"val_borrowed": False})
+    tries: list = []
+
+    def stream(cmd, job, on_cancel=None, keep_cancel=None):
+        tries.append(other_takes_the_set(cfg))
+        return 0, "RESULT_DIR=/runs/visible\nSTOPPED=0\n", False
+
+    monkeypatch.setattr(wsl_train, "_stream", stream)
+    wsl_train.train(cfg, None, SimpleNamespace(cancel_requested=False))
+    assert tries == ["busy"] and other_takes_the_set(cfg) == "took"
 
 
 def test_wsl_resume_refuses_a_copy_with_other_classes(cfg, run, monkeypatch):
@@ -417,7 +465,7 @@ def test_wsl_resume_measures_the_wsl_copy_itself(cfg, run, monkeypatch, capsys):
     """기록 파일끼리가 아니라 지금 WSL 사본을 다시 잰다(저장은 하지 않는다) — 내용이 바뀌었으면 경고하고 이어 간다."""
     (run / RUN_DATASET).write_text(json.dumps(then()), encoding="utf-8")
     _, measured = wsl_resume(cfg, run, monkeypatch, then(fingerprint="b" * 64))
-    assert measured == [False, ("started", 1)]
+    assert measured[:2] == [False, ("started", 1)]
     assert "이 학습을 시작할 때의 세트와 다릅니다" in capsys.readouterr().out
 
 
