@@ -283,10 +283,18 @@ def ckpt_meta(path: Path) -> tuple[int, int] | None:
         return None
     if not isinstance(ckpt, dict):
         return None
-    epoch = int(ckpt.get("epoch", -1))
+    # 칸이 숫자가 아닌(None·글자) 체크포인트는 그 파일만 건너뛴다 — Windows `trainer._read_ckpt_meta` 와 같다(3차 리뷰 P3-02 를 Windows
+    # 에만 고쳤던 것을 4차 리뷰가 짚었다. 정상 체크포인트의 결과는 그대로다)
+    try:
+        epoch = int(ckpt.get("epoch", -1))
+        targs = ckpt.get("train_args") or {}
+        if not isinstance(targs, dict):
+            return None
+        total = int(targs.get("epochs") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
     if epoch < 0 or ckpt.get("optimizer") is None:
         return None  # final_eval 이 지나간 파일 (strip 됨)
-    total = int((ckpt.get("train_args") or {}).get("epochs", 0))
     if total and epoch + 1 >= total:
         return None  # 이미 끝까지 간 학습
     return epoch, total

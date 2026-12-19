@@ -480,3 +480,19 @@ WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 �
   둘은 옛 꼴로 부르게 고쳐 다시 돌려 본래 버그(그사이 지운 박스로 빈 라벨·옛 캐시를 그대로 씀)로 실패하는 것을 봤다. 목록 경합
   테스트는 옛 코드에 `_register_locked` 가 없어 실패한다(옛 코드에는 잠금이 아예 없다). 화면은 node 로만 봤다(브라우저로 누르지 않았다).
   실제 DB·WSL·학습은 건드리지 않았다. 이 PC 전체 2,283 passed·건너뜀 0.
+- **Gemini 4차 리뷰(`468ca1f` 기준) 20건(2026-12-19 — 사용자 'Minor ones too')** — 코드로 확인한 9건: 3차 P2-02 의 몇 장 옮기기 검사가
+  이미 두 분할에 걸친 카메라로 미배정 장을 옮기는 것까지 막음(옮기는 장이 분할을 더할 때만), WSL 의 체크포인트 칸 검사가 숫자 아닌 값에서
+  멈춤(`ckpt_meta` — Windows 짝은 3차에 고쳤다), 클래스를 읽은 **뒤에** 잰 지문이 옛 클래스와 새 파일을 함께 냄(`projects.info_and_sha` — 읽기
+  앞뒤로 잰다), `test_baseline --data` 지문이 `ignore/` 그림을 안 봄, `auto_capture` 가 목록 뒤 사라진 영상에서 멈춤, 되돌리기 409 뒤 다시 읽기의
+  실패가 처리 안 된 거부로 샘, `merge_class` 가 쓰기 안에서 클래스 목록을 다시 안 봄, ITS·등록 파일에 없는 카메라의 크롭·시트가
+  `local_only`·AI Hub 시트로 안 감(`label_qa_claude.held_rule` 하나로), 바깥 앱에 422·400 처리기가 없어 NaN 이 500. 작은 것 11건: 409
+  `weights_changed` 뒤 같은 옛 지문으로 다시 누름, `build_subset_dataset` 의 클래스 번호 빈 자리·보기만의 빌린 val 알림, ITS 의 http(s) 밖
+  넘겨주기·꼴이 다른 캐시·`events_last.json` 바꿔 끼우기, 카메라 폴더 밖 라벨 링크, `prune_seed_json` 의 Ctrl+C, `mask_images` 의 못 읽는 그림·
+  대조 그림 실패, `label_qa_claude` 키의 대소문자, `label_qa`·`eval_refiner a0` 의 검출 모델 확인, 잠금을 지원하지 않는 디스크를 '다른 쪽이 쥠'
+  으로 읽음(`folder_lock._CONTENDED`), Windows 장치 이름(`con` 등)의 프로젝트, 만든 뒤 앱을 띄우지 못한 프로젝트(지우지 않고 500 으로 말한다).
+  새 테스트와 고친 테스트를 `468ca1f` 의 임시 worktree 에서 돌려 36개가 실패하고 `test_js_conflict`·`test_js_project` 가 하네스째(28개) 오류인
+  것을 봤다. 그 가운데 ITS 받기 세 개(`test_download_opens_only_web_addresses`·`rejects_non_mp4`·`rejects_cut_short_transfer`)는 대역을
+  `_OPENER` 에 거는데 옛 코드에 그것이 없어 실패하는 것이고, `mask_images` 의 '그림 아님' 은 옛 코드도 멈추되 글이 달라 실패한다. **Ctrl+C
+  테스트는 처음에 옛 코드에서 새어 나온 KeyboardInterrupt 가 pytest 실행 전체를 멈췄다** — 뒤 파일이 안 돌아 결과가 잘려 보였으니, 그 예외를
+  테스트의 실패로 바꿔 다시 돌렸다(되돌리기를 다시 망가뜨려도 다른 테스트를 가리지 않게). 새 상수를 `test_js_modal` 의 `PROJECT_CONSTS` 에
+  빠뜨려 전체 실행에서 세 개가 실패한 것을 고쳤다. 화면은 node 로만 봤다(브라우저로 누르지 않았다). 실제 DB·WSL·학습은 건드리지 않았다. 이 PC 전체 2,316 passed·건너뜀 0.

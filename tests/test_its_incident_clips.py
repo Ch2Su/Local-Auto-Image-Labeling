@@ -45,7 +45,7 @@ def test_cam_id_keeps_the_ids_seen_so_far():
 def test_download_opens_only_web_addresses(tmp_path, monkeypatch):
     """urllib 은 `file:` 도 연다 — 주소는 API 응답에서 온 글자라 http(s) 만 받는다. 열어 보지도 않는다."""
     opened: list = []
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: opened.append(req))
+    monkeypatch.setattr(T._OPENER, "open", lambda req, timeout=0: opened.append(req))
     for url in ("file:///C:/Windows/win.ini", "ftp://h/1/t", "", "h/1/t"):
         with pytest.raises(ValueError):
             T.download(url, tmp_path / "a.mp4")
@@ -143,7 +143,7 @@ def test_scrub_removes_key(monkeypatch):
 
 
 class R:
-    """urlopen 의 대역 — 연결이 끊겨도 read(n) 가 오류 없이 b"" 를 주는 것까지 진짜와 같다."""
+    """`_OPENER.open`(urlopen 과 같은 꼴)의 대역 — 연결이 끊겨도 read(n) 가 오류 없이 b"" 를 주는 것까지 진짜와 같다."""
     def __init__(self, data, length=None):
         self.data, self.i = data, 0
         self.headers = {} if length is None else {"Content-Length": str(length)}
@@ -156,21 +156,21 @@ MP4 = b"\x00\x00\x00\x20ftypisom" + b"x" * 100
 
 
 def test_download_rejects_non_mp4(tmp_path, monkeypatch):
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(b"<html>not found</html>"))
+    monkeypatch.setattr(T._OPENER, "open", lambda req, timeout=0: R(b"<html>not found</html>"))
     with pytest.raises(ValueError):
         T.download("https://h/1/t", tmp_path / "a.mp4")
     assert list(tmp_path.iterdir()) == []
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4))
+    monkeypatch.setattr(T._OPENER, "open", lambda req, timeout=0: R(MP4))
     assert T.download("https://h/1/t", tmp_path / "b.mp4") == 112 and (tmp_path / "b.mp4").is_file()
 
 
 def test_download_rejects_cut_short_transfer(tmp_path, monkeypatch):
     """12-12: 2 MB 영상이 32 KB 로 끊겨 받아졌는데 오류가 없었다(mp4 머리·길이는 멀쩡해 보였다) — 서버가 알린 길이와 견준다."""
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4, length=2030977))
+    monkeypatch.setattr(T._OPENER, "open", lambda req, timeout=0: R(MP4, length=2030977))
     with pytest.raises(ValueError, match="덜 받았습니다"):
         T.download("https://h/1/t", tmp_path / "a.mp4")
     assert list(tmp_path.iterdir()) == []
-    monkeypatch.setattr(T.urllib.request, "urlopen", lambda req, timeout=0: R(MP4, length=len(MP4)))
+    monkeypatch.setattr(T._OPENER, "open", lambda req, timeout=0: R(MP4, length=len(MP4)))
     assert T.download("https://h/1/t", tmp_path / "b.mp4") == len(MP4)
 
 
@@ -216,3 +216,72 @@ def test_a_poisoned_cache_left_by_the_old_version_is_fetched_again(tmp_path, mon
     obj, called = T.load_list("its", cache, refresh=False)
     assert called is True and calls == ["cctvInfo"] and [c["id"] for c in T.parse_cams(obj, "its")] == ["999002"]
     assert T.parse_cams(T.json.loads((cache / "list_its_5.json").read_text(encoding="utf-8")), "its")
+
+
+def test_download_follows_redirects_only_to_web_addresses():
+    """넘겨주기(3xx)도 http(s) 로만 — urllib 의 기본 처리기는 `ftp:` 로도 따라갔다(4차 리뷰: 처음 주소만 봤다). 받는 길은 이 처리기를 단
+    `_OPENER` 다. 연결은 하지 않는다(처리기만 부른다)."""
+    import urllib.request
+
+    h = T._HttpOnlyRedirect()
+    req = urllib.request.Request("https://h/999003/tok")
+    for bad in ("ftp://h/999003/t.mp4", "file:///C:/Windows/win.ini"):
+        with pytest.raises(ValueError, match="http\\(s\\) 가 아닌 곳"):
+            h.redirect_request(req, None, 302, "Found", {}, bad)
+    assert h.redirect_request(req, None, 302, "Found", {}, "https://h2/999003/t.mp4").full_url == "https://h2/999003/t.mp4"
+    assert any(isinstance(x, T._HttpOnlyRedirect) for x in T._OPENER.handlers)
+
+
+@pytest.mark.parametrize("cached", [b'{"response": []}', b'{"response": {"data": [1, "x", null]}}', b'{"response": {"data": 5}}',
+                                    "unreadable"])
+def test_an_odd_or_unreadable_cache_is_fetched_again(tmp_path, monkeypatch, cached):
+    """캐시가 꼴이 다르거나(사전이 아닌 response·줄) 읽지 못하면(OSError) 멈추지 않고 버린 뒤 다시 받는다 — 전에는 JSON 오류만 잡아,
+    꼴이 다른 캐시는 AttributeError, 못 읽는 캐시는 OSError 로 멈췄다(4차 리뷰). 카메라 번호는 지어낸 999… 다."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    p = cache / "list_ex_5.json"
+    if cached == "unreadable":
+        p.write_bytes(_list_body("999008"))
+        real = T.Path.read_bytes
+
+        def deny(self):
+            if self.name == "list_ex_5.json":
+                raise PermissionError(13, "막힘", str(self))
+            return real(self)
+
+        monkeypatch.setattr(T.Path, "read_bytes", deny)
+    else:
+        p.write_bytes(cached)
+    calls = []
+    monkeypatch.setattr(T, "call", lambda path, **kw: calls.append(path) or _list_body("999004"))
+    obj, called = T.load_list("ex", cache, refresh=False)
+    assert called is True and calls == ["cctvInfo"] and [c["id"] for c in T.parse_cams(obj, "ex")] == ["999004"]
+
+
+def test_odd_event_and_camera_rows_are_skipped():
+    """꼴이 다른 응답(사전 아닌 body·response, 사전 아닌 줄)은 그 줄만 버린다 — 전에는 `.get` 에서 AttributeError 로 멈췄다(4차 리뷰)."""
+    assert T.parse_events({"body": []}) == [] and T.parse_events({"body": {"items": 3}}) == []
+    good = {"coordX": 127.0, "coordY": 37.0, "eventType": "교통사고"}
+    assert [e["type"] for e in T.parse_events({"body": {"items": [1, None, "x", good]}})] == ["교통사고"]
+    assert T.parse_cams({"response": "x"}, "ex") == [] and T.parse_cams({"response": {"data": [None]}}, "ex") == []
+
+
+def test_last_events_are_written_whole(tmp_path, monkeypatch):
+    """마지막 돌발 응답(`events_last.json`)은 옆 이름에 다 쓴 뒤 바꿔 놓는다 — 쓰다 멈추면 옛 파일이 그대로고 `.tmp` 도 남지 않는다
+    (4차 리뷰: 그 자리에 바로 써서 반쪽 파일이 남았다)."""
+    p = tmp_path / "cache" / "events_last.json"
+    T.save_atomic(p, b'{"old": 1}')
+    real = T.Path.write_bytes
+
+    def full(self, data):
+        if self.name.endswith(".tmp"):
+            real(self, data[:3])
+            raise OSError(28, "디스크가 찼습니다")
+        return real(self, data)
+
+    monkeypatch.setattr(T.Path, "write_bytes", full)
+    with pytest.raises(OSError):
+        T.save_atomic(p, b'{"new": 2}')
+    assert p.read_bytes() == b'{"old": 1}' and sorted(x.name for x in p.parent.iterdir()) == ["events_last.json"]
+    src = (Path(T.__file__)).read_text(encoding="utf-8")
+    assert 'save_atomic(a.cache / "events_last.json", body)' in src

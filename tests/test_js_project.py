@@ -19,7 +19,7 @@ from helpers import WEB, run_node
 from test_js_parity import find_node, js_const, js_const_lines, js_function
 
 PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan")
-CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_STRIP_RE")
+CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_WIN_DEVICE_RE", "NP_STRIP_RE")
 
 COCO = {0: "person", 1: "bicycle", 2: "car", 3: "motorcycle", 5: "bus", 7: "truck", 9: "traffic light"}
 O365 = {0: "Person", 1: "Car", 2: "Traffic cone", 3: "Truck", 4: "Pickup Truck", 5: "Ambulance", 6: "Fire Truck",
@@ -53,7 +53,9 @@ CASES = [
     (COCO, [{"name": "\U0001F697" * 40, "model": None}]),
     (COCO, [{"name": "\U0001F697" * 65, "model": None}]),
 ]
-PROJECT_NAMES = ["cones", "veh5", "a", "train", "Bad", "has space", "x" * 41, "-x", "ok_name-2", "", "api"]
+PROJECT_NAMES = ["cones", "veh5", "a", "train", "Bad", "has space", "x" * 41, "-x", "ok_name-2", "", "api",
+                 # Windows 장치 이름은 막고(4차 리뷰), 그것으로 시작하기만 하는 이름은 받는다
+                 "con", "nul", "aux", "prn", "com1", "lpt9", "com0", "com10", "console", "nul-2"]
 
 
 def py_plan(names: dict, picks: list[dict]) -> dict:
@@ -80,7 +82,8 @@ def got(tmp_path_factory) -> dict:
         "  return r.problems.length ? { classes: null, aliases: null, problems: r.problems }",
         "                           : { classes: r.classes, aliases: r.aliases, problems: [] }; }),",
         "  names: NAMES.map((n) => npProjectNameProblem(n) === null),",
-        "  consts: { NP_NAME_MAX, NP_PROJECT_MAX, NP_RESERVED, NP_PROJECT_RE: NP_PROJECT_RE.source } };",
+        "  consts: { NP_NAME_MAX, NP_PROJECT_MAX, NP_RESERVED, NP_PROJECT_RE: NP_PROJECT_RE.source,",
+        "            NP_WIN_DEVICE_RE: NP_WIN_DEVICE_RE.source } };",
         "console.log(JSON.stringify(out));",
     ])
     return run_node(node, script, tmp_path_factory.mktemp("np"))
@@ -101,6 +104,16 @@ def test_constants_match(got):
     assert (c["NP_NAME_MAX"], c["NP_PROJECT_MAX"]) == (classmap.NAME_MAX, projects.NAME_MAX)
     assert c["NP_PROJECT_RE"] == projects._NAME.pattern
     assert sorted(c["NP_RESERVED"]) == sorted(projects.RESERVED)
+    assert c["NP_WIN_DEVICE_RE"] == projects.WIN_DEVICE.pattern
+
+
+def test_windows_device_names_are_refused():
+    """Windows 가 장치 이름으로 쓰는 이름(con·nul·com1…)은 프로젝트 이름으로 받지 않는다 — 그 이름의 데이터 폴더를 Windows 에서 못
+    만들어 등록한 뒤 만들기가 깨졌다(4차 리뷰). 그것으로 시작하기만 하는 이름은 받는다."""
+    for n in ("con", "prn", "aux", "nul", "com0", "com9", "lpt1"):
+        assert "Windows 가 장치 이름" in (projects.name_form_problem(n) or ""), n
+    for n in ("console", "com10", "nul-2", "auxiliary"):
+        assert projects.name_form_problem(n) is None, n
 
 
 def test_strip_takes_off_what_the_server_strips(tmp_path):
@@ -361,6 +374,8 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
                "data": {"adopt": {**adopt, "total": 4, "boxes": [{"index": 1, "name": "cone", "n": 4}]}}}
     busy_text = "학습 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요"       # 서버 JobBusy — adopt 가 없는 409
     busy = {"status": 409, "detail": busy_text, "data": {"detail": busy_text}}
+    moved_text = "시작 모델 파일(x.pt)이 화면이 클래스를 읽은 뒤 바뀌었습니다"
+    moved = {"status": 409, "detail": moved_text, "data": {"detail": moved_text, "weights_changed": True}}
     two = {"total": 3, "images": 2, "ids": [4, 5],          # 두 번호 — 번호마다 싣는다(ef1a63c 재검증 aa-3)
            "boxes": [{"index": 1, "name": "cone", "n": 2}, {"index": 2, "name": "bus", "n": 1}]}
     scenes = {
@@ -371,6 +386,7 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
         "declined": {"plan": {**base, "adopt": adopt}, "yes": False, "answer": done},
         "two": {"plan": {**base, "adopt": two}, "yes": True, "answer": done},
         "sha": {"plan": {**base, "adopt": {}}, "yes": True, "answer": done, "sha": "ab12"},   # 읽은 파일의 지문을 싣는다(P1-03)
+        "weights": {"plan": {**base, "adopt": {}}, "yes": True, "answer": moved, "sha": "ab12"},   # 미리 보기 뒤 파일이 바뀌었다
     }
     script = "\n".join([
         "let calls = [], SCENE = null, MC = null;",
@@ -390,6 +406,7 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
         "const loadState = () => log('loadState');",
         "const mcSchedule = () => log('schedule');",
         "const mcRefresh = () => log('refresh');",
+        "const mcRead = (w, keep) => log('read', w, keep);",
         "const PROBLEMS = { insertAdjacentHTML: (where, html) => log('problems', html) };",
         "const $ = (sel) => ({ '#mc-problems': PROBLEMS, '#mc-apply': BTN, '#mc-note': NOTE }[sel] ?? null);",
         js_const_lines(app, "esc"),
@@ -451,6 +468,13 @@ def test_model_change_names_the_boxes_a_new_class_would_take(tmp_path):
     s = got["sha"]["calls"]                    # 클래스를 읽은 파일의 지문(MC.sha)을 싣는다 — 서버가 읽은 뒤 바뀐 파일이면 409(3차 리뷰 P1-03).
     assert ["api", "/api/model", "PUT", {**body, "sha256": "ab12"}] in s, s     # 지문이 없으면(위 장면들) 싣지 않는다
 
+    w = got["weights"]["calls"]                # 409 weights_changed — 그 파일을 다시 읽는다(고친 줄만 다시 얹기). 같은 옛 지문으로 다시 누르지
+    assert [x for x in w if x[0] == "toast"] == [["toast", f"바꾸지 않았습니다 — {moved_text}", True]], w    # 않게(4차 리뷰)
+    assert ["read", "weights/x.pt", True] in w and ["schedule"] not in w and ["closeModal"] not in w, w
+    assert not [x for x in w if x[0] == "problems"] and got["weights"]["busy"] is False, w
+    for name in ("busy", "changed", "plain"):                                          # 다른 답은 다시 읽지 않는다
+        assert not [x for x in got[name]["calls"] if x[0] == "read"], name
+
 
 def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
     """새 프로젝트 만들기(`npCreate`)는 클래스를 읽을 때(`npRead`) 받은 가중치 지문을 싣는다 — 고른 모델 번호는 그 파일의 것이라, 서버가
@@ -499,6 +523,65 @@ def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
     assert got["sent"] == [{"name": "cones", "title": "", "weights": "weights/m.pt", "classes": [{"name": "car", "model": 2}],
                             "sha256": "ab12"}]
     assert got["after"] == "" and got["weights"] == ""
+
+
+def test_new_project_drops_what_it_read_when_the_weights_changed(tmp_path):
+    """만들기가 409 weights_changed(읽은 뒤 그 파일이 바뀌었다)를 받으면 읽은 클래스·지문을 버려 '만들기' 를 끄고 다시 읽게 한다 —
+    전에는 단추가 켜진 채 같은 옛 지문으로 다시 보내 같은 409 를 받았다(4차 리뷰). 다른 409(이름이 이미 있음)는 읽은 것을 둔다. 보낸
+    창을 닫고 다시 연 창(그 창이 새로 읽은 지문)은 건드리지 않는다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "let ANSWER = null, SAME = true;",
+        "const mkEl = () => ({ value: '', textContent: '', innerHTML: '', disabled: false, hidden: false,",
+        "                      classList: { add(c) { this.owner.hidden = true; }, remove() {} }, insertAdjacentHTML() {} });",
+        "const ELS = {};",
+        "for (const k of ['#np-path', '#np-info', '#np-read', '#np-cols', '#np-find', '#np-name', '#np-title', '#np-problems']) {",
+        "  ELS[k] = mkEl(); ELS[k].classList.owner = ELS[k]; }",
+        "const $ = (sel) => ELS[sel] ?? null;",
+        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, busy: false, dlg: 1 };",
+        "const rootApi = async () => { if (ANSWER.status) { const e = new Error(ANSWER.detail); e.status = ANSWER.status;",
+        "  e.data = ANSWER.data; throw e; } return ANSWER; };",
+        "const toast = () => {}, npRenderList = () => {}, npRender = () => {}, closeModal = () => {};",
+        "const modalIs = () => SAME, confirm = () => true, npMB = () => '1 MB';",
+        "const npPicks = () => [{ name: 'car', model: 2 }];",
+        "const npPlan = () => ({ classes: ['car'], aliases: {}, problems: [] });",
+        "const npProjectNameProblem = () => '';",
+        "const npNorm = (s) => String(s).toLowerCase();",
+        "const location = { href: '' };",
+        "const setTimeout = () => 0;",
+        js_const_lines(app, "esc"),
+        js_function(src, "npRead"),
+        js_function(src, "npCreate"),
+        "const READ = { path: 'weights/m.pt', file: 'm.pt', sha256: 'ab12', names: [{ id: 2, name: 'car' }], nc: 1, size: 1 };",
+        "const MOVED = { status: 409, detail: '시작 모델 파일(m.pt)이 바뀌었습니다', data: { weights_changed: true } };",
+        "const TAKEN = { status: 409, detail: \"'cones' 은 이미 있습니다\", data: { detail: 'x' } };",
+        "const state = () => ({ sha: NP.sha, weights: NP.weights, names: NP.names.length, busy: NP.busy,",
+        "                       info: ELS['#np-info'].innerHTML, hidden: ELS['#np-cols'].hidden });",
+        "(async () => {",
+        "  const out = {};",
+        "  ELS['#np-path'].value = 'weights/m.pt'; ELS['#np-name'].value = 'cones';",
+        "  for (const [name, answer, same] of [['moved', MOVED, true], ['taken', TAKEN, true], ['reopened', MOVED, false]]) {",
+        "    SAME = true; ANSWER = READ; ELS['#np-cols'].hidden = false; ELS['#np-info'].innerHTML = '';",
+        "    await npRead();",
+        "    const seq = NP.readSeq;",
+        "    ANSWER = answer; SAME = same;",
+        "    await npCreate();",
+        "    out[name] = { ...state(), seqMoved: NP.readSeq !== seq };",
+        "  }",
+        "  console.log(JSON.stringify(out));",
+        "})();",
+    ])
+    got = run_node(node, script, tmp_path)
+    m = got["moved"]
+    assert (m["sha"], m["weights"], m["names"], m["busy"]) == ("", "", 0, False), m     # 읽은 것을 버려 '만들기' 가 꺼진다
+    assert "바뀌었습니다" in m["info"] and m["hidden"] is True and m["seqMoved"] is True, m  # 도는 읽기의 답도 버린다
+    for name in ("taken", "reopened"):                                                 # 다른 409 · 다시 연 창 — 읽은 것을 둔다
+        k = got[name]
+        assert (k["sha"], k["weights"], k["names"], k["busy"]) == ("ab12", "weights/m.pt", 1, False), (name, k)
 
 
 # ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다

@@ -67,7 +67,7 @@ from autolabel.provenance import load_cameras
 from autolabel.yolo_io import IMG_EXTS, Box, write_yolo_txt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wsl"))
-from eval_test import ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
+from eval_test import ignore_path, ignore_summary, ignore_validator  # noqa: E402  — 채점에서 뺄 자리는 pod·WSL 평가와 같은 코드로
 
 HISTORY = "runs/test_baseline/history.jsonl"
 # 이름표에 카메라 키(`cam:<키>` — `--domains` 가 그 분할의 카메라마다 잰다)나 경로 조각(`--like`·`--not-like`)이 드는 기록은 git 밖의
@@ -342,8 +342,10 @@ def data_key(data: Path) -> str:
 
 
 def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int]:
-    """`--data` 세트의 그 분할의 지문과 그림 수 — 그림마다 (자리, 크기, 짝 라벨의 바이트)를 이은 SHA-256 앞 16자(3차 리뷰 P2-05: 같은
-    자리의 세트를 다시 만들면(학습 세트는 학습마다 다시 만든다) 키가 같아도 다른 test 다). 직전 기록은 지문까지 같을 때만 견준다.
+    """`--data` 세트의 그 분할의 지문과 그림 수 — 그림마다 (자리, 크기, 짝 라벨의 바이트, 채점에서 뺄 자리 그림 `ignore/…png` 의 바이트)를
+    이은 SHA-256 앞 16자(3차 리뷰 P2-05: 같은 자리의 세트를 다시 만들면(학습 세트는 학습마다 다시 만든다) 키가 같아도 다른 test 다 ·
+    4차 리뷰: 가릴 영역만 바꿔도 채점이 달라지는데 ignore 그림이 빠져 있었다 — 그 자리는 평가와 같은 `eval_test.ignore_path`). 직전 기록은
+    지문까지 같을 때만 견준다.
     분할은 폴더·그림 목록(.txt)·그 목록 — Ultralytics 처럼 `path` 기준으로 풀고, 라벨은 마지막 `/images/` 를 `/labels/` 로 바꾼 자리다."""
     base = Path(str(spec.get("path") or ""))
     base = base if base.is_absolute() else (data.parent / base)
@@ -380,8 +382,13 @@ def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int
             lab = label.read_bytes() if label is not None else b"<no labels dir>"
         except OSError:
             lab = b"<none>"
+        ign = ignore_path(pic)
+        try:
+            ig = ign.read_bytes() if ign is not None else b"<no images dir>"
+        except OSError:
+            ig = b"<none>"                     # 뺄 자리가 없는 그림(대부분)
         rel = text[len(base.as_posix()) + 1:] if text.startswith(base.as_posix() + "/") else text
-        h.update(f"{rel}\0{size}\0".encode("utf-8") + hashlib.sha256(lab).digest())
+        h.update(f"{rel}\0{size}\0".encode("utf-8") + hashlib.sha256(lab).digest() + hashlib.sha256(ig).digest())
     return h.hexdigest()[:16], len(pictures)
 
 

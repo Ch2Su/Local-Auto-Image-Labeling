@@ -1956,11 +1956,17 @@ class Store:
 
         splits({id: 계획할 때 본 분할})를 주면 같은 트랜잭션에서 그 분할도 그대로인지, 옮긴 뒤 새 카메라가 한 분할에만 있는지 다시
         보고 아니면 RuntimeError(2026-12-19 3차 리뷰 P2-02 — 계획(`camera_move.plan_move`)과 쓰기 사이에 분할이 정해지면 한 카메라가
-        train 과 val·test 에 걸쳤다)."""
+        train 과 val·test 에 걸쳤다). 새 카메라의 분할은 **이번 옮기기가 분할을 더할 때만** 막는다 — 분할이 없는 장만 옮기면 이미 두
+        분할에 걸친 카메라로도 간다(계획과 같은 규칙, 4차 리뷰: P2-02 뒤 그것까지 막았다)."""
         if not rows:
             return 0
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 읽고 쓰는 사이에 다른 연결이 끼지 않게 처음부터 쓰기 잠금
+            there: dict[str, set[str]] = {}     # 옮기기 전 새 카메라의 분할(옮기는 장은 아직 옛 카메라다)
+            if splits is not None:
+                for new in {r[4] for r in rows}:
+                    there[new] = {r[0] for r in con.execute(
+                        "SELECT DISTINCT split FROM images WHERE camera=? AND split IS NOT NULL", (new,))}
             templates = 0
             for i, src, dst, old, new, captured_at in rows:
                 if splits is not None and con.execute("SELECT 1 FROM images WHERE id=? AND split IS ?",
@@ -1973,13 +1979,12 @@ class Store:
                     raise RuntimeError(f"이미지 id {i} 의 경로나 카메라가 그사이 바뀌었습니다 — 아무것도 바꾸지 않았습니다. 다시 하세요.")
                 templates += con.execute("UPDATE mask_templates SET camera=? WHERE image_id=? AND camera=?",
                                          (new, i, old)).rowcount
-            if splits is not None:
-                for new in sorted({r[4] for r in rows}):
-                    got = [r[0] for r in con.execute("SELECT DISTINCT split FROM images WHERE camera=? AND split IS NOT NULL"
-                                                     " ORDER BY split", (new,))]
-                    if len(got) > 1:
-                        raise RuntimeError(f"옮기면 카메라 '{new}' 가 두 분할({', '.join(got)})에 걸칩니다 — 그사이 분할이 정해졌습니다. "
-                                           "아무것도 바꾸지 않았습니다. 다시 하세요.")
+            for new in sorted(there):
+                moved = {splits.get(r[0]) for r in rows if r[4] == new} - {None}
+                got = sorted(there[new] | moved)
+                if moved and len(got) > 1:
+                    raise RuntimeError(f"옮기면 카메라 '{new}' 가 두 분할({', '.join(got)})에 걸칩니다 — 그사이 분할이 정해졌습니다. "
+                                       "아무것도 바꾸지 않았습니다. 다시 하세요.")
         return templates
 
     def backup_to(self, dst: Path) -> Path:

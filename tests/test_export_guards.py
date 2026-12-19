@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 from pathlib import Path
 
 import pytest
@@ -146,6 +147,33 @@ def test_a_second_export_into_the_same_folder_waits_its_turn_instead_of_wiping_t
     assert second == [True] and rep.images == 2
     assert len(list((out / "images").iterdir())) == 2 and len(list((out / "labels").glob("p*.txt"))) == 2
     assert (out / "data.yaml").exists() and not (out / ".export_building").exists()
+
+
+@pytest.mark.parametrize("code, busy", [("EACCES", True), ("EAGAIN", True), ("ENOLCK", False), ("EINVAL", False)])
+def test_only_a_held_lock_reads_as_busy(tmp_path, monkeypatch, code, busy):
+    """잠금이 다른 쪽에 쥐어져 실패한 것(EACCES·EAGAIN 등)만 FolderBusy — 잠금을 지원하지 않는 디스크(ENOLCK·EINVAL)는 그 까닭을 담은
+    OSError 다(4차 리뷰: 전에는 모든 OSError 를 '다른 프로그램이 쓰는 중' 으로 바꿔, 기다려도 안 풀리는데 까닭을 잃었다). OS 의 잠금
+    함수는 대역이다(세 OS 에서 같은 길로)."""
+    import errno
+    import types
+
+    from autolabel.folder_lock import FolderBusy, hold
+
+    def refuse(*_a):
+        raise OSError(getattr(errno, code), code)
+
+    fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=refuse, LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=refuse)
+    monkeypatch.setitem(sys.modules, "msvcrt" if sys.platform == "win32" else "fcntl", fake)
+    lock = tmp_path / ".x.lock"
+    if busy:
+        with pytest.raises(FolderBusy, match="쓰는 중"):
+            with hold(lock, "다른 작업이 쓰는 중"):
+                pass
+    else:
+        with pytest.raises(OSError, match="잠그지 못했습니다") as caught:
+            with hold(lock, "다른 작업이 쓰는 중"):
+                pass
+        assert not isinstance(caught.value, FolderBusy) and caught.value.errno == getattr(errno, code)
 
 
 def test_a_folder_that_is_not_an_export_gets_no_lock_file(cfg, store, tmp_path):

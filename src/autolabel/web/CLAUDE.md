@@ -59,7 +59,10 @@
   (`MC.filled`), 바꾸기가 끝난 뒤 다시 여는 창에는 **사람이 고친 줄과 지울 별칭만** 다시 얹는다(`mcRead(…, true)`), **'바꾸기' 는 미리
   보기가 답한 본문(`MC.planFor`)이 지금 고른 것(`mcBody()`)과 같을 때만 켜지고 보낸다**(`mcRenderFoot`·`mcApply`). 새 프로젝트·시작 모델
   창은 클래스를 읽은 답의 `sha256` 을 `NP.sha`·`MC.sha` 에 두고 만들기·바꾸기에 싣는다(읽기가 실패하거나 창을 새로 열면 비운다 — 서버는
-  지금 파일이 다르면 409. `MC.sha` 는 `mcBody` 에 넣지 않는다 — 미리 보기 본문 견주기와 상관없게, 3차 리뷰 P1-03).
+  지금 파일이 다르면 409. `MC.sha` 는 `mcBody` 에 넣지 않는다 — 미리 보기 본문 견주기와 상관없게, 3차 리뷰 P1-03). **409 에
+  `weights_changed` 가 있으면 같은 옛 지문으로 다시 누르지 않게 한다**(4차 리뷰): 만들기는 읽은 것(`NP.names`·`sel`·`weights`·`sha`)을
+  다 버려 '만들기' 를 끄고(지문만 비우면 지문 없는 옛 길로 간다), 바꾸기는 그 파일을 다시 읽는다(`mcRead(MC.weights, true)`). 루트
+  `rootApi` 도 `err.data` 를 싣는다.
 - 상단 수치(`#counts`)는 한 줄이고 넘치는 칸은 통째로 빠진다 — 수치를 더하면 핵심인지 `.minor`(먼저 빠짐)인지 정할 것. 위 줄
   (`.stage-head`)에 단추를 더하면 1024px 창(가운데 504px)에서 '맞춤' 이 보이는지 볼 것.
 - **오른쪽 칸의 높이(style.css `.sec.grow`·`.hist-list`)** — 박스 칸이 남는 높이를 갖고 변경 내역·예측 목록이 먼저 줄어든다. **오른쪽에
@@ -141,7 +144,8 @@
   `restoreEntry` 는 답의 `status` 로).
   `restoreEntry` 가 상태를 바꾸면 정보 줄은 `refreshCurMeta` 로 다시 받는다(그 줄은 서버의 원시 크기로 그린다 — `S.cur` 의 가로·세로는
   사진이 뜬 뒤 화면 크기다). 서버가 막은(409) 뒤 다시 읽는 길은 **다시 읽기의 실패를 잡아 '다시 읽지도 못했습니다' 로 알린다**
-  (`setStatusNow`·`unlabelCurrent` — 그 실패가 '상태는 바꿨지만 …' 이나 처리 안 된 거부로 새지 않게).
+  (`setStatusNow`·`unlabelCurrent`·`restoreEntry` — 그 실패가 '상태는 바꿨지만 …' 이나 처리 안 된 거부로 새지 않게. '다시 읽었으니' 는
+  다시 읽은 뒤에만, 다른 이미지로 갔으면 읽지 않는다).
   **다만 기다리는 사이 또 고쳤으면(`S.rev` 가 요청할 때와 다르면) `S.boxes`·`S.masks`·`S.cur.rev` 를 덮지 않는다** — 옛 버전을 둔 채
   저장 충돌로 사람이 고르게 한다(`reloadCurrentBoxes`·`restoreEntry`, 2026-12-18). 지금 이미지의 박스를 서버 것으로 바꾸는 새 길도.
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.

@@ -161,6 +161,7 @@ def main() -> int:
 
     # 2) 고친 json 을 옆 임시 파일에 쓰고 바꿔 넣는다 (임시 이름은 .json 으로 끝나지 않아 scan 이 읽지 않는다)
     done, tmps = [], []
+    stopped = None
     try:
         for jf, rel, raw, new, style, *_ in plans:
             tmp = jf.with_name(f".{jf.name}.tmp")
@@ -176,14 +177,19 @@ def main() -> int:
         ok = after == before and not missing_after
         for jf, rel, raw, new, *_ in plans:
             ok = ok and json.loads(jf.read_bytes().decode("utf-8-sig")) == new
-    except Exception as exc:   # noqa: BLE001 — 무엇이든 되돌린 뒤 알린다
-        ok = False
-        print(f"[오류] {exc!r}")
+    except BaseException as exc:   # noqa: BLE001 — Ctrl+C 까지 무엇이든 되돌린 뒤 알린다(4차 리뷰: Exception 만 잡아 Ctrl+C 면 json 몇 개만
+        ok = False                 # 바뀐 채 멈췄다)
+        if isinstance(exc, Exception):
+            print(f"[오류] {exc!r}")
+        else:
+            stopped = exc
     if not ok:
         for jf, rel in done:
             shutil.copy2(backup_dir / rel, jf)
         for tmp in tmps:
             tmp.unlink(missing_ok=True)
+        if stopped is not None:
+            sys.exit(f"[중단] {type(stopped).__name__} — 바꾼 json {len(done)}개를 떠 둔 원본으로 되돌렸다")
         sys.exit("[실패] 다시 읽은 결과가 전과 달라 떠 둔 원본으로 되돌렸다")
     print(f"고쳤다: 파일이 있는 이미지 {len(after)}장과 박스는 전과 같고, 빠진 항목 {len(missing_before)} → 0.")
     print(f"뺀 목록: {backup_dir / 'removed.tsv'}")

@@ -290,3 +290,27 @@ def test_predictions_stay_with_their_picture_when_ultralytics_skips_an_unreadabl
     recs = [json.loads(line) for line in (out / "preds.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [r["id"] for r in recs] == [1, 3]
     assert recs[1]["preds"][0][2] == pytest.approx(0.3)            # 셋째 장의 예측(넣은 차례 3번째 x=0.3)이 셋째 장에
+
+
+def test_a_model_that_is_not_a_detector_stops_before_predicting(cfg, tmp_path, monkeypatch):
+    """검출 모델이 아니면(분류 가중치 — task classify) 예측을 견주기 전에 멈춘다 — 자동 라벨링과 같은 확인(`predictor.require_detector`,
+    4차 리뷰: label_qa 는 그 확인 없이 돌아 박스 없는 결과에서 멈추거나 '예측 0개' 로 셌다)."""
+    import types
+
+    class Classifier:
+        names, task = {0: "car"}, "classify"
+
+        def __init__(self, _w):
+            pass
+
+        def predict(self, *_a, **_k):
+            pytest.fail("검출 모델이 아닌데 예측했다")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=Classifier))
+    (tmp_path / "a.jpg").write_bytes(b"x")
+    out = tmp_path / "qa"
+    out.mkdir()
+    with pytest.raises(SystemExit, match=r"^\[중단\] cls\.pt 은 검출 모델이 아닙니다\(task classify\)"):
+        label_qa.predict_all(cfg, "cls.pt", [{"id": 1, "path": str(tmp_path / "a.jpg")}], list(CLASSES),
+                             types.SimpleNamespace(batch=8, imgsz=640), out)
+    assert not (out / "preds.jsonl").exists()

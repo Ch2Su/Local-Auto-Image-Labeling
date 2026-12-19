@@ -72,6 +72,29 @@ def test_a_checkpoint_with_odd_fields_is_skipped_not_fatal(tmp_path, monkeypatch
     assert trainer._ckpt_finished(w / "last.pt") is False
 
 
+def test_wsl_also_skips_a_checkpoint_with_odd_fields(tmp_path, monkeypatch):
+    """WSL `train_wsl.ckpt_meta` 도 칸이 숫자가 아닌 체크포인트는 그 파일만 건너뛴다 — 3차 리뷰 P3-02 를 Windows 에만 고쳐, WSL 이어
+    학습은 깨진 resume.pt 하나로 traceback 이 났다(4차 리뷰 — '고치면 둘 다' 짝). 옆의 멀쩡한 last.pt 로 간다."""
+    import types
+
+    w = tmp_path / "run" / "weights"
+    w.mkdir(parents=True)
+    ckpts = {"resume.pt": {"epoch": "끝", "optimizer": {}, "train_args": {"epochs": 10}},
+             "last.pt": {"epoch": 4, "optimizer": {}, "train_args": {"epochs": 10}}}
+    for name in ckpts:
+        (w / name).write_bytes(b"x")
+    fake = types.ModuleType("torch")
+    fake.load = lambda path, map_location=None, weights_only=None: ckpts[Path(path).name]
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    assert train_wsl.find_resume(tmp_path / "run") == (w / "last.pt", 4, 10)
+    for odd in ({"epoch": None, "optimizer": {}}, {"epoch": 3, "optimizer": {}, "train_args": {"epochs": "많이"}},
+                {"epoch": 3, "optimizer": {}, "train_args": ["not", "a", "dict"]}, {"epoch": float("inf"), "optimizer": {}}):
+        ckpts["last.pt"] = odd
+        assert train_wsl.ckpt_meta(w / "last.pt") is None, odd
+    ckpts["last.pt"] = {"epoch": 9, "optimizer": {}, "train_args": {"epochs": 10}}     # 끝까지 간 학습은 그대로 None
+    assert train_wsl.ckpt_meta(w / "last.pt") is None
+
+
 def test_resume_looks_where_training_writes(cfg, tmp_path, monkeypatch):
     """train.overrides.project 를 바꾸면 학습은 그 폴더에 쓰는데 이어하기는 늘 runs/ 를 뒤져 못 찾았다."""
     from autolabel import config as _config

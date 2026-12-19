@@ -602,6 +602,12 @@ async def _sqlite_overflow(request, exc: OverflowError) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": "번호가 너무 큽니다 — SQLite 정수의 범위(2^63 미만) 안의 수를 주세요."})
 
 
+def weights_changed_reply(exc: Exception) -> JSONResponse:
+    """시작 모델 파일이 화면이 읽은 뒤(또는 읽는 사이) 바뀌었다 — 409 에 `weights_changed` 를 실어 화면이 그 파일을 다시 읽게 한다(4차
+    리뷰: 전에는 글만 보내, 화면은 같은 옛 지문으로 다시 눌러 같은 409 를 받았다). 아무것도 만들거나 바꾸지 않았다."""
+    return JSONResponse(status_code=409, content={"detail": str(exc), "weights_changed": True})
+
+
 def _tag_filter(tag: str | None, xtag: str | None, tagmode: str) -> TagFilter | None:
     """목록 API 의 태그 조건(store.TagFilter). `tag=__none__` 이면 태그 없는 것 — xtag·tagmode 는 보지 않는다."""
     if tag == NO_TAG:
@@ -1978,6 +1984,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         try:
             return _projects.plan_change(cfg, store, weights=payload.weights, picks=picks,
                                          drop_aliases=payload.drop_aliases)
+        except _projects.WeightsChanged as exc:      # 읽는 사이 파일이 바뀌었다(info_and_sha) — 화면이 다시 읽는다
+            return weights_changed_reply(exc)
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -2004,7 +2012,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         except JobBusy as exc:
             what = _JOB_NAMES.get(str(exc), str(exc))       # jobs.idle — 도는 작업의 종류
             raise HTTPException(409, f"{what} 작업이 도는 중이라 시작 모델을 바꾸지 않습니다 — 끝난 뒤에 하세요") from exc
-        except (_projects.NotEditable, _projects.ConfigChanged, _projects.WeightsChanged) as exc:
+        except _projects.WeightsChanged as exc:
+            return weights_changed_reply(exc)
+        except (_projects.NotEditable, _projects.ConfigChanged) as exc:
             raise HTTPException(409, str(exc)) from exc
         except _projects.ConfigWriteFailed as exc:
             # 설정 파일을 못 썼다 — 아무것도 바꾸지 않았다고 알린다(2026-12-04 다시 리뷰: 전에는 맨 500 인데 DB 에는 클래스가 붙었다)
@@ -2832,6 +2842,10 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
     root = FastAPI(title="Local Auto Labeling", docs_url=None)
     root.add_middleware(_RequestGuard,
                         bind_host=bind_host or str(projects[0].cfg.get("server.host", "127.0.0.1")))
+    # 프로젝트 앱(create_app)과 같은 처리기 — 바깥 앱의 주소(새 프로젝트·클래스 읽기)에도 본문의 NaN 이 500 대신 422 로, SQLite 범위
+    # 밖 정수가 400 으로 나간다(4차 리뷰: 바깥 앱에는 걸려 있지 않았다)
+    root.add_exception_handler(RequestValidationError, _validation_error)
+    root.add_exception_handler(OverflowError, _sqlite_overflow)
 
     from . import classmap as _classmap, projects as _projects
 
@@ -2859,17 +2873,17 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
         """고른 가중치의 클래스(model.names) — 파일 이름으로 짐작하지 않고 체크포인트에서 읽는다."""
         try:
             path = _projects.weights_path(payload.path)
-            info = _classmap.read_model_info(path)       # 시험은 이 함수를 가짜로 바꾼다(모델 없이)
+            # 만들기가 견주는 지문 — 읽기 앞뒤로 재어 읽은 클래스가 이 지문의 파일 것이다(3차 리뷰 P1-03 · 4차 리뷰). 시험은
+            # read_model_info 를 가짜로 바꾼다(모델 없이 — 부를 때 찾으니 바꾼 것이 쓰인다)
+            info, sha = _projects.info_and_sha(path, _classmap.read_model_info, strict=True)
+        except _projects.WeightsChanged as exc:
+            return weights_changed_reply(exc)
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        try:
-            sha = _projects.sha256_cached(path)         # 만들기가 견주는 지문 — 읽은 클래스가 이 파일의 것이다(3차 리뷰 P1-03)
-        except FileNotFoundError as exc:
-            raise HTTPException(404, str(exc)) from exc
         except OSError as exc:
-            raise HTTPException(400, f"{path.name} 을 읽지 못했습니다({exc})") from exc
+            raise HTTPException(400, f"시작 모델을 읽지 못했습니다({exc})") from exc
         return {"path": payload.path.strip().strip('"').strip("'").strip(), "file": path.name, "sha256": sha,
                 "size": path.stat().st_size, "task": info["task"], "arch": info["arch"], "nc": info["nc"],
                 "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())]}
@@ -2881,16 +2895,29 @@ def create_multi_app(projects: list, *, bind_host: str | None = None) -> FastAPI
                 name=payload.name, title=payload.title, weights=payload.weights,
                 picks=[c.model_dump() for c in payload.classes], template=projects[0].cfg, projects=known,
                 expect_sha256=payload.sha256)
-        except (FileExistsError, _projects.WeightsChanged, FolderBusy) as exc:     # FolderBusy — 목록 파일을 다른 프로그램이 쓰는 중
+        except _projects.WeightsChanged as exc:
+            return weights_changed_reply(exc)
+        except (FileExistsError, FolderBusy) as exc:     # FolderBusy — 목록 파일을 다른 프로그램이 쓰는 중
             raise HTTPException(409, str(exc)) from exc
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        # 서버를 다시 켜지 않고 붙인다 — 앱이 따로라 다른 프로젝트의 Store·작업은 그대로다
-        root.mount(f"/p/{p.name}", create_app(p.cfg, label=p.title, guard=False))
-        projects.append(p)
+        except OSError as exc:               # 잠금을 지원하지 않는 디스크(folder_lock)·쓰기 실패 — 까닭을 담아
+            raise HTTPException(500, f"만들지 못했습니다: {exc}") from exc
+        # 이제부터 이 이름·폴더는 그 프로젝트의 것이다(목록 파일에 적었다) — 띄우지 못해도 겹침 검사에 남긴다
         known.append(p)
+        # 서버를 다시 켜지 않고 붙인다 — 앱이 따로라 다른 프로젝트의 Store·작업은 그대로다
+        try:
+            app = create_app(p.cfg, label=p.title, guard=False)
+        except Exception as exc:
+            # 만든 것(설정·폴더·목록 줄)은 지우지 않는다 — 소유가 분명해도 지우기보다 알린다(4차 리뷰: 전에는 처리 안 된 500 이라
+            # 화면은 '만들지 못했습니다' 로 읽고 같은 이름으로 다시 만들다 '이미 있습니다' 에 막혔다)
+            print(f"[새 프로젝트] [경고] {p.title}: 만들어 목록에 적었지만 띄우지 못했습니다({type(exc).__name__}: {exc})")
+            raise HTTPException(500, f"프로젝트 '{p.name}' 은 만들어 목록에 적었지만 이 서버에 띄우지 못했습니다({type(exc).__name__}: "
+                                     f"{exc}) — 까닭을 고친 뒤 검수 서버를 다시 켜면 탭에 나옵니다. 같은 이름으로 다시 만들지 마세요") from exc
+        root.mount(f"/p/{p.name}", app)
+        projects.append(p)
         print(f"[새 프로젝트] {p.title}: /p/{p.name}/ ({summary['config']}) — 클래스 {len(summary['classes'])}개, "
               f"시작 가중치 {summary['base']}")
         return {**summary, "base_url": f"/p/{p.name}/"}

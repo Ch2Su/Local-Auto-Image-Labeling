@@ -148,6 +148,10 @@ def test_the_rule_is_source_or_camera_key():
     assert not lqc.local_only("collected", "xah-0001")
     assert not lqc.local_only("legacy", None)
     assert not lqc.local_only(None, None)
+    # 대소문자를 가리지 않는다(4차 리뷰 — 더 막는 쪽으로 틀리는 것은 괜찮다). 999… 는 지어낸 번호
+    assert lqc.local_only("collected", "AH-0001") and lqc.local_only("collected", "Its-999006")
+    assert lqc.ITS_VIDEO.search("모름 — 영상 ITS-999007_20261219_101500.mp4")
+    assert not lqc.local_only("collected", "XAH-0001")
 
 
 def test_its_frames_are_held_too(cfg, store, tmp_path):

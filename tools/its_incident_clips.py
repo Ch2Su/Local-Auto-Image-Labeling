@@ -115,11 +115,16 @@ def meters(x1: float, y1: float, x2: float, y2: float) -> float:
 
 def parse_cams(obj: dict, road: str) -> list[dict]:
     """cctvInfo 응답 → [{id, road, name, x, y, url}]. 번호·좌표·주소가 없는 줄은 버린다."""
-    data = (obj.get("response") or {}).get("data") or []
+    resp = obj.get("response") if isinstance(obj, dict) else None
+    data = (resp.get("data") if isinstance(resp, dict) else None) or []
     if isinstance(data, dict):
         data = [data]
+    if not isinstance(data, list):
+        data = []
     out = []
     for it in data:
+        if not isinstance(it, dict):           # 꼴이 다른 줄(캐시·응답) — 버린다(4차 리뷰: 전에는 AttributeError 로 멈췄다)
+            continue
         url = str(it.get("cctvurl") or "").strip()
         try:
             x, y = float(it.get("coordx")), float(it.get("coordy"))
@@ -132,11 +137,16 @@ def parse_cams(obj: dict, road: str) -> list[dict]:
 
 def parse_events(obj: dict) -> list[dict]:
     """eventInfo 응답 → 좌표가 있는 돌발만."""
-    items = (obj.get("body") or {}).get("items") or []
+    body = obj.get("body") if isinstance(obj, dict) else None
+    items = (body.get("items") if isinstance(body, dict) else None) or []
     if isinstance(items, dict):
         items = [items]
+    if not isinstance(items, list):
+        items = []
     out = []
     for it in items:
+        if not isinstance(it, dict):
+            continue
         try:
             x, y = float(it.get("coordX")), float(it.get("coordY"))
         except (TypeError, ValueError):
@@ -221,10 +231,11 @@ def load_list(road: str, cache: Path, refresh: bool) -> tuple[dict, bool]:
     읽기 전에 그대로 써서, 오류 응답(HTML·빈 본문·한도 초과 JSON)이 20시간 동안 캐시로 쓰였다(Gemini 2차 리뷰). 읽지 못하거나 카메라가
     없는 캐시는 버리고 다시 받는다."""
     p = cache / f"list_{road}_5.json"
-    if not refresh and p.is_file() and time.time() - p.stat().st_mtime < LIST_TTL:
-        try:
-            old = json.loads(p.read_bytes().decode("utf-8", "replace"))
-        except json.JSONDecodeError:
+    if not refresh:
+        try:                                    # 읽지 못하는 캐시(권한·그사이 지움 — OSError)도 버리고 다시 받는다(4차 리뷰)
+            fresh = p.is_file() and time.time() - p.stat().st_mtime < LIST_TTL
+            old = json.loads(p.read_bytes().decode("utf-8", "replace")) if fresh else None
+        except (OSError, ValueError):
             old = None
         if isinstance(old, dict) and parse_cams(old, road):
             return old, False
@@ -234,11 +245,20 @@ def load_list(road: str, cache: Path, refresh: bool) -> tuple[dict, bool]:
         print(f"[경고] API cctvInfo({road}) 의 응답에 카메라가 없습니다 — 캐시에 쓰지 않았습니다(다음 실행이 다시 부릅니다): "
               f"{scrub(body[:160].decode('utf-8', 'replace'))}")
         return obj, True
-    cache.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_bytes(body)
-    os.replace(tmp, p)
+    save_atomic(p, body)
     return obj, True
+
+
+def save_atomic(path: Path, body: bytes) -> None:
+    """옆 이름(`.tmp`)에 다 쓴 뒤 바꿔 놓는다 — 쓰다 멈춰도(디스크 참·Ctrl+C) 반쪽 파일이 그 이름으로 남지 않는다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(body)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def duration_of(path: Path) -> float | None:
@@ -254,16 +274,28 @@ def duration_of(path: Path) -> float | None:
         cap.release()
 
 
+class _HttpOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """넘겨주기(3xx)도 http(s) 로만 — urllib 의 기본 처리기는 `ftp:` 로도 따라간다(4차 리뷰: 처음 주소만 보고 있었다)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(str(newurl or "")).scheme not in ("http", "https"):
+            raise ValueError("http(s) 가 아닌 곳으로 넘겨주는 주소입니다")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_HttpOnlyRedirect)
+
+
 def download(url: str, dst: Path) -> int:
     """mp4 하나를 받는다(.part 로 쓰고 이름을 바꾼다). mp4 가 아니면 지우고 예외.
-    주소는 http(s) 만 — urllib 은 `file:`·`ftp:` 도 여는데, 주소는 API 응답에서 온 글자다."""
+    주소는 http(s) 만 — urllib 은 `file:`·`ftp:` 도 여는데, 주소는 API 응답에서 온 글자다. 넘겨주기도(`_HttpOnlyRedirect`)."""
     if urllib.parse.urlsplit(str(url or "")).scheme not in ("http", "https"):
         raise ValueError("http(s) 주소가 아닙니다")
     tmp = dst.with_suffix(".part")
     n = 0
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+        with _OPENER.open(req, timeout=60) as r, open(tmp, "wb") as f:
             while True:
                 chunk = r.read(1 << 16)
                 if not chunk:
@@ -312,8 +344,7 @@ def main() -> int:
         body = call("eventInfo", type="all", eventType="all")
         calls += 1
         ev_obj = parse_body(body, "eventInfo")          # 읽은 뒤에 남긴다 — 오류 응답을 '마지막 돌발' 로 남기지 않게
-        a.cache.mkdir(parents=True, exist_ok=True)
-        (a.cache / "events_last.json").write_bytes(body)
+        save_atomic(a.cache / "events_last.json", body)   # 옆 이름에 다 쓴 뒤 바꿔 놓는다 — 쓰다 멈춘 반쪽 파일이 남지 않게(4차 리뷰)
     events = parse_events(ev_obj)
     cams: list[dict] = []
     for road in ("ex", "its"):

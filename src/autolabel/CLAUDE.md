@@ -87,7 +87,8 @@
   사이 더한 클래스의 박스가 이름 없는 번호로 나갔다). 번호에 빈 자리가 있거나(`ClassNumbering`) 목록 밖 박스가 있으면(`ClassOutside`)
   분할·옛 세트를 건드리기 전에 멈춘다(`store.label_classes`, `tests/test_label_numbers.py`). 내보내기도 옆에 만들어 바꿔 끼운다
   (`export._swap_in`). 같은 폴더로 겹친 내보내기는 폴더 잠금(`folder_lock.hold` — `<폴더>/.export.lock`, 그 파일은 남는다)으로 둘째가
-  멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06).
+  멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06). **`FolderBusy` 는 잠금을 다른 쪽이
+  쥔 errno(`folder_lock._CONTENDED`)뿐이다** — 잠금을 지원하지 않는 디스크 등은 까닭을 담은 `OSError`(4차 리뷰).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
   건드리지 않는 길에만. **휴지통 비우기는 확인창이 본 장만 지운다** — 화면이 `GET /api/trash` 의 (id, rev) 를 싣고(`purge_trashed(only=)`),
@@ -138,7 +139,8 @@
   직접 다는 길을 만들면 `tests/test_server.py` 의 두 테스트를 볼 것.
 - 여러 장 바꾸기는 `/api/bulk/…` 에 두고 **`/api/images/...` 밑에 두지 말 것**(`{image_id}` 경로와 겹쳐 422).
 - SQLite 정수 범위(2^63) 밖의 번호(이미지 id·offset 등)는 앱의 `OverflowError` 처리기(`server._sqlite_overflow`)가 500 대신 400 으로 —
-  새 엔드포인트도 정수를 그대로 SQL 에 넘겨도 된다. 개수·자리(`limit`·`offset`)는 `Query(ge=)` 로 음수를 422 로 막는다.
+  새 엔드포인트도 정수를 그대로 SQL 에 넘겨도 된다. 본문의 NaN 은 `_validation_error` 가 422 로. **두 처리기는 프로젝트 앱과 바깥 앱
+  (`create_multi_app` — 새 프로젝트·클래스 읽기) 둘 다에 건다**(4차 리뷰: 바깥 앱에 없어 500 이었다). 개수·자리(`limit`·`offset`)는 `Query(ge=)` 로 음수를 422 로 막는다.
 
 ## 작업·잠금
 
@@ -168,7 +170,11 @@
 - **`set_classes` 를 부르는 새 길은 `ClassNameClash` 를 잡을 것**(안 잡으면 `sqlite3.IntegrityError` 로 스캔이 한 장도 못 넣는다).
 - **새 프로젝트·시작 모델 바꾸기는 화면이 클래스를 읽을 때 받은 지문(`/api/projects/inspect`·`/api/model/plan` 의 `sha256`)을 싣는다** —
   지금 파일이나 복사한 사본이 다르면 `projects.WeightsChanged`(409, 아무것도 안 남김 — 3차 리뷰 P1-03). 지문을 안 싣는 옛 화면·도구는
-  읽기·복사 사이의 변화만 본다. 만든 프로젝트 목록(`data/projects_added.yaml`)은 옆 `.lock` 을 쥐고 읽고 더하고 쓴다(`projects._register`
+  읽기·복사 사이의 변화만 본다. **그 지문은 클래스를 읽기 앞뒤로 잰다**(`projects.info_and_sha` — 읽는 사이 바뀌면 WeightsChanged, 4차
+  리뷰: 읽은 뒤에 재어 옛 클래스와 새 파일의 지문이 함께 나갔다). WeightsChanged 의 409 는 `server.weights_changed_reply`(`weights_changed:
+  true` — 화면이 그 파일을 다시 읽는다, web/CLAUDE.md). 새 프로젝트 이름은 Windows 장치 이름(`projects.WIN_DEVICE` ↔ 화면
+  `NP_WIN_DEVICE_RE`)을 받지 않는다. 만든 뒤 앱을 띄우지 못하면 만든 것을 지우지 않고 그렇다고 500 으로 말하며 그 이름은 겹침 검사에
+  남긴다(`project_create`). 만든 프로젝트 목록(`data/projects_added.yaml`)은 옆 `.lock` 을 쥐고 읽고 더하고 쓴다(`projects._register`
   — 서버 둘이 동시에 만들면 한쪽 줄이 사라졌다, 3차 리뷰 P2-08), 꼴이 다른 목록은 덮지 않고 읽을 때는 그 파일만 건너뛴다(P3-01).
 - 설정 파일을 다시 쓰는 것은 `project.yaml` 뿐이고, 쓴 뒤 `cfg.raw` 를 통째로 바꿔 끼운다. **없는 파일을 Ultralytics 에 넘기지 말 것**
   (공식 자산 이름이면 인터넷에서 받는다), 체크포인트는 `classmap.read_model_info` 로만 읽는다.
@@ -185,8 +191,9 @@
 - 카메라 등록·고치기·지우기는 `cameras.yaml` 을 다시 쓰지 않고 그 줄만 고친 뒤 다시 읽어 확인한다. **장소는 서버 로그·git 에 넣지 않는다**
   (화면에만 쓴다 — 테스트의 장소는 지어낸 것).
 - 카메라 키 바꾸기·몇 장 옮기기는 **DB 행이 없는 파일을 가리키는 때가 없게**(정리 뒤의 prune 이 라벨째 지운다). 몇 장 옮기기의 DB
-  쓰기는 계획 때 본 분할을 같은 트랜잭션에서 다시 보고, 새 카메라가 두 분할에 걸치게 되면 아무것도 안 바꾼다(`store.move_camera_rows(
-  splits=)`, 3차 리뷰 P2-02). 카메라를 고른 채 기다리는
+  쓰기는 계획 때 본 분할을 같은 트랜잭션에서 다시 보고, **옮기는 장이 분할을 더해** 새 카메라가 두 분할에 걸치게 되면 아무것도 안
+  바꾼다(`store.move_camera_rows(splits=)`, 3차 리뷰 P2-02 — 이미 두 분할에 걸친 카메라로 미배정 장을 옮기는 것은 계획처럼 된다, 4차
+  리뷰). 라벨 파일도 카메라 폴더 밖을 가리키는 링크 너머면 옮기지 않는다(`camera_move.plan_move`). 카메라를 고른 채 기다리는
   새 세션 종류를 만들면 `server._rename_sessions`·`upman` 두 곳에 넣을 것. `set_splits` 는 서버 API·잠금이 없다(서버에서 부르게 되면 잠금
   둘과 `use["assigned"]` 검사를 함께).
 

@@ -394,6 +394,11 @@ def cmd_a0(args) -> int:
     path_of = dict(con.execute("SELECT id, path FROM images"))
     con.close()
     model = YOLO(str(weights))
+    from autolabel.predictor import require_detector
+    try:                             # 검출 모델이 아니면 a0(검출기 그대로의 차종)을 잴 수 없다 — 자동 라벨링과 같은 확인(4차 리뷰)
+        require_detector(model, weights)
+    except RuntimeError as exc:
+        raise SystemExit(f"[중단] {exc}") from None
     names = model.names
     group = frozenset(tiling.vehicle_ids(names)) if args.class_iou > 0 else frozenset()
     out_rows, skipped = [], []

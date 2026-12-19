@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from collections.abc import Iterator
@@ -19,6 +20,12 @@ from pathlib import Path
 
 class FolderBusy(RuntimeError):
     """다른 작업이 그 폴더를 쓰는 중이다 — 아무것도 하지 않았다."""
+
+
+# 잠금을 다른 쪽이 쥐었을 때의 errno — POSIX flock 은 EWOULDBLOCK(=EAGAIN), Windows msvcrt.locking 은 EACCES·EDEADLOCK(=EDEADLK).
+# 이것만 FolderBusy 다(4차 리뷰): 그 밖(잠금을 지원하지 않는 디스크의 ENOLCK·EINVAL 등)까지 '다른 프로그램이 쓰는 중' 이라 하면
+# 기다려도 풀리지 않는데(`projects._register` 는 FolderBusy 를 10초 다시 해 본다) 까닭을 잃는다.
+_CONTENDED = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", -1), getattr(errno, "EDEADLOCK", -1)}
 
 
 @contextmanager
@@ -36,7 +43,10 @@ def hold(lock: Path, busy: str) -> Iterator[None]:
 
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise FolderBusy(busy) from exc
+            if exc.errno in _CONTENDED:
+                raise FolderBusy(busy) from exc
+            raise OSError(exc.errno, f"잠금 파일 {lock} 을 잠그지 못했습니다({exc.strerror or exc}) — 그 디스크가 파일 잠금을 "
+                                     "지원하지 않을 수 있습니다. 아무것도 하지 않았습니다") from exc
         try:
             yield
         finally:

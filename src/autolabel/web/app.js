@@ -3742,8 +3742,17 @@ async function restoreEntry(h) {
     toast(`박스 ${r.n_before}개 → ${r.n_boxes}개로 되돌렸습니다`);
   } catch (err) {
     if (isConflict(err)) {
-      toast("다른 탭이나 작업이 이 이미지를 먼저 바꿔 되돌리지 않았습니다 — 다시 읽었으니 확인한 뒤 다시 고르세요", true);
-      if (S.cur && S.cur.id === id) await loadImage(id);
+      // 다시 읽은 뒤에만 '다시 읽었으니' 라고 쓴다 — 다른 이미지로 갔으면 읽지 않고, 다시 읽기가 실패하면 그렇다고 알린다(4차 리뷰: 전에는
+      // 그 실패가 처리 안 된 거부로 새고 글은 읽은 것처럼 남았다. setStatusNow·unlabelCurrent 와 같다)
+      const why = "다른 탭이나 작업이 이 이미지를 먼저 바꿔 되돌리지 않았습니다";
+      if (!S.cur || S.cur.id !== id) { toast(`${why} — 그 이미지를 다시 열어 확인한 뒤 다시 고르세요`, true); return; }
+      try {
+        await loadImage(id);
+      } catch (e2) {
+        toast(`${why} — 다시 읽지도 못했습니다(${e2.message}). 목록에서 이 이미지를 다시 여세요`, true);
+        return;
+      }
+      toast(`${why} — 다시 읽었으니 확인한 뒤 다시 고르세요`, true);
       return;
     }
     toast(`되돌리기 실패: ${err.message}`, true);

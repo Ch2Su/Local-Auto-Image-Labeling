@@ -82,6 +82,22 @@ def parse_ids(text: str) -> list[int]:
     return sorted(set(out))
 
 
+def read_image(path: str):
+    """그림을 연다(EXIF 회전 적용 — 화면과 같다) → (배열, '') 또는 못 읽으면 (None, 까닭). 없는 파일·권한(`np.fromfile` 의 OSError)과
+    빈 파일(`cv2.imdecode` 가 cv2.error)도 까닭으로 — 전에는 traceback 으로 멈췄다(4차 리뷰)."""
+    try:
+        buf = np.fromfile(path, np.uint8)
+    except OSError as exc:
+        return None, f"파일을 열지 못한다({exc.strerror or exc})"
+    if buf.size == 0:
+        return None, "빈 파일이다"
+    try:
+        img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+    except cv2.error as exc:
+        return None, f"그림으로 읽지 못한다({str(exc).strip().splitlines()[-1] if str(exc).strip() else exc})"
+    return (img, "") if img is not None else (None, "그림으로 읽지 못한다")
+
+
 def preview(out: Path, items: list) -> None:
     """영역 둘레(여백 40px)를 칠하기 전·후로 나란히 — 박스는 학습에서 빠짐 빨강, 일부 가림 노랑, 나머지는 그리지 않는다.
     칠하기는 학습 세트와 같은 함수(masks.paint_array — 다각형은 픽셀 중심이 안이면)다."""
@@ -122,7 +138,13 @@ def preview(out: Path, items: list) -> None:
     wmax = max(r.shape[1] for r in rows)
     rows = [np.hstack([r, np.full((r.shape[0], wmax - r.shape[1], 3), 255, np.uint8)]) for r in rows]
     sheet = np.vstack([x for r in rows for x in (r, np.full((10, wmax, 3), 255, np.uint8))][:-1])
-    cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tofile(str(out))
+    ok, buf = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:                          # 전에는 ok 를 보지 않아 빈 결과를 쓰거나 멈췄다(4차 리뷰) — 넣기 전이니 아무것도 안 바꿨다
+        raise SystemExit(f"대조 그림을 만들지 못했다(JPEG 인코딩 실패, {sheet.shape[1]}×{sheet.shape[0]}) — 아무것도 바꾸지 않았다")
+    try:
+        buf.tofile(str(out))
+    except OSError as exc:
+        raise SystemExit(f"대조 그림을 쓰지 못했다({out}: {exc.strerror or exc}) — 아무것도 바꾸지 않았다") from None
     print(f"대조 그림: {out} ({sheet.shape[1]}×{sheet.shape[0]})")
 
 
@@ -171,9 +193,9 @@ def main() -> int:
     tally: collections.Counter = collections.Counter()
     for r in rows:
         boxes = store.get_boxes(r["id"])
-        img = cv2.imdecode(np.fromfile(r["path"], np.uint8), cv2.IMREAD_COLOR)   # EXIF 회전을 적용해 연다(화면과 같다)
+        img, why = read_image(r["path"])      # EXIF 회전을 적용해 연다(화면과 같다)
         if img is None:
-            raise SystemExit(f"{r['id']}: 파일을 못 읽는다 — {r['path']}")
+            raise SystemExit(f"{r['id']}: {why} — {r['path']} (아무것도 바꾸지 않았다)")
         h, w = img.shape[:2]
         bad = [q for q in wanted[r["id"]] if q[2] > w or q[3] > h]
         if bad:

@@ -2,7 +2,7 @@
 
 본다: 가릴 영역이 반 이상 덮은 박스는 빼고 센다 · 원본 DB 는 그대로 · EXIF 로 돌려 보는 사진은 화면 기준 픽셀로 자른다 ·
 그림 크기가 DB 와 다르면 건너뛴다 · 기준 세트의 test 에 든 이미지의 그룹(같은 카메라)은 통째로 `fold=test` · 같은 자리 짝은 한
-그룹 · AI Hub(`ah-*`)는 `local_only=1` · fold 배정은 그룹을 쪼개지 않고 드문 클래스를 고르게 · 이 도구가 쓰지 않은 폴더에는
+그룹 · 밖으로 보내지 않는 그림(AI Hub `ah-*`·ITS 자동 등록 카메라·등록 파일에 없는 키)은 `local_only=1` · fold 배정은 그룹을 쪼개지 않고 드문 클래스를 고르게 · 이 도구가 쓰지 않은 폴더에는
 쓰지 않고, 쓴 폴더는 지난 결과를 지우고 다시 쓴다 · 보기만이면 아무것도 안 쓴다.
 
 `main()` 을 `sys.argv` 로 돌린다. 그림은 작은 진짜 JPEG 이고 설정·DB 는 임시 폴더다(모델·GPU 없음).
@@ -144,6 +144,7 @@ def test_ref_test_groups_go_to_test_and_pairs_share_a_group(cfg, store, run, tmp
     for split, name in (("test", "t1"), ("train", "x"), ("val", "o")):
         (ref / "images" / split).mkdir(parents=True, exist_ok=True)
         (ref / "images" / split / f"{name}__abcd1234.jpg").write_bytes(b"")
+    register(cfg, "cam-t", *(f"cam-{k}" for k in range(4)))               # 등록한 카메라만 local_only=0(held_rule)
     pairs = tmp_path / "pairs.json"
     pairs.write_text(json.dumps([{"why": "same_camera", "a": ["ah-0001", a1, "approved"],
                                   "b": ["ah-0002", a2, "approved"]}]), encoding="utf-8")
@@ -158,6 +159,27 @@ def test_ref_test_groups_go_to_test_and_pairs_share_a_group(cfg, store, run, tmp
     assert rows[a1]["local_only"] == rows[a2]["local_only"] == "1"
     assert all(rows[o]["local_only"] == "0" and rows[o]["fold"] in ("0", "1") for o in others)
     assert {rows[o]["fold"] for o in others} == {"0", "1"}
+
+
+def register(cfg, *keys: str, places: dict | None = None) -> None:
+    """임시 카메라 등록 파일(cfg.cameras)에 키를 적는다 — 장소는 지어낸 글이다."""
+    cams = {k: {"kind": "cctv", "place": (places or {}).get(k, f"지어낸 곳 {k}")} for k in keys}
+    cfg.cameras.write_text(yaml.safe_dump({"cameras": cams}, allow_unicode=True), encoding="utf-8")
+
+
+def test_its_and_unregistered_camera_crops_are_marked_local_only(cfg, store, run, tmp_path):
+    """ITS 영상으로 자동 등록한 카메라(장소에 ITS 받기 도구의 파일 이름)와 등록 파일에 없는 키의 크롭도 `local_only=1` — 전에는
+    `local_only`(출처·`ah-`/`its-` 키)만 봐 0 이었다(4차 리뷰). 등록한 보통 카메라만 0. 카메라 번호는 지어낸 999… 다."""
+    ok = put(store, tmp_path / "img" / "cam-a" / "a.jpg", (64, 64), [box(CAR)], camera="cam-a")
+    its = put(store, tmp_path / "img" / "vid-01" / "b.jpg", (64, 64), [box(CAR)], camera="vid-01")
+    loose = put(store, tmp_path / "img" / "cam-z" / "c.jpg", (64, 64), [box(CAR)], camera="cam-z")
+    register(cfg, "cam-a", "vid-01", places={"vid-01": "모름 — 영상 its-999005_20261219_101500.mp4"})
+    out = tmp_path / "crops"
+    code, text = run("--out", str(out), "--folds", "2", "--apply")
+    assert code == 0, text
+    rows = {int(r["image_id"]): r for r in manifest(out)}
+    assert (rows[ok]["local_only"], rows[its]["local_only"], rows[loose]["local_only"]) == ("0", "1", "1")
+    assert "밖으로 보내지 않는 크롭(local_only=1 — AI Hub·ITS·등록 파일에 없는 카메라)이 2개" in text
 
 
 def test_assign_folds_keeps_groups_whole_and_spreads_rare_classes():
@@ -213,6 +235,7 @@ def test_same_name_in_two_cameras_is_told_apart_by_the_path_hash(cfg, store, run
     a2 = put(store, tmp_path / "img" / "cam-a" / "other.jpg", (64, 64), [box(PICKUP)], camera="cam-a")
     b1 = put(store, fb, (64, 64), [box(TRUCK)], camera="cam-b")
     others = [put(store, tmp_path / "img" / f"cam-{k}" / "o.jpg", (64, 64), [box(CAR)], camera=f"cam-{k}") for k in range(3)]
+    register(cfg, "cam-a", "cam-b", *(f"cam-{k}" for k in range(3)))      # 등록한 카메라 — 아래 '[주의]' 가 없다
     ref = tmp_path / "ref"
     for split, path in (("test", fa), ("train", fb)):
         (ref / "images" / split).mkdir(parents=True, exist_ok=True)

@@ -60,7 +60,7 @@ from autolabel.config import Config  # noqa: E402
 from autolabel.integrity import RefusedDB  # noqa: E402
 from autolabel.integrity import open_readonly as open_checked  # noqa: E402
 from autolabel.masks import IGNORE_DIR, split_boxes, write_ignore, write_masked  # noqa: E402
-from autolabel.store import Store  # noqa: E402
+from autolabel.store import Store, _numbering_problem  # noqa: E402
 from autolabel.trainer import build_dataset, unique_stem  # noqa: E402
 from autolabel.yolo_io import write_yolo_txt  # noqa: E402
 
@@ -75,7 +75,23 @@ def open_readonly(db: Path) -> sqlite3.Connection:
 
 
 def class_names(con: sqlite3.Connection) -> list[str]:
-    return [r["name"] for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
+    """클래스 이름(목록의 자리 = 번호). 번호에 빈 자리가 있으면 멈춘다(ValueError) — 아래는 자리를 박스 번호로 쓰는데(뺄 클래스
+    `split_classes`·박스 세기), 빈 자리 뒤에서는 둘이 어긋나 다른 클래스의 박스를 빼거나 센다(4차 리뷰: 전에는 사본을 떠 고른 뒤에야
+    세트 만들기가 멈췄다). 고치기는 검수 화면·하루 사본으로(`store._numbering_problem` 의 글)."""
+    rows = con.execute("SELECT idx, name FROM classes ORDER BY idx").fetchall()
+    why = _numbering_problem(rows)
+    if why:
+        raise ValueError(why)
+    return [r[1] for r in rows]
+
+
+def borrowed_val_note(splits, force_split: str | None) -> str | None:
+    """고른 이미지에 val 이 없어 `--apply` 가 train 한 장을 val 로 빌리게 되면 그 알림(보기만에서도 미리 — 4차 리뷰). 평가 전용
+    세트(`--force-split test`)는 val 을 쓰지 않는다."""
+    if force_split or splits.get("val"):
+        return None
+    return ("[주의] 고른 이미지에 val 로 배정된 장이 없습니다 — --apply 는 train 한 장을 val 로 빌리게 되어 "
+            "--allow-borrowed-val 없이는 멈춥니다(빌린 val 로 고른 best.pt 의 점수는 학습한 그림으로 잰 것이다)")
 
 
 def split_classes(names: list[str], drop: list[str]) -> tuple[list[str], list[int]]:
@@ -209,8 +225,13 @@ def build(source_db: Path, out: Path, *, domain: str = "cctv", drop_classes: lis
         raise RuntimeError(f"{out} 에 이미 파일이 있습니다 — 없는 폴더나 빈 폴더를 줄 것(덮어쓰지 않는다)")
     if out == source_db.parent or source_db.parent in out.parents:
         raise RuntimeError("원본 DB 가 있는 폴더 안에는 쓰지 않습니다 — 다른 자리를 줄 것")
-    # 원본 DB 가 앱 밖에서 쓴 꼴의 줄을 들었으면 <out> 을 만들기 전에 멈춘다(open_readonly → DamagedDB)
-    open_readonly(source_db).close()
+    # 원본 DB 가 앱 밖에서 쓴 꼴의 줄을 들었거나(open_readonly → DamagedDB) 클래스 번호에 빈 자리가 있으면(class_names → ValueError)
+    # <out> 을 만들기 전에 멈춘다
+    con = open_readonly(source_db)
+    try:
+        class_names(con)
+    finally:
+        con.close()
     made = [p for p in (out, *out.parents) if not p.exists()]    # 이 호출이 만드는 폴더(깊은 것부터) — 멈추면 이것만 지운다
     out.mkdir(parents=True, exist_ok=True)
     try:
@@ -376,7 +397,11 @@ def main() -> int:
         print(f"[중단] {exc}")
         return 1
     try:
-        names = class_names(con)
+        try:
+            names = class_names(con)
+        except ValueError as exc:                    # 클래스 번호의 빈 자리 — 무엇도 고르기 전에
+            print(f"[중단] {exc}")
+            return 1
         keep_names, drop_idx = split_classes(names, args.drop_classes)
         everything = select_ids(con, domain=args.domain)
         ids = select_ids(con, domain=args.domain, drop_cls=drop_idx, tags=args.tag, not_tags=args.not_tag)
@@ -390,6 +415,9 @@ def main() -> int:
     print(f"남는 클래스 {len(keep_names)}개: {', '.join(keep_names)}")
     print(f"뺄 클래스의 박스가 있어 빠지는 이미지 {only_class}장")
     print(describe(info))
+    note = borrowed_val_note(info["splits"], args.force_split)
+    if note and not args.allow_borrowed_val:
+        print(note)
     if not args.apply:
         print("\n보기만 했습니다 — 만들려면 --apply")
         return 0

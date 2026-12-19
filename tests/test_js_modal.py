@@ -66,7 +66,7 @@ from test_js_parity import find_node, js_const, js_const_lines, js_function
 APP_CONSTS = ("modalOpen", "MODAL", "modalIs", "AUDIT")
 APP_LINES = ("esc",)
 APP_PARTS = ("openModal", "closeModal", "openSamePlace", "openAudit", "renderBatches")
-PROJECT_CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_STRIP_RE", "npMB")
+PROJECT_CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_WIN_DEVICE_RE", "NP_STRIP_RE", "npMB")
 PROJECT_LINES = ("NP", "MC")
 PROJECT_PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan", "npPicks", "npRender",
                  "npCreate", "openNewProject", "mcPicks", "mcBody", "mcRenderFoot", "mcApply", "openModelChange",

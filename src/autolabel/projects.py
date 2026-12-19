@@ -60,6 +60,9 @@ NAME_MAX = 40
 TITLE_MAX = 60
 # 새 프로젝트 이름으로 받지 않는 것 — 첫 프로젝트의 학습 폴더(runs/train*)와 겹친다
 RESERVED = frozenset({"train", "runs", "models", "weights", "data", "export", "p", "api"})
+# Windows 가 장치 이름으로 쓰는 이름 — 이 이름의 폴더(data/<이름>·models/<이름>)는 Windows 에서 만들 수 없다(이름에 점이 없으니 통째로만
+# 본다, 4차 리뷰). 화면 `NP_WIN_DEVICE_RE` 와 같은 글자(tests/test_js_project.py)
+WIN_DEVICE = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9])$")
 
 _create_lock = threading.Lock()
 
@@ -292,6 +295,8 @@ def name_form_problem(name: str) -> str | None:
         return f"이름이 {NAME_MAX}자를 넘습니다"
     if name in RESERVED:
         return f"'{name}' 은 쓸 수 없는 이름입니다(학습·데이터 폴더 이름과 겹칩니다)"
+    if WIN_DEVICE.match(name):
+        return f"'{name}' 은 Windows 가 장치 이름으로 쓰는 이름이라 폴더를 만들 수 없습니다 — 다른 이름을 쓰세요"
     return None
 
 
@@ -631,6 +636,25 @@ def _sha_or_none(src: Path) -> str | None:
         return None
 
 
+def weights_moving_text(path: Path) -> str:
+    return (f"시작 모델 파일({path.name})이 클래스를 읽는 사이 바뀌었습니다(학습이 그 파일을 쓰는 중일 수 있습니다) — 잠시 뒤 "
+            "'클래스 읽기' 로 다시 읽으세요")
+
+
+def info_and_sha(src: Path, read: Callable[[Path], dict], *, strict: bool) -> tuple[dict, str | None]:
+    """체크포인트의 정보(클래스)와 그 파일의 지문을 함께 — 지문을 읽기 **앞뒤로** 재어 다르면(읽는 사이 파일이 바뀌었다) WeightsChanged
+    (4차 리뷰: 전에는 클래스를 읽은 뒤에 잰 지문이라, 그사이 바뀐 파일의 지문이 옛 클래스와 함께 나가 만들기·바꾸기의 지문 견주기를
+    그대로 지나갔다). strict 면 못 읽는 지문은 예외(OSError — 클래스 읽기), 아니면 None(미리 보기 — `_sha_or_none`). 앞뒤 지문은
+    캐시(자리·크기·수정 시각)라 파일이 그대로면 한 번만 잰다."""
+    sha = sha256_cached if strict else _sha_or_none
+    before = sha(src)
+    info = read(src)
+    after = sha(src)
+    if before != after:
+        raise WeightsChanged(weights_moving_text(src))
+    return info, after
+
+
 def current_classes(cfg: Config, store) -> list[str]:
     """지금 프로젝트 클래스 — DB 와 설정의 classes 중 긴 쪽(검수 UI 로 더한 클래스는 DB 에만, 손으로 더한 것은 설정에만 있을 수
     있다). 앞부분이 서로 다르면 ValueError — 어느 번호가 맞는지 모르므로 바꾸지 않는다(글은 `ingest.class_front_problem` — 폴더
@@ -667,7 +691,8 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
                 drop_aliases: Iterable[str] = (), read_info: Callable[[Path], dict] | None = None) -> dict:
     """시작 모델을 바꾸면 어떻게 되는지 — 쓰지 않는다. picks 가 None 이면 지금 class_map 으로 고른 것(`default_picks`)."""
     src = weights_path(weights)
-    info = read_info_cached(src, read_info)            # FileNotFoundError·ValueError
+    # FileNotFoundError·ValueError · 읽는 사이 바뀐 파일은 WeightsChanged — 지문을 앞뒤로 잰다(info_and_sha, 4차 리뷰)
+    info, sha = info_and_sha(src, lambda s: read_info_cached(s, read_info), strict=False)
     classes = current_classes(cfg, store)
     aliases = cfg.class_map
     if picks is None:
@@ -698,7 +723,7 @@ def plan_change(cfg: Config, store, *, weights: str, picks: list[dict] | None = 
         except (TypeError, ValueError):
             pass
     out = {
-        "path": rel or str(src), "file": src.name, "size": src.stat().st_size, "sha256": _sha_or_none(src),
+        "path": rel or str(src), "file": src.name, "size": src.stat().st_size, "sha256": sha,
         "task": info.get("task"), "arch": info.get("arch", ""), "nc": len(info["names"]),
         "names": [{"id": i, "name": n} for i, n in sorted(info["names"].items())],
         "picks": ok_picks, **plan,

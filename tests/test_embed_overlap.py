@@ -153,6 +153,9 @@ def test_end_to_end_on_tiny_databases(tmp_path):
     ref = eo.load_ref(old, paths)
     assert [r["id"] for r in ref] == [1, 5]
     assert [r["id"] for r in eo.load_query(new)] == [1, 2, 3, 4]
+    # 새 DB 옆의 등록 파일(--query-db 일 때의 자리) — 등록 안 된 키는 밖으로 보내지 않는 그림이라 ah 시트로 간다(mark_held)
+    (tmp_path / "cameras.yaml").write_text("cameras:\n  c1: {kind: cctv, place: 지어낸 곳}\n  c2: {kind: cctv, place: 지어낸 곳}\n",
+                                            encoding="utf-8")
     before = {f: f.read_bytes() for f in (old, paths, new)}
     out = tmp_path / "out"
     argv = ["--ref-db", str(old), "--ref-paths-db", str(paths), "--query-db", str(new), "--features", "yolo",
@@ -201,6 +204,20 @@ def test_sheet_part_follows_the_local_only_rule():
     assert eo.sheet_part({"source": "collected", "camera": "ah-101"}) == "ah"
     assert eo.sheet_part({"source": "collected", "camera": "hw-01"}) == "cctv"
     assert eo.sheet_part({"camera": None}) == "cctv"
+
+
+def test_its_and_unregistered_pictures_of_the_new_data_go_to_the_held_sheet(tmp_path):
+    """새 데이터의 그림은 `held_rule` 로 가른다 — ITS 영상으로 자동 등록한 카메라(장소에 ITS 받기 도구의 파일 이름)와 등록 파일에 없는
+    키의 그림도 Claude 가 열지 않는 ah 시트로(4차 리뷰: 전에는 `local_only` 만 봐 cctv 시트에 들었다). 등록한 보통 카메라는 cctv.
+    카메라 번호는 지어낸 999… 다."""
+    reg = tmp_path / "cameras.yaml"
+    reg.write_text("cameras:\n  cam-a: {kind: cctv, place: 지어낸 곳}\n"
+                   "  vid-01: {kind: cctv, place: '모름 — 영상 its-999009_20261219_101500.mp4'}\n", encoding="utf-8")
+    items = [{"source": "collected", "camera": "cam-a"}, {"source": "collected", "camera": "vid-01"},
+             {"source": "collected", "camera": "cam-z"}, {"source": "seed", "camera": None}]
+    eo.mark_held(items, reg)
+    assert [eo.sheet_part(it) for it in items] == ["cctv", "ah", "ah", "cctv"]
+    assert eo.pair_part(items[0], items[3]) == "cctv" and eo.pair_part(items[0], items[1]) == "ah"
 
 
 def test_a_db_path_with_a_hash_is_opened_read_only(tmp_path):

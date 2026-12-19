@@ -26,6 +26,7 @@ const NP_NAME_MAX = 64;        // classmap.NAME_MAX
 const NP_PROJECT_RE = /^[a-z0-9][a-z0-9_-]*$/;   // projects._NAME
 const NP_PROJECT_MAX = 40;     // projects.NAME_MAX
 const NP_RESERVED = ["train", "runs", "models", "weights", "data", "export", "p", "api"];   // projects.RESERVED
+const NP_WIN_DEVICE_RE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/;   // projects.WIN_DEVICE — Windows 장치 이름(그 폴더를 못 만든다)
 // 이름 앞뒤에서 떼는 글자 — 서버(Python)의 str.strip()(str.isspace)과 같은 모음이다. JS 의 trim() 은 U+0085·0x1C–0x1F 를 남기고
 // U+FEFF 를 떼어 화면과 서버가 갈렸다(2026-12-04 8c34aa0 검증 A3 — 끝에 U+0085 가 붙은 모델 클래스를 그대로 고르면 서버는 받는데
 // 화면은 '제어 문자' 로 막았다). tests/test_js_project.py 가 0–0xFFFF 의 모든 글자로 Python 과 견준다.
@@ -57,6 +58,7 @@ function npProjectNameProblem(name) {
   if (!NP_PROJECT_RE.test(name)) return "프로젝트 이름은 영소문자·숫자로 시작하고 영소문자·숫자·_·- 만 됩니다(주소 /p/<이름>/)";
   if (name.length > NP_PROJECT_MAX) return `프로젝트 이름이 ${NP_PROJECT_MAX}자를 넘습니다`;
   if (NP_RESERVED.includes(name)) return `'${name}' 은 쓸 수 없는 이름입니다`;
+  if (NP_WIN_DEVICE_RE.test(name)) return `'${name}' 은 Windows 가 장치 이름으로 쓰는 이름이라 쓸 수 없습니다`;
   return null;
 }
 
@@ -138,6 +140,7 @@ async function rootApi(path, opts = {}) {
   if (!res.ok) {
     const err = new Error(errorText(data.detail ?? data.error) || `HTTP ${res.status}`);
     err.status = res.status;
+    err.data = data;              // 409 의 덧붙인 값(weights_changed — 시작 모델 파일이 읽은 뒤 바뀌었다)
     throw err;
   }
   return data;
@@ -395,6 +398,14 @@ async function npCreate() {
   } catch (err) {
     NP.busy = false;
     toast(`만들지 못했습니다: ${err.message}`, true);
+    if (err.status === 409 && err.data && err.data.weights_changed && modalIs(dlg)) {
+      // 읽은 뒤 그 파일이 바뀌었다 — 고른 번호는 옛 모델의 것이니 읽은 것을 버려 '만들기' 를 끄고 다시 읽게 한다(4차 리뷰: 전에는 단추가
+      // 켜진 채 같은 옛 지문으로 다시 보내 같은 409 를 받았다). 지문만 비우면 안 된다 — 지문 없는 만들기는 옛 화면처럼 견주지 않는다.
+      // 다시 연 창(그 창이 다시 읽은 것)은 건드리지 않는다
+      NP.names = []; NP.sel = new Map(); NP.weights = ""; NP.sha = ""; NP.readSeq++;
+      if ($("#np-info")) $("#np-info").innerHTML = `<span class="err">${esc(err.message)}</span>`;
+      $("#np-cols")?.classList.add("hidden");
+    }
     npRender();                 // 열린 새 프로젝트 창(다시 연 것이어도)의 단추를 다시 켠다 — 그 창이 없으면 아무것도 안 한다
     if (modalIs(dlg) && $("#np-problems")) $("#np-problems").insertAdjacentHTML("afterbegin", `<div>서버: ${esc(err.message)}</div>`);
   }
@@ -964,6 +975,15 @@ async function mcApply() {
       toast(`바꾸지 않았습니다 — 새 클래스 번호를 쓰는 박스 수가 확인한 뒤 바뀌었습니다. 미리 보기를 다시 받으니 새 수를 보고 다시 `
         + `누르세요. (${err.message})`, true);
       if (modalIs(MC.dlg)) mcSchedule();
+      return;
+    }
+    if (err.status === 409 && err.data && err.data.weights_changed) {
+      // 미리 보기 뒤 그 파일이 바뀌었다 — 서버는 아무것도 바꾸지 않았다. 보낸 창이 그대로면 그 파일을 다시 읽어(사람이 고친 줄만 다시
+      // 얹고, 번호의 클래스가 바뀐 줄은 버린다 — mcRead(…, true)) 새 지문·미리 보기로 다시 누르게 한다(4차 리뷰: 전에는 같은 옛
+      // 지문으로 다시 보내 같은 409 를 받았다). 다시 읽는 동안 '바꾸기' 는 꺼진다(MC.pending)
+      toast(`바꾸지 않았습니다 — ${err.message}`, true);
+      if (modalIs(dlg) && MC.weights) mcRead(MC.weights, true);
+      else mcRenderFoot();
       return;
     }
     toast(`바꾸지 못했습니다: ${err.message}`, true);

@@ -44,6 +44,7 @@ import json
 import os
 import sqlite3
 import sys
+import types
 from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
@@ -57,7 +58,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 from autolabel.yolo_io import plain_image_open  # noqa: E402
-from label_qa_claude import local_only  # noqa: E402
+from label_qa_claude import held_rule, local_only  # noqa: E402
 
 REF_DB = r"C:\datasets\local_auto_labeling_archive\20261110\data\visible\labeling.db.bak_owl_20261109_113205"
 REF_PATHS_DB = r"C:\datasets\lal_review_old\data\labeling.db"
@@ -118,13 +119,24 @@ def load_ref(ref_db, paths_db) -> list[dict]:
 
 
 def sheet_part(item: dict) -> str:
-    """그림 한 장이 어느 시트로 가나 — 밖으로 보내지 않는 그림(AI Hub)은 'ah', 나머지는 'cctv'."""
-    return "ah" if local_only(item.get("source"), item.get("camera")) else "cctv"
+    """그림 한 장이 어느 시트로 가나 — 밖으로 보내지 않는 그림은 'ah'(Claude 가 열지 않는 시트), 나머지는 'cctv'. 새 데이터의 그림은
+    `held`(`mark_held` — `label_qa_claude.held_rule`: ITS 영상으로 자동 등록한 카메라·등록 파일에 없는 키까지)를, 옛 학습 그림은
+    `local_only`(출처·키)로 본다 — 옛 DB 의 등록 파일은 보관 폴더에 있고 그때는 ITS 를 넣는 길이 없었다."""
+    return "ah" if item.get("held") or local_only(item.get("source"), item.get("camera")) else "cctv"
 
 
 def pair_part(query: dict, ref: dict) -> str:
     """짝 한 줄이 어느 시트로 가나 — 두 그림 가운데 하나라도 AI Hub 면 'ah'(시트 한 줄에 두 그림이 함께 그려진다)."""
     return "ah" if "ah" in (sheet_part(query), sheet_part(ref)) else "cctv"
+
+
+def mark_held(items: list[dict], cameras) -> None:
+    """새 데이터의 그림마다 `held` — 밖으로 보내지 않는 그림인가(`label_qa_claude.held_rule`, 4차 리뷰: 전에는 `local_only` 만 봐
+    ITS 영상으로 자동 등록한 카메라의 그림이 Claude 가 여는 cctv 시트에 들었다). cameras 는 그 DB 의 카메라 등록 파일 자리.
+    못 읽으면 멈춘다."""
+    held = held_rule(types.SimpleNamespace(cameras=Path(cameras)))
+    for it in items:
+        it["held"] = held(it.get("source"), it.get("camera"))
 
 
 def load_query(db) -> list[dict]:
@@ -387,11 +399,15 @@ def main(argv=None) -> int:
 
     if args.query_db is None:
         from autolabel.config import Config
-        args.query_db = Config.load(args.config).db
+        qcfg = Config.load(args.config)
+        args.query_db, cameras = qcfg.db, qcfg.cameras
+    else:
+        cameras = Path(args.query_db).parent / "cameras.yaml"     # 등록 파일의 기본 자리(DB 옆 — Config.cameras)
     out = Path(args.out)
     (out / "sheets").mkdir(parents=True, exist_ok=True)
     ref = [r for r in load_ref(args.ref_db, args.ref_paths_db) if Path(r["path"]).is_file()]
     query = [q for q in load_query(args.query_db) if Path(q["path"]).is_file()]
+    mark_held(query, cameras)
     if not ref or not query:
         # 견줄 것이 없으면 여기서 멈춘다 — 그대로 가면 빈 배열로 임베딩·견주기를 하다 알아보기 어려운 오류가 났다
         print(f"[멈춤] {'기준(옛 학습 데이터)' if not ref else '새 데이터'} 가운데 파일이 있는 이미지가 없습니다 — "
@@ -436,7 +452,8 @@ def main(argv=None) -> int:
         lab_path.write_text(json.dumps(labels, ensure_ascii=False, indent=1), encoding="utf-8")
 
     # 시트 — 문턱을 넘은 짝(grid 로 높은 순)·그 아래 가장 높은 짝, AI Hub 는 따로(사람만 본다 — Claude 는 이름에 ah 가 든 시트를
-    # 열지 않는다). 가르는 규칙은 밖으로 보내지 않는 규칙과 같다(`label_qa_claude.local_only` — 출처 aihub_pm·aihub_mv 이거나 키가
+    # 열지 않는다). 가르는 규칙은 밖으로 보내지 않는 규칙과 같다(새 데이터는 `label_qa_claude.held_rule` — ITS 영상·등록 파일에 없는
+    # 키까지, 4차 리뷰 · 옛 학습 그림은 `local_only` — 출처 aihub_pm·aihub_mv 이거나 키가
     # ah- 로 시작, 2026-12-01 Gemini 리뷰 묶음 10: 전에는 키 머리만 봐서 출처만 AI Hub 인 그림이 cctv 시트에 섞일 수 있었다).
     # 짝의 **두 그림 다** 본다 — 오른쪽(옛 학습 그림)이 AI Hub 여도 ah 시트로(같은 날 리뷰: 새 그림 쪽만 봤다). 한 줄의 두 유사도는
     # 그 짝의 것이다 — 전에는 다른 특징의 수치를 그 특징이 고른 **다른** 옛 그림과의 유사도로 적었다(같은 날 리뷰)

@@ -445,6 +445,33 @@ def test_a0_with_a_fake_detector(tmp_path, monkeypatch, cfg):
     assert info["compared_classes"] == ["car", "pickup", "truck"] and len(info["skipped"]) == 1
 
 
+def test_a0_stops_on_a_model_that_is_not_a_detector(tmp_path, monkeypatch, cfg):
+    """a0 도 검출 모델이 아니면(task classify) 예측 전에 멈춘다 — 자동 라벨링과 같은 확인(`predictor.require_detector`, 4차 리뷰)."""
+    crops = make_crops(tmp_path / "c", n_per=1, folds=1)
+    rows = list(csv.DictReader(open(crops / "manifest.csv", encoding="utf-8", newline="")))
+    db = crops / "db.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE images (id INTEGER PRIMARY KEY, path TEXT)")
+    con.executemany("INSERT INTO images VALUES (?, ?)", [(int(r["image_id"]), str(tmp_path / "x.jpg")) for r in rows])
+    con.commit()
+    con.close()
+
+    class Classifier(_FakeYOLO):
+        task = "classify"
+
+        def predict(self, source, **kw):
+            pytest.fail("검출 모델이 아닌데 예측했다")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=Classifier))
+    w = tmp_path / "cls.pt"
+    w.write_bytes(b"weights")
+    cfg.path.write_text(json.dumps(cfg.raw), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["eval_refiner.py", "a0", "--crops", str(crops), "--weights", str(w),
+                                      "--config", str(cfg.path), "--device", "cpu"])
+    with pytest.raises(SystemExit, match=r"^\[중단\] cls\.pt 은 검출 모델이 아닙니다"):
+        ev.main()
+
+
 def test_a0_only_fold_and_merge(tmp_path, monkeypatch, cfg):
     """A0b — fold 마다 다른 가중치로 그 fold 의 크롭만 짝짓고(`--only-fold`·`--tag`), 합칠 때 같은 크롭이 두 번이면 멈춘다.
     견줄 클래스는 모든 조각이 아는 것(한 조각이 pickup 을 모르면 빠진다)."""

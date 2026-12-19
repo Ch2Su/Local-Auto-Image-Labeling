@@ -156,6 +156,9 @@ def plan_move(cfg, store, ids: list[int], new: str, cameras: dict) -> MovePlan:
         else:
             plan.no_file += 1
         if lbl_src is not None and lbl_src.is_file():
+            if not inside(lbl_src, list(camera_roots(cfg, r["camera"]))):
+                # 라벨도 그림과 같다 — 링크 너머의 바깥 파일을 하드링크로 들이고 옛 이름을 지우면 그 파일이 카메라 폴더의 라벨이 된다(4차 리뷰)
+                raise MoveBlocked(f"카메라 폴더 밖을 가리키는 링크 너머의 라벨 파일입니다(id {r['id']}): {lbl_src}")
             plan.files.append((lbl_src, lbl_dst))
 
     # 새 경로가 겹치거나 이미 있으면 막는다 (다른 카메라에서 온 같은 시각의 프레임은 같은 이름이 된다)

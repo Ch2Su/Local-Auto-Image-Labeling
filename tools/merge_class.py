@@ -141,6 +141,13 @@ def run(args, cfg: Config) -> int:
     now = _now()
     with _write_lock, store.connect() as con:
         con.execute("BEGIN IMMEDIATE")      # 아래 확인과 쓰기 사이에 다른 연결이 끼지 않게 처음부터 쓰기 잠금
+        # 앞에서 본 목록(번호까지)이 그대로인지 잠금 안에서 다시 본다 — 그사이 검수 화면이 클래스를 더하면 src 는 맨 끝이 아니게 돼,
+        # 아래 DELETE 가 목록 가운데에 빈 번호를 만든다(4차 리뷰). 바뀌었으면 아무것도 안 쓰고 되돌린다(떠 둔 사본은 남는다)
+        now_rows = [(int(r[0]), r[1]) for r in con.execute("SELECT idx, name FROM classes ORDER BY idx")]
+        if now_rows != list(enumerate(names)):
+            con.rollback()                  # SystemExit 는 connect() 의 except Exception 을 지나치니 직접 되돌린다
+            sys.exit(f"[중단] 앞에서 본 뒤 클래스 목록이 바뀌었습니다({names} → {[n for _, n in now_rows]}) — "
+                     f"아무것도 바꾸지 않았습니다(떠 둔 사본: {bak}). 다시 돌려 보세요.")
         for image_id in images:
             old = con.execute("SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id",
                               (image_id,)).fetchall()

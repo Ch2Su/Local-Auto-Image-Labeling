@@ -286,6 +286,51 @@ def test_splits_assigned_after_planning_stop_the_move(cfg, store, cams, frame):
     assert row(store, go)["camera"] == "cam-02"
 
 
+def test_unassigned_images_still_go_to_a_camera_already_in_two_splits(cfg, store, cams, frame):
+    """분할이 없는 장만 옮기면 새 카메라가 이미 두 분할에 걸쳐 있어도 간다 — 계획(plan_move)이 통과시키는 것을 쓰기도 통과시킨다
+    (4차 리뷰: 3차 P2-02 뒤 쓰기가 옮긴 뒤의 카메라 분할만 보아 이것까지 '그사이 분할이 정해졌습니다' 로 막았다). 분할이 있는 장을
+    옮겨 분할을 더하면 여전히 막는다."""
+    frame("cam-02", "101010", status="approved", split="train")
+    frame("cam-02", "101111", status="approved", split="val")      # split: 고정을 바꾸면 한 카메라가 두 분할에 걸칠 수 있다
+    go = frame("cam-01", "164428")
+    assert move(cfg, store, cams, [go], "cam-02")["rows"]
+    assert row(store, go)["camera"] == "cam-02" and row(store, go)["split"] is None
+
+    late = frame("cam-01", "164534", status="approved")
+    plan = plan_move(cfg, store, [late], "cam-04", cams)
+    frame("cam-04", "101010", status="approved", split="val")      # 계획한 뒤 새 카메라에 val 장이 생겼다 — 미배정 장은 그래도 간다
+    assert apply_move(cfg, store, plan, cams, log=lambda _: None)["rows"]
+    assert row(store, late)["camera"] == "cam-04"
+
+
+def test_a_label_reached_through_a_link_that_leads_outside_is_not_moved(cfg, store, cams, tmp_path):
+    """정리된 이미지의 라벨 폴더가 링크(정션)로 밖에 이어지면 옮기지 않는다 — 그림만 보던 때는 바깥 라벨을 하드링크로 카메라 폴더에
+    들이고 옛 이름(링크 너머)을 지웠다(4차 리뷰). 그림은 카메라 폴더 안의 진짜 파일이다."""
+    from test_image_relpath import dir_link
+
+    name = "cam-01_20261115_164534_000"
+    pic = cfg.labeled / "images" / "cam-01" / "sub" / f"{name}.jpg"
+    pic.parent.mkdir(parents=True)
+    pic.write_bytes(b"picture")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    far = outside / f"{name}.txt"
+    far.write_text("2 0.5 0.5 0.25 0.25\n", encoding="utf-8")
+    link = cfg.labeled / "labels" / "cam-01" / "sub"
+    link.parent.mkdir(parents=True)
+    dir_link(link, outside)
+    p = str(pic.resolve())
+    store.ingest_batch([{"path": p, "source": "collected", "width": 1920, "height": 1080, "status": "approved",
+                         "boxes": [box()], "camera": "cam-01", "captured_at": "2026-11-15T16:45:34+09:00"}])
+    with store.connect() as con:
+        go = int(con.execute("SELECT id FROM images WHERE path=?", (p,)).fetchone()[0])
+    before = row(store, go)
+    with pytest.raises(MoveBlocked, match="라벨"):
+        plan_move(cfg, store, [go], "cam-02", cams)
+    assert unchanged(store, go, before) and far.read_text(encoding="utf-8").startswith("2 ") and pic.is_file()
+    assert not (cfg.labeled / "images" / "cam-02").exists() and not (cfg.labeled / "labels" / "cam-02").exists()
+
+
 def test_a_mask_template_made_from_the_image_follows_it(cfg, store, cams, frame):
     go = frame("cam-01")
     tid, _ = store.save_mask_template("화면 A", [(0.1, 0.1, 0.2, 0.2)], width=1920, height=1080, image_id=go, camera="cam-01")

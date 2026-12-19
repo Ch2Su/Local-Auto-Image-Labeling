@@ -471,3 +471,44 @@ def test_test_only_names_go_through_the_same_collision_check_as_the_dataset(sour
     got = sorted(float(p.read_text(encoding="utf-8").split()[1]) for p in twins)
     assert got == [0.25, 0.75] and info["test"] == 6
     assert len([p for p in (out / "dataset" / "images" / "test").iterdir() if p.stem.casefold().startswith("f__")]) == 2
+
+
+def test_a_gap_in_the_class_numbers_stops_before_anything_is_chosen(source, tmp_path, monkeypatch, capsys):
+    """클래스 번호에 빈 자리가 있으면(앱 밖에서 줄을 지움) 보기·`--apply`·`build()` 모두 사본을 뜨기 전에 멈춘다 — 도구는 목록의 자리를
+    박스 번호로 써서(뺄 클래스·박스 세기) 빈 자리 뒤에서는 다른 클래스의 박스를 빼거나 셌다(4차 리뷰: 전에는 사본을 떠 고른 뒤에야
+    세트 만들기가 멈췄다). 없던 <out> 은 만들지 않는다."""
+    import sqlite3
+
+    con = sqlite3.connect(source["db"])                                     # 앱 밖의 손(sqlite3 셸)
+    try:
+        with con:
+            con.execute("DELETE FROM classes WHERE idx = 3")                # 3 이 빈다 — 뒤 번호는 그대로
+    finally:
+        con.close()
+    out = tmp_path / "runs" / "exp"
+    monkeypatch.setattr(bsd, "Store", no_copy)
+    for apply in ([], ["--apply"]):
+        monkeypatch.setattr(sys, "argv", ["build_subset_dataset.py", "--source-db", str(source["db"]), "--out", str(out),
+                                          *apply])
+        assert bsd.main() == 1
+        said = capsys.readouterr().out
+        assert said.startswith("[중단]") and "번호" in said, said
+    with pytest.raises(ValueError, match="번호"):
+        bsd.build(source["db"], out)
+    assert not (tmp_path / "runs").exists()
+
+
+def test_the_dry_run_warns_when_val_would_be_borrowed(source, tmp_path, monkeypatch, capsys):
+    """보기만에서도 고른 이미지에 val 이 없으면(그대로 `--apply` 하면 train 한 장을 빌리게 돼 멈춘다) 미리 알린다 — 전에는 `--apply` 에서야
+    알았다(4차 리뷰). val 이 있거나 `--allow-borrowed-val`·평가 전용 세트(`--force-split test`)면 알리지 않는다."""
+    def dry(*extra):
+        monkeypatch.setattr(sys, "argv", ["build_subset_dataset.py", "--source-db", str(source["db"]),
+                                          "--out", str(tmp_path / "x"), *extra])
+        assert bsd.main() == 0
+        return capsys.readouterr().out
+
+    assert "val 로 배정된 장이 없습니다" in dry("--tag", "plaza")                # plaza 는 train 한 장뿐
+    assert "val 로 배정된 장이 없습니다" not in dry()
+    assert "val 로 배정된 장이 없습니다" not in dry("--tag", "plaza", "--allow-borrowed-val")
+    assert "val 로 배정된 장이 없습니다" not in dry("--tag", "plaza", "--force-split", "test")
+    assert not (tmp_path / "x").exists()

@@ -494,7 +494,11 @@ class Job:
     # --- 본체 ---
     def run(self, video: Path, n: int, total: int, *, watch: bool = False) -> None:
         a = self.a
-        st = video.stat()
+        try:
+            st = video.stat()
+        except OSError as exc:                       # 목록을 본 뒤 지워졌거나 옮겨졌다 — 이 영상만 건너뛴다(4차 리뷰: 전에는
+            print(f"[{n}/{total}] {video.name} — 읽지 못해 건너뜀({exc})")   # 묶음·지켜보기가 통째로 죽었다)
+            return
         stat_key = (str(video), st.st_size, st.st_mtime_ns)
         if watch and stat_key in self.seen:
             return
@@ -506,7 +510,12 @@ class Job:
                 print(f"[{n}/{total}] {video.name} — 이미 처리함({rec0.get('state')}, {rec0.get('at')}) — 건너뜀 "
                       "(--redo 로 다시)")
             return
-        sha1 = sha1_of(video)
+        try:
+            sha1 = sha1_of(video)
+        except OSError as exc:                       # 위에서 본 뒤 사라졌다 — 다시 나타나면(크기·시각이 같아도) 다시 본다
+            self.seen.discard(stat_key)
+            print(f"[{n}/{total}] {video.name} — 읽지 못해 건너뜀({exc})")
+            return
         rec0 = self.manifest.by_sha.get(sha1)
         if rec0 and not again and rec0.get("state") in DONE:
             print(f"[{n}/{total}] {video.name} — 같은 내용의 영상을 이미 처리함({rec0.get('state')}, {rec0.get('name')}, "

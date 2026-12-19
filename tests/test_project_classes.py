@@ -581,6 +581,39 @@ def multi(root, template, monkeypatch):
     return TestClient(app, base_url="http://127.0.0.1:7860")
 
 
+def test_root_app_answers_422_not_500_for_a_nan_in_the_body(multi):
+    """바깥 앱(새 프로젝트·클래스 읽기)의 본문에 NaN 이 있으면 422 — 처리기가 프로젝트 앱에만 걸려 있어, 받은 값(NaN)을 실은 기본 422 를
+    JSON 으로 쓰지 못해 500 이 났다(4차 리뷰)."""
+    r = multi.post("/api/projects/inspect", content=b'{"path": NaN}', headers={"content-type": "application/json"})
+    assert r.status_code == 422 and r.json()["detail"][0]["input"] == "nan", r.text     # 받은 값은 글자로(_json_finite)
+    r = multi.post("/api/projects", content=b'{"name": "x", "weights": "w.pt", "classes": [{"name": "a", "model": NaN}]}',
+                   headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+
+
+def test_a_project_that_was_made_but_could_not_be_mounted_says_so(multi, root, monkeypatch):
+    """만들기(목록 파일에 적음)는 됐는데 그 프로젝트의 앱을 만들지 못하면, 처리 안 된 500 대신 '만들어 목록에 적었지만 띄우지 못했습니다'
+    로 알리고 그 이름은 겹침 검사에 남는다 — 전에는 화면이 '만들지 못했습니다' 로 읽고 같은 이름으로 다시 만들다 막혔다(4차 리뷰).
+    만든 것(설정·폴더·목록 줄)은 지우지 않는다."""
+    import autolabel.server as srv
+
+    body = {"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt",
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    real = srv.create_app
+
+    def broken(cfg, **kw):
+        raise OSError(5, "디스크 읽기 오류")
+
+    monkeypatch.setattr(srv, "create_app", broken)
+    r = multi.post("/api/projects", json=body)
+    assert r.status_code == 500 and "만들어 목록에 적었지만 이 서버에 띄우지 못했습니다" in r.json()["detail"], r.text
+    assert [p["name"] for p in multi.get("/api/projects").json()["projects"]] == ["visible"]
+    assert (root / "data" / "cones").exists()                               # 지우지 않았다
+    monkeypatch.setattr(srv, "create_app", real)
+    again = multi.post("/api/projects", json=body)
+    assert again.status_code == 409 and "cones" in again.json()["detail"], again.text
+
+
 def test_server_creates_and_mounts_a_project(multi, root):
     listed = multi.get("/api/projects").json()
     assert listed["can_create"] is True and [p["name"] for p in listed["projects"]] == ["visible"]
@@ -1486,6 +1519,7 @@ def test_server_answers_409_when_the_weights_changed_after_inspect(multi, root, 
     w.write_bytes(b"another model")
     r = multi.post("/api/projects", json=body)
     assert r.status_code == 409 and "클래스를 읽은 뒤 바뀌었습니다" in r.json()["detail"]
+    assert r.json()["weights_changed"] is True                   # 화면이 그 파일을 다시 읽게 하는 표시(4차 리뷰)
     assert not (root / "data" / "cones").exists()
     w.write_bytes(b"o365")
     assert multi.post("/api/projects", json=body).status_code == 200
@@ -1499,10 +1533,50 @@ def test_server_answers_409_when_the_weights_changed_after_inspect(multi, root, 
     put = {"weights": "weights/yolo26n.pt", "picks": [{"model": 2, "name": "car"}], "sha256": plan["sha256"]}
     coco.write_bytes(b"other")
     r = multi.put("/p/cones/api/model", json=put)
-    assert r.status_code == 409 and "클래스를 읽은 뒤 바뀌었습니다" in r.json()["detail"]
+    assert r.status_code == 409 and "클래스를 읽은 뒤 바뀌었습니다" in r.json()["detail"] and r.json()["weights_changed"] is True
     assert multi.get("/p/cones/api/state").json()["classes"] == ["person", "cone"]
     coco.write_bytes(b"coco")
     assert multi.put("/p/cones/api/model", json=put).status_code == 200
+
+
+def test_weights_swapped_while_their_classes_are_read_are_not_fingerprinted(multi, root, monkeypatch):
+    """클래스를 읽는 사이 가중치 파일이 바뀌면(학습이 best.pt 를 덮는 중) 클래스 읽기·미리 보기가 409 weights_changed — 지문을 읽기
+    앞뒤로 잰다(`projects.info_and_sha`). 전에는 읽은 뒤에 잰 지문이라 옛 클래스와 새 파일의 지문이 함께 나가, 만들기·바꾸기가 그 지문을
+    실어 오면 견주기를 그대로 지나 옛 클래스의 번호로 새 파일을 썼다(4차 리뷰). 파일이 그대로면 전처럼 답한다."""
+    import hashlib
+
+    from autolabel import projects
+
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    real = classmap.read_model_info
+
+    def swapping(path):
+        info = real(path)
+        if Path(path).name == w.name and SWAP:
+            w.write_bytes(SWAP.pop())          # 읽는 사이 다른 모델로 바뀐다(길이도 달라 지문 캐시의 열쇠가 바뀐다)
+        return info
+
+    SWAP = [b"a model trained meanwhile"]
+    monkeypatch.setattr(classmap, "read_model_info", swapping)
+    r = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"})
+    assert r.status_code == 409 and r.json()["weights_changed"] is True and "읽는 사이 바뀌었습니다" in r.json()["detail"]
+    info = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()   # 그대로면 답한다
+    assert info["sha256"] == hashlib.sha256(b"a model trained meanwhile").hexdigest()
+
+    multi.post("/api/projects", json={"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt",
+                                      "sha256": info["sha256"],
+                                      "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]})
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    monkeypatch.setattr(projects, "_info_cache", {})
+    SWAP.append(b"coco, but trained again")
+    monkeypatch.setattr(classmap, "read_model_info", lambda path: (
+        (coco.write_bytes(SWAP.pop()) if Path(path).name == coco.name and SWAP else None),
+        fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO})(path))[1])
+    r = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"})
+    assert r.status_code == 409 and r.json()["weights_changed"] is True
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()
+    assert plan["sha256"] == hashlib.sha256(b"coco, but trained again").hexdigest()
 
 
 def test_get_model_names_the_start_model_the_way_its_read_answers(root, cfg, store, monkeypatch, tmp_path):
@@ -1900,15 +1974,22 @@ def test_change_model_writes_the_db_even_when_the_list_looked_the_same(root, tem
     cfg = project.cfg
     store = Store(cfg.db)
     store.add_class("zed")                                                   # DB 에만 — 설정은 [walker, car]
-    real = projects._sha256
-    gone = []
+    real, real_plan = projects._sha256, projects.plan_change
+    gone, planned = [], []
+
+    def plan_then_mark(*a, **k):
+        out = real_plan(*a, **k)
+        planned.append(True)
+        return out
 
     def hash_while_another_removes(path):
-        if not gone:
+        # 계획한 뒤의 해시(바꾸기가 새로 재는 것)에서만 — 미리 보기도 지문을 앞뒤로 재어(4차 리뷰 info_and_sha) 계획 중에도 해시한다
+        if planned and not gone:
             Store(cfg.db).remove_last_class(2, "zed")                         # 다른 프로세스
             gone.append(True)
         return real(path)
 
+    monkeypatch.setattr(projects, "plan_change", plan_then_mark)
     monkeypatch.setattr(projects, "_sha256", hash_while_another_removes)
     projects.change_model(cfg, store, weights=str(o365), picks=[{"model": 0, "name": "walker"}])
     assert gone

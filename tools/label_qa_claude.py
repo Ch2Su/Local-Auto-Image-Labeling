@@ -87,10 +87,11 @@ _Norm = namedtuple("_Norm", "cx cy w h")    # masks.covered 가 읽는 박스 �
 # 영상 캡처가 카메라를 고르지 않고 넣어 자동 등록한 카메라 가운데 장소에 ITS 받기 도구의 파일 이름이 적힌 것(`its_cameras`). 그
 # 영상을 다른 키로 손수 등록했으면 가려낼 수 없다.
 LOCAL_ONLY_SOURCES = frozenset({"aihub_pm", "aihub_mv"})
-LOCAL_ONLY_CAMERA = re.compile(r"^(ah|its)-")
+# 대소문자를 가리지 않는다 — 키를 `AH-0001`·`ITS-…` 로 등록해도 막는다(4차 리뷰: 더 막는 쪽으로 틀리는 것은 괜찮다)
+LOCAL_ONLY_CAMERA = re.compile(r"^(ah|its)-", re.IGNORECASE)
 # tools/its_incident_clips.py 의 파일 이름(`clip_name`) — 카메라 번호는 그 도구의 `_CAM_ID` 가 받는 글자 전부다(영문·숫자·`_`·`-`).
 # 전에는 숫자만 잡아 영문이 든 번호의 영상을 자동 등록한 카메라가 빠졌다(2026-12-12 리뷰, tests/test_label_qa_claude.py 가 견준다)
-ITS_VIDEO = re.compile(r"(?<![A-Za-z0-9])its-[A-Za-z0-9_-]{1,40}_\d{8}_\d{6}")
+ITS_VIDEO = re.compile(r"(?<![A-Za-z0-9])its-[A-Za-z0-9_-]{1,40}_\d{8}_\d{6}", re.IGNORECASE)
 # 알림에 쓰는 이름 — 위 규칙이 빼는 그림 전부를 말한다(전에는 ITS 를 빼게 된 뒤에도 'AI Hub' 만 적었다, 2026-12-10 Gemini 검증 메모)
 HELD_WHAT = "밖으로 보내지 않는 그림(AI Hub `ah-*`·ITS 영상·등록 파일에 없는 카메라)"
 
@@ -112,6 +113,19 @@ def its_cameras(cfg: Config) -> set[str]:
     """등록 파일에서 ITS 영상으로 넣은 카메라 — 영상 캡처의 자동 등록은 장소를 '모름 — 영상 <파일 이름>' 으로 적는다
     (`capture._auto_camera`). 등록 파일을 못 읽으면 가를 수 없으니 멈춘다."""
     return {k for k, c in registered_cameras(cfg).items() if ITS_VIDEO.search(c.place or "")}
+
+
+def held_rule(cfg: Config, registered: dict | None = None):
+    """밖으로 보내지 않는 그림인가를 가르는 함수 (source, camera) → bool — `local_only` 에 ITS 영상으로 자동 등록한 카메라
+    (`its_cameras`)와 등록 파일에 없는 키(`unverified`)까지. 이 도구의 후보 거르기와 같은 규칙이고, 크롭(`build_vehicle_crops` 의
+    `local_only` 칸)·시트(`embed_overlap` 의 ah 시트)도 이것으로 가른다(4차 리뷰: 둘은 `local_only` 만 봐 ITS 자동 등록 카메라가
+    빠졌다). 등록 파일을 못 읽으면 멈춘다(`registered_cameras`)."""
+    cams = registered_cameras(cfg) if registered is None else registered
+    its = {k for k, c in cams.items() if ITS_VIDEO.search(c.place or "")}
+
+    def held(source: str | None, camera: str | None) -> bool:
+        return local_only(source, camera) or (camera or "") in its or unverified(camera, cams)
+    return held
 
 
 def unverified(camera: str | None, registered) -> bool:
@@ -246,13 +260,13 @@ def build_items(cfg: Config, qa_dir: Path, n_controls: int, seed: int):
     images = {}
     held = set()
     cams = registered_cameras(cfg)
-    its = {k for k, c in cams.items() if ITS_VIDEO.search(c.place or "")}
+    held_by = held_rule(cfg, cams)
     unknown = set()                 # 등록 파일에 없는 카메라 — 출처를 가를 수 없어 보내지 않는다(`unverified`)
     cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
     camera_col = "camera" if "camera" in cols else "NULL"     # 카메라 열이 생기기(11-03) 전의 DB — 출처로만 가른다
     for iid, path, w, h, split, source, camera in con.execute(
             f"SELECT id, path, width, height, split, source, {camera_col} FROM images WHERE status='approved'"):
-        if local_only(source, camera) or (camera or "") in its or unverified(camera, cams):
+        if held_by(source, camera):
             held.add(iid)
             if unverified(camera, cams) and not local_only(source, camera):
                 unknown.add(camera)

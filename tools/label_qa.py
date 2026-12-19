@@ -58,7 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # tools/ 
 
 from autolabel.config import Config, resolve
 from autolabel.masks import drops, from_row
-from autolabel.predictor import build_class_map
+from autolabel.predictor import build_class_map, require_detector
 from autolabel.integrity import RefusedDB, open_readonly
 
 _Box = namedtuple("_Box", "cx cy w h")      # masks.drops 가 읽는 꼴(정규화)
@@ -150,6 +150,10 @@ def predict_all(cfg: Config, weights: str, images: list[dict], classes: list[str
     from ultralytics import YOLO
 
     model = YOLO(weights)
+    try:                             # 검출 모델이 아니면(분류·분할 가중치) 박스를 견줄 수 없다 — 자동 라벨링과 같은 확인(4차 리뷰)
+        require_detector(model, weights)
+    except RuntimeError as exc:
+        raise SystemExit(f"[중단] {exc}") from None
     cmap = build_class_map(model.names, classes, cfg.class_map)     # 이름을 바꿔 가져온 클래스도
     if not cmap:                     # 이어지는 클래스가 없으면 0건으로 끝내지 않고 멈춘다
         raise SystemExit(f"[중단] 가중치 {weights} 의 클래스와 프로젝트 클래스가 하나도 이어지지 않습니다 — 가중치·class_map 을 볼 것")

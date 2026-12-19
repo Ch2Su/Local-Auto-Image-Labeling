@@ -25,7 +25,10 @@
 바꾸기는 파일 이름의 키도 바꿔, 이름·해시 어느 것으로도 세트와 맞지 않은 test 그림이 `new` 로 학습 fold 에 들어갔다. 분할은 DB 에
 고정돼 키를 바꿔도 그대로다). 그렇게만 뺀 장 수는 요약의 `excluded_by_db` 다.
 
-**AI Hub(카메라 `ah-*`·출처 `aihub_pm`)** 크롭은 `local_only=1` 로 적는다(`label_qa_claude.local_only` 와 같은 규칙). 이 도구는
+**밖으로 보내지 않는 그림(AI Hub — 카메라 `ah-*`·출처 `aihub_pm`·`aihub_mv`, ITS 영상 — 키 `its-*`·ITS 영상으로 자동 등록한 카메라,
+등록 파일에 없는 카메라 키)** 의 크롭은 `local_only=1` 로 적는다(`label_qa_claude.held_rule` — 그 도구의 후보 거르기와 같은 규칙. 4차
+리뷰 전에는 `local_only` 만 봐 ITS 자동 등록 카메라가 0 이었다. `--source-db` 로 다른 DB 를 주면 그 카메라는 지금 등록 파일에 없어
+1 이 된다 — 더 막는 쪽이다). 이 도구는
 아무것도 밖으로 보내지 않는다 — 이 폴더를 Runpod·git·Roboflow 로 옮기지 말 것(루트 CLAUDE.md '먼저 물을 것'). 저장소 안에
 쓰면 `.gitignore`(`*`)를 둔다.
 
@@ -64,7 +67,7 @@ from autolabel.masks import drops  # noqa: E402
 from autolabel.store import Store  # noqa: E402
 from autolabel.trainer import dataset_stem  # noqa: E402
 from autolabel.yolo_io import IMG_EXTS, plain_image_open  # noqa: E402
-from label_qa_claude import local_only  # noqa: E402
+from label_qa_claude import held_rule  # noqa: E402
 
 VEHICLES = ("car", "pickup", "truck", "bus", "responder")
 MARKER = "crops_info.json"
@@ -323,8 +326,10 @@ def plan(items: list[dict], classes: list[str], names: list[str], *, ref: dict[s
 
 
 def build(items: list[dict], meta: dict, classes: list[str], p: dict, *, out: Path | None, pad: float, quality: int,
-          apply: bool) -> tuple[list[dict], dict]:
-    """크롭 목록(행)을 만들고, apply 면 그림을 쓴다. 그림 크기가 DB 와 안 맞는 이미지는 건너뛴다."""
+          apply: bool, held=None) -> tuple[list[dict], dict]:
+    """크롭 목록(행)을 만들고, apply 면 그림을 쓴다. 그림 크기가 DB 와 안 맞는 이미지는 건너뛴다. held 는 밖으로 보내지 않는
+    그림을 가르는 함수(`label_qa_claude.held_rule`) — 없으면 모두 그렇게 친다(더 막는 쪽)."""
+    held = held or (lambda source, camera: True)
     names = meta["names"]
     rows: list[dict] = []
     skipped: list[str] = []
@@ -357,7 +362,7 @@ def build(items: list[dict], meta: dict, classes: list[str], p: dict, *, out: Pa
             bw, bh = x2 - x1, y2 - y1
             rows.append({
                 "crop": rel, "image_id": r["id"], "box_idx": k, "cls": cls, "camera": r["camera"] or "",
-                "local_only": int(local_only(r["source"], r["camera"])), "group": g, "fold": fold,
+                "local_only": int(held(r["source"], r["camera"])), "group": g, "fold": fold,
                 "split_ref": p["split_ref"].get(r["id"], ""), "db_split": r["split"] or "", "domain": r["domain"] or "",
                 "captured_at": r["captured_at"] or "", "origin": b.origin, "img_w": w, "img_h": h,
                 "x1": round(x1, 1), "y1": round(y1, 1), "x2": round(x2, 1), "y2": round(y2, 1),
@@ -481,6 +486,7 @@ def main() -> int:
         ap.error("--apply 에는 --out 이 필요하다")
     ref = ref_splits(args.ref_dataset) if args.ref_dataset else None
     pairs = load_pairs(args.same_place)
+    held = held_rule(cfg)              # 등록 파일을 못 읽으면 무엇이든 쓰기 전에 멈춘다
 
     try:                               # 사본을 뜨기 전에 원본을 본다 — 사본에서 걸리면 알림이 지워질 임시 경로를 가리킨다
         open_readonly(source_db).close()
@@ -497,7 +503,7 @@ def main() -> int:
     if args.apply:
         prepare_out(args.out, source_db)
     rows, info = build(items, meta, args.classes, p, out=args.out.resolve() if args.apply else None, pad=args.pad,
-                       quality=args.quality, apply=args.apply)
+                       quality=args.quality, apply=args.apply, held=held)
     s = summary(rows, args.classes, args.folds, meta, p)
     print(f"원본 DB: {source_db} (읽기 전용 사본에서 읽음)")
     print(describe(s, args.classes, args.folds))
@@ -522,7 +528,8 @@ def main() -> int:
     for sh in sheets:
         print(f"대조 시트: {sh}")
     if any(r["local_only"] for r in rows):
-        print("[주의] AI Hub 크롭(local_only=1)이 들어 있습니다 — 이 폴더를 PC 밖(Runpod·git·Roboflow)으로 옮기지 말 것")
+        print(f"[주의] 밖으로 보내지 않는 크롭(local_only=1 — AI Hub·ITS·등록 파일에 없는 카메라)이 "
+              f"{sum(r['local_only'] for r in rows)}개 들어 있습니다 — 이 폴더를 PC 밖(Runpod·git·Roboflow)으로 옮기지 말 것")
     return 0
 
 

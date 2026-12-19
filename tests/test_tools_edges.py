@@ -364,11 +364,18 @@ def test_baseline_compares_a_given_dataset_only_with_records_of_the_same_set(tmp
     (tmp_path / "set_a" / "labels" / "test" / "x.txt").write_text("1 0.5 0.5 0.1 0.1\n", encoding="utf-8")
     run(a)                                                                 # 같은 자리를 다시 만든 세트(라벨이 바뀜) — 견주지 않는다
     assert "직전 기록" not in capsys.readouterr().out
+    ign = tmp_path / "set_a" / "ignore" / "test" / "x.png"                # 채점에서 뺄 자리만 생겼다 — 채점이 달라지니 견주지 않는다
+    ign.parent.mkdir(parents=True)                                         # (4차 리뷰: 전에는 지문에 ignore 그림이 빠져 견줬다)
+    ign.write_bytes(b"mask")
+    run(a)
+    assert "직전 기록" not in capsys.readouterr().out
+    run(a)
+    assert "직전 기록" in capsys.readouterr().out
     recs = [json.loads(ln) for ln in (tmp_path / "history_local.jsonl").read_text(encoding="utf-8").splitlines()]
     keys = [r["domain"] for r in recs]
-    assert keys[0] == keys[2] == keys[3] != keys[1] and all(k.startswith("data:set_") for k in keys)
+    assert keys[0] == keys[2] == keys[3] == keys[4] != keys[1] and all(k.startswith("data:set_") for k in keys)
     fps = [r["data_fingerprint"] for r in recs]
-    assert fps[0] == fps[2] != fps[3] and len(fps[0]) == 16
+    assert fps[0] == fps[2] != fps[3] != fps[4] == fps[5] and len(fps[0]) == 16
 
 
 def test_build_split_reads_one_snapshot_of_the_db(tmp_path, monkeypatch):
@@ -649,6 +656,30 @@ def test_import_proposals_stops_on_a_gap_in_the_class_numbers(cfg, store, capsys
     assert store.class_names_by_idx()[11] == "cone"                         # 아무것도 바꾸지 않았다
 
 
+def test_merge_class_stops_when_a_class_was_added_after_it_looked(tmp_path, monkeypatch):
+    """보기와 쓰기 사이(DB 를 뜨는 동안) 검수 화면이 클래스를 더하면 합칠 클래스는 맨 끝이 아니다 — 쓰기 잠금 안에서 목록을 다시 보고
+    아무것도 안 바꾼 채 멈춘다(4차 리뷰: 전에는 그대로 그 번호를 지워 목록 가운데에 빈 번호를 만들었다). 박스·이력도 그대로다."""
+    import merge_class
+
+    s, cfg, a, b, c = _merge_db(tmp_path)
+    before = _merge_state(s, (a, b, c))
+    real = merge_class.copy_db
+
+    def copy_then_another_adds(src, dst):
+        out = real(src, dst)
+        Store(s.db_path).add_class("cone")                                  # 다른 프로세스(검수 화면)
+        return out
+
+    monkeypatch.setattr(merge_class, "copy_db", copy_then_another_adds)
+    monkeypatch.setattr(sys, "argv", ["merge_class.py", "van", "car", "--config", str(cfg), "--apply"])
+    with pytest.raises(SystemExit) as caught:
+        merge_class.main()
+    assert str(caught.value.code).startswith("[중단] 앞에서 본 뒤 클래스 목록이 바뀌었습니다"), caught.value.code
+    classes, boxes, hist = _merge_state(s, (a, b, c))
+    assert classes == ["car", "truck", "van", "cone"] and (boxes, hist) == before[1:], (classes, boxes, hist)
+    assert s.class_numbering_problem() in (None, "")                       # 빈 번호를 만들지 않았다
+
+
 def test_merge_class_stops_on_a_gap_in_the_class_numbers(tmp_path, monkeypatch):
     """merge_class 도 클래스 번호에 빈 자리가 있으면 멈춘다(P2-13) — 목록의 자리를 번호로 써서 빈 자리 뒤의 '맨 끝' 클래스를 그 자리
     번호로 옮기려 했다(DB 번호와 다르다)."""
@@ -731,6 +762,32 @@ def test_auto_capture_waits_for_a_video_that_vanished_and_came_back(tmp_path, mo
     monkeypatch.setattr(ac, "time", types.SimpleNamespace(time=lambda: clock["now"], sleep=nap))
     assert ac.settled([v], fresh=10.0) == [v]
     assert clock["naps"] == 3                            # 없어짐 · 되살아남 · 그대로 — 세 번 보고 끝났다
+
+
+def test_auto_capture_skips_a_video_that_vanished_after_it_was_listed(tmp_path, monkeypatch, capsys):
+    """목록을 본 뒤 영상이 지워지거나(stat) 지문을 세는 사이 사라지면(sha1) 그 영상만 건너뛴다 — 전에는 `run` 의 첫 줄들이 try 밖이라
+    OSError 가 묶음·지켜보기(`--watch`)를 통째로 죽였다(4차 리뷰). 지문에서 사라진 것은 '본 것' 에서 빼 다시 나타나면 다시 본다.
+    서버·모델은 쓰지 않는다(그 전에 끝난다)."""
+    import types
+
+    import auto_capture as ac
+
+    args = types.SimpleNamespace(redo=False, dry_run=False)
+    job = ac.Job(args, types.SimpleNamespace(db=tmp_path / "labeling.db"), None, None, ac.Manifest(tmp_path / "v.jsonl"),
+                 [], [], {})
+    job.run(tmp_path / "gone.mp4", 1, 2)                                   # 처음부터 없다
+    assert "gone.mp4 — 읽지 못해 건너뜀" in capsys.readouterr().out and not job.seen
+
+    v = tmp_path / "moving.mp4"
+    v.write_bytes(b"x" * 10)
+
+    def vanish(path):
+        path.unlink()
+        raise FileNotFoundError(2, "없음", str(path))
+
+    monkeypatch.setattr(ac, "sha1_of", vanish)
+    job.run(v, 2, 2, watch=True)
+    assert "moving.mp4 — 읽지 못해 건너뜀" in capsys.readouterr().out and not job.seen
 
 
 def test_auto_capture_treats_an_empty_frame_reply_as_an_unreadable_frame(monkeypatch):
@@ -1557,3 +1614,91 @@ def test_label_qa_results_are_not_committed():
     for name in ("candidates.csv", "preds.jsonl", "meta.json", "claude_session/judged.csv"):
         assert ignored_by_repo(f"runs/label_qa/20261218_best/{name}"), name
     assert not ignored_by_repo("runs/a0b_1128/f0_results.csv")         # 다른 학습 기록은 그대로 담긴다
+
+
+def test_prune_seed_json_puts_every_file_back_when_stopped_with_ctrl_c(tmp_path, monkeypatch):
+    """json 을 하나씩 바꿔 넣는 도중 Ctrl+C(KeyboardInterrupt)로 멈춰도 이미 바꾼 json 을 떠 둔 원본으로 되돌리고 `.tmp` 도 지운다 —
+    전에는 `except Exception` 이라 Ctrl+C 를 지나쳐 json 몇 개만 바뀐 채 남았다(4차 리뷰). 그림은 작은 진짜 JPEG(색을 달리)."""
+    import json
+
+    import yaml
+    from PIL import Image
+
+    import prune_seed_json as psj
+
+    root = tmp_path / "seed_coco"
+    files = []
+    for k, sub in enumerate(("a", "b")):
+        d = root / sub
+        d.mkdir(parents=True)
+        for j in range(2):
+            Image.new("RGB", (16, 12), (40 * k + 10, 90 * j, 30)).save(d / f"p{j}.jpg")
+        data = {"images": [{"id": i, "file_name": f"p{i}.jpg", "width": 16, "height": 12} for i in range(3)],   # p2 는 없다
+                "annotations": [{"id": i, "image_id": i, "category_id": 1, "bbox": [1, 1, 4, 4]} for i in range(3)],
+                "categories": [{"id": 1, "name": "car"}]}
+        jf = d / "_annotations.coco.json"
+        jf.write_text(json.dumps(data), encoding="utf-8")
+        files.append(jf)
+    before = {f: f.read_bytes() for f in files}
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"data": {"seed_coco": str(root)}}), encoding="utf-8")
+    real, calls = psj.dump, []
+
+    def stop_on_second(data, style):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(data, style)
+
+    monkeypatch.setattr(psj, "dump", stop_on_second)
+    monkeypatch.setattr(sys, "argv", ["prune_seed_json.py", "--config", str(cfg), "--apply"])
+    try:                                       # 새어 나온 KeyboardInterrupt 는 pytest 실행 전체를 멈춘다 — 이 테스트의 실패로 바꾼다
+        psj.main()
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl+C 가 되돌리기를 지나쳐 새어 나왔다")
+    except SystemExit as exc:
+        code = exc.code
+    else:
+        pytest.fail("멈추지 않았다")
+    assert str(code).startswith("[중단] KeyboardInterrupt"), code
+    assert {f: f.read_bytes() for f in files} == before                       # 첫 json 도 되돌렸다
+    assert not list(root.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("how", ["gone", "empty", "garbage"])
+def test_mask_images_names_a_picture_it_cannot_read(tmp_path, monkeypatch, how):
+    """그림이 없거나(np.fromfile 의 OSError) 비었거나(빈 버퍼 — cv2.imdecode 가 cv2.error) 그림이 아니면 traceback 대신 그 장의 id·
+    까닭을 말하고 멈춘다 — 아무것도 안 바꾼다(4차 리뷰)."""
+    import mask_images
+
+    s, cfg, ids = _mask_db(tmp_path)
+    pic = tmp_path / "img" / "b.jpg"
+    if how == "gone":
+        pic.unlink()
+    else:
+        pic.write_bytes(b"" if how == "empty" else b"not a picture")
+    monkeypatch.setattr(sys, "argv", ["mask_images.py", "--config", str(cfg), "--ids", f"{ids[0]}-{ids[2]}", "--rect",
+                                      "0,0,10,10", "--apply"])
+    with pytest.raises(SystemExit) as caught:
+        mask_images.main()
+    msg = str(caught.value.code)
+    want = {"gone": "파일을 열지 못한다", "empty": "빈 파일이다", "garbage": "그림으로 읽지 못한다"}[how]
+    assert msg.startswith(f"{ids[1]}: {want}") and "아무것도 바꾸지 않았다" in msg, msg
+    assert [len(s.get_masks(i)) for i in ids] == [0, 0, 0]
+
+
+def test_mask_images_preview_that_cannot_be_written_stops_before_any_change(tmp_path, monkeypatch):
+    """대조 그림을 인코딩하지 못하거나 쓰지 못하면(없는 폴더) 그렇다고 말하고 넣기 전에 멈춘다 — 전에는 imencode 의 ok 를 보지 않았고
+    쓰기 실패는 traceback 이었다(4차 리뷰)."""
+    import mask_images
+
+    s, cfg, ids = _mask_db(tmp_path)
+    args = ["mask_images.py", "--config", str(cfg), "--ids", f"{ids[0]}-{ids[2]}", "--rect", "0,0,10,10", "--apply"]
+    monkeypatch.setattr(sys, "argv", [*args, "--preview", str(tmp_path / "no" / "such" / "sheet.jpg")])
+    with pytest.raises(SystemExit, match="대조 그림을 쓰지 못했다"):
+        mask_images.main()
+    monkeypatch.setattr(mask_images.cv2, "imencode", lambda *a, **k: (False, None))
+    monkeypatch.setattr(sys, "argv", [*args, "--preview", str(tmp_path / "sheet.jpg")])
+    with pytest.raises(SystemExit, match="대조 그림을 만들지 못했다"):
+        mask_images.main()
+    assert [len(s.get_masks(i)) for i in ids] == [0, 0, 0] and not (tmp_path / "sheet.jpg").exists()

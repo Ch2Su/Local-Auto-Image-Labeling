@@ -262,7 +262,9 @@ def waiting(tmp_path_factory) -> dict:
         "const maskFromWire = (m) => m, maskToBody = (m) => m, renderMaskTemplates = () => {}, renderImgMeta = () => {};",
         "const renderStatusButtons = () => calls.push(['buttons', S.cur.status]);",
         "const refreshCurMeta = async () => calls.push(['meta', S.cur.status]);     // 정보 줄을 다시 받아 그린다",
-        "const loadImage = async (id) => { S.cur = { id, rev: server.rev, status: server.status }; S.boxes = copy(server.boxes);",
+        "let loadFails = false;",
+        "const loadImage = async (id) => { calls.push(['load', id]); if (loadFails) throw new Error('끊김');",
+        "  S.cur = { id, rev: server.rev, status: server.status }; S.boxes = copy(server.boxes);",
         "  S.masks = copy(server.masks); S.dirty = false; S.conflict = null; S.masksTouched = false; };",
         "let S = null;",
         *(js_function(app, name) for name in (*PARTS, "pushUndo", "reloadCurrentBoxes", "restoreEntry")),
@@ -313,10 +315,31 @@ def waiting(tmp_path_factory) -> dict:
         "  for (const drew of [false, true]) { start({ status: 'unlabeled', revive: 'pending' }); S.cur.status = 'unlabeled';",
         "    S.images[0].status = 'unlabeled'; answers = [true];",
         "    out[`restore_revived_${drew}`] = await run(() => restoreEntry(h), async () => { if (drew) drawOne(0.8); }); }",
+        "  // 서버가 되돌리기를 막았다(그사이 다른 탭이 바꿨다 — 409): 다시 읽고 알린다 · 다시 읽기가 실패하면 그렇다고 · 다른 장으로 갔으면",
+        "  // 읽지 않는다(4차 리뷰 — 전에는 그 실패가 처리 안 된 거부였고 글은 늘 '다시 읽었으니')",
+        "  start({ rev: 4 }); answers = [true]; out.restore_refused = await run(() => restoreEntry(h), async () => {});",
+        "  start({ rev: 4 }); answers = [true]; loadFails = true;",
+        "  out.restore_refused_unread = await run(() => restoreEntry(h), async () => {}); loadFails = false;",
+        "  start({ rev: 4 }); answers = [true];",
+        "  out.restore_refused_away = await run(() => restoreEntry(h), async () => { S.cur = { id: 8, rev: 1, status: 'pending' }; });",
         "  console.log(JSON.stringify(out));",
         "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
     ])
     return run_node(node, script, tmp_path_factory.mktemp("waiting"))
+
+
+def test_a_refused_restore_reads_the_image_again_and_says_so_only_when_it_did(waiting):
+    """되돌리기를 서버가 막으면(409) 지금 이미지를 다시 읽고서야 '다시 읽었으니' 라고 쓴다 — 다시 읽기가 실패하면 '다시 읽지도
+    못했습니다', 기다리는 사이 다른 이미지로 갔으면 읽지 않는다(4차 리뷰: 전에는 다시 읽기의 실패가 처리 안 된 거부로 새고, 글은 늘
+    '다시 읽었으니' 였다 — setStatusNow·unlabelCurrent 는 묶음 18 에서 고쳤다)."""
+    r = waiting["restore_refused"]
+    assert ["load", 7] in r["calls"] and r["rev"] == 4 and "다시 읽었으니" in r["toasts"][-1], r
+    u = waiting["restore_refused_unread"]
+    assert ["load", 7] in u["calls"] and any("다시 읽지도 못했습니다(끊김)" in m for m in u["toasts"]), u
+    assert not any("다시 읽었으니" in m for m in u["toasts"]), u
+    a = waiting["restore_refused_away"]
+    assert not [c for c in a["calls"] if c[0] == "load"] and "다시 열어" in a["toasts"][-1], a
+    assert not any("다시 읽었으니" in m for m in a["toasts"]), a
 
 
 def test_reloading_never_drops_what_was_drawn_while_waiting(waiting):
