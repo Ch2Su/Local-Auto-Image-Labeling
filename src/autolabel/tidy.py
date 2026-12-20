@@ -163,16 +163,17 @@ def purge_trashed(
         def unlink(src: Path = src, did: dict = did) -> None:
             if not delete_files:
                 return
+            # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
+            # 영영 막혔다. **그림보다 먼저** 지운다: 전에는 그림을 지운 뒤 라벨 지우기가 실패하면(잠긴 파일) DB 는 되돌려 휴지통에
+            # 남는데 원본 그림만 사라졌다(2026-12-20 4차 전체 리뷰 P2-07). 라벨 사본은 DB 에서 다시 만드는 것이라(tidy) 먼저 잃어도 된다
+            lbl = _tidy_label(cfg, src)
+            if lbl is not None:
+                lbl.unlink(missing_ok=True)
             if src.exists():
                 src.unlink()
                 did["file"] = True
             else:
                 did["gone"] = True
-            # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
-            # 영영 막혔다
-            lbl = _tidy_label(cfg, src)
-            if lbl is not None:
-                lbl.unlink(missing_ok=True)
 
         try:
             want = None if only is None else only[int(row["id"])]

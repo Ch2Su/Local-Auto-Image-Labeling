@@ -389,3 +389,46 @@ def test_a_seed_is_not_approved_into_a_class_swapped_in_while_the_scan_ran(cfg, 
     with pytest.raises(RuntimeError, match="클래스 목록이 바뀌었습니다 — 번호 10"):
         ingest(cfg, store)
     assert scanned(store) == {} and store.class_names_by_idx()[10] == "wrong"
+
+
+def test_one_label_file_shared_by_two_pictures_approves_neither(cfg, store):
+    """`frame.jpg`·`frame.png` 가 `frame.txt` 하나를 가리킨다 — 전에는 내용이 다른 두 그림이 같은 박스로 승인됐다(2026-12-20 4차 전체
+    리뷰 P2-02). 이제 둘 다 넣지 않고 알린다. 이름이 겹치지 않는 그림은 그대로 들어간다."""
+    from PIL import Image
+
+    from autolabel.ingest import ingest
+
+    seeds(cfg, frame="2 0.5 0.5 0.2 0.2\n", other="0 0.5 0.5 0.2 0.2\n")
+    Image.new("RGB", (64, 36), (240, 10, 10)).save(cfg.seed_images / "frame.png")
+    report = ingest(cfg, store)
+    assert scanned(store) == {"other.jpg": ("approved", [0])}
+    assert len(report.bad_labels) == 2 and all("frame.txt" in m and "2장" in m for m in report.bad_labels)
+    (cfg.seed_images / "frame.png").rename(cfg.seed_images / "frame2.png")       # 이름을 가르면 들어간다(frame2 는 라벨 없음)
+    ingest(cfg, store)
+    assert scanned(store)["frame.jpg"] == ("approved", [2]) and scanned(store)["frame2.png"] == ("approved", [])
+
+
+def test_two_different_labels_for_one_picture_are_not_picked_silently(cfg, store, tmp_path):
+    """설정의 라벨 폴더(`seed_labels`)와 images→labels 자리 둘 다에 라벨이 있고 내용이 다르다 — 전에는 images→labels 쪽을 말없이 썼다
+    (4차 전체 리뷰 P2-02). 이제 넣지 않고 두 경로를 알린다. 내용이 같으면 전처럼 넣는다."""
+    from PIL import Image
+
+    from autolabel.ingest import ingest
+
+    root = tmp_path / "seedset"
+    (root / "images").mkdir(parents=True)
+    (root / "labels").mkdir()
+    other = tmp_path / "fixed_labels"
+    other.mkdir()
+    for k, name in enumerate(("a", "b")):
+        Image.new("RGB", (64, 36), (30 * k, 90, 200)).save(root / "images" / f"{name}.jpg")
+    (root / "labels" / "a.txt").write_text("2 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    (other / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")         # 고친 라벨 — 내용이 다르다
+    (root / "labels" / "b.txt").write_text("1 0.5 0.5 0.2 0.2\n", encoding="utf-8")
+    (other / "b.txt").write_text("1 0.5 0.5 0.2 0.2\n", encoding="utf-8")         # 같은 내용 — 문제없다
+    cfg.raw["data"]["seed_images"] = str(root / "images")
+    cfg.raw["data"]["seed_labels"] = str(other)
+    report = ingest(cfg, store)
+    assert scanned(store) == {"b.jpg": ("approved", [1])}
+    (msg,) = report.bad_labels
+    assert "a.jpg" in msg and str(root / "labels" / "a.txt") in msg and str(other / "a.txt") in msg

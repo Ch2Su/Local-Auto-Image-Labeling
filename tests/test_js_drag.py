@@ -42,6 +42,8 @@ OLD = (
     ("    if ((drag.moved || 0) < 4 && !pastClickSlop(drag, sx, sy)) selectBox(hitBox(sx, sy));",
      "    if ((drag.moved || 0) < 4) selectBox(hitBox(sx, sy));"),
 )
+# 사람이 고친 박스(origin human)로 두는 일을 놓을 때(onMouseUp)만 하던 꼴(2026-12-20 4차 전체 리뷰 P1-02)
+OLD_ORIGIN = (('  else { drag.box.origin = "human"; drag.box.conf = null; }', ""),)
 # 다각형 중의 누르기를 놓은 자리로 보고 4px 넘게 움직였으면 버리던 꼴(2026-12-07 사용자 보고)
 OLD_POLY = (
     ("    polyClick(d.sx, d.sy);",
@@ -115,6 +117,9 @@ SCENARIOS = {
     "leave_mid_new": [down(100, 400), move(160, 460), {"t": "leave"}, move(40, 30), up(40, 30)],
     "leave_mid_mask_rect": {"mode": "mask", "events": [down(100, 400), move(160, 460), {"t": "leave"}, up(40, 30)]},
     "leave_mid_pan": {"mode": "pan", "events": [down(275, 200), {"t": "leave"}, up(275, 200)]},
+    # 끄는 **도중**의 박스 — 이 순간 ↓·Space 로 넘기거나 자동 저장이 돌면 이 값이 저장된다(2026-12-20 4차 전체 리뷰 P1-02)
+    "mark_mid_move": [down(275, 200), move(300, 200), {"t": "mark"}, up(300, 200)],
+    "mark_mid_resize": click(275, 200) + [down(350, 250), move(360, 250), {"t": "mark"}, up(360, 250)],
 }
 
 
@@ -353,3 +358,23 @@ def test_leaving_labeling_mid_drag_ends_it_without_using_the_hidden_canvas(got):
     for name in ("leave_mid_new", "leave_mid_mask_rect", "leave_mid_pan"):
         r = got[name]
         assert untouched(r) and r["drag"] is None and r["sel"] == -1 and r["masksTouched"] is False, name
+
+
+@pytest.fixture(scope="module")
+def old_origin(node, tmp_path_factory) -> dict:
+    """대조 — 끄는 도중에는 origin·신뢰도를 그대로 두던 꼴(OLD_ORIGIN)."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    return run_node(node, build(app, OLD_ORIGIN), tmp_path_factory.mktemp("drag_old_origin"))
+
+
+@pytest.mark.parametrize("name", ["mark_mid_move", "mark_mid_resize"])
+def test_a_box_is_marked_human_while_it_is_still_being_dragged(got, old_origin, name):
+    """옮기거나 크기를 바꾸는 **도중**에도 박스는 이미 사람이 고친 것이다. 전에는 놓을 때만 바꿔, 끄는 도중 ↓ 로 넘기면(놓기는 그 뒤
+    dragLost 로 끝난다) 옮긴 좌표가 origin auto·신뢰도 0.91 그대로 저장되고 다음 자동 라벨링이 그 박스를 예측으로 바꿨다(4차 전체 리뷰
+    P1-02). 대조(old_origin)는 옛 꼴이 그 값을 냈는지 본다."""
+    mark = got[name]["mark"][0]
+    assert mark["drag"] and not same_place(mark["box"], A)                      # 아직 끄는 중이고 이미 옮겨졌다
+    assert (mark["box"]["origin"], mark["box"]["conf"]) == ("human", None)
+    was = old_origin[name]["mark"][0]
+    assert (was["box"]["origin"], was["box"]["conf"]) == ("auto", 0.91)
+    assert (got[name]["boxes"][0]["origin"], got[name]["undo"]) == ("human", 1)        # 되돌리기는 여전히 한 칸

@@ -77,9 +77,35 @@ LOCAL_HISTORY = "runs/test_baseline/history_local.jsonl"
 
 
 def record_is_local(domain: str) -> bool:
-    """그 도메인 키의 기록을 git 밖 기록(LOCAL_HISTORY)에 둘까 — 카메라 도메인과 임시 조건, `--data` 로 준 세트(`data:<yaml 이름>` —
-    아무 세트나 줄 수 있어 이름표에 무엇이 들지 모른다, Gemini 2차 리뷰)."""
-    return domain.startswith(("cam:", "data:")) or domain == "custom"
+    """그 도메인 키의 기록을 git 밖 기록(LOCAL_HISTORY)에 둘까 — 카메라 도메인과 임시 조건(`custom#<조건 해시>` — 옛 기록은 `custom`),
+    `--data` 로 준 세트(`data:<yaml 이름>` — 아무 세트나 줄 수 있어 이름표에 무엇이 들지 모른다, Gemini 2차 리뷰)."""
+    return domain.startswith(("cam:", "data:")) or domain == "custom" or domain.startswith("custom#")
+
+
+def custom_key(db: Path, like: str | None, not_like: str | None) -> str:
+    """`--like`·`--not-like` 기록의 도메인 키 — 조건과 DB(프로젝트)의 해시를 붙인다(2026-12-20 4차 전체 리뷰 P2-10: 전에는 모든 조건이
+    `custom` 하나라 `--like cars-A` 뒤의 `--like cars-B` 가 그것을 '직전 기록' 으로 견줬다). 조건 글자는 키에 넣지 않는다 — 경로
+    조각이라 이름표(`domain_label`, git 밖 기록)에만 둔다."""
+    raw = json.dumps([os.path.normcase(str(Path(db).resolve())), like, not_like], ensure_ascii=False)
+    return "custom#" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+
+
+def split_fingerprint(items: list[dict]) -> str:
+    """`build_split` 이 뽑은 그 분할(이미지 id·그림·라벨·채점에서 뺄 자리 그림)의 지문 — 임시 조건 기록은 고른 이미지와 그 정답이
+    같을 때만 견준다(2026-12-20 4차 전체 리뷰 P2-10 — 같은 조건이라도 그새 승인·분할·박스가 바뀌면 다른 test 다)."""
+    def digest(path: Path) -> bytes:
+        try:
+            return hashlib.sha256(path.read_bytes()).digest()
+        except OSError:
+            return b"<none>"
+
+    h = hashlib.sha256()
+    for it in sorted(items, key=lambda x: x["id"]):
+        img = Path(it["img"])                                  # <out>/images/<분할>/<이름> — 라벨·ignore 는 build_split 이 쓴 자리
+        root, split = img.parent.parent.parent, img.parent.name
+        h.update(str(it["id"]).encode("utf-8") + b"\0" + digest(img) + digest(root / "labels" / split / f"{img.stem}.txt")
+                 + digest(root / IGNORE_DIR / split / f"{img.stem}.png"))
+    return h.hexdigest()[:16]
 
 
 def append_history(recs: list[dict], shared: Path, local: Path) -> list[tuple[Path, int]]:
@@ -95,6 +121,11 @@ def append_history(recs: list[dict], shared: Path, local: Path) -> list[tuple[Pa
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         wrote.append((path, len(part)))
     return wrote
+def like_literal(text: str) -> str:
+    """LIKE 패턴 안에서 글자 그대로 찾게 `\\`·`%`·`_` 앞에 `\\` 를 붙인다(`ESCAPE '\\'` 와 함께 쓴다)."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 # build_split 이 쓰는 폴더 — 이미 있는 폴더는 이 둘의 **아래**(기본 자리)이거나 이 표식이 있을 때만 비운다(`clear_out`)
 OWN_ROOTS = ("runs/test_baseline", "runs/test_tiles")
 SPLIT_MARK = ".test_split_out.json"
@@ -237,12 +268,14 @@ def build_split(cfg: Config, split: str, out: Path,
     dom_sql = "domain" if "domain" in cols else "NULL AS domain"   # 도메인 열(11-03)도 마찬가지
     sql = f"SELECT id, path, source, {cam_sql}, {dom_sql} FROM images WHERE status='approved' AND split=?"
     args: list = [split]
+    # 글자 그대로 찾는다 — `_`·`%` 는 LIKE 에서 아무 글자라 `--like ab_test` 가 `abZtest` 도 골랐다(2026-12-20 4차 전체 리뷰 P2-11).
+    # 대소문자는 전처럼 ASCII 만 가리지 않는다(LIKE)
     if like:
-        sql += " AND path LIKE ?"
-        args.append(f"%{like}%")
+        sql += " AND path LIKE ? ESCAPE '\\'"
+        args.append(f"%{like_literal(like)}%")
     if not_like:
-        sql += " AND path NOT LIKE ?"
-        args.append(f"%{not_like}%")
+        sql += " AND path NOT LIKE ? ESCAPE '\\'"
+        args.append(f"%{like_literal(not_like)}%")
     rows = con.execute(sql + " ORDER BY id", args).fetchall()
     boxes: dict[int, list[Box]] = {}
     for r in con.execute(
@@ -342,11 +375,13 @@ def data_key(data: Path) -> str:
 
 
 def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int]:
-    """`--data` 세트의 그 분할의 지문과 그림 수 — 그림마다 (자리, 크기, 짝 라벨의 바이트, 채점에서 뺄 자리 그림 `ignore/…png` 의 바이트)를
+    """`--data` 세트의 그 분할의 지문과 그림 수 — 그림마다 (자리, 그림의 바이트, 짝 라벨의 바이트, 채점에서 뺄 자리 그림 `ignore/…png` 의 바이트)를
     이은 SHA-256 앞 16자(3차 리뷰 P2-05: 같은 자리의 세트를 다시 만들면(학습 세트는 학습마다 다시 만든다) 키가 같아도 다른 test 다 ·
     4차 리뷰: 가릴 영역만 바꿔도 채점이 달라지는데 ignore 그림이 빠져 있었다 — 그 자리는 평가와 같은 `eval_test.ignore_path`). 직전 기록은
     지문까지 같을 때만 견준다.
-    분할은 폴더·그림 목록(.txt)·그 목록 — Ultralytics 처럼 `path` 기준으로 풀고, 라벨은 마지막 `/images/` 를 `/labels/` 로 바꾼 자리다."""
+    분할은 폴더·그림 목록(.txt)·그 목록 — Ultralytics 처럼 `path` 기준으로 풀고, 라벨은 Ultralytics `img2label_paths` 와 같은 자리다(마지막
+    `/images/` 를 `/labels/` 로 — 없으면 그림 옆, 확장자만 `.txt`). 그림은 크기가 아니라 바이트로 본다(4차 전체 리뷰 P2-09: 크기가 같은
+    다른 그림·그림 옆 라벨을 바꿔도 지문이 같아 다른 test 와 견줬다)."""
     base = Path(str(spec.get("path") or ""))
     base = base if base.is_absolute() else (data.parent / base)
     entries = spec.get(split)
@@ -373,13 +408,14 @@ def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int
     for pic in sorted(pictures, key=lambda q: q.as_posix()):
         text = pic.as_posix()
         cut = text.rfind("/images/")
-        label = Path(text[:cut] + "/labels/" + text[cut + len("/images/"):]).with_suffix(".txt") if cut >= 0 else None
+        swapped = text[:cut] + "/labels/" + text[cut + len("/images/"):] if cut >= 0 else text
+        label = Path(swapped.rsplit(".", 1)[0] + ".txt")          # Ultralytics img2label_paths 와 같다
         try:
-            size = pic.stat().st_size
+            body = hashlib.sha256(pic.read_bytes()).hexdigest()
         except OSError:
-            size = -1
+            body = "<none>"
         try:
-            lab = label.read_bytes() if label is not None else b"<no labels dir>"
+            lab = label.read_bytes()
         except OSError:
             lab = b"<none>"
         ign = ignore_path(pic)
@@ -388,7 +424,7 @@ def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int
         except OSError:
             ig = b"<none>"                     # 뺄 자리가 없는 그림(대부분)
         rel = text[len(base.as_posix()) + 1:] if text.startswith(base.as_posix() + "/") else text
-        h.update(f"{rel}\0{size}\0".encode("utf-8") + hashlib.sha256(lab).digest() + hashlib.sha256(ig).digest())
+        h.update(f"{rel}\0{body}\0".encode("utf-8") + hashlib.sha256(lab).digest() + hashlib.sha256(ig).digest())
     return h.hexdigest()[:16], len(pictures)
 
 
@@ -563,8 +599,9 @@ def main():
         for key in keys:
             label, keep = domains[key]
             if args.like or args.not_like:
-                key, label = "custom", f"조건 like={args.like} not_like={args.not_like}"
+                key, label = custom_key(cfg.db, args.like, args.not_like), f"조건 like={args.like} not_like={args.not_like}"
                 keep = lambda r: True       # noqa: E731  임시 조건은 출처를 가리지 않는다
+                data_fp = split_fingerprint(items)
             sub = [it for it in items if keep(it)]
             if not sub:
                 print(f"  [{label}] 해당 이미지가 0장이라 건너뜁니다.")

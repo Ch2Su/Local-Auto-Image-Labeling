@@ -404,3 +404,27 @@ def test_purging_a_tidied_image_also_removes_its_label_copy(cfg, store, put):
     store.set_status(i, "trashed")
     purge_trashed(cfg, store)
     assert not img.exists() and not lbl.exists()
+
+
+def test_a_label_copy_that_cannot_be_removed_keeps_the_picture_too(cfg, store, put, monkeypatch):
+    """정리된 그림의 라벨 사본을 지우지 못했다(잠긴 파일) — 전에는 그림을 먼저 지워, DB 는 되돌려 휴지통에 남는데 원본 그림만 사라졌다
+    (2026-12-20 4차 전체 리뷰 P2-07). 이제 라벨 사본을 먼저 지우니 그림·행이 함께 남고 오류로 알린다. 다시 비우면 지워진다."""
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    img = Path(store.get_image(i)["path"])
+    lbl = cfg.labeled / "labels" / "cam-1" / "a.txt"
+    store.set_status(i, "trashed")
+    real = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name == "a.txt":
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    report = purge_trashed(cfg, store)
+    assert report.errors and "a.jpg" in report.errors[0]
+    assert img.exists() and lbl.exists() and store.get_image(i)["status"] == "trashed"
+    monkeypatch.setattr(Path, "unlink", real)
+    purge_trashed(cfg, store)
+    assert not img.exists() and not lbl.exists() and store.get_image(i) is None

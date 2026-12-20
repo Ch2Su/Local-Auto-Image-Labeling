@@ -144,3 +144,15 @@ def test_wsl_paths_must_be_absolute_and_unc_paths_are_refused(monkeypatch, tmp_p
             wsl_train.WslSettings.from_cfg(Config({"wsl": {"dataset": bad}}, tmp_path / "c.yaml"))
     with pytest.raises(ValueError, match="드라이브"):
         wsl_train.to_linux(chr(92) * 2 + "server" + chr(92) + "share" + chr(92) + "x")
+
+
+def test_sync_drops_the_old_picture_cache_before_copying():
+    """사본에 남은 .npy(지난 학습의 cache: disk)를 복사하기 전에 지우는가 — Ultralytics 의 load_image 는 .npy 가 있으면 캐시 설정과
+    상관없이 읽고, rsync 는 .npy 를 빼고 맞추니(--exclude 는 --delete 로도 안 지운다) 그림을 바꿔도 지문은 같은 채 옛 픽셀로
+    학습했다(2026-12-20 4차 전체 리뷰 P1-05). .sh 는 돌리지 않고 글자로 본다(tests/CLAUDE.md)."""
+    lines = [s.strip() for s in (WSL / "sync_dataset.sh").read_text(encoding="utf-8").splitlines()
+             if s.strip() and not s.strip().startswith("#")]
+    drop = next(k for k, s in enumerate(lines) if s.startswith('find "$DST/images"') and "-name '*.npy' -delete" in s)
+    first_copy = next(k for k, s in enumerate(lines) if s.startswith("rsync"))
+    assert drop < first_copy
+    assert not any(s.startswith(("if ", "elif ")) for s in lines[drop - 1:drop])          # 조건 없이 늘 지운다

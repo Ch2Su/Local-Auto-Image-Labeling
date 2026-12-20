@@ -451,10 +451,14 @@ async function bulkMaskTemplate(mode) {
     if (!(await gSaveFirst())) return;
     let r;
     try {
-      r = await api("/api/bulk/mask-template", { method: "POST", body: { ids, template_id: t.id, mode } });
+      // 확인창에 보인 내용의 지문을 싣는다 — 창을 연 사이 다른 탭이 같은 템플릿을 덮어썼으면 서버가 409 로 막는다(확인하지 않은 영역이
+      // 들어갔다 — 2026-12-20 4차 전체 리뷰 P2-06). sha 를 모르는 옛 서버면 싣지 않는다
+      const body = { ids, template_id: t.id, mode };
+      if (t.sha) body.template_sha = t.sha;
+      r = await api("/api/bulk/mask-template", { method: "POST", body });
     } catch (err) {
       toast(`템플릿을 적용하지 못했습니다: ${err.message}`, true);
-      if (err.status === 404) loadMaskTemplates();        // 그새 지워졌다 — 목록에서도 뺀다
+      if (err.status === 404 || (err.data && err.data.template_changed)) loadMaskTemplates();   // 지워졌거나 바뀌었다 — 목록을 새로
       return;
     }
     gTakeRevs(r.revs);

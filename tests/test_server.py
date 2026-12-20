@@ -756,3 +756,60 @@ def test_sam_and_live_prediction_do_not_open_files_outside_the_project(client, s
         i = int(con.execute("SELECT id FROM images WHERE path=?", (str(p),)).fetchone()[0])
     assert client.get(f"/api/images/{i}/predict").status_code == 403
     assert client.post(f"/api/images/{i}/segment", json={"point": [0.5, 0.5], "cls": 0}).status_code == 403
+
+
+def test_a_template_overwritten_after_the_confirm_is_not_applied(client, store, add_image):
+    """확인창을 연 사이 다른 탭이 같은 이름의 템플릿을 덮어썼다 — 전에는 id 만 실어 확인하지 않은 영역([0.6, 0.6, 0.8, 0.8])이
+    200 으로 들어갔다(2026-12-20 4차 전체 리뷰 P2-06). 이제 화면이 실은 지문(sha)이 지금 템플릿과 다르면 409, 아무것도 안 바꾼다.
+    이름만 바꾼 것은 넣을 영역이 같아 막지 않는다. 지문을 안 싣는 옛 화면은 전처럼 지금 것을 넣는다."""
+    i = add_image("a.jpg", status="pending", boxes=[box()], split="train")
+    first = {"x1": 0.1, "y1": 0.1, "x2": 0.2, "y2": 0.2}
+    client.post("/api/mask-templates", json={"name": "t", "masks": [first], "width": 1280, "height": 720})
+    (seen,) = client.get("/api/mask-templates").json()["templates"]
+    assert seen["sha"]
+    r = client.post("/api/mask-templates", json={"name": "t", "masks": [{"x1": 0.6, "y1": 0.6, "x2": 0.8, "y2": 0.8}],
+                                                 "width": 1280, "height": 720, "overwrite": True})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/bulk/mask-template", json={"ids": [i], "template_id": seen["id"], "template_sha": seen["sha"]})
+    assert r.status_code == 409 and r.json()["template_changed"] is True, r.text
+    assert store.get_masks(i) == [] and store.history_count(i) == 0
+    (now,) = client.get("/api/mask-templates").json()["templates"]
+    assert client.put(f"/api/mask-templates/{now['id']}", json={"name": "t2"}).status_code == 200
+    (renamed,) = client.get("/api/mask-templates").json()["templates"]
+    assert renamed["sha"] == now["sha"]
+    r = client.post("/api/bulk/mask-template", json={"ids": [i], "template_id": now["id"], "template_sha": now["sha"]})
+    assert r.status_code == 200 and store.get_masks(i) == [(0.6, 0.6, 0.8, 0.8)], r.text
+
+
+def test_an_opened_image_is_read_at_one_moment(client, store, add_image, monkeypatch):
+    """한 장을 열면(`GET /api/images/<id>`) 줄·박스·영역·태그·이력 수를 한 읽기 트랜잭션으로 읽는다 (2026-12-20 4차 전체 리뷰 P3-01) —
+    전에는 따로 읽어, 줄을 읽은 뒤 다른 연결(다른 탭)이 저장하면 새 박스·영역에 옛 편집 버전 rev 가 붙어 나가 다음 저장이 괜히
+    '충돌' 이 됐다. 여기서는 영역을 읽기 직전에 다른 연결이 박스·영역·태그를 바꾼다 — 응답은 모두 그 전의 것이어야 한다."""
+    from autolabel import store as store_mod
+    from autolabel.store import Store
+
+    i = add_image("a.jpg", status="pending", boxes=[box()])
+    before = client.get(f"/api/images/{i}").json()
+    tag = store.create_tag("야간")
+    other = Store(store.db_path)
+    real = store_mod._read_masks
+    fired = []
+
+    def meanwhile(con, image_id):
+        if not fired:
+            fired.append(1)
+            other.set_boxes(i, [box(), box(cx=0.2)])
+            other.set_masks(i, [(0.1, 0.1, 0.3, 0.3)])
+            other.set_image_tag([i], tag, True)
+        return real(con, image_id)
+
+    monkeypatch.setattr(store_mod, "_read_masks", meanwhile)
+    got = client.get(f"/api/images/{i}").json()
+    assert fired
+    assert got["rev"] == before["rev"] and len(got["boxes"]) == 1 and got["masks"] == [] and got["tags"] == []
+    assert got["n_history"] == before["n_history"]
+    monkeypatch.setattr(store_mod, "_read_masks", real)
+    now = client.get(f"/api/images/{i}").json()                            # 다시 열면 바뀐 것이 한 벌로
+    assert now["rev"] == store.get_image(i)["rev"] > before["rev"]
+    assert len(now["boxes"]) == 2 and len(now["masks"]) == 1 and now["tags"] == [tag]
+    assert client.get("/api/images/999999").status_code == 404

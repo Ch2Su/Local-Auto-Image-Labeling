@@ -11,12 +11,14 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from helpers import WEB, run_node
 from test_js_parity import find_node, js_function
 
-PARTS = ("saveBoxes", "curRev", "isConflict", "isClassChange", "usedClassNames", "classChangeText", "showConflictLabel",
+PARTS = ("saveBoxes", "curRev", "isConflict", "isClassChange", "isFileChange", "usedClassNames", "classChangeText", "showConflictLabel",
          "showConflict", "resolveConflict", "flushSave", "saveBeforeLeaving", "markDirty")
 
 
@@ -392,3 +394,202 @@ def test_restoring_an_unlabeled_image_takes_the_pending_status_the_server_gave(w
     # 정보 줄(#img-meta)의 상태 글도 새로 그린다 — 전에는 단추만 바뀌고 그 줄은 '미라벨' 로 남았다(Gemini 2차 리뷰)
     assert ["meta", "pending"] in r["calls"]
     assert ["meta", "pending"] not in waiting["restore_plain"]["calls"]          # 상태가 그대로면 다시 받지 않는다
+
+
+# ------------------------------------------------- 저장을 기다리는 사이 번호의 이름이 바뀐 것 (2026-12-20 4차 전체 리뷰 P2-04)
+# 이 탭은 1번 = bus 로 박스를 그렸고 0.6초 자동 저장을 기다린다. 그사이 다른 탭이 1번을 bicycle 로 바꾸고 이 탭이 상태를 다시 받았다
+# (진짜 loadState 처럼 바꾼 뒤 dropGoneClasses(old)). 전에는 보내는 순간의 목록으로 이름을 달아 {1: bicycle} 을 실었고 서버 검사를 그대로
+# 지나 bus 로 그린 박스가 bicycle 로 저장됐다. 이제 고칠 때 본 이름(bus)을 실어 409 classes_changed 로 막힌다. 이 탭이 스스로 더한
+# 클래스(고칠 때 없던 번호)는 지금 목록의 이름이다.
+
+HELD_PARTS = (*PARTS, "dropGoneClasses", "classGone")
+
+
+@pytest.fixture(scope="module")
+def held(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const box = (cls) => ({ cls, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "const server = { rev: 3, names: ['person', 'bus', 'car'], boxes: [], bodies: [] };",
+        "const api = async (path, opts) => {",
+        "  server.bodies.push(JSON.parse(JSON.stringify(opts.body)));",
+        "  const sent = opts.body.class_names || {};",
+        "  const bad = Object.keys(sent).map(Number).filter((i) => server.names[i] !== sent[i]);",
+        "  if (bad.length) { const e = new Error('클래스 목록이 바뀜'); e.status = 409;",
+        "    e.data = { detail: e.message, classes_changed: { indexes: bad, was: Object.fromEntries(bad.map((i) => [i, sent[i]])),",
+        "      now: Object.fromEntries(bad.map((i) => [i, server.names[i]])) }, classes: server.names }; throw e; }",
+        "  server.boxes = opts.body.boxes; server.rev += 1;",
+        "  return { ok: true, n_boxes: opts.body.boxes.length, n_history: 1, rev: server.rev, uncertainty: 0 };",
+        "};",
+        "const els = {};",
+        "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
+        "const setTimeout = () => 1, clearTimeout = () => {};",
+        "let answers = [];",
+        "const toast = () => {}, confirm = () => answers.shift();",
+        "const showSaved = () => {}, setHistCount = () => {}, loadHistory = () => {}, maskToBody = (m) => m, setRowBoxes = () => {};",
+        "const draw = () => {}, renderBoxList = () => {}, loadImage = async () => {};",
+        "// 진짜 loadState 처럼 — 서버의 목록으로 바꾼 바로 뒤 dropGoneClasses(old)",
+        "const loadState = async () => { const old = S.classes; S.classes = server.names.slice(); dropGoneClasses(old); };",
+        "let S = { cur: { id: 7, rev: 3 }, boxes: [], masks: [], masksTouched: false, dirty: false, dirtyClasses: null, rev: 0,",
+        "  saving: null, conflict: null, histOpen: false, classes: ['person', 'bus', 'car'], filterClasses: new Set(), listAt: null,",
+        "  curClass: 1 };",
+        *(js_function(app, name) for name in HELD_PARTS),
+        "const tick = () => new Promise((r) => setImmediate(r));",
+        "(async () => {",
+        "  const out = {};",
+        "  S.boxes.push(box(1)); markDirty();                        // 1번(bus)으로 그렸다 — 저장을 기다린다",
+        "  server.names = ['person', 'bicycle', 'car']; await loadState();   // 그새 다른 탭이 1번을 바꿨고 이 탭이 다시 받았다",
+        "  out.held = S.dirtyClasses;",
+        "  await saveBoxes(); await tick(); await tick();",
+        "  out.sent = server.bodies[0].class_names;",
+        "  out.refused = { saved: server.boxes.length, dirty: S.dirty, conflict: !!(S.conflict && S.conflict.classes) };",
+        "  answers = [true]; await resolveConflict();                // 새 목록(bicycle)으로 보내기로 골랐다",
+        "  out.resent = server.bodies.slice(-1)[0].class_names;",
+        "  out.after = { saved: server.boxes.length, dirty: S.dirty, held: S.dirtyClasses };",
+        "  // 이 탭이 스스로 클래스를 더하고(고칠 때는 없던 3번) 그 클래스로 그렸다 — 막히지 않는다",
+        "  const n = server.bodies.length;",
+        "  S.boxes.push(box(0)); markDirty();",
+        "  server.names = ['person', 'bicycle', 'car', 'cone']; { const old = S.classes; S.classes = server.names.slice(); dropGoneClasses(old); }",
+        "  S.boxes.push(box(3)); markDirty();",
+        "  await saveBoxes();",
+        "  out.added = { sent: server.bodies[n].class_names, saved: server.boxes.length, dirty: S.dirty, held: S.dirtyClasses };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("held"))
+
+
+def test_a_save_waiting_through_a_class_rename_carries_the_old_name(held):
+    assert held["held"] == ["person", "bus", "car"]                  # 고칠 때 본 목록을 붙잡았다
+    assert held["sent"] == {"1": "bus"}                                # 전에는 {"1": "bicycle"} — 서버 검사를 지나 저장됐다
+    assert held["refused"] == {"saved": 0, "dirty": True, "conflict": True}
+
+
+def test_choosing_the_new_list_sends_its_names_and_lets_go(held):
+    assert held["resent"] == {"1": "bicycle"}
+    assert held["after"] == {"saved": 1, "dirty": False, "held": None}
+
+
+def test_a_class_this_tab_added_while_editing_is_not_a_conflict(held):
+    a = held["added"]
+    assert a["sent"] == {"0": "person", "1": "bicycle", "3": "cone"} and a["saved"] == 3
+    assert a["dirty"] is False and a["held"] is None
+
+
+# ------------------------------------------------- 같은 이미지를 다시 받는 사이 세 번 연달아 저장한 것 (2026-12-20 4차 전체 리뷰 P3-02)
+# loadImageNow 는 받는 사이 저장이 돌면(화면 버전이 바뀜) 한 번 더 받는다 — 세 번까지. 받을 때마다 또 고쳐 저장했으면 세 번째에 받은
+# 것도 그 저장보다 옛것이다. 전에는 그것을 그대로 써서 마지막 수정이 화면에서 사라지고 버전도 옛 값으로 돌아갔다. 이제 지금 화면(방금
+# 저장한 그대로)을 둔다. 화면 함수는 무엇이든 받는 대역(anything)이 받는다(nav_harness.js 와 같은 방식).
+
+
+@pytest.fixture(scope="module")
+def reload_race(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    code = "\n".join(js_function(app, name) for name in ("loadImage", "loadImageNow"))
+    script = "\n".join([
+        f"const CODE = {json.dumps(code)};",
+        "const anything = new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined",
+        "  : k === Symbol.toPrimitive ? () => '' : anything), set: () => true, apply: () => anything, construct: () => anything });",
+        "const box = (cx) => ({ cls: 2, cx, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "const server = { rev: 3, boxes: [box(0.5)] };",
+        "const S = { cur: { id: 7, rev: 3 }, boxes: [box(0.5)], masks: [], loadSeq: 0, loading: 0 };",
+        "let saves = 0, fetches = 0;",
+        "const world = {",
+        "  S,",
+        "  api: async () => { fetches++; return { id: 7, rev: server.rev, boxes: server.boxes.map((b) => ({ ...b })), masks: [],",
+        "    status: 'pending', width: 100, height: 60, name: 'f.jpg', updated_at: 't', n_history: 0 }; },",
+        "  saveBeforeLeaving: async () => {",
+        "    saves++;",
+        "    if (saves === 1) return true;                              // 열기 전 — 남은 수정이 없다",
+        "    const cx = 0.5 + 0.05 * (saves - 1);                       // 받는 사이 또 고쳐 저장했다 — 서버·화면이 한 칸 나아간다",
+        "    S.boxes = [box(cx)]; server.boxes = [box(cx)]; server.rev += 1; S.cur.rev = server.rev;",
+        "    return true;",
+        "  },",
+        "};",
+        "const env = new Proxy(world, { has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),",
+        "  get: (t, k) => (typeof k !== 'string' ? undefined : k in t ? t[k] : anything) });",
+        "const loadImage = new Function('env', 'with (env) {\\n' + CODE + '\\nreturn loadImage;\\n}')(env);",
+        "(async () => {",
+        "  await loadImage(7);",
+        "  console.log(JSON.stringify({ rev: S.cur.rev, server: server.rev, cxs: S.boxes.map((b) => b.cx), fetches }));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("reload_race"))
+
+
+def test_three_saves_during_a_reload_keep_the_screen_that_was_saved(reload_race):
+    r = reload_race
+    assert r["fetches"] == 3 and r["server"] == 6
+    assert r["rev"] == 6                                               # 전에는 5 — 세 번째에 받은 옛 버전
+    assert r["cxs"] == [pytest.approx(0.65)]                           # 전에는 0.6 — 마지막 수정이 화면에서 사라졌다
+
+
+# ------------------------------------------------- 그새 그림을 잘라 낸 장의 저장 (2026-12-20 4차 전체 리뷰 P1-03)
+# 화면은 연 그림의 DB 원시 크기(S.cur.rawSize)를 저장에 싣는다. 서버(가짜 — put_boxes 처럼)는 지금 크기와 다르면 409 file_changed.
+# 지키는 것: 그린 것·수정 표시가 남고, '충돌' 을 눌러도 덮기는 묻지 않고 다시 읽기만 묻는다(첫 질문에 '확인' 해도 덮지 않는다).
+
+
+@pytest.fixture(scope="module")
+def cropped(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const box = (cx) => ({ cls: 2, cx, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "const server = { rev: 4, size: [40, 60], boxes: [box(0.5)], bodies: [] };",
+        "const api = async (path, opts) => {",
+        "  server.bodies.push(JSON.parse(JSON.stringify(opts.body)));",
+        "  const s = opts.body.size;",
+        "  if (s && (s[0] !== server.size[0] || s[1] !== server.size[1])) { const e = new Error('그림이 바뀜'); e.status = 409;",
+        "    e.data = { detail: e.message, file_changed: true, rev: server.rev, size: server.size }; throw e; }",
+        "  server.boxes = opts.body.boxes; server.rev += 1;",
+        "  return { ok: true, n_boxes: opts.body.boxes.length, n_history: 1, rev: server.rev };",
+        "};",
+        "const els = {};",
+        "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
+        "const toasts = [], asked = [], loaded = [];",
+        "const setTimeout = () => 1, clearTimeout = () => {};",
+        "let answers = [];",
+        "const toast = (m) => toasts.push(m), confirm = (m) => { asked.push(m); return answers.shift(); };",
+        "const showSaved = () => {}, setHistCount = () => {}, loadHistory = () => {}, maskToBody = (m) => m, setRowBoxes = () => {};",
+        "const loadState = async () => {}, draw = () => {}, renderBoxList = () => {};",
+        "const loadImage = async (id) => { loaded.push(id); S.cur = { id, rev: server.rev, rawSize: server.size.slice() };",
+        "  S.boxes = server.boxes.slice(); S.dirty = false; S.conflict = null; };",
+        "// 자르기 전 80×60 으로 연 화면 — Ctrl+Z 로 옛 좌표를 되살렸다(버전은 자른 뒤의 4 를 안다: 작업 뒤 동기화가 받았다)",
+        "let S = { cur: { id: 7, rev: 4, rawSize: [80, 60] }, boxes: [box(0.8)], masks: [], masksTouched: false, dirty: true,",
+        "  dirtyClasses: null, rev: 1, saving: null, conflict: null, histOpen: false, classes: ['person', 'bicycle', 'car'] };",
+        *(js_function(app, name) for name in PARTS),
+        "(async () => {",
+        "  const out = {};",
+        "  await saveBoxes();",
+        "  out.sent_size = server.bodies[0].size;",
+        "  out.refused = { saved: server.boxes.map((b) => b.cx), dirty: S.dirty, conflict: S.conflict,",
+        "    title: $('#save-state').title, toast: toasts.slice(-1)[0] || '' };",
+        "  answers = [true]; await resolveConflict();                // 첫 질문에 '확인' — 덮기가 아니라 다시 읽기 질문이다",
+        "  out.first = { asked: asked.slice(), puts: server.bodies.length, saved: server.boxes.map((b) => b.cx), loaded: loaded.slice(),",
+        "    conflict: !!S.conflict, dirty: S.dirty };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("cropped"))
+
+
+def test_a_save_on_a_cropped_picture_is_refused_and_kept_on_screen(cropped):
+    assert cropped["sent_size"] == [80, 60]
+    r = cropped["refused"]
+    assert r["saved"] == [0.5] and r["dirty"] is True and r["conflict"] == {"id": 7, "file": True, "rev": 4}
+    assert "그림 파일이 그사이 바뀌" in r["title"] and "그림 파일이 그사이 바뀌" in r["toast"]
+
+
+def test_a_cropped_picture_offers_only_a_reload(cropped):
+    f = cropped["first"]
+    assert len(f["asked"]) == 1 and "다시 읽을까요" in f["asked"][0] and "덮어씁니다" not in f["asked"][0]
+    assert f["puts"] == 1 and f["saved"] == [0.5] and f["conflict"] is False and f["dirty"] is False   # 덮지 않았다 — 다시 읽었다
+    assert f["loaded"] == [7]

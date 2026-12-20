@@ -53,6 +53,11 @@ echo "복사 중: $SRC  ->  $DST"
 # 다시 남기고, 손으로 복사하고 학습하면 기록이 없는 학습이 된다(이어 학습이 체크포인트의 클래스로만 견준다). 낡은 기록이 남으면
 # train_wsl.py 가 그것을 새 학습 폴더로 옮겨, 이어 학습이 다른 세트의 기록과 견주게 된다(2026-12-13).
 rm -f "$DST/dataset_fingerprint.json"
+# 지난 학습이 사본에 남긴 그림 캐시(.npy — cache: disk)를 지운다. Ultralytics 의 load_image 는 그림 옆에 .npy 가 있으면 캐시 설정과
+# 상관없이(disk·ram·false 모두) 그것을 읽고, 아래 rsync 는 .npy 를 빼고 맞추니(--exclude 는 --delete 로도 안 지운다) 옛 캐시가 남는다.
+# 그러면 그림을 바꿔도(가릴 영역을 지움 — 원본 수정 시각은 옛 캐시보다 이를 수 있다) 지문은 같고 학습은 옛 픽셀을 읽었다(2026-12-20
+# 4차 전체 리뷰 P1-05). 지우는 것은 사본의 images/ 안 .npy 뿐이다 — cache: disk 면 학습이 다시 만든다.
+find "$DST/images" -type f -name '*.npy' -delete 2>/dev/null || true
 for sub in images labels; do
   mkdir -p "$DST/$sub"
   rsync -a --delete ${CHECK:+"$CHECK"} --info=progress2 --exclude='*.npy' --exclude='*.cache' \

@@ -232,3 +232,83 @@ def test_two_images_with_the_same_name_keep_both_originals(cfg, store, run):
         assert (kept / name).read_bytes() == want[image_id], name
     label = Path(got[j]).stem + ".txt"                                       # 정리된 그림의 옛 라벨은 그 그림과 같은 줄기로
     assert sorted(p.name for p in kept.iterdir()) == sorted(["manifest.tsv", *got.values(), label])
+
+
+def _between_check_and_write(monkeypatch, then):
+    """도구가 새 이름이 없는 것을 본 바로 뒤(tidied_label 을 부르는 자리 — 쓰기 전)에 `then(old)` 을 한 번 돌린다."""
+    real = ci.tidied_label
+    done = []
+
+    def hook(cfg_, old):
+        if not done:
+            done.append(True)
+            then(old)
+        return real(cfg_, old)
+
+    monkeypatch.setattr(ci, "tidied_label", hook)
+
+
+def test_a_same_crop_that_finishes_first_keeps_its_picture(cfg, store, run, monkeypatch):
+    """같은 장을 같은 영역으로 두 프로세스가 자른다 — 이쪽이 새 이름이 없는 것을 본 뒤 다른 쪽이 새 그림·DB 를 끝냈다. 전에는 이쪽이 그
+    그림을 덮어쓰고 버전 충돌을 만나 '제가 쓴' 그 파일을 지워 DB 가 없는 파일을 가리켰다(백업에서 되살려야 했다 — 2026-12-20 4차 전체
+    리뷰 P1-01). 이제 새 그림은 '없을 때만 만들기' 라 이쪽이 멈추고 다른 쪽의 그림·DB 는 그대로다."""
+    i = put(store, cfg.unlabeled / "cam-1" / "u.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+
+    def other_finishes(old):
+        row = store.get_image(i)
+        new = old.with_name(ci.crop_name(row["name"], (0, 0, 50, 60)))
+        new.write_bytes(b"theirs")
+        assert store.replace_file(i, str(new.resolve()), 50, 60, [box(2, 0.5, 0.5, 0.4, 0.5)],
+                                  expect=(row["status"], row["rev"]), uncertainty=0.0, model_version="",
+                                  keep_status=True, source="crop")
+
+    _between_check_and_write(monkeypatch, other_finishes)
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 1 and "새 이름이 이미 있음" in out, out
+    im = store.get_image(i)
+    assert Path(im["path"]).name == "u_c0-0-50-60.jpg"
+    assert Path(im["path"]).read_bytes() == b"theirs"            # 다른 쪽이 쓴 그림이 남았다 — DB 가 가리키는 파일이 있다
+    assert (cfg.unlabeled / "cam-1" / "u.jpg").exists()           # 이쪽은 옛 그림도 옮기지 않았다
+
+
+def test_a_picture_moved_to_another_camera_meanwhile_is_left_alone(cfg, store, run, monkeypatch):
+    """그새 카메라 옮기기(`move_camera_rows` — 편집 버전을 올리지 않고 경로·카메라만 바꾼다)가 그 장을 옮겼다. 전에는 버전이 같아
+    옛 폴더(cam-1)에 쓴 새 그림의 경로를 그대로 적어, 카메라는 cam-2 인데 경로는 cam-1 이 됐다(4차 전체 리뷰 P2-01)."""
+    src = cfg.unlabeled / "cam-1" / "u.jpg"
+    i = put(store, src, (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    dst = cfg.unlabeled / "cam-2" / "u.jpg"
+
+    def moved(old):
+        dst.parent.mkdir(parents=True)
+        src.rename(dst)
+        store.move_camera_rows([(i, str(src.resolve()), str(dst.resolve()), "cam-1", "cam-2", None)])
+
+    _between_check_and_write(monkeypatch, moved)
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 0 and "도는 사이 바뀌어 그대로 둔 것" in out, out
+    im = store.get_image(i)
+    assert (Path(im["path"]), im["camera"], im["width"]) == (dst.resolve(), "cam-2", 100)   # 옮긴 그대로 — 자르지 않았다
+    assert dst.exists() and not (cfg.unlabeled / "cam-1" / "u_c0-0-50-60.jpg").exists()     # 옛 폴더에 쓴 새 그림은 치웠다
+
+
+def test_a_screen_opened_before_the_crop_cannot_save_its_old_coordinates(cfg, store, run):
+    """자르기 전에 연 화면(크기 100×60)이 그 뒤 저장한다 — Ctrl+Z 로 되살린 옛 좌표, 또는 충돌 창의 '덮어쓰기'(자른 뒤의 버전을 싣는다).
+    전에는 버전만 맞으면 받아 자르기 전 좌표가 자른 그림에 들어갔다(2026-12-20 4차 전체 리뷰 P1-03). 이제 화면이 연 그림의 크기(size)가
+    지금과 다르면 409 file_changed 로 아무것도 쓰지 않는다. 크기를 싣지 않는 옛 화면·도구는 전처럼 받는다."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    i = put(store, cfg.unlabeled / "cam-1" / "o.jpg", (100, 60), [box(2, 0.25, 0.5, 0.2, 0.5)])
+    code, out = run("--ids", str(i), "--box", "0,0,50,60", "--apply")
+    assert code == 0, out
+    after = keys(store.get_boxes(i))
+    rev = store.get_image(i)["rev"]
+    stale = [{"cls": 2, "cx": 0.25, "cy": 0.5, "w": 0.2, "h": 0.5, "conf": None, "origin": "human"}]   # 자르기 전 좌표
+    with TestClient(create_app(cfg), base_url="http://127.0.0.1:7860") as c:
+        r = c.put(f"/api/images/{i}/boxes", json={"boxes": stale, "rev": rev, "size": [100, 60]})
+        assert r.status_code == 409 and r.json()["file_changed"] is True and r.json()["size"] == [50, 60], r.text
+        assert "100×60 → 50×60" in r.json()["detail"]
+        assert keys(store.get_boxes(i)) == after and store.get_image(i)["rev"] == rev          # 아무것도 쓰지 않았다
+        ok = c.put(f"/api/images/{i}/boxes", json={"boxes": stale, "rev": rev, "size": [50, 60]})   # 다시 읽은 화면
+        assert ok.status_code == 200, ok.text

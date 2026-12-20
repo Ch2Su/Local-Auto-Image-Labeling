@@ -201,9 +201,11 @@ def waits(tmp_path_factory) -> dict:
         "const flatImages = () => S.chunks.flatMap((c) => (c.open ? c.images : []));",
         # 이미지 보기의 둘레
         "let freshGate = null, saveGate = null;",
-        "const freshMaskTemplate = async () => { log('fresh'); await freshGate; return { id: 3, name: 't', rects: [1] }; };",
+        "let freshSha;",
+        "const freshMaskTemplate = async () => { log('fresh'); await freshGate;",
+        "  return { id: 3, name: 't', rects: [1], ...(freshSha ? { sha: freshSha } : {}) }; };",
         "const saveBeforeLeaving = async () => { log('save'); if (saveGate) await saveGate; return true; };",
-        "const selIds = () => [...G.sel], loadMaskTemplates = () => {}, reloadCurrentBoxes = async () => {};",
+        "const selIds = () => [...G.sel], loadMaskTemplates = () => log('loadTpl'), reloadCurrentBoxes = async () => {};",
         "const applyToRows = () => {}, renderStatusButtons = () => {}, curRev = () => undefined, isConflict = () => false;",
         "const loadState = async () => log('loadState');",
         "const setSel = () => log('setSel'), moveFocus = () => {}, gridCols = () => 4, toggleFocusSel = () => log('toggleFocusSel');",
@@ -248,6 +250,12 @@ def waits(tmp_path_factory) -> dict:
         "  calls = []; handler = async () => ({ changed: 1 }); let freshCtl; [freshGate, freshCtl] = gate();",
         "  const m1 = bulkMaskTemplate('add'), m2 = bulkMaskTemplate('add'); await tick(); freshCtl.ok(); await m1; await m2;",
         "  out.mask = { calls, busy: G.busy };",
+        # 확인창에 보인 템플릿의 지문을 싣는다 — 그새 덮어써져 409 면 목록을 새로 받는다(4차 전체 리뷰 P2-06)
+        "  calls = []; freshGate = null; freshSha = 'abc'; let sentTpl = null;",
+        "  handler = async (p, o) => { sentTpl = o.body; const e = new Error('바뀜'); e.status = 409; e.data = { template_changed: true }; throw e; };",
+        "  await bulkMaskTemplate('add');",
+        "  out.mask_changed = { sent: sentTpl, calls: calls.map((c) => c[0]), toast: toasts.slice(-1)[0], busy: G.busy };",
+        "  freshSha = undefined;",
         # 미라벨로 — 저장을 기다리는 사이 또 눌렀다
         "  calls = []; handler = async (p, o) => ({ done: o.body.ids, skipped: {}, boxes: 2, batch: 'b' });",
         "  let saveCtl; [saveGate, saveCtl] = gate();",
@@ -293,6 +301,15 @@ def test_a_stale_list_request_that_fails_late_is_dropped(waits):
     assert waits["stale_first"] == {"a": "ok", "list": ["new"]}            # 앞 요청의 늦은 실패는 버린다 — 새 목록 그대로
     assert waits["stale_chunk"] == {"c": "ok", "list": ["newer"]}          # 밀린 호출의 묶음 받기 실패도
     assert waits["live_fail"] == "threw: down"                              # 지금 요청의 실패는 부른 쪽이 안다
+
+
+def test_a_template_apply_carries_what_the_confirm_showed(waits):
+    """확인창에 보인 템플릿 내용의 지문(sha)을 싣는다 — 창을 연 사이 다른 탭이 덮어쓰면 서버가 409(template_changed)로 막고, 화면은
+    템플릿 목록을 다시 받는다(2026-12-20 4차 전체 리뷰 P2-06). 전에는 id 만 실어 확인하지 않은 영역이 들어갔다."""
+    m = waits["mask_changed"]
+    assert m["sent"] == {"ids": [1], "template_id": 3, "mode": "add", "template_sha": "abc"}
+    assert m["calls"] == ["fresh", "confirm", "save", "api", "loadTpl"] and m["busy"] is False
+    assert "적용하지 못했습니다" in m["toast"]
 
 
 def test_gallery_bulk_actions_take_busy_before_their_first_wait(waits):

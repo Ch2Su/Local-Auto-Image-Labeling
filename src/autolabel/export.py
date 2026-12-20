@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -51,6 +52,11 @@ _WORK, _OLD = ".export_building", ".export_old"        # 내보낼 폴더 **안*
 # 내보내기가 쓰는 이름 — 바꿔 끼울 때 이것만 옮긴다(표식은 따로 쓴다). labels.cache 는 그 폴더로 학습한 Ultralytics 가 남긴 것이다: 캐시
 # 열쇠가 파일 경로·크기 합이라, 클래스 번호만 바뀐 라벨(크기가 같다)로 다시 내보내면 옛 라벨을 그대로 읽는다 — 함께 치운다
 _ENTRIES = ("labels", "images", IGNORE_DIR, *(f"{s}.txt" for s in SPLITS), "classes.txt", "data.yaml", "labels.cache")
+# 바꿔 끼우는 단계의 기록 — {"phase": "A"(지난번 것을 _OLD 로 옮기는 중) | "B"(새것을 끼우는 중), "id": 이번 바꾸기의 표}. 새 표식이
+# 그 표(`swap`)를 갖고 제자리에 놓이는 순간(os.replace 한 번)이 바뀐 때다. 바꾸는 도중 프로세스가 죽으면(강제 종료·정전) 다음 내보내기가
+# 이 기록을 보고 지난번 것을 되살린다(`_recover` — 2026-12-20 4차 전체 리뷰 P2-08: 전에는 다음 내보내기가 `_OLD` 를 지워 지난번 결과를
+# 잃었고, 바꾼 뒤 표식 쓰기가 실패하면 표식의 수와 실제 라벨이 어긋났다)
+_SWAP = ".export_swap.json"
 
 
 def default_export_dir(cfg: Config) -> Path:
@@ -171,6 +177,7 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
     src_repo = APP.source_dir
     if src_repo is not None and out_dir.resolve().is_relative_to(src_repo) and not (out_dir / ".gitignore").exists():
         (out_dir / ".gitignore").write_text("# labeler.py export 가 만든 폴더 — git 에 담지 않는다\n*\n", encoding="utf-8")
+    _recover(out_dir)                        # 바꿔 끼우다 죽은 지난번 내보내기 — _OLD 를 지우기 전에 되살린다
     for name in (_WORK, _OLD):               # 지난번에 죽은 내보내기가 남긴 것(이 폴더는 우리 것이다 — 위에서 표식을 봤다)
         if (out_dir / name).exists():
             shutil.rmtree(out_dir / name)
@@ -178,30 +185,83 @@ def _prepare(out_dir: Path, cfg: Config) -> bool:
     return again
 
 
-def _swap_in(out_dir: Path) -> None:
-    """작업 폴더에 다 만든 것을 제자리로 — 지난번 것(`_ENTRIES`)을 `_OLD` 로 치우고 새것을 끼운다. 도중에 하나라도 못 옮기면(다른
-    프로그램이 그 폴더를 연 채다) 옮긴 것을 모두 되돌리고 멈춘다 — 지난번 라벨과 이번 라벨이 섞이지 않게."""
+def _set_phase(out_dir: Path, phase: str, swap_id: str) -> None:
+    tmp = out_dir / (_SWAP + ".tmp")
+    tmp.write_text(json.dumps({"phase": phase, "id": swap_id}), encoding="utf-8")
+    os.replace(tmp, out_dir / _SWAP)
+
+
+def _recover(out_dir: Path) -> None:
+    """바꿔 끼우는 도중 죽은 내보내기(`_SWAP` 이 남음)를 정리한다 — 잠금 안, 표식을 본 뒤에 부른다. 새 표식이 놓였으면(그 바꾸기의
+    표가 표식에 있다) 바꾸기는 끝난 것이라 기록만 지운다. 아니면 끼우던 새것을 빼고 `_OLD` 의 지난번 것을 제자리로 되돌린다 — 표식은
+    바꾸기 내내 지난번 것이라 되살린 결과와 맞는다."""
+    journal = out_dir / _SWAP
+    if not journal.exists():
+        return
+    try:
+        state = json.loads(journal.read_text(encoding="utf-8"))
+        phase, swap_id = state["phase"], state["id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        phase = swap_id = None               # 쓰다 만 기록 — 바꾸기는 그 기록보다 뒤의 일이니 시작하지 않았다(A 로 본다)
+    try:
+        done = json.loads((out_dir / MARKER).read_text(encoding="utf-8")).get("swap") == swap_id and swap_id is not None
+    except (OSError, ValueError, AttributeError):
+        done = False
+    old = out_dir / _OLD
+    if not done and old.is_dir():
+        if phase == "B":                     # 지난번 것은 모두 _OLD 에 있다 — 제자리에 있는 것은 끼우다 만 새것이다(지난번에 없던 이름도)
+            for name in _ENTRIES:
+                gone = out_dir / name
+                if gone.is_dir() and not gone.is_symlink():
+                    shutil.rmtree(gone)
+                elif gone.exists() or gone.is_symlink():
+                    gone.unlink()
+        for name in _ENTRIES:
+            if (old / name).exists() and not (out_dir / name).exists():
+                (old / name).rename(out_dir / name)
+    journal.unlink()
+
+
+def _swap_in(out_dir: Path, info: dict) -> None:
+    """작업 폴더에 다 만든 것을 제자리로 — 지난번 것(`_ENTRIES`)을 `_OLD` 로 치우고 새것을 끼운 뒤 새 표식(info)을 놓는다. 도중에
+    하나라도 못 옮기면(다른 프로그램이 그 폴더를 연 채다) 옮긴 것을 모두 되돌리고 멈춘다 — 지난번 라벨과 이번 라벨이 섞이지 않게.
+    도중에 프로세스가 죽으면 다음 내보내기가 `_SWAP` 을 보고 되살린다(`_recover`). **표식을 놓는 것이 바꾸기의 끝이다** — 표식은
+    작업 폴더에 먼저 써 두고 os.replace 한 번으로 바꾼다(전에는 바꾼 뒤 따로 써서, 그것이 실패하면 표식이 지난번 수를 말했다)."""
     work, old = out_dir / _WORK, out_dir / _OLD
+    swap_id = secrets.token_hex(8)
+    _write_marker(work, {**info, "swap": swap_id})
     old.mkdir()
     done: list[tuple[Path, Path]] = []
     try:
+        _set_phase(out_dir, "A", swap_id)
         for src_dir, dst_dir in ((out_dir, old), (work, out_dir)):
             for name in _ENTRIES:
                 if (src_dir / name).exists():
                     (src_dir / name).rename(dst_dir / name)
                     done.append((src_dir / name, dst_dir / name))
+            if src_dir == out_dir:
+                _set_phase(out_dir, "B", swap_id)
+        os.replace(work / MARKER, out_dir / MARKER)
     except BaseException:
         for was, now in reversed(done):
             now.rename(was)
         old.rmdir()
+        (out_dir / _SWAP).unlink(missing_ok=True)     # 다 되돌렸다 — 되돌리다 멈추면 기록이 남아 다음 내보내기가 마저 되살린다
         raise
+    try:
+        (out_dir / _SWAP).unlink()
+    except OSError:
+        pass                                     # 남아도 다음 내보내기가 표식의 표로 '끝난 바꾸기' 로 알아본다
     shutil.rmtree(old, ignore_errors=True)       # 못 지운 것은 다음 내보내기가 치운다
     shutil.rmtree(work, ignore_errors=True)
 
 
 def _write_marker(out_dir: Path, info: dict) -> None:
+    """표식을 쓴다 — 옆 임시 파일에 다 쓴 뒤 바꿔 끼운다(쓰다 죽으면 반쯤 쓴 표식이 남아 다음 내보내기가 그 폴더를 '남의 것' 으로 봤다)."""
     info = {**info, "at": datetime.now().isoformat(timespec="seconds")}
-    (out_dir / MARKER).write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = out_dir / (MARKER + ".tmp")
+    tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, out_dir / MARKER)
 
 
 def export_yolo(
@@ -237,15 +297,14 @@ def export_yolo(
                     f"내보낼 이미지 {len(records)}장의 원본을 하나도 쓰지 못했습니다(없음 {len(report.missing)} · 그림 폴더 밖 "
                     f"{len(report.outside)}, 예: {(report.missing or report.outside)[0]}) — 원본 폴더·드라이브가 연결돼 있는지 보세요. "
                     "지난번 내보내기는 그대로 두었습니다.")
-            _swap_in(out_dir)
+            _swap_in(out_dir, {
+                "db": str(cfg.db), "finished": True, "statuses": list(statuses),
+                "images": report.images, "boxes": report.boxes, "with_images": with_images,
+                "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
+            })
         except BaseException:
             shutil.rmtree(out_dir / _WORK, ignore_errors=True)
             raise
-        _write_marker(out_dir, {
-            "db": str(cfg.db), "finished": True, "statuses": list(statuses),
-            "images": report.images, "boxes": report.boxes, "with_images": with_images,
-            "splits": report.splits, "unassigned": report.unassigned, "missing": len(report.missing),
-        })
     return report
 
 

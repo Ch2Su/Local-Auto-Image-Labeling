@@ -56,6 +56,10 @@ def got(tmp_path_factory) -> dict:
         "  await syncCurrentAfterJob(); out.status = show();",
         "  fresh(); S.dirty = true; server = { ...base, name: 'a_2.jpg', boxes: [] };              // 저장하지 못한 수정이 남았다",
         "  await syncCurrentAfterJob(); out.dirty = show();",
+        "  fresh(); S.cur.rawSize = [10, 10]; server = { ...base, width: 5 };                     // 그새 잘라 냈다(박스·영역은 같다)",
+        "  await syncCurrentAfterJob(); out.cropped = show();",
+        "  fresh(); S.cur.rawSize = [10, 10]; server = { ...base };                               // 같은 그림 — 다시 열지 않는다",
+        "  await syncCurrentAfterJob(); out.same_size = show();",
         "  fresh(); server = null;                                                                 // 휴지통 비우기가 지웠다",
         "  await syncCurrentAfterJob(); out.gone = show();",
         "  console.log(JSON.stringify(out));",
@@ -93,3 +97,11 @@ def test_a_mask_only_change_reopens_the_image(got):
     """박스·상태는 같고 가릴 영역만 바뀌었으면(다른 탭·영역 템플릿) 다시 연다 (2026-11-29, Gemini 리뷰 #8b) — 전에는 버전만 받아,
     보지 않은 영역이 승인되거나 다음 저장이 그 영역을 지웠다."""
     assert got["masks"]["loaded"] == [7]
+
+
+def test_a_picture_cropped_meanwhile_is_reopened_even_with_the_same_boxes(got):
+    """그새 그림을 잘라 냈다(tools/crop_images — 박스·영역이 같게 남는 빈 장도 있다). 전에는 이름·버전만 받아 옛 사진과 되돌리기가
+    남고, Ctrl+Z 가 자르기 전 좌표를 새 버전으로 저장했다(2026-12-20 4차 전체 리뷰 P1-03). 이제 연 그림의 크기(rawSize)가 다르면 다시
+    연다(loadImage 는 되돌리기를 비운다). 크기가 같으면 전처럼 다시 열지 않는다."""
+    assert got["cropped"]["loaded"] == [7]
+    assert got["same_size"] == {"cur": OLD, "loaded": [], "metas": [], "templates": 0, "cleared": 0}

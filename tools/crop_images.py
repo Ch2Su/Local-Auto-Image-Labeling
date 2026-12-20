@@ -302,14 +302,30 @@ def main() -> int:
         if clash:                            # 새 라벨이 남의 라벨을 덮거나 같은 이름의 다른 그림과 짝이 된다 — 쓰기 전에 멈춘다
             stuck.append(f"{r['id']}({clash})")
             continue
-        new.write_bytes(buf.tobytes())
+        # 새 파일은 '없을 때만 만들기'(x)로 쓴다 — 위의 exists 확인과 쓰기 사이에 같은 자르기를 돌린 다른 프로세스가 먼저 쓰고 DB 까지
+        # 바꿨으면, 전에는 그 파일을 덮어쓴 뒤 아래 replace_file 이 버전 충돌로 실패해 그 파일을 지웠다 — DB 는 없는 파일을 가리켰다
+        # (2026-12-20 4차 전체 리뷰 P1-01). 이렇게 만든 파일만 이 장의 것이라 실패하면 지워도 된다
+        try:
+            fh = open(new, "xb")
+        except FileExistsError:
+            stuck.append(f"{r['id']}(새 이름이 이미 있음)")
+            continue
+        try:
+            with fh:
+                fh.write(buf.tobytes())
+        except OSError as exc:
+            new.unlink(missing_ok=True)
+            stuck.append(f"{r['id']}(새 그림 쓰기: {exc})")
+            continue
         # 우선순위는 자른 뒤의 영역이 학습에서 빼는 박스를 세지 않는다(store.scored_boxes — 서버 저장과 같은 규칙)
         score = image_uncertainty([b.conf for b in scored_boxes(after, new_masks)], low=low, high=high, empty=empty)
+        # expect_path — 카메라 키 바꾸기·옮기기·정리는 편집 버전을 올리지 않고 경로만 바꾼다. 그새 옮겨졌으면 옛 폴더에 쓴 새 그림을
+        # DB 에 적지 않는다(4차 리뷰 P2-01 — 카메라는 cam-02, 경로는 cam-01 이 됐다)
         if not store.replace_file(r["id"], str(new.resolve()), part.shape[1], part.shape[0], after,
                                   expect=(r["status"], r["rev"]), uncertainty=score,
                                   model_version=r["model_version"] or "", keep_status=True, source="crop",
-                                  masks=new_masks):
-            new.unlink(missing_ok=True)      # 도는 사이 검수 화면에서 바뀌었다 — 옛 파일·행 그대로
+                                  masks=new_masks, expect_path=r["path"]):
+            new.unlink(missing_ok=True)      # 도는 사이 검수 화면에서 바뀌었거나 옮겨졌다 — 옛 파일·행 그대로(지우는 것은 이 장이 만든 새 그림뿐)
             changed.append(r["id"])
             continue
         stem = keep_stem(keep_dir, old, r["id"], (old.suffix, old_lbl.suffix) if has_lbl else (old.suffix,))

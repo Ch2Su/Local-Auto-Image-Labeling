@@ -52,6 +52,7 @@ const S = {
   samBusy: false,     // SAM 요청 중 (중복 클릭 방지)
   undo: [],
   dirty: false,
+  dirtyClasses: null, // 저장하지 않은 수정이 있는 채 클래스 목록이 바뀌었을 때 고칠 때 본 목록(dropGoneClasses → usedClassNames)
   rev: 0,             // 수정할 때마다 1 씩. 저장하는 사이에 또 고쳤는지 가린다 (서버의 편집 버전은 S.cur.rev — 다른 것)
   saving: null,       // 진행 중인 저장 요청(Promise). 저장은 한 번에 하나만 돈다
   conflict: null,     // {id, rev} — 다른 탭·작업이 먼저 바꿔 저장이 409 로 막혔다. 풀 때까지 저절로 저장하지 않는다(resolveConflict)
@@ -768,6 +769,10 @@ function editDragBox(nb) {
   if (!drag.edited) { pushUndo(); drag.edited = true; }
   Object.assign(drag.box, nb);
   if (drag.mask) S.masksTouched = true;
+  // 좌표를 바꾸는 이 자리에서 사람이 고친 박스로 둔다 — 전에는 놓을 때(onMouseUp)만 바꿔, 끄는 도중 ↓·Space 로 넘기거나 자동 저장이
+  // 돌면 옮긴 좌표가 origin auto·신뢰도 그대로 저장됐고, 다음 자동 라벨링(keep_human_boxes)이 그 박스를 예측으로 바꿨다(2026-12-20 4차
+  // 전체 리뷰 P1-02). 고르기만 한 누르기는 여기에 오지 않는다(CLICK_SLOP — 고르기만으로 '수동' 이 되던 옛 버그는 그대로 막힌다)
+  else { drag.box.origin = "human"; drag.box.conf = null; }
   markDirty();
   draw();
 }
@@ -1709,6 +1714,9 @@ async function saveBoxes() {
   // 이 화면이 마지막으로 본 편집 버전 — 그 사이 다른 탭·작업이 이 이미지를 바꿨으면 서버가 409 로 막는다(GPT-6.2 Astra 리뷰: 전에는 두 탭이 서로 다른 박스를 더하면 둘 다 저장되고 나중 탭의 박스만 남았다)
   const seen = curRev();
   if (seen !== undefined) body.rev = seen;
+  // 이 화면이 연 그림의 DB 원시 크기 — 그새 그림을 잘라 냈으면(tools/crop_images) 서버가 409 file_changed 로 막는다. 화면의 좌표는 옛
+  // 그림 기준이라, 전에는 Ctrl+Z·충돌의 '덮어쓰기' 가 자르기 전 좌표를 새 버전으로 저장했다(2026-12-20 4차 전체 리뷰 P1-03)
+  if (Array.isArray(S.cur.rawSize)) body.size = S.cur.rawSize;
   S.saving = api(`/api/images/${id}/boxes`, { method: "PUT", body });
   try {
     const res = await S.saving;
@@ -1718,6 +1726,7 @@ async function saveBoxes() {
     // 다시 저장한다. 이미지가 바뀐 뒤라면 그 화면의 표시를 건드리지 않는다.
     if (S.rev === rev && S.cur && S.cur.id === id) {
       S.dirty = false;
+      S.dirtyClasses = null;      // 남은 수정이 없다 — 다음 수정은 그때의 목록으로 견준다
       showSaved(res.n_boxes);
     }
     if (S.cur && S.cur.id === id) {
@@ -1734,6 +1743,7 @@ async function saveBoxes() {
       // 그새 다른 곳(다른 창의 휴지통 비우기·정리 등)에서 DB 에서 지워졌다 — 저장할 곳이 없으니 수정 표시를 내려
       // 넘기기를 막지 않는다. 예전에는 S.dirty 가 남아 새로 고칠 때까지 아무 데도 못 갔다
       S.dirty = false;
+      S.dirtyClasses = null;
       toast("이 이미지는 DB 에서 지워져 수정을 저장하지 못했습니다 — 다른 이미지로 넘어가세요", true);
     } else if (isClassChange(err) && S.cur && S.cur.id === id) {
       // 다른 탭이 맨 끝 클래스를 지우고 같은 번호로 새 클래스를 더했다 — 서버는 아무것도 쓰지 않았다. 그린 것은 그대로 두고 저절로
@@ -1743,6 +1753,11 @@ async function saveBoxes() {
       loadState({ lists: false })
         .then(() => { if (S.cur && S.cur.id === id) { draw(); renderBoxList(); } })
         .catch(() => {});
+    } else if (isFileChange(err) && S.cur && S.cur.id === id) {
+      // 그새 그림 파일이 바뀌었다(잘라 냄) — 서버는 아무것도 쓰지 않았다. 그린 것은 화면에 두되 덮기는 없다(resolveConflict 가 다시
+      // 읽기만 묻는다)
+      S.conflict = { id, file: true, rev: err.data.rev };
+      showConflict();
     } else if (isConflict(err) && S.cur && S.cur.id === id) {
       // 다른 탭·작업이 먼저 바꿨다 — 서버는 아무것도 쓰지 않았다. 그린 것(S.boxes·S.masks)과 수정 표시는 그대로 두고 묻는다
       S.conflict = { id, rev: err.data.rev };
@@ -1780,6 +1795,11 @@ function isConflict(err) {
   return !!err && err.status === 409 && !!err.data && err.data.conflict === true && Number.isInteger(err.data.rev);
 }
 
+/** 박스 저장의 409 가운데 '그림 파일이 그사이 바뀌었다'(server put_boxes — 화면이 연 그림의 크기와 지금 크기가 다르다, 잘라 내기). */
+function isFileChange(err) {
+  return !!err && err.status === 409 && !!err.data && err.data.file_changed === true;
+}
+
 /** 박스 저장의 409 가운데 '클래스 목록이 그사이 바뀌었다'(server put_boxes — 화면이 번호를 고를 때 본 이름과 지금 이름이 다르다). */
 function isClassChange(err) {
   const c = err && err.status === 409 && err.data ? err.data.classes_changed : null;
@@ -1790,8 +1810,16 @@ function isClassChange(err) {
  *  클래스를 지우고 같은 번호로 새 클래스를 더했으면 409 — 전에는 번호만 보아 그린 박스가 말없이 새 클래스로 저장됐다). 목록 밖
  *  번호는 싣지 않는다(서버가 번호로 400). */
 function usedClassNames(boxes) {
+  // 고치는 사이(저장 전) 클래스 목록이 바뀌었으면 고칠 때 본 이름(S.dirtyClasses — dropGoneClasses 가 붙잡는다)을 싣는다. 전에는 보내는
+  // 순간의 목록으로 이름을 달아, 0.6초 기다리는 사이 다른 탭이 그 번호를 다른 클래스로 바꾸고 이 탭이 상태를 다시 받으면 서버의 검사를
+  // 그대로 지나 다른 클래스로 저장됐다(2026-12-20 4차 전체 리뷰 P2-04). 그 뒤 더한 번호(고칠 때 없던 것)는 지금 목록의 이름이다
+  const at = S.dirtyClasses;
   const out = {};
-  for (const b of boxes) if (b.cls >= 0 && b.cls < S.classes.length) out[b.cls] = S.classes[b.cls];
+  for (const b of boxes) {
+    if (!(b.cls >= 0)) continue;
+    const name = at && b.cls < at.length ? at[b.cls] : S.classes[b.cls];
+    if (name !== undefined) out[b.cls] = name;
+  }
   return out;
 }
 
@@ -1807,7 +1835,10 @@ function showConflictLabel() {
   const el = $("#save-state");
   el.textContent = "충돌 · 저장 안 됨";
   el.className = "save-state conflict";
-  el.title = S.conflict && S.conflict.classes
+  el.title = S.conflict && S.conflict.file
+    ? "그림 파일이 그사이 바뀌었습니다(잘라 내기 등). 화면의 박스는 옛 그림의 좌표라 저장할 수 없습니다 — 눌러서 서버의 것을 다시 "
+      + "읽으세요."
+    : S.conflict && S.conflict.classes
     ? `클래스 목록이 그사이 바뀌었습니다(${classChangeText(S.conflict.classes)}). 그린 것은 화면에 남아 있고 저장하지 않았습니다 — `
       + "박스의 클래스를 확인한 뒤 눌러서 고르세요(지금 화면대로 저장 / 서버의 것 다시 읽기)."
     : "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다. 그린 것은 화면에 남아 있고 저장하지 않았습니다 — 눌러서 고르세요"
@@ -1817,7 +1848,10 @@ function showConflictLabel() {
 /** 충돌 표시 — 저장 칸에 남기고 한 번 알린다. 그린 것은 화면에 그대로다. */
 function showConflict() {
   showConflictLabel();
-  toast(S.conflict && S.conflict.classes
+  toast(S.conflict && S.conflict.file
+    ? "그림 파일이 그사이 바뀌어(잘라 내기 등) 저장하지 않았습니다 — 화면의 박스는 옛 그림의 좌표라 덮어쓸 수 없습니다. 아래 '충돌' "
+      + "표시를 눌러 서버의 것을 다시 읽으세요"
+    : S.conflict && S.conflict.classes
     ? `다른 탭에서 클래스 목록이 바뀌어(${classChangeText(S.conflict.classes)}) 저장하지 않았습니다 — 그린 것은 화면에 남아 `
       + "있고, 클래스 목록은 새로 받았습니다. 박스의 클래스를 확인한 뒤 아래 '충돌' 표시를 눌러 고르세요"
     : "다른 탭이나 작업이 이 이미지를 먼저 바꿔 저장하지 않았습니다 — 그린 것은 화면에 남아 있습니다. "
@@ -1838,16 +1872,23 @@ async function resolveConflict() {
     : "다른 탭이나 작업이 이 이미지를 먼저 바꿨습니다.\n\n"
       + "확인 — 지금 화면에 그린 것으로 덮어씁니다(다른 쪽이 바꾼 것은 변경 내역에 남습니다).\n"
       + "취소 — 덮지 않습니다(다음 질문에서 서버의 것을 다시 읽을지 고릅니다).";
-  if (confirm(ask)) {
+  // 그림 파일이 바뀐 충돌은 덮기가 없다 — 화면의 좌표는 옛 그림 기준이다(4차 전체 리뷰 P1-03). 다시 읽기만 묻는다
+  if (!c.file && confirm(ask)) {
     if (!c.classes) S.cur.rev = c.rev;      // 클래스 충돌은 이미지가 그대로다 — 이 화면이 본 버전으로 그대로 견준다
+    else S.dirtyClasses = null;             // 새 목록의 이름으로 보내기로 했다 — 붙잡아 둔 옛 이름을 버린다
     S.conflict = null;
     S.dirty = true;
     await flushSave();
     return;
   }
-  if (confirm("서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)")) {
+  const reloadAsk = c.file
+    ? "그림 파일이 그사이 바뀌었습니다(잘라 내기 등) — 화면의 박스는 옛 그림의 좌표라 저장할 수 없습니다.\n\n"
+      + "서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)"
+    : "서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)";
+  if (confirm(reloadAsk)) {
     S.conflict = null;
     S.dirty = false;          // 다시 읽기 전의 저장(saveBeforeLeaving)이 그린 것을 보내지 않게
+    S.dirtyClasses = null;
     try {
       await loadImage(c.id);
     } catch (err) {
@@ -3416,6 +3457,9 @@ function classGone(k, old) {
  *  돌려주는 것: { filter: 클래스 필터에서 뺀 번호가 있나, cur: 고른 클래스가 없어졌으면 그 옛 이름(모르면 null),
  *  renamed: 고른 번호는 그대로이고 그 이름만 바뀌었나 } */
 function dropGoneClasses(old = null) {
+  // 저장하지 않은 수정이 있는 채 목록이 바뀌면 고칠 때 본 목록을 붙잡는다 — 저장이 그 이름을 실어 서버가 바뀐 번호를 409 로 알린다
+  // (usedClassNames, 2026-12-20 4차 전체 리뷰 P2-04). 이미 붙잡았으면 그대로(더 옛 목록이 고칠 때의 것이다)
+  if (S.dirty && old && !S.dirtyClasses) S.dirtyClasses = old.slice();
   const n = S.classes.length;
   const gone = (k) => classGone(k, old);
   const dropped = [...S.filterClasses].filter(gone);
@@ -4697,10 +4741,18 @@ async function loadImageNow(id) {
     if (seq !== S.loadSeq || !(await saveBeforeLeaving()) || seq !== S.loadSeq) return;
     // **같은 이미지를 다시 여는 중** 그 저장이 돌았으면(화면 버전이 바뀜) 받아 둔 meta 는 그 저장 전 것이다 — 한 번 더 받는다
     // (전에는 저장한 박스가 화면에서 사라지고 S.cur.rev 가 옛 값으로 돌아가 다음 저장이 제 수정과 충돌했다)
-    if (!(S.cur && S.cur.id === id && S.cur.rev !== seen) || k >= 2) break;
+    if (!(S.cur && S.cur.id === id && S.cur.rev !== seen)) break;
+    // 세 번 받는 동안 매번 또 고쳐 저장했다 — 받아 둔 것은 그 저장보다 옛것이다. 지금 화면이 방금 저장한 그대로(버전도 그 저장의
+    // 답)이니 화면을 둔다(2026-12-20 4차 전체 리뷰 P3-02: 전에는 세 번째의 옛 meta 를 그대로 써서 마지막 수정이 화면에서 사라지고
+    // 버전도 옛 값으로 돌아가 다음 저장이 제 수정과 충돌했다)
+    if (k >= 2) return;
   }
   S.cur = meta;
+  // 연 그림의 DB 원시 크기 — 저장에 실어 그새 잘라 낸 그림에 옛 좌표를 쓰지 않게(saveBoxes). S.cur 의 width·height 는 사진이 뜬 뒤
+  // 화면 크기로 바뀐다(onload)
+  S.cur.rawSize = [meta.width, meta.height];
   S.conflict = null;        // 새로 받은 것(rev 포함)이 기준이다 — 앞 이미지·앞 버전의 충돌은 끝났다
+  S.dirtyClasses = null;
   // 이번에 연 사진이 뜰 때까지(onload) 승인·그리기를 막는다 — 같은 이미지를 다시 열어도(작업 뒤 syncCurrentAfterJob)
   // 새 박스가 그려지기 전에 Space 가 승인하지 않게
   S.imgId = null;
@@ -5411,7 +5463,7 @@ function clearCurrent() {
   clearTimeout(S._saveTimer);
   clearTimeout(S._predTimer);
   Object.assign(S, {
-    cur: null, boxes: [], sel: -1, undo: [], dirty: false, img: null, imgId: null,
+    cur: null, boxes: [], sel: -1, undo: [], dirty: false, dirtyClasses: null, img: null, imgId: null,
     masks: [], msel: -1, masksTouched: false, poly: null,
     ghost: null, history: [], pred: null, predLoading: false, findings: [], findHot: -1,
   });
@@ -5460,7 +5512,10 @@ async function syncCurrentAfterJob() {
   if (S.dirty) return;      // 저장하지 못했다(알림은 saveBoxes 가 띄웠다) — 수정을 잃지 않게 그대로 둔다
   // 가릴 영역도 견준다 — 전에는 박스·상태만 보고 버전을 받아, 다른 탭·영역 템플릿이 바꾼 영역을 보지 않은 채 승인하거나 다음 저장이
   // 그 영역을 지웠다
-  if (meta.status === S.cur.status && sameBoxes(meta.boxes, S.boxes) && sameMasks(meta.masks, S.masks)) {
+  // 그림의 크기가 바뀌었으면(그새 잘라 냄 — 박스·영역이 없는 장은 자른 뒤에도 '같다') 다시 연다: 사진·되돌리기가 옛 그림의 것이다
+  // (2026-12-20 4차 전체 리뷰 P1-03 — 전에는 이름·버전만 받아 옛 사진 위에서 Ctrl+Z 가 자르기 전 좌표를 새 버전으로 저장했다)
+  const sameFile = !Array.isArray(S.cur.rawSize) || (S.cur.rawSize[0] === meta.width && S.cur.rawSize[1] === meta.height);
+  if (sameFile && meta.status === S.cur.status && sameBoxes(meta.boxes, S.boxes) && sameMasks(meta.masks, S.masks)) {
     // 박스·상태는 같아도 정리(tidy)가 파일을 옮겨 이름·경로가 바뀌었을 수 있다 — 정보 줄만 맞춘다(다시 열지 않는다:
     // 되돌리기·확대를 지킨다, refreshCurMeta 와 같은 칸). 전에는 그냥 돌아가 위의 이름이 옛 것으로 남았다
     let changed = false;

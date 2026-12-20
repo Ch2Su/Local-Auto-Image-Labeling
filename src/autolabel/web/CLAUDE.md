@@ -148,7 +148,17 @@
   다시 읽은 뒤에만, 다른 이미지로 갔으면 읽지 않는다).
   **다만 기다리는 사이 또 고쳤으면(`S.rev` 가 요청할 때와 다르면) `S.boxes`·`S.masks`·`S.cur.rev` 를 덮지 않는다** — 옛 버전을 둔 채
   저장 충돌로 사람이 고르게 한다(`reloadCurrentBoxes`·`restoreEntry`, 2026-12-18). 지금 이미지의 박스를 서버 것으로 바꾸는 새 길도.
+  다시 읽기가 세 번 겹쳐도 옛 응답을 쓰지 않는다(`loadImageNow` — 세 번째도 그사이 고쳤으면 그대로 두고 저장에 맡긴다, 4차 전체 리뷰 P3-02).
   `tests/test_edit_version.py`·`tests/test_js_conflict.py`.
+- **박스 저장은 연 때의 원시 크기 `S.cur.rawSize` 를 `size` 로 싣는다**(`loadImageNow` 가 `S.cur = meta` 바로 뒤에 둔다 — 사진이 뜨면
+  `S.cur` 의 가로·세로는 화면 크기로 바뀐다). 409 `file_changed`(`isFileChange` — 그사이 잘라 냈다)는 `S.conflict.file` 로 두고 **다시
+  읽기만** 고르게 한다(이 화면 것으로 덮기는 없다 — 옛 좌표다). 작업이 끝난 뒤 맞추기(`syncCurrentAfterJob`)도 박스가 같아도 크기가
+  다르면 다시 연다(4차 전체 리뷰 P1-03).
+- **저장이 거절될 때 보낸 클래스 목록은 그 편집 때의 것이다** — 고친 것이 남은 채(`S.dirty`) 클래스 목록이 바뀌면 그 전 목록을
+  `S.dirtyClasses` 에 붙잡아(`dropGoneClasses`) 저장이 `usedClassNames` 로 싣는다(서버가 `classes_changed` 로 묻게). 저장·다시 읽기·충돌
+  고르기·이미지 열기에서 비운다(4차 전체 리뷰 P2-04).
+- **끄는 중에도 박스는 human 이다** — `editDragBox` 가 옮기기·크기 조절의 첫 바꿈에서 `origin`·`conf` 를 바꾼다(끄는 사이 자동 저장이
+  가도 auto 로 남지 않게, P1-02).
 
 ## 가릴 영역 (화면)
 

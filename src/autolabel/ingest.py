@@ -15,7 +15,8 @@ from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
 from .store import SAME_NAME_FIX, ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
-from .yolo_io import display_size, iter_images, image_size, label_path_for, read_yolo_txt
+from .yolo_io import (display_size, exif_orientation, iter_images, image_size, label_candidates, label_path_for, raw_to_display,
+                      read_yolo_txt)
 
 
 @dataclass
@@ -528,11 +529,16 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
                 "지금 목록으로 견줍니다") from exc
         pending.clear()
 
-    for img in iter_images(cfg.seed_images):
+    images = list(iter_images(cfg.seed_images))
+    unclear = _unclear_seed_labels(images, cfg.seed_images, cfg.seed_labels)
+    for img in images:
         resolved = str(img.resolve())
         if _key(resolved) in known:
             report.seed_images += 1
             report.seed_already += 1
+            continue
+        if img in unclear:
+            report.bad_labels.append(f"{img}: {unclear[img]} — 그 장을 넣지 않았습니다")
             continue
         try:
             w, h = image_size(img)
@@ -705,6 +711,7 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
         # (좌표는 그 크기로 나눈다 — 전과 같다). DB 에는 원시 크기를 적는다(EXIF 회전 이미지의 약속)
         try:
             raw, shown = image_size(rec.path), display_size(rec.path)
+            orient = exif_orientation(rec.path)
         except Exception as exc:  # 깨진 파일은 건너뛴다(YOLO 시드와 같다)
             report.unreadable.append(f"{rec.path.name}: {exc}")
             continue
@@ -712,9 +719,20 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
             report.bad_labels.append(f"{rec.path}: COCO 의 크기 {rec.width}×{rec.height} 가 그림의 크기 {raw[0]}×{raw[1]} 와 다릅니다 — "
                                      "박스 자리가 어긋나니 넣지 않았습니다")
             continue
-        if guard.blocked(resolved, rec.boxes):
+        # EXIF 회전이 있는 그림 — 라벨은 회전을 적용한 화면 기준이다. JSON 의 크기가 원시 크기(가로·세로가 화면과 다를 때)면 EXIF 를
+        # 모르는 도구가 원시 그림에 그린 것이라 박스를 화면 기준으로 옮긴다. 크기로 가를 수 없으면(정사각, 뒤집기·180도 — 원시와 화면
+        # 크기가 같다) 넣지 않고 알린다(전에는 그대로 넣어 박스가 엉뚱한 자리로 승인됐다 — 2026-12-20 4차 전체 리뷰 P1-04)
+        boxes = rec.boxes
+        if orient != 1 and raw == shown and boxes:
+            report.bad_labels.append(
+                f"{rec.path}: EXIF 회전(Orientation {orient})이 있는데 크기만으로는 COCO 의 박스가 회전 전·후 어느 그림에 그린 것인지 알 수 "
+                "없어 넣지 않았습니다 — 그림에 회전을 적용해 다시 내보내거나(auto-orient) EXIF 회전을 지운 뒤 다시 스캔하세요")
+            continue
+        if orient != 1 and raw != shown and (rec.width, rec.height) == raw:
+            boxes = [raw_to_display(b, orient) for b in boxes]
+        if guard.blocked(resolved, boxes):
             continue              # 내용이 같은 이미지가 이미 있다 (리포트에 남는다)
-        if not rec.boxes:
+        if not boxes:
             report.seed_without_label += 1
         # 같은 이미지를 가리키는 COCO 항목이 둘이면(json 두 개가 같은 images/ 를 볼 때 등)
         # 첫 것만 넣는다. 둘 다 넣으려 하면 DB 가 경로 중복으로 두 번째를 거른다.
@@ -725,15 +743,45 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
             "width": raw[0],
             "height": raw[1],
             "status": "approved",
-            "boxes": rec.boxes,
+            "boxes": boxes,
             "uncertainty": 0.0,
             "model_version": "seed-coco",
         })
         report.seed_images += 1
-        report.seed_boxes += len(rec.boxes)
+        report.seed_boxes += len(boxes)
         if len(pending) >= _BATCH:
             flush(names)
     flush(names)
+
+
+def _unclear_seed_labels(images: list, images_root, labels_root) -> dict:
+    """어느 그림의 라벨인지 모호한 시드 그림 → 까닭. 시드는 검수 없이 승인되니 넣지 않고 알린다(2026-12-20 4차 전체 리뷰 P2-02).
+
+    - 라벨 파일 하나를 그림 여럿이 가리킨다(`frame.jpg`·`frame.png` → `frame.txt`) — 전에는 내용이 다른 두 그림이 같은 박스로
+      승인됐다. 같은 파일인지는 파일 자체로 본다(대소문자를 가리지 않는 디스크에서 `Frame.txt`·`frame.txt` 도 같다).
+    - images→labels 로 바꾼 자리와 설정의 라벨 폴더(`seed_labels`) 둘 다에 라벨이 있고 내용이 다르다 — 앞의 것을 말없이 썼다.
+    라벨이 없는 그림은 여기서 보지 않는다(전처럼 박스 없이 들어간다 — `seed_without_label`)."""
+    problems: dict = {}
+    by_file: dict = {}
+    for img in images:
+        swapped, configured = label_candidates(img, images_root, labels_root)
+        try:
+            if swapped is not None and swapped.exists() and configured.exists() \
+                    and not os.path.samefile(swapped, configured) and swapped.read_bytes() != configured.read_bytes():
+                problems[img] = f"라벨이 두 곳에 있고 내용이 다릅니다({swapped} · {configured}) — 어느 것이 맞는지 알 수 없습니다"
+            txt = swapped if swapped is not None and swapped.exists() else configured
+            if txt.exists():
+                st = txt.stat()
+                by_file.setdefault((st.st_dev, st.st_ino) if st.st_ino else str(txt).lower(), []).append((img, txt))
+        except OSError:
+            continue                         # 읽지 못하는 라벨은 넣는 길이 그 까닭으로 알린다
+    for pairs in by_file.values():
+        if len(pairs) > 1:
+            names = ", ".join(p.name for p, _ in pairs)
+            for img, txt in pairs:
+                problems.setdefault(img, f"라벨 {txt} 하나를 그림 {len(pairs)}장({names})이 함께 가리킵니다 — 어느 그림의 라벨인지 알 수 "
+                                         "없습니다(그림 이름을 서로 다르게 하세요)")
+    return problems
 
 
 def _seed_count_index(cfg: Config, store: Store) -> dict[str, int]:

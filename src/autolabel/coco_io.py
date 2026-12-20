@@ -190,6 +190,44 @@ def _to_box(cls: int, bbox, w: int, h: int) -> tuple[Box | None, str | None]:
     return (box, None) if box.is_valid() else (None, None)
 
 
+def _id_key(v):
+    """id 견주기의 열쇠 — 글자와 숫자를 가른다(dict 는 1 과 1.0 을 같게, 1 과 "1" 을 다르게 본다 — 글자 id 도 같은 꼴끼리만)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        raise TypeError(f"id 가 숫자나 글자가 아닙니다: {v!r}")
+    return ("str" if isinstance(v, str) else "num", v)
+
+
+def _check_ids(f: Path, data: dict) -> None:
+    """이미지·카테고리 id 가 겹치거나, annotation 이 없는 이미지·카테고리 id 를 가리키면 그 파일 전체를 멈춘다(CocoFormatError).
+
+    시드는 검수 없이 승인으로 들어간다 — 전에는 그런 annotation 을 조용히 버려(`image_id` 가 "1" 처럼 글자로 적혀 이미지 1 과
+    어긋난 것 포함) 박스가 빠진 장이 승인되거나, 같은 id 의 두 이미지가 같은 박스를 받았다(2026-12-20 4차 전체 리뷰 P2-03).
+    id 는 글자와 숫자를 가른다(JSON 의 1 과 "1" 은 다르다 — 1 과 1.0 은 아래 dict 찾기처럼 같다)."""
+    images, cats = data.get("images", []), data.get("categories", [])
+    for what, rows in (("이미지", images), ("카테고리", cats)):
+        seen: set = set()
+        for row in rows:
+            key = _id_key(row["id"])
+            if key in seen:
+                raise CocoFormatError(f"시드 COCO {f} 에 {what} id {row['id']!r} 가 두 번 나옵니다 — 그 파일을 고치거나 시드 폴더에서 "
+                                      "빼세요. 아무것도 넣지 않았습니다.")
+            seen.add(key)
+    image_ids = {_id_key(i["id"]) for i in images}
+    cat_ids = {_id_key(c["id"]) for c in cats}
+    stray_img, stray_cat = [], []
+    for a in data.get("annotations", []):
+        if _id_key(a["image_id"]) not in image_ids:
+            stray_img.append(a.get("id", "?"))
+        if _id_key(a["category_id"]) not in cat_ids:
+            stray_cat.append(a.get("id", "?"))
+    for what, ids in (("images 에 없는 image_id", stray_img), ("categories 에 없는 category_id", stray_cat)):
+        if ids:
+            shown = ", ".join(map(repr, ids[:5])) + (f" 외 {len(ids) - 5}개" if len(ids) > 5 else "")
+            raise CocoFormatError(f"시드 COCO {f} 의 annotation {len(ids)}개가 {what} 를 가리킵니다(annotation id {shown} — 번호의 "
+                                  "형(글자·숫자)까지 같아야 합니다) — 그 파일을 고치거나 시드 폴더에서 빼세요. 아무것도 넣지 "
+                                  "않았습니다.")
+
+
 def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord], CocoReport]:
     """COCO JSON 들을 읽어 이미지별 박스 목록으로.
 
@@ -203,11 +241,12 @@ def read_coco(root: Path, class_index: dict[str, int]) -> tuple[list[CocoRecord]
         data = _load(jf)
         base = jf.parent
         try:
+            _check_ids(jf, data)
             cats = {c["id"]: str(c["name"]) for c in data.get("categories", [])}
             by_image: dict[int, list] = {}
 
             for a in data.get("annotations", []):
-                name = cats.get(a["category_id"], "")
+                name = cats[a["category_id"]]          # 정의된 번호인지는 _check_ids 가 봤다
                 cls = class_index.get(name.strip().lower())
                 if cls is None:
                     report.unknown_categories[name] = report.unknown_categories.get(name, 0) + 1

@@ -1702,3 +1702,94 @@ def test_mask_images_preview_that_cannot_be_written_stops_before_any_change(tmp_
     with pytest.raises(SystemExit, match="대조 그림을 만들지 못했다"):
         mask_images.main()
     assert [len(s.get_masks(i)) for i in ids] == [0, 0, 0] and not (tmp_path / "sheet.jpg").exists()
+
+
+# ------------------------------------------------- test_baseline 의 임시 조건·세트 지문 (2026-12-20 4차 전체 리뷰 P2-09·P2-10·P2-11)
+
+def _approved_test_images(db, names: list[str]) -> dict[str, int]:
+    """DB 에 test 로 배정된 승인 이미지를 넣는다 — names 는 그림 폴더 아래 상대 경로(장마다 색을 달리 한다)."""
+    from autolabel.yolo_io import Box
+    from PIL import Image
+
+    store = Store(db)
+    ids = {}
+    for k, rel in enumerate(names):
+        pic = db.parent.parent / "img" / rel
+        pic.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (32, 24), (20 + 30 * k, 90, 200)).save(pic)
+        store.ingest_batch([{"path": str(pic), "source": "seed", "width": 32, "height": 24, "status": "approved",
+                             "boxes": [Box(0, 0.5, 0.5, 0.25, 0.25)]}])
+        with store.connect() as con:
+            ids[rel] = int(con.execute("SELECT id FROM images WHERE path=?", (str(pic),)).fetchone()[0])
+    store.set_splits([(i, "test") for i in ids.values()])
+    return ids
+
+
+def test_baseline_like_matches_underscores_and_percents_literally(tmp_path):
+    """`--like ab_test` 는 글자 그대로 찾는다 — `_` 는 LIKE 에서 아무 글자라 전에는 `abZtest.jpg` 도 골랐다(4차 전체 리뷰 P2-11). `%`·`\\`
+    도 글자 그대로. 대소문자는 전처럼 가리지 않는다."""
+    import test_baseline as tb
+    from autolabel.config import Config
+
+    db = tmp_path / "data" / "labeling.db"
+    Store(db).set_classes(["car"])
+    ids = _approved_test_images(db, ["ab_test.jpg", "abZtest.jpg", "p100%.jpg", "p1000.jpg", "AB_TEST2.jpg"])
+    cfg = Config({"data": {"db": str(db)}}, tmp_path / "c.yaml")
+    picked = lambda **kw: sorted(it["id"] for it in tb.build_split(cfg, "test", tmp_path / "out", **kw))   # noqa: E731
+    assert picked(like="ab_test") == sorted([ids["ab_test.jpg"], ids["AB_TEST2.jpg"]])
+    assert picked(like="100%") == [ids["p100%.jpg"]]
+    assert ids["abZtest.jpg"] in picked(not_like="ab_test") and ids["ab_test.jpg"] not in picked(not_like="ab_test")
+    assert tb.like_literal(r"a\_%") == r"a\\\_\%"
+
+
+def test_baseline_like_records_are_compared_only_with_the_same_filter_and_images(tmp_path, monkeypatch, capsys):
+    """임시 조건(`--like`·`--not-like`) 기록의 키에 조건·DB 의 해시를 넣고, 고른 이미지·정답의 지문이 같을 때만 '직전 기록' 과 견준다
+    (4차 전체 리뷰 P2-10 — 전에는 모든 조건이 `custom` 하나라 `--like cars-A` 뒤의 `--like cars-B` 가 앞의 것과 견줬다). 경로 조각은
+    키에 넣지 않는다(이름표에만, git 밖 기록)."""
+    import json
+
+    import test_baseline as tb
+
+    run, asked = _data_run(tmp_path, monkeypatch, ["car"])
+    db = tmp_path / "data" / "labeling.db"
+    ids = _approved_test_images(db, ["cars-A/a.jpg", "cars-B/b.jpg"])
+
+    def like(text):
+        monkeypatch.setattr(sys, "argv", ["test_baseline.py", "--config", str(tmp_path / "conf.yaml"), "--weights",
+                                          str(tmp_path / "w.pt"), "--like", text, "--out", str(tmp_path / "out")])
+        tb.main()
+        return "직전 기록" in capsys.readouterr().out
+
+    assert like("cars-A") is False
+    assert like("cars-B") is False                     # 다른 조건 — 견주지 않는다(전에는 cars-A 와 견줬다)
+    assert like("cars-A") is True                      # 같은 조건·같은 이미지 — 견준다
+    Store(db).set_boxes(ids["cars-A/a.jpg"], [])        # 같은 조건이지만 정답이 바뀌었다 — 다른 test 다
+    assert like("cars-A") is False
+    recs = [json.loads(ln) for ln in (tmp_path / "history_local.jsonl").read_text(encoding="utf-8").splitlines()]
+    keys = [r["domain"] for r in recs]
+    assert keys[0] == keys[2] == keys[3] != keys[1] and all(k.startswith("custom#") and "cars" not in k for k in keys)
+    assert all(tb.record_is_local(k) for k in keys) and not (tmp_path / "history.jsonl").exists()
+    fps = [r["data_fingerprint"] for r in recs]
+    assert fps[0] == fps[2] != fps[3]
+
+
+def test_baseline_dataset_fingerprint_reads_picture_bytes_and_labels_beside_pictures(tmp_path):
+    """`--data` 세트의 지문 — 크기가 같은 다른 그림(빨강 → 파랑 BMP)과 `images/` 없이 그림 옆에 둔 라벨을 바꾸면 지문이 바뀐다(4차 전체
+    리뷰 P2-09 — 전에는 그림을 크기로만 보고, `images/` 가 없으면 라벨을 보지 않았다). 라벨 자리는 Ultralytics `img2label_paths` 와 같다."""
+    import test_baseline as tb
+    from PIL import Image
+
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    Image.new("RGB", (8, 8), (255, 0, 0)).save(flat / "x.bmp")
+    (flat / "x.txt").write_text("0 0.5 0.5 0.1 0.1\n", encoding="utf-8")
+    data = flat / "data.yaml"
+    spec = {"path": str(flat), "test": ".", "names": ["car"]}
+    first, n = tb.data_split_fingerprint(data, spec, "test")
+    assert n == 1
+    Image.new("RGB", (8, 8), (0, 0, 255)).save(flat / "x.bmp")              # 크기가 같은 다른 그림
+    second, _ = tb.data_split_fingerprint(data, spec, "test")
+    (flat / "x.txt").write_text("0 0.4 0.5 0.1 0.1\n", encoding="utf-8")   # 그림 옆 라벨
+    third, _ = tb.data_split_fingerprint(data, spec, "test")
+    assert len({first, second, third}) == 3
+    assert tb.data_split_fingerprint(data, spec, "test")[0] == third

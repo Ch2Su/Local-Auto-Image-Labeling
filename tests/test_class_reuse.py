@@ -117,8 +117,9 @@ def test_same_place_apply_refused_when_the_target_number_now_names_another_class
     i = add_image("a.jpg", boxes=[box(CAR, cx=0.3)])
     j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
     with store.connect() as con:
-        rows = [{**dict(r), "split": None, "status": "approved", "iou": 1.0}
-                for r in con.execute("SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id=?", (j,))]
+        rows = [{**dict(r), "iou": 1.0}
+                for r in con.execute("SELECT b.id, b.image_id, b.cls, b.cx, b.cy, b.w, b.h, i.split, i.status, i.rev FROM boxes b"
+                                  " JOIN images i ON i.id = b.image_id WHERE b.image_id=?", (j,))]
     monkeypatch.setattr(Store, "same_place",
                         lambda self, image_id, ref, *, from_cls, iou_min: {"grp": "g1", "group_size": 2, "matches": rows})
     reuse_last(store)
@@ -204,8 +205,9 @@ def test_same_place_apply_refused_when_other_boxes_now_match_at_the_same_count(c
 
     def rows(image_id):
         with store.connect() as con:
-            return [{**dict(r), "split": None, "status": "approved", "iou": 1.0}
-                    for r in con.execute("SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id=?", (image_id,))]
+            return [{**dict(r), "iou": 1.0}
+                    for r in con.execute("SELECT b.id, b.image_id, b.cls, b.cx, b.cy, b.w, b.h, i.split, i.status, i.rev FROM boxes b"
+                                  " JOIN images i ON i.id = b.image_id WHERE b.image_id=?", (image_id,))]
 
     now = {"matches": rows(j)}
     monkeypatch.setattr(Store, "same_place",
@@ -215,9 +217,49 @@ def test_same_place_apply_refused_when_other_boxes_now_match_at_the_same_count(c
     assert seen["ids"] == [j] and seen["token"]
     now["matches"] = rows(k)                                    # 그사이 j 의 박스는 옮겨져 빠지고 k 가 들어왔다 — 수는 1 그대로
     r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": seen["token"]})
-    assert r.status_code == 409 and "다른 박스" in r.json()["detail"], r.text
+    assert r.status_code == 409 and "같지만" in r.json()["detail"], r.text
     assert [b.cls for b in store.get_boxes(k)] == [CAR] and store.history_count(k) == 0
     again = client.post(f"/api/images/{i}/same-place", json=req).json()
     r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": again["token"]})
     assert r.status_code == 200 and [b.cls for b in store.get_boxes(k)] == [CLASSES.index("truck")], r.text
+    assert [b.cls for b in store.get_boxes(j)] == [CAR]
+
+
+
+@pytest.mark.parametrize("what", ["status", "split"])
+def test_same_place_apply_refused_when_a_previewed_image_was_approved_or_moved_to_test(client, store, add_image, what):
+    """미리 볼 때 검수 대기·train 이던 장이 그새 승인되거나 test 로 갔다 — 박스는 그대로라 전에는 지문이 같아, 확인창이 경고하지 않은
+    승인·test 라벨을 바꿨다(2026-12-20 4차 전체 리뷰 P2-05). 이제 지문에 상태·분할·편집 버전이 들어 409, 아무것도 안 바꾼다. 다시 미리
+    보면 적용된다."""
+    i = add_image("a.jpg", boxes=[box(CAR, cx=0.3)])
+    j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
+    store.set_groups([(i, "g1"), (j, "g1")])
+    store.set_splits([(j, "train")])
+    req = {"box": [0.3, 0.5, 0.25, 0.25], "to_cls": CLASSES.index("truck")}
+    seen = client.post(f"/api/images/{i}/same-place", json=req).json()
+    assert seen["ids"] == [j] and seen["by_split"] == {"train": 1}
+    if what == "status":
+        store.set_status(j, "approved")
+    else:
+        store.set_splits([(j, "test")])
+    r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": seen["token"]})
+    assert r.status_code == 409 and "상태·분할" in r.json()["detail"], r.text
+    assert [b.cls for b in store.get_boxes(j)] == [CAR] and store.history_count(j) == 0
+    again = client.post(f"/api/images/{i}/same-place", json=req).json()
+    r = client.post(f"/api/images/{i}/same-place/apply", json={**req, "expected": 1, "token": again["token"]})
+    assert r.status_code == 200 and [b.cls for b in store.get_boxes(j)] == [CLASSES.index("truck")], r.text
+
+
+def test_the_bulk_write_itself_rechecks_the_image_it_found(store, add_image):
+    """적용이 다시 찾은 뒤 쓰기 전에 그 장이 승인됐다 — 쓰는 트랜잭션이 본 (상태, 분할, 편집 버전)과 견주어 BulkChanged."""
+    from autolabel.store import BulkChanged
+
+    j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
+    row = store.get_image(j)
+    with store.connect() as con:
+        (bid,) = [b["id"] for b in con.execute("SELECT id FROM boxes WHERE image_id=?", (j,))]
+    seen = {j: (row["status"], row["split"], int(row["rev"]))}
+    store.set_status(j, "approved")
+    with pytest.raises(BulkChanged):
+        store.set_class_bulk({j: [bid]}, CLASSES.index("truck"), batch="b #0001", expect_images=seen)
     assert [b.cls for b in store.get_boxes(j)] == [CAR]

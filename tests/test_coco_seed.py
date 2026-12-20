@@ -916,3 +916,121 @@ def test_a_broken_coco_json_stops_the_scan_naming_the_file(cfg, store, body, par
     assert "_annotations.coco.json" in str(info.value)
     with store.connect() as con:
         assert con.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0
+
+
+# ------------------------------------------------- id 가 겹치거나 없는 것을 가리키는 COCO (2026-12-20 4차 전체 리뷰 P2-03)
+# 시드는 검수 없이 승인된다. 전에는 그런 annotation 을 조용히 버려 박스가 빠진 장이 승인되거나(image_id 가 글자 "1"), 같은 id 의 두
+# 이미지가 같은 박스를 받았다. 이제 그 파일 전체를 짚어 멈추고 아무것도 넣지 않는다.
+
+@pytest.mark.parametrize("case", ["image_id_as_text", "dangling_image", "dangling_category", "dup_image", "dup_category"])
+def test_a_coco_file_with_broken_ids_stops_before_anything_goes_in(cfg, store, case):
+    from autolabel.coco_io import CocoFormatError
+    from autolabel.ingest import ingest
+
+    names = ["a.jpg", "b.jpg"]
+    anns = [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [1, 1, 4, 4]},
+            {"id": 2, "image_id": 2, "category_id": 1, "bbox": [2, 2, 4, 4]}]
+    cats = [{"id": 1, "name": "car", "supercategory": "x"}]
+    if case == "image_id_as_text":
+        anns[1]["image_id"] = "2"
+    elif case == "dangling_image":
+        anns[1]["image_id"] = 9
+    elif case == "dangling_category":
+        anns[1]["category_id"] = 7
+    elif case == "dup_category":
+        cats = cats + [{"id": 1, "name": "bus", "supercategory": "x"}]
+    seed = seed_raw(cfg, names, anns, cats)
+    f = seed / "coco" / "train_annotations.json"
+    if case == "dup_image":
+        data = json.loads(f.read_text(encoding="utf-8"))
+        data["images"][1]["id"] = 1
+        f.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(CocoFormatError) as e:
+        ingest(cfg, store)
+    assert str(f) in str(e.value) and "아무것도 넣지 않았습니다" in str(e.value)
+    assert table_rows(store) == (0, 0)
+
+
+def test_integer_ids_written_as_floats_still_match(cfg, store):
+    """1 과 1.0 은 전처럼 같은 id 다(dict 찾기와 같게) — 숫자 형만 다른 내보내기를 막지 않는다."""
+    from autolabel.ingest import ingest
+
+    anns = [{"id": 1, "image_id": 1.0, "category_id": 1.0, "bbox": [1, 1, 4, 4]}]
+    seed_raw(cfg, ["a.jpg"], anns, [{"id": 1, "name": "car", "supercategory": "x"}])
+    ingest(cfg, store)
+    assert table_rows(store) == (1, 1)
+
+
+# ------------------------------------------------- EXIF 회전 그림의 COCO 박스 (2026-12-20 4차 전체 리뷰 P1-04)
+# 라벨은 EXIF 회전을 적용한 화면 기준이다. EXIF 를 모르는 도구가 원시 그림(40×20)에 그린 COCO(크기 40×20)를 전에는 그대로 넣어 박스가
+# 엉뚱한 자리에 승인됐다. 이제 화면 기준으로 옮긴다 — 정답은 공식(raw_to_display)이 아니라 PIL 의 exif_transpose 로 돌린 그림에서
+# 빨간 사각형이 실제로 있는 자리다. 크기로 가를 수 없는 것(정사각·뒤집기)은 넣지 않고 알린다.
+
+def _exif_seed(cfg, name: str, size: tuple[int, int], orient: int, red: tuple[int, int, int, int], json_size=None):
+    """원시 크기 size 의 그림에 빨간 사각형(red = x, y, w, h — 원시 픽셀)을 칠하고 EXIF Orientation 을 단다. COCO 는 그 원시 좌표."""
+    seed = cfg.db.parent / "seed_exif"
+    (seed / "images").mkdir(parents=True, exist_ok=True)
+    (seed / "coco").mkdir(exist_ok=True)
+    im = Image.new("RGB", size, (0, 0, 0))
+    x, y, w, h = red
+    im.paste((255, 0, 0), (x, y, x + w, y + h))
+    exif = Image.Exif()
+    exif[0x0112] = orient
+    im.save(seed / "images" / name, exif=exif)
+    jw, jh = json_size or size
+    (seed / "coco" / "train_annotations.json").write_text(json.dumps(
+        {"images": [{"id": 1, "file_name": name, "width": jw, "height": jh}],
+         "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "bbox": [x, y, w, h]}],
+         "categories": [{"id": 1, "name": "car", "supercategory": "x"}]}), encoding="utf-8")
+    cfg.raw["data"]["seed_coco"] = str(seed)
+    return seed / "images" / name
+
+
+def _red_on_screen(path) -> tuple[float, float, float, float]:
+    """exif_transpose 로 돌린 그림에서 빨간 사각형의 (cx, cy, w, h) — 정규화."""
+    from PIL import ImageOps
+
+    from autolabel.yolo_io import plain_image_open
+
+    with plain_image_open()(path) as im:
+        shown = ImageOps.exif_transpose(im).convert("RGB")
+    W, H = shown.size
+    px = shown.load()
+    xs = [x for x in range(W) for y in range(H) if px[x, y][0] > 200 and px[x, y][1] < 60]
+    ys = [y for x in range(W) for y in range(H) if px[x, y][0] > 200 and px[x, y][1] < 60]
+    x0, x1, y0, y1 = min(xs), max(xs) + 1, min(ys), max(ys) + 1
+    return ((x0 + x1) / 2 / W, (y0 + y1) / 2 / H, (x1 - x0) / W, (y1 - y0) / H)
+
+
+@pytest.mark.parametrize("orient", [5, 6, 7, 8])
+def test_coco_boxes_drawn_on_the_unrotated_picture_land_where_the_screen_shows_them(cfg, store, orient):
+    from autolabel.ingest import ingest
+
+    pic = _exif_seed(cfg, "r.png", (40, 20), orient, (2, 3, 8, 5))
+    report = ingest(cfg, store)
+    assert not report.bad_labels, report.bad_labels
+    (row,) = store.list_images(status="approved")
+    (b,) = store.get_boxes(row["id"])
+    assert (row["width"], row["height"]) == (40, 20)                  # DB 는 원시 크기(약속 그대로)
+    assert (b.cx, b.cy, b.w, b.h) == pytest.approx(_red_on_screen(pic), abs=1e-6)
+
+
+def test_coco_drawn_on_the_rotated_picture_is_kept_as_it_is(cfg, store):
+    """JSON 의 크기가 화면 크기(20×40)면 이미 화면 기준이다 — 옮기지 않는다(전과 같다)."""
+    from autolabel.ingest import ingest
+
+    _exif_seed(cfg, "s.png", (40, 20), 6, (2, 3, 8, 5), json_size=(20, 40))
+    ingest(cfg, store)
+    (row,) = store.list_images(status="approved")
+    (b,) = store.get_boxes(row["id"])
+    assert (b.cx, b.cy, b.w, b.h) == pytest.approx((6 / 20, 5.5 / 40, 8 / 20, 5 / 40))
+
+
+@pytest.mark.parametrize("size,orient", [((30, 30), 6), ((40, 20), 3), ((40, 20), 2)])
+def test_a_rotated_picture_whose_frame_cannot_be_told_is_left_out(cfg, store, size, orient):
+    from autolabel.ingest import ingest
+
+    _exif_seed(cfg, "q.png", size, orient, (2, 3, 8, 5))
+    report = ingest(cfg, store)
+    assert table_rows(store) == (0, 0)
+    assert len(report.bad_labels) == 1 and f"Orientation {orient}" in report.bad_labels[0]

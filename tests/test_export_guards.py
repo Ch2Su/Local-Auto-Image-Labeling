@@ -205,3 +205,98 @@ def test_an_image_export_whose_originals_are_all_gone_keeps_the_last_one(cfg, st
     assert json.loads(before)["images"] == 1
     assert len(list((out / "images").iterdir())) == 1 and len(list((out / "labels").glob("only*.txt"))) == 1
     assert not (out / ".export_building").exists()
+
+
+# ------------------------------------------------- 바꿔 끼우는 도중 프로세스가 죽은 내보내기 (2026-12-20 4차 전체 리뷰 P2-08)
+# 강제 종료·정전을 흉내 낸다: k 번째 파일 일(옮기기·바꾸기·지우기·폴더 만들기)에서 '죽고', 그 뒤로는 그런 일이 하나도 되지 않는다
+# (except 의 되돌리기도). k 는 이번 내보내기의 모든 자리를 돈다. 그다음 내보내기가 실패해도(새 결과를 못 만듦) 폴더는 지난번 것이든 이번 것이든 **한 벌**이어야 하고
+# 표식의 박스 수가 실제 라벨과 같아야 한다. 전에는 다음 내보내기가 .export_old 를 지워 지난번 라벨을 잃었고, 바꾼 뒤 표식 쓰기가
+# 실패하면 표식이 지난번 수를 말했다.
+
+class _Killed(BaseException):
+    pass
+
+
+def _kill_at(monkeypatch, k: int | None) -> dict:
+    """k 번째 파일 일에서 죽는다(None 이면 세기만). 죽은 뒤로는 옮기기·지우기·만들기가 모두 _Killed."""
+    import os
+    import shutil
+
+    seen = {"n": 0, "dead": False}
+    real = {name: getattr(os, name) for name in ("rename", "replace", "unlink", "remove", "rmdir", "mkdir")}
+    real_rmtree = shutil.rmtree
+
+    def guard(name):
+        def call(*a, **kw):
+            if seen["dead"]:
+                raise _Killed()
+            seen["n"] += 1
+            if k is not None and seen["n"] == k:
+                seen["dead"] = True
+                raise _Killed()
+            return real[name](*a, **kw)
+        return call
+
+    for name in real:
+        monkeypatch.setattr(os, name, guard(name))
+
+    def rmtree(*a, **kw):
+        if seen["dead"]:
+            raise _Killed()
+        seen["n"] += 1
+        if k is not None and seen["n"] == k:
+            seen["dead"] = True
+            raise _Killed()
+        return real_rmtree(*a, **kw)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    return seen
+
+
+def _label_boxes(out: Path) -> int:
+    return sum(len(p.read_text(encoding="utf-8").split("\n")) - 1 for p in (out / "labels").glob("*.txt"))
+
+
+def test_an_export_killed_mid_swap_leaves_one_whole_result(cfg, store, tmp_path, monkeypatch):
+    import json
+    import shutil
+
+    from autolabel import export
+
+    a = approved(store, jpeg(cfg.unlabeled / "a.jpg", (10, 20, 30)), "train", 0)
+    approved(store, jpeg(cfg.unlabeled / "b.jpg", (40, 50, 60)), "val", 1)
+    out, snap = tmp_path / "out", tmp_path / "snap"
+    export_yolo(cfg, store, out)                                            # 지난번 것 — 박스 2개
+    shutil.copytree(out, snap)
+    store.set_boxes(a, [box(cls=0), box(cls=2, cx=0.2)])                     # 이번 것 — 박스 3개
+
+    with monkeypatch.context() as m:                                        # 이번 내보내기의 파일 일 수
+        count = _kill_at(m, None)
+        export_yolo(cfg, store, out)
+    total = count["n"]
+    assert total >= 10
+
+    real_write = export._write_export
+    outcomes = set()
+    for k in range(1, total + 1):
+        shutil.rmtree(out)
+        shutil.copytree(snap, out)
+        with monkeypatch.context() as m:
+            _kill_at(m, k)
+            with pytest.raises(_Killed):
+                export_yolo(cfg, store, out)
+        with monkeypatch.context() as m:                                    # 다음 내보내기 — 새 결과를 못 만들고 실패한다
+            def broken(*a, **kw):
+                raise RuntimeError("깨진 그림")
+            m.setattr(export, "_write_export", broken)
+            with pytest.raises(RuntimeError, match="깨진 그림"):
+                export_yolo(cfg, store, out)
+        info = json.loads((out / "export_info.json").read_text(encoding="utf-8"))
+        assert (out / "labels").is_dir(), k
+        assert info["boxes"] == _label_boxes(out), (k, info["boxes"], _label_boxes(out))
+        assert not (out / ".export_old").exists() and not (out / ".export_swap.json").exists(), k
+        outcomes.add(info["boxes"])
+    assert export._write_export is real_write
+    assert outcomes == {2, 3}                       # 바꾸기 전에 죽으면 지난번 것, 표식을 놓은 뒤에 죽으면 이번 것
+    export_yolo(cfg, store, out)                    # 그 뒤 평소 내보내기는 그대로 된다
+    assert json.loads((out / "export_info.json").read_text(encoding="utf-8"))["boxes"] == _label_boxes(out) == 3

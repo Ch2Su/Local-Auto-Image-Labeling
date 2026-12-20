@@ -68,7 +68,10 @@
   순서(거꾸로 하지 말 것), `Store` 를 여는 새 진입점도 `store.open_notes()` 를 찍을 것. **rel 은 믿지 않는다**(DB 는 다른 PC 에서
   온다) — 다시 찾는 것은 `_rel_target` 을 지난 자리뿐이다.
 - **편집 버전 `images.rev`**(트리거 `store._REV_TRIGGERS` — 같은지만 본다): 박스 저장·상태 바꾸기에 실린 rev 가 다르면 409(아무것도
-  안 씀), rev 를 안 보내는 옛 화면·도구는 덮는다. **자동 라벨링의 대상 고르기와 '시작 때 본 값' 은 `store.predict_snapshot` 한
+  안 씀), rev 를 안 보내는 옛 화면·도구는 덮는다. **박스 저장은 화면이 연 때의 원시 크기(`size`)도 싣는다** — 그사이 그림 파일이
+  바뀌었으면(잘라 내기 — 크기가 다르다) rev 보다 먼저 `FileChanged` → 409 `file_changed`(`size`·`rev` — 옛 좌표를 새 그림에 쓰지 않게,
+  4차 전체 리뷰 P1-03). `GET /api/images/{id}` 는 줄·박스·영역·태그·이력 수·다음 장을 `store.image_detail` 한 읽기로(P3-01 — 따로 읽지
+  말 것). **자동 라벨링의 대상 고르기와 '시작 때 본 값' 은 `store.predict_snapshot` 한
   읽기다** — 부르는 쪽이 id 를 먼저 고르지 말고 `run(statuses=, work_batch=)` 로(`tests/test_edit_version.py`). 화면 쪽은 web/CLAUDE.md.
 - **자동 라벨링은 origin 이 auto 가 아닌 박스(human·seed·aihub·owl)를 지우지 않는다**(`predictor.keep_human_boxes` — `predict.keep_iou`
   이상 겹친 예측만 뺀다). 예측을 쓰는 새 길도 이것과 `apply_prediction` 의 rev 견주기를 거칠 것(`tests/test_predictor.py`).
@@ -78,6 +81,8 @@
   - 이력의 목록은 `hist_lists` 에 한 번만 두고 `box_history` 가 `#<id>` 로 가리킨다(쓰기 `_hist_put`, 읽기 `_hist_bodies` →
     `_hist_text`). 이력 JSON 의 반올림(좌표 7자리 = `_box_key`)을 줄이면 `masks.SAME` 도 볼 것. **이미지를 지우는 새 길은
     `delete_images`(`_hist_gc`)를 거칠 것**(목록에 FOREIGN KEY 가 없다).
+  - 그림 파일을 바꾸는 도구는 새 그림을 배타적으로 만들고(`open(…, "xb")` — 같은 이름이 있으면 그 장을 건드리지 않는다) 계획 때 본
+    자리를 `replace_file(expect_path=)` 로 싣는다(그사이 옮겨진 장은 쓰지 않는다 — 4차 전체 리뷰 P1-01·P2-01, `tools/crop_images.py`).
   - 파일을 바꾼 이미지(`store.replace_file`)의 그 전 이력은 옛 화면 좌표다 — crop 은 서버가 되돌리기를 막고(`store.crop_entries`,
     옛 DB 의 VIRAT `--recrop` 이력은 못 가려낸다) `revert_batch` 도 그 장을 건너뛴다. 그래서 **crop 은 박스가 안 바뀌어도 이력 한 줄을
     남긴다**(그 줄이 자른 때를 안다 — 빼지 말 것).
@@ -87,12 +92,15 @@
   사이 더한 클래스의 박스가 이름 없는 번호로 나갔다). 번호에 빈 자리가 있거나(`ClassNumbering`) 목록 밖 박스가 있으면(`ClassOutside`)
   분할·옛 세트를 건드리기 전에 멈춘다(`store.label_classes`, `tests/test_label_numbers.py`). 내보내기도 옆에 만들어 바꿔 끼운다
   (`export._swap_in`). 같은 폴더로 겹친 내보내기는 폴더 잠금(`folder_lock.hold` — `<폴더>/.export.lock`, 그 파일은 남는다)으로 둘째가
-  멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06). **`FolderBusy` 는 잠금을 다른 쪽이
+  멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06). 바꿔 끼우는 단계는
+  `.export_swap.json` 에 적고 **새 표식(`export_info.json` — 그 바꾸기의 표 `swap`)을 os.replace 로 놓는 것이 끝이다** — 도중에 죽으면
+  다음 내보내기가 `.export_old` 를 지우기 전에 지난번 것을 되살린다(`export._recover`, 4차 전체 리뷰 P2-08). **`FolderBusy` 는 잠금을 다른 쪽이
   쥔 errno(`folder_lock._CONTENDED`)뿐이다** — 잠금을 지원하지 않는 디스크 등은 까닭을 담은 `OSError`(4차 리뷰).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
   건드리지 않는 길에만. **휴지통 비우기는 확인창이 본 장만 지운다** — 화면이 `GET /api/trash` 의 (id, rev) 를 싣고(`purge_trashed(only=)`),
-  그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
+  그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). 한 장은 정리 라벨 사본을 먼저, 그림을 나중에 지운다(사본을
+  못 지우면 그림도 남는다 — 4차 전체 리뷰 P2-07). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
   것과 지운 것을 못 가른다 — `--force` 만 지운다) 지우기 전에 DB 를 뜬다. 열어 보지 못한 것(권한 오류)은 없는 것이 아니다(`_is_gone`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그 docstring). 항목의 `domain` 도 같은
   트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것.
@@ -100,8 +108,10 @@
   안 덮는다). 하루 사본은 `store.backup_daily`(`server._DailyBackup` — 제가 지은 `_YYYYMMDD` 이름만 세고 지운다, `_daily_stamp`) — **서버를 켤 때 DB 에 쓰는 일은 그날 사본을 뜬 뒤에** 둘 것.
   시험 서버는 `backup.keep: 0`.
 - 같은 자리 일괄 수정(`store.same_place` → `set_class_bulk`)은 묶음(grp)이 정해지기 전의 새 이미지에는 쓸 수 없다. 적용은 미리 보기가
-  돌려준 바꿀 박스의 지문(`token` — 행 id·이미지·클래스·좌표, `server._change_token`)과 다시 찾은 것을 견주고 다르면 409(수만 견주면 한
-  장이 빠지고 다른 장이 들어와도 지나갔다 — 2026-12-12 리뷰 03). token 을 안 싣는 옛 화면은 수만 견준다.
+  돌려준 바꿀 박스의 지문(`token` — 행 id·이미지·클래스·좌표와 그 이미지의 상태·분할·rev, `server._change_token`)과 다시 찾은 것을
+  견주고 다르면 409(수만 견주면 한 장이 빠지고 다른 장이 들어와도 지나갔다 — 2026-12-12 리뷰 03). 쓰는 트랜잭션 안에서도 찾은 이미지의
+  (상태, 분할, rev)를 다시 본다(`set_class_bulk(expect_images=)` → `BulkChanged`, 4차 전체 리뷰 P2-05 — 그사이 승인·test 로 간 장을 고치지
+  않게). token 을 안 싣는 옛 화면은 수만 견준다.
 - **미라벨로**(`store.unlabel_pending` ← `POST /api/bulk/unlabel`)는 **검수 대기만** 박스를 모두 지우고 미라벨로 돌린다(다른 상태는
   skipped, 가릴 영역·태그는 그대로 — 사용자 결정). 화면이 본 `revs` 와 하나라도 다르면 **아무것도 안 지우고** 409(`EditConflict.stale`). 여러
   장의 박스를 지우는 새 길도 본 버전을 받을 것. `revert_batch` 는 박스를 다 지운 줄을 되돌릴 때 그 장이 **아직 미라벨이면** 검수 대기로
@@ -118,7 +128,11 @@
   check_classes=, allow_missing=)` — 2차 리뷰 P1-03). **COCO 시드는 그림 헤더의 크기와 견준다** — JSON 의 크기가 원시·EXIF 회전 크기
   어느 쪽과도 다르면 넣지 않고, 못 여는 파일은 '읽지 못한 파일' 이다(DB 에는 원시 크기 — 2차 리뷰 P2-04). **COCO 의 박스도 YOLO 와
   같다** — 이미지 안에 넓이가 없거나 숫자가 아닌 bbox 가 하나라도 있는 장은 넣지 않고 `bad_labels`(`CocoRecord.bad`), 깨진 JSON·UTF-8·
-  빠진 칸은 그 파일을 짚는 `coco_io.CocoFormatError` 로 아무것도 넣지 않고 멈춘다(Gemini 2차 리뷰).
+  빠진 칸은 그 파일을 짚는 `coco_io.CocoFormatError` 로 아무것도 넣지 않고 멈춘다(Gemini 2차 리뷰). 이미지·카테고리 id 가 겹치거나 없는
+  id 를 가리키는 annotation(문자 "1" 과 숫자 1 은 다르다, 1.0 은 1)도 그 파일째 멈춘다(`coco_io._check_ids`, 4차 전체 리뷰 P2-03). **EXIF
+  회전 그림**: JSON 크기가 원시 크기면 박스를 화면 좌표로 옮겨 넣고(`yolo_io.raw_to_display`), 정사각이라 어느 쪽에 그렸는지 가를 수
+  없으면 넣지 않는다(P1-04). **YOLO 시드의 짝 라벨이 애매하면 넣지 않는다** — 한 라벨을 두 그림이 나눠 쓰거나(같은 이름·다른 확장자)
+  `images→labels` 자리와 설정 자리에 다른 라벨이 둘 다 있으면 `bad_labels`(`ingest._unclear_seed_labels`·`yolo_io.label_candidates`, P2-02).
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버
@@ -231,7 +245,9 @@
   것**(안 읽으면 바깥 사각형으로 칠하고, 그 영역을 다시 저장하면 다각형이 사각형으로 바뀐다). 다각형의 안은 홀짝 규칙, 칠하기는 픽셀
   중심이 안이면.
 - 템플릿(DB `mask_templates`)은 적용하면 이미지의 `masks` 로 **복사**된다. 여러 장 적용(`store.apply_mask_template`)은 일괄 수정 묶음으로
-  되돌린다. **비율은 장마다 파일을 열어 EXIF 회전을 적용한 크기로 본다**(`_display_ratio` — DB 의 원시 비율로 보지 말 것).
+  되돌린다. **비율은 장마다 파일을 열어 EXIF 회전을 적용한 크기로 본다**(`_display_ratio` — DB 의 원시 비율로 보지 말 것). 여러 장
+  적용은 확인창이 본 템플릿의 지문(`template_sha` — 영역·크기, `store._template_row` 의 `sha`)을 싣고, 그사이 덮어쓴 템플릿이면 409
+  `template_changed`(4차 전체 리뷰 P2-06 — 이름만 바꾼 것은 그대로다).
 - **내보내기도 가릴 영역이 있는 그림을 못 읽으면 어느 장인지 말하고 멈춘다**(`masks.UNREADABLE`). 라벨만 내보낼 때도 test 의 반 이상
   덮인 박스는 빼고 `ignore/` 그림을 쓴다 — train·val 처럼 DB 박스 그대로 두자고 하지 말 것(같은 test 가 내보낸 방식에 따라 다른
   정답으로 채점된다).
@@ -324,4 +340,6 @@
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |
 | `jobs.from_queue`·`Job.brief`(`queued_id`·`status`·`error`) | 화면 `noteDequeued`(`test_job_queue`) |
 | 박스 저장의 409 `classes_changed`(`was`·`now`·`classes`) | 화면 `isClassChange`·`classChangeText`·`resolveConflict`(`test_js_conflict`) |
+| 박스 저장의 `size`·409 `file_changed`(`size`·`rev` — `store.FileChanged`) | 화면 `S.cur.rawSize`·`isFileChange`·`showConflict`·`resolveConflict`(다시 읽기만)·`syncCurrentAfterJob` 의 크기 견주기(`test_js_conflict`·`test_js_sync`) |
+| `store._template_row` 의 `sha`·409 `template_changed` | 화면 `bulkMaskTemplate` 의 `template_sha`(`test_js_ui_races`) |
 | `autopick.Params.gap` 기본값(20) | `tools/auto_capture.py` 의 `--gap` 기본값 |

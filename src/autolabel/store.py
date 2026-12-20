@@ -855,6 +855,40 @@ class IngestConflict(RuntimeError):
         self.paths = paths
 
 
+def _next_image_id(con: sqlite3.Connection, current_id: int, status: str) -> int | None:
+    """`Store.next_image_id` 의 본문 — 연결을 받아 `image_detail` 의 읽기 트랜잭션 안에서도 쓴다."""
+    cur = con.execute("SELECT uncertainty FROM images WHERE id=?", (current_id,)).fetchone()
+    if cur is None:
+        return None
+    row = con.execute(
+        "SELECT id FROM images WHERE status=?"
+        " AND (uncertainty < ? OR (uncertainty = ? AND id > ?))"
+        " ORDER BY uncertainty DESC, id ASC LIMIT 1",
+        (status, cur["uncertainty"], cur["uncertainty"], current_id),
+    ).fetchone()
+    if row:
+        return int(row["id"])
+    # 끝까지 갔으면 맨 앞으로 되돌아간다(현재 이미지는 제외).
+    row = con.execute(
+        "SELECT id FROM images WHERE status=? AND id<>?"
+        " ORDER BY uncertainty DESC, id ASC LIMIT 1",
+        (status, current_id),
+    ).fetchone()
+    return int(row["id"]) if row else None
+
+
+class FileChanged(Exception):
+    """저장하려는 쪽이 연 그림의 (원시) 크기(expect_size)와 지금 DB 의 크기가 다르다 — 그새 그림 파일이 바뀌었다(`tools/crop_images.py`
+    가 잘라 냈다 — `replace_file`). 그 화면의 박스는 옛 그림의 정규화 좌표라 덮어쓰면 엉뚱한 자리가 된다. 아무것도 쓰지 않았다.
+    size 는 지금 (가로, 세로), rev 는 지금 편집 버전(2026-12-20 4차 전체 리뷰 P1-03)."""
+
+    def __init__(self, image_id: int, size: tuple[int, int], rev: int):
+        super().__init__(f"이미지 {image_id} 의 그림이 바뀌었습니다(지금 {size[0]}×{size[1]})")
+        self.image_id = image_id
+        self.size = size
+        self.rev = rev
+
+
 class EditConflict(Exception):
     """저장하려는 쪽이 본 편집 버전(expect_rev)과 지금 DB 의 버전이 다르다 — 그 사이 다른 탭·작업이 이 이미지를 바꿨다.
     아무것도 쓰지 않았다. rev 는 지금 버전. 여러 장을 견준 쓰기(`unlabel_pending`)는 다른 장 전부를 stale({id: 지금 버전})에 싣는다."""
@@ -1401,6 +1435,25 @@ class Store:
         with self.connect() as con:
             row = con.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
         return dict(row) if row else None
+
+    def image_detail(self, image_id: int, *, next_status: str = "pending") -> dict | None:
+        """검수 화면이 한 장을 열 때 읽는 것을 **한 시점에서**: 이미지 줄(`row`)·박스·가릴 영역·태그 번호·이력 수·다음 장(`next_id`).
+        없는 이미지면 None. BEGIN 으로 읽기 트랜잭션을 연다(WAL — 2026-12-20 4차 전체 리뷰 P3-01: 전에는 따로 읽어, 줄을 읽은 뒤 다른
+        연결이 박스를 바꾸면 새 박스에 옛 편집 버전 rev 가 붙어 나가 다음 저장이 괜히 '충돌' 이 됐다)."""
+        with self.connect() as con:
+            con.execute("BEGIN")
+            row = con.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
+            if row is None:
+                return None
+            boxes = [Box(**dict(r)) for r in con.execute(
+                "SELECT cls, cx, cy, w, h, conf, origin FROM boxes WHERE image_id=? ORDER BY id", (image_id,))]
+            return {
+                "row": dict(row), "boxes": boxes, "masks": _read_masks(con, image_id),
+                "tags": [int(r[0]) for r in con.execute(
+                    "SELECT tag_id FROM image_tags WHERE image_id=? ORDER BY tag_id", (image_id,))],
+                "n_history": int(con.execute("SELECT COUNT(*) FROM box_history WHERE image_id=?", (image_id,)).fetchone()[0]),
+                "next_id": _next_image_id(con, image_id, next_status),
+            }
 
     def image_sizes(self, image_ids: list[int]) -> dict[int, dict]:
         """{id: {id, path, width, height}} — 여러 장을 한 연결로 읽는다(없는 id 는 빠진다). 크기는 DB 의 원시 크기다."""
@@ -1995,26 +2048,7 @@ class Store:
     def next_image_id(self, current_id: int, status: str = "pending") -> int | None:
         """현재 이미지 다음으로 검수할 이미지. 목록과 같은 정렬 기준을 쓴다."""
         with self.connect() as con:
-            cur = con.execute(
-                "SELECT uncertainty FROM images WHERE id=?", (current_id,)
-            ).fetchone()
-            if cur is None:
-                return None
-            row = con.execute(
-                "SELECT id FROM images WHERE status=?"
-                " AND (uncertainty < ? OR (uncertainty = ? AND id > ?))"
-                " ORDER BY uncertainty DESC, id ASC LIMIT 1",
-                (status, cur["uncertainty"], cur["uncertainty"], current_id),
-            ).fetchone()
-            if row:
-                return int(row["id"])
-            # 끝까지 갔으면 맨 앞으로 되돌아간다(현재 이미지는 제외).
-            row = con.execute(
-                "SELECT id FROM images WHERE status=? AND id<>?"
-                " ORDER BY uncertainty DESC, id ASC LIMIT 1",
-                (status, current_id),
-            ).fetchone()
-        return int(row["id"]) if row else None
+            return _next_image_id(con, current_id, status)
 
     # ------------------------------------------------------------ 작업 배치
     # 한 번에 넣은 묶음 (사용자 요청 — workbatch.py 머리말). 표 work_batches + images.work_batch.
@@ -2207,6 +2241,9 @@ class Store:
     def _template_row(r: sqlite3.Row) -> dict:
         out = dict(r)
         out["rects"] = [to_wire(as_mask(x)) for x in json.loads(r["rects"])]     # 사각형 [x1, y1, x2, y2]·다각형 [[x, y], …]
+        # 내용(영역·만든 그림의 크기)의 지문 — 여러 장 적용이 화면이 확인한 템플릿과 같은지 본다(이름은 넣지 않는다 — 이름만 바꾼 것은
+        # 넣을 영역이 같다, 2026-12-20 4차 전체 리뷰 P2-06)
+        out["sha"] = hashlib.sha256(json.dumps([r["rects"], r["width"], r["height"]]).encode("utf-8")).hexdigest()[:16]
         return out
 
     def list_mask_templates(self) -> list[dict]:
@@ -2345,6 +2382,7 @@ class Store:
         score: Callable[[list[Box]], float] | None = None,
         status: str | None = None,
         revive_unlabeled: bool = False,
+        expect_size: tuple[int, int] | None = None,
     ) -> tuple[int, int, int]:
         """`set_boxes` 와 같고 (바뀌기 전 개수, 뒤 개수, 저장한 뒤의 편집 버전) 을 돌려준다. expect_rev 를 주면 **같은 트랜잭션
         안에서** 지금 편집 버전과 견주어 다르면 아무것도 쓰지 않고 `EditConflict` — 그 사이 다른 탭·작업이 바꿨다(GPT-6.2 Astra 리뷰: 같은 이미지를 연 두 탭이 서로 다른 박스를 더하면 둘 다 저장에 성공하고 나중 탭의 박스만 남았다).
@@ -2355,17 +2393,21 @@ class Store:
         status 를 주면 같은 쓰기에서 상태도 바꾼다 — 박스를 바꾸며 승인을 검수 대기로 돌리는 도구(`tools/import_proposals.py`)가
         expect_rev 와 함께 써, 본 뒤에 휴지통·건너뜀으로 간 장을 되살리지 않는다(상태 바꾸기도 편집 버전을 올린다).
         revive_unlabeled 면 박스가 하나라도 남는 저장에서 그 장이 미라벨이면 같은 쓰기로 검수 대기로 돌린다 — 이력 한 줄 되돌리기(서버
-        `restore_history`)가 `revert_batch` 와 같은 규칙을 따르게(박스가 든 미라벨은 다음 자동 라벨링이 덮는다 — 2026-12-18 2차 리뷰 P2-01)."""
+        `restore_history`)가 `revert_batch` 와 같은 규칙을 따르게(박스가 든 미라벨은 다음 자동 라벨링이 덮는다 — 2026-12-18 2차 리뷰 P2-01).
+        expect_size((가로, 세로) — 화면이 연 그림의 DB 원시 크기)를 주면 지금 크기와 다를 때 아무것도 쓰지 않고 `FileChanged` — 그새
+        그림을 잘라 냈다(편집 버전 충돌보다 먼저 본다: 그 화면은 덮어쓰기를 고를 수 없다 — 4차 전체 리뷰 P1-03)."""
         if status is not None and status not in STATUSES:
             raise ValueError(f"알 수 없는 상태: {status}")
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")           # 견주기와 쓰기 사이에 다른 프로세스가 끼지 않게
-            cur = con.execute("SELECT rev FROM images WHERE id=?", (image_id,)).fetchone()
+            cur = con.execute("SELECT rev, width, height FROM images WHERE id=?", (image_id,)).fetchone()
             if cur is None:
                 # 그새 지워졌다(휴지통 비우기·prune) — 전에는 박스가 있으면 FOREIGN KEY 오류(500), 없으면 거짓 성공이었다
                 # — 부르는 쪽(서버)이 404 로
                 raise LookupError(f"이미지 {image_id} 가 없습니다")
+            if expect_size is not None and (int(cur["width"]), int(cur["height"])) != tuple(map(int, expect_size)):
+                raise FileChanged(image_id, (int(cur["width"]), int(cur["height"])), int(cur["rev"]))
             if expect_rev is not None and int(cur["rev"]) != int(expect_rev):
                 raise EditConflict(image_id, int(cur["rev"]))
             _check_classes(con, (b.cls for b in new), check_classes)
@@ -2475,6 +2517,7 @@ class Store:
         keep_status: bool = False,
         source: str = "predict",
         masks: list | None = None,
+        expect_path: str | None = None,
     ) -> bool:
         """같은 이미지 행이 다른 파일(새 경로·크기)을 가리키게 하고 박스를 그 파일 기준으로 바꾼다 — 검수 대기로 둔다
         (VIRAT 장면을 잘라 다시 쓸 때 `tools/import_virat.py --recrop`. id·태그·도메인·카메라는 그대로).
@@ -2487,12 +2530,16 @@ class Store:
         `tools/mask_images.py` 는 source='mask' — 크기가 같아 그 전 이력도 좌표는 맞는다).
         **가릴 영역이 있는 이미지는 masks(새 그림 기준으로 옮긴 영역)를 함께 줘야 한다** — 안 주면 ValueError(아무것도
         쓰지 않는다). 옛 그림 좌표의 영역이 새 그림의 엉뚱한 자리를 칠하지 않게.
+        expect_path 를 주면 경로도 그때와 같아야 한다 — 카메라 키 바꾸기·옮기기·정리는 편집 버전을 올리지 않고 경로만 바꾼다(2026-12-20
+        4차 전체 리뷰 P2-01: 그새 옮겨진 장에 옛 폴더의 새 그림 경로를 적었다).
         """
         new = [b for b in boxes if b.is_valid()]
         with _write_lock, self.connect() as con:
             con.execute("BEGIN IMMEDIATE")      # 확인과 쓰기 사이에 다른 프로세스가 끼지 않게
-            row = con.execute("SELECT status, updated_at, rev FROM images WHERE id=?", (image_id,)).fetchone()
+            row = con.execute("SELECT status, updated_at, rev, path FROM images WHERE id=?", (image_id,)).fetchone()
             if row is None or not _as_expected(row, expect):
+                return False
+            if expect_path is not None and row["path"] != expect_path:
                 return False
             if masks is None and con.execute("SELECT 1 FROM masks WHERE image_id=? LIMIT 1", (image_id,)).fetchone():
                 raise ValueError(f"{image_id}: 가릴 영역이 있는 이미지다 — 새 그림 기준으로 옮긴 영역(masks)을 함께 줘야 한다")
@@ -2575,7 +2622,7 @@ class Store:
             grp = row["grp"]
             if not grp:
                 raise ValueError("이 이미지는 아직 묶음이 정해지지 않았습니다 (다음 학습 때 계산됩니다).")
-            sql = ("SELECT b.id, b.image_id, b.cls, b.cx, b.cy, b.w, b.h, i.split, i.status"
+            sql = ("SELECT b.id, b.image_id, b.cls, b.cx, b.cy, b.w, b.h, i.split, i.status, i.rev"
                    " FROM boxes b JOIN images i ON i.id = b.image_id WHERE i.grp=? AND i.id<>?")
             args: list = [grp, image_id]
             if from_cls:
@@ -2593,7 +2640,8 @@ class Store:
 
     def set_class_bulk(self, box_ids: dict[int, list[int]], to_cls: int, *, batch: str,
                        score: Callable[[list[Box]], float] | None = None,
-                       expect: dict[int, tuple] | None = None, to_name: str | None = None) -> int:
+                       expect: dict[int, tuple] | None = None, to_name: str | None = None,
+                       expect_images: dict[int, tuple] | None = None) -> int:
         """{이미지 id: [박스 행 id, ...]} 의 박스 클래스를 한 트랜잭션으로 바꾼다.
 
         사람이 정한 것이므로 origin='human', conf=NULL 로 둔다(검수 UI 에서 클래스를 바꿀 때와
@@ -2610,6 +2658,10 @@ class Store:
         to_cls 가 같은 트랜잭션 안에서 클래스 목록에 없으면 아무것도 바꾸지 않고 `UnknownClass`(서버가 번호를
         확인한 뒤 그새 그 클래스를 지웠다). to_name(화면이 받는 클래스를 고를 때 본 이름)을 주면 그 번호의 이름도 보고 다르면
         `ClassesChanged`(그새 지우고 같은 번호로 새 클래스를 더했다 — `_check_classes`).
+
+        expect_images 를 주면({이미지 id: (status, split, rev)} — 찾을 때 본 값) 같은 트랜잭션 안에서 그 이미지가 그대로인지도 보고
+        다르면 `BulkChanged` — 찾은 뒤 검수 대기가 승인되거나 train 이 test 로 갔으면 사람이 확인하지 않은 승인·test 라벨을 바꿨다
+        (2026-12-20 4차 전체 리뷰 P2-05).
         """
         now = _now()
         changed = 0
@@ -2618,6 +2670,10 @@ class Store:
             _check_classes(con, [to_cls], True if to_name is None else {int(to_cls): to_name})
             for image_id, ids in box_ids.items():
                 target = set(ids)
+                if expect_images is not None and image_id in expect_images:
+                    cur = con.execute("SELECT status, split, rev FROM images WHERE id=?", (image_id,)).fetchone()
+                    if cur is None or (cur["status"], cur["split"], int(cur["rev"])) != tuple(expect_images[image_id]):
+                        raise BulkChanged(f"이미지 {image_id} 의 상태·분할·편집 버전이 찾은 뒤로 바뀌었습니다")
                 old = con.execute(
                     "SELECT id, cls, cx, cy, w, h, conf, origin FROM boxes"
                     " WHERE image_id=? ORDER BY id", (image_id,),

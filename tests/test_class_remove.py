@@ -419,8 +419,9 @@ def test_same_place_apply_refused_when_the_target_class_was_removed_after_the_ch
     i = add_image("a.jpg", boxes=[box(CAR, cx=0.3)])
     j = add_image("b.jpg", boxes=[box(CAR, cx=0.3)])
     with store.connect() as con:
-        rows = [{**dict(r), "split": None, "status": "approved", "iou": 1.0}
-                for r in con.execute("SELECT id, image_id, cls, cx, cy, w, h FROM boxes WHERE image_id=?", (j,))]
+        rows = [{**dict(r), "iou": 1.0}
+                for r in con.execute("SELECT b.id, b.image_id, b.cls, b.cx, b.cy, b.w, b.h, i.split, i.status, i.rev FROM boxes b"
+                                  " JOIN images i ON i.id = b.image_id WHERE b.image_id=?", (j,))]
     monkeypatch.setattr(Store, "same_place",
                         lambda self, image_id, ref, *, from_cls, iou_min: {"grp": "g1", "group_size": 2, "matches": rows})
     fired = after_the_nth_read(monkeypatch, lambda: store.remove_last_class(last, "oops"), nth=nth)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from pathlib import Path
 from typing import Iterator
 
@@ -196,6 +196,32 @@ def display_size(path: Path) -> tuple[int, int]:
     return w, h
 
 
+def exif_orientation(path: Path) -> int:
+    """EXIF Orientation(1~8). 없거나 범위 밖이면 1(그대로) — `display_size` 와 같이 `plain_image_open` 으로 연다."""
+    with plain_image_open()(path) as im:
+        v = im.getexif().get(_EXIF_ORIENTATION, 1)
+    return v if isinstance(v, int) and 1 <= v <= 8 else 1
+
+
+def raw_to_display(box: Box, orientation: int) -> Box:
+    """회전 전(원시) 그림 기준 정규화 박스를 EXIF 회전을 적용한 화면 기준으로 옮긴다(`ImageOps.exif_transpose` 와 같은 변환).
+
+    라벨은 화면 기준이다(`display_size`) — EXIF 를 모르는 도구가 원시 그림에 그린 COCO 를 그대로 넣으면 박스가 엉뚱한 자리에 남는다
+    (2026-12-20 4차 전체 리뷰 P1-04). 5~8 은 가로·세로가 뒤바뀐다."""
+    cx, cy, w, h = box.cx, box.cy, box.w, box.h
+    moved = {
+        1: (cx, cy, w, h),
+        2: (1 - cx, cy, w, h),          # 좌우 뒤집기
+        3: (1 - cx, 1 - cy, w, h),      # 180도
+        4: (cx, 1 - cy, w, h),          # 위아래 뒤집기
+        5: (cy, cx, h, w),              # transpose
+        6: (1 - cy, cx, h, w),          # 시계 방향 90도
+        7: (1 - cy, 1 - cx, h, w),      # transverse
+        8: (cy, 1 - cx, h, w),          # 반시계 방향 90도
+    }[orientation]
+    return replace(box, cx=moved[0], cy=moved[1], w=moved[2], h=moved[3])
+
+
 def label_path_for(image: Path, images_root: Path, labels_root: Path) -> Path:
     """이미지에 대응하는 YOLO .txt 경로를 찾는다.
 
@@ -210,16 +236,23 @@ def label_path_for(image: Path, images_root: Path, labels_root: Path) -> Path:
     2) 'images' 폴더가 없거나 1)의 결과가 실제로 없으면,
        images_root 기준 상대경로를 labels_root 아래로 그대로 옮긴다.
     """
+    swapped, configured = label_candidates(image, images_root, labels_root)
+    if swapped is not None and swapped.exists():
+        return swapped
+    return configured
+
+
+def label_candidates(image: Path, images_root: Path, labels_root: Path) -> tuple[Path | None, Path]:
+    """`label_path_for` 가 보는 두 자리 — (마지막 'images' 를 'labels' 로 바꾼 자리(경로에 images 가 없으면 None), 설정의 라벨 폴더
+    자리). 앞의 것이 있으면 그것을 쓴다. 둘 다 있고 내용이 다르면 넣는 쪽이 알린다(ingest — 2026-12-20 4차 전체 리뷰 P2-02)."""
+    swapped = None
     parts = list(image.parts)
     for i in range(len(parts) - 2, -1, -1):  # 파일명 바로 앞부터 거슬러 올라간다
         if parts[i].lower() == "images":
             swapped = Path(*parts[:i], "labels", *parts[i + 1 :]).with_suffix(".txt")
-            if swapped.exists():
-                return swapped
             break
-
     try:
         rel = image.relative_to(images_root)
     except ValueError:
         rel = Path(image.name)
-    return (labels_root / rel).with_suffix(".txt")
+    return swapped, (labels_root / rel).with_suffix(".txt")

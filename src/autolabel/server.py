@@ -64,7 +64,7 @@ from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
 from .tiling import settings as tile_settings
 from .store import (DOMAINS, LIVE, NO_CAMERA, NO_DOMAIN, NO_SPLIT, NO_TAG, NO_WORK, WORK_NAME_MAX, BulkChanged, ClassAdopts,
-                    ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, HoldChanged, Store,
+                    ClassChanged, ClassesChanged, ClassInUse, ClassNameClash, ClassNumbering, EditConflict, FileChanged, HoldChanged, Store,
                     TagFilter, TemplateExists, UnknownClass)
 from .tidy import prune_missing, purge_trashed, tidy_approved
 from .trainer import find_resume_point
@@ -128,6 +128,9 @@ class BoxesIn(BaseModel):
     # 이 화면이 박스의 클래스 번호를 고를 때 든 {번호: 이름}(박스가 쓰는 번호만). 쓰는 트랜잭션에서 지금 이름과 다르면 409 —
     # 다른 탭이 맨 끝 클래스를 지우고 같은 번호로 새 클래스를 더했다(2026-12-07 리뷰). 없으면(옛 화면·도구) 번호만 본다
     class_names: dict[int, str] | None = None
+    # 이 화면이 연 그림의 DB 원시 크기(GET 의 width·height). 지금 크기와 다르면 409 file_changed — 그새 그림을 잘라 냈다(`tools/crop_images`).
+    # 그 화면의 좌표는 옛 그림 기준이라 덮어쓰기를 고를 수 없다(2026-12-20 4차 전체 리뷰 P1-03). 없으면(옛 화면·도구) 견주지 않는다
+    size: tuple[int, int] | None = None
 
 
 class StatusIn(BaseModel):
@@ -190,6 +193,9 @@ class BulkMaskTemplateIn(BaseModel):
     ids: list[int] = Field(max_length=BULK_IDS_MAX)
     template_id: int
     mode: Literal["add", "remove"] = "add"
+    # 화면이 확인창에 보인 템플릿 내용의 지문(GET /api/mask-templates 의 sha). 지금 템플릿과 다르면 409 — 확인창을 연 사이 다른 탭이 같은
+    # 이름으로 덮어썼다(2026-12-20 4차 전체 리뷰 P2-06). 없으면(옛 화면·도구) 견주지 않는다
+    template_sha: str | None = None
 
 
 class BulkCameraIn(BaseModel):
@@ -720,7 +726,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     def save_boxes(image_id: int, boxes: list[Box], *, source: str, batch: str | None = None,
                    masks: list | None = None, expect_rev: int | None = None,
-                   class_names: dict[int, str] | None = None, revive_unlabeled: bool = False):
+                   class_names: dict[int, str] | None = None, revive_unlabeled: bool = False,
+                   expect_size: tuple[int, int] | None = None):
         """박스(와 masks 를 주면 가릴 영역)를 저장하고 검수 우선순위를 다시 매긴다. (바뀌기 전 개수, 뒤 개수, 편집 버전).
         expect_rev 가 지금 버전과 다르면 store.EditConflict, 박스의 클래스가 쓰는 순간 목록에 없으면 store.UnknownClass(둘 다
         아무것도 안 씀 — 부르는 쪽이 요청을 받을 때 번호를 봤어도 그새 맨 끝 클래스를 지웠을 수 있다). class_names(화면이 번호를 고를
@@ -729,7 +736,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return store.set_boxes_rev(image_id, boxes, score=score_of, source=source, batch=batch,
                                    masks=masks, expect_rev=expect_rev,
                                    check_classes=True if class_names is None else class_names,
-                                   revive_unlabeled=revive_unlabeled)
+                                   revive_unlabeled=revive_unlabeled, expect_size=expect_size)
 
     def saved_score(image_id: int):
         """저장한 뒤 이 이미지의 검수 우선순위 — 화면이 목록 줄의 색을 맞춘다(가릴 영역만 바꾼 저장도 값이 바뀐다)."""
@@ -1224,6 +1231,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         tpl = store.get_mask_template(payload.template_id)
         if tpl is None:
             raise HTTPException(404, "없는 템플릿입니다(다른 창에서 지웠을 수 있습니다).")
+        # 확인한 템플릿과 같은가 — 아래는 지금 읽은 tpl 의 영역을 넣으니, 이 견주기를 지나면 확인한 그 영역이 들어간다
+        if payload.template_sha is not None and payload.template_sha != tpl["sha"]:
+            return JSONResponse(status_code=409, content={
+                "detail": f"템플릿 '{tpl['name']}' 이(가) 확인한 뒤 바뀌었습니다(다른 창에서 덮어썼을 수 있습니다) — 아무것도 바꾸지 "
+                          "않았습니다. 다시 확인하고 적용하세요.", "template_changed": True})
         ids = list(dict.fromkeys(payload.ids))
         n_aspect = n_unreadable = 0
         if payload.mode == "add" and tpl["width"] and tpl["height"]:
@@ -1253,10 +1265,11 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     @app.get("/api/images/{image_id}")
     def get_image(image_id: int) -> dict:
-        row = store.get_image(image_id)
-        if row is None:
+        # 줄·박스·영역·태그·이력 수·다음 장을 한 읽기 트랜잭션으로(2026-12-20 4차 전체 리뷰 P3-01 — 따로 읽으면 새 박스에 옛 rev 가 붙었다)
+        detail = store.image_detail(image_id, next_status="pending")
+        if detail is None:
             raise HTTPException(404, "이미지를 찾을 수 없습니다.")
-        boxes = store.get_boxes(image_id)
+        row, boxes = detail["row"], detail["boxes"]
         return {
             "id": row["id"],
             "name": row["name"],
@@ -1272,8 +1285,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             # 편집 버전 (store 스키마 3) — 화면이 박스를 저장할 때 돌려보내 다른 탭의 저장을 덮지 않게 한다
             "rev": int(row["rev"]),
             "boxes": [b.to_dict() for b in boxes],
-            "next_id": store.next_image_id(image_id, status="pending"),
-            "n_history": store.history_count(image_id),
+            "next_id": detail["next_id"],
+            "n_history": detail["n_history"],
             "grp": row["grp"],
             "split": row["split"],
             "camera": row["camera"],
@@ -1283,9 +1296,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             # 작업 배치 — {id, kind, name, hold} 또는 없음. 화면은 hold 로 승인(Space)이 '검수 끝' 으로
             # 갈지 곧바로 '승인' 으로 갈지 정한다(app.js approveTarget)
             "work": _work_brief(row["work_batch"]),
-            "tags": store.image_tag_ids(image_id),
+            "tags": detail["tags"],
             # 가릴 영역(사각형 [x1, y1, x2, y2]·다각형 [[x, y], …]) — masks.py. test 이미지도 둔다(채점에서 뺄 자리, 11-24)
-            "masks": [to_wire(m) for m in store.get_masks(image_id)],
+            "masks": [to_wire(m) for m in detail["masks"]],
             # 이 서버는 다각형을 안다 — 화면은 이것이 참일 때만 다각형을 그리게 한다. 서버를 다시 켜기 전에
             # 페이지만 새로 고친 화면(새 app.js + 옛 서버)이 다각형을 옛 서버로 보내 바깥 사각형으로 바뀌지 않게
             "mask_poly": True,
@@ -1384,7 +1397,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             names = {k: v for k, v in payload.class_names.items() if k in used}
         try:
             n_before, n_after, rev = save_boxes(image_id, boxes, source="ui", masks=masks, expect_rev=payload.rev,
-                                                class_names=names)
+                                                class_names=names, expect_size=payload.size)
         except LookupError:                     # 확인한 뒤 그새 지워졌다 — 전에는 FOREIGN KEY 500·거짓 200
             raise HTTPException(404, "이미지를 찾을 수 없습니다.") from None
         except UnknownClass as exc:             # 위의 확인 뒤 그새 그 클래스를 지웠다 — 아무것도 쓰지 않았다
@@ -1402,6 +1415,14 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 "classes_changed": {"indexes": exc.indexes, "was": {str(i): n for i, n in was.items()},
                                     "now": {str(i): now[i] for i in exc.indexes if i < len(now)}},
                 "classes": now})
+        except FileChanged as exc:
+            # 그새 그림 파일이 바뀌었다(잘라 냄) — 아무것도 쓰지 않았다. 화면의 좌표는 옛 그림 기준이라 덮기는 없고 다시 읽기만 고른다
+            # (app.js saveBoxes·resolveConflict, 2026-12-20 4차 전체 리뷰 P1-03)
+            w0, h0 = payload.size or (0, 0)
+            return JSONResponse(status_code=409, content={
+                "detail": f"그림 파일이 그사이 바뀌어(크기 {w0}×{h0} → {exc.size[0]}×{exc.size[1]} — 잘라 내기 등) 저장하지 않았습니다 — "
+                          "화면의 박스는 옛 그림의 좌표라 덮어쓸 수 없습니다. 다시 읽으세요.",
+                "file_changed": True, "rev": exc.rev, "size": list(exc.size)})
         except EditConflict as exc:
             # 그 사이 다른 탭·작업이 이 이미지를 바꿨다 — 아무것도 쓰지 않았다. 화면은 그린 것을 그대로 두고 사람에게 묻는다
             # (app.js saveBoxes·resolveConflict, 2026-11-29 GPT-6.2 Astra 리뷰)
@@ -1471,9 +1492,12 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return found, change
 
     def _change_token(change: list[dict]) -> str:
-        """바꿀 박스들(행 id·이미지·클래스·좌표)의 지문 — 미리 보기가 돌려주고 적용이 다시 찾은 것과 견준다. 수만 견주면 미리 본 뒤
-        다른 탭에서 박스를 옮겨 한 장이 빠지고 다른 장이 들어와도 수가 같아 미리 보지 않은 장을 바꿨다(2026-12-12 리뷰 03)."""
-        rows = sorted((int(m["id"]), int(m["image_id"]), int(m["cls"]), repr(m["cx"]), repr(m["cy"]), repr(m["w"]), repr(m["h"]))
+        """바꿀 박스들(행 id·이미지·클래스·좌표)과 그 이미지의 상태·분할·편집 버전의 지문 — 미리 보기가 돌려주고 적용이 다시 찾은 것과
+        견준다. 수만 견주면 미리 본 뒤 다른 탭에서 박스를 옮겨 한 장이 빠지고 다른 장이 들어와도 수가 같아 미리 보지 않은 장을
+        바꿨다(2026-12-12 리뷰 03). 상태·분할이 빠져, 미리 볼 때 검수 대기·train 이던 장이 그새 승인·test 가 되어도 확인 없이 바꿨다
+        (확인창은 미리 본 상태·분할로 test·승인 경고를 띄운다 — 2026-12-20 4차 전체 리뷰 P2-05)."""
+        rows = sorted((int(m["id"]), int(m["image_id"]), int(m["cls"]), repr(m["cx"]), repr(m["cy"]), repr(m["w"]), repr(m["h"]),
+                       str(m["status"]), str(m["split"] or ""), int(m["rev"]))
                       for m in change)
         return hashlib.sha256(repr(rows).encode("utf-8")).hexdigest()[:32]
 
@@ -1506,7 +1530,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                      "다시 확인하고 적용하세요.")
         if payload.token is not None and payload.token != _change_token(change):
             raise HTTPException(
-                409, f"미리 본 뒤로 대상 박스가 바뀌었습니다(수는 {len(change)}개로 같지만 다른 박스) — 다시 확인하고 적용하세요.")
+                409, f"미리 본 뒤로 대상이 바뀌었습니다(수는 {len(change)}개로 같지만 박스나 그 이미지의 상태·분할이 다름) — 다시 확인하고 "
+                     "적용하세요.")
         if not change:
             return {"changed": 0, "batch": None}
         classes = store.get_classes()
@@ -1522,9 +1547,10 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             by_image.setdefault(m["image_id"], []).append(m["id"])
         # 찾을 때 본 박스 값 — 적용하는 트랜잭션 안에서 그대로인지 다시 본다(박스 행 id 는 다시 쓰일 수 있다)
         expect = {m["id"]: (int(m["cls"]), m["cx"], m["cy"], m["w"], m["h"]) for m in change}
+        images = {m["image_id"]: (m["status"], m["split"], int(m["rev"])) for m in change}
         try:
             n = store.set_class_bulk(by_image, payload.to_cls, batch=batch, score=score_of, expect=expect,
-                                     to_name=payload.to_name)
+                                     to_name=payload.to_name, expect_images=images)
         except BulkChanged as exc:
             raise HTTPException(409, f"미리 본 뒤로 대상 박스가 바뀌었습니다 — 다시 확인하고 적용하세요. ({exc})") from exc
         except UnknownClass as exc:             # _same_place 의 확인 뒤 그새 그 클래스를 지웠다
