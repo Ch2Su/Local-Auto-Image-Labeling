@@ -512,3 +512,22 @@ WSL 의 새 venv(Python 3.14 · `locks/linux-cpu-py314.txt`)로 돌려 셋이 �
   지워 실패). P3-01 은 영역을 읽기 직전에 다른 연결이 박스·영역·태그를 바꾸는 대역으로 본다(WAL 읽기 트랜잭션 — 옛 코드는 새 영역·옛 rev).
   **고치는 스크립트의 `Path.write_text` 가 Windows 에서 LF 파일 열넷을 CRLF 로 바꿨다** — `git diff --stat` 이 7천 줄로 커서 알아채고 HEAD 의
   줄끝으로 되돌렸다(`git ls-files --eol` 의 i/·w/ 같음). 화면은 node 로만 봤다(브라우저로 누르지 않았다). 실제 DB·WSL·학습은 건드리지 않았다. 이 PC 전체 2,356 passed·건너뜀 0.
+
+- **5차 전체 코드 리뷰(`a75a5fa` 기준) 19건(2026-12-21 — 사용자 '19건 모두')** — P1: 마지막 epoch 안의 정지 파일이 배치 사이에서 끊어 반쯤
+  배운 `best.pt` 를 끝난 학습으로 올리던 것(그 epoch 은 끝까지 — `finishing`), `single_cls`·`save: false` 와 클래스를 잃은 가중치의 승격
+  (`train_args` 선차단·`model_problem`), 서버를 켤 때 못 읽거나 깨진 캡처 세션을 폴더째 지우던 것(`_check_session`·`.broken`·OSError 보존),
+  다른 탭이 다시 뽑은 뒤의 넣기·빼기(`run`·`RunChanged`·`?r=`). P2: 빌린 val 의 이어 학습 표식, val 폴더의 그림 아닌 파일, 반쯤 올린 세션 쓸기
+  (`STALE_S`), `cameras.yaml` 의 프로세스 사이 잠금, 뒤가 잘린 그림(`checked_image_size`), 스냅숏 정리 순서, 시작 못 한 학습의 정지 파일 지우기,
+  학습이 아닌 작업의 중단, 다시 켠 서버의 작업 번호, WSL 출력 읽기 실패, 영상 확인의 뜻밖의 예외. P3: 캡처 목록의 500, `scheduled_stop`
+  끝 코드, `results.csv` 되돌리기. 새 테스트 52개(매개변수 포함) + 바꾼 둘(마지막 epoch — Ultralytics 8.4.228 의 배치·epoch 순서를 흉내
+  내도록 고쳤다: 전에는 콜백 하나만 불러 '멈췄다' 만 봤다). 고치기 전 코드(`a75a5fa` worktree 에 테스트 파일만 옮김)로 새 51개·바꾼 둘이
+  실패하고 하나(`scheduled_stop` 정상 멈춤 — 지킴 테스트)가 통과했다. 기존 테스트 11개도 옛 코드에서 실패했는데 그 픽스처가 이제
+  `trainer.model_problem` 을 갈아 끼워서다(옛 코드에 없는 이름). **없는 이름 때문에 실패한 것은 이름만 대역으로 넣고 다시 돌렸다**(capture
+  `BROKEN_SUFFIX`·`RunChanged`, jobs `STOPPABLE`·`time`, provenance `CameraFileBusy`·`EDIT_WAIT_S`, `checked_image_size = image_size`(옛 헤더만
+  보는 검사), 아무것도 안 하는 `model_problem`) — 기존 11개는 통과하고, 새 것은 다섯만 빼고 로직으로 실패했다(옛 코드는 깨진 세션을 지움·
+  못 읽는 세션을 지움·자동 라벨링 중단에 200·번호 1·잠금을 무시하고 덮음·잘린 그림을 받음 등). 다섯은 새 매개변수·새 갈아 끼울 자리라
+  옛 코드에서 로직까지 못 간다: `update(run=)`·`check_resume_record(run_dir=)` 의 TypeError, `_finish_upload` 둘(대역 자리가 옛 코드에 없다),
+  `_PICTURE_FORMATS` 가 Ultralytics `IMG_FORMATS` 와 같은지(목록이 어긋나지 않게 보는 지킴). 실제 캡처 세션 폴더(`data/visible/capture/`)는
+  읽기만 해 봤다 — 지금 0개라 새 형식 검사에 걸리는 것이 없다. 잘린 그림 검사는 AI Hub 가 아닌 미라벨 60장(새로 모은 사진, 대부분 2559×1439·1920×1080)
+  에서 헤더만 1.1ms·전부 풀기 30.7ms(장당)로 쟀다 — 새 장만 푼다. 화면은 node 로만 봤다(브라우저로 누르지 않았다). 실제 DB·WSL·학습은
+  건드리지 않았다. 이 PC 전체 2,408 passed·건너뜀 0.

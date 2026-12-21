@@ -64,6 +64,11 @@ MAX_FRAMES = 5000            # 한 번에 뽑는 최대 장수 — 간격을 너
 MIN_FREE = 2 * 1024 ** 3     # 올린 뒤에도 이만큼은 남아야 받는다
 _SAVE_EVERY_S = 2.0          # 뽑는 동안 session.json 을 남기는 간격
 RUNNING = ("queued", "extracting")
+STATES = ("uploading", "ready", "queued", "extracting", "done", "stopped", "error", "committing")
+# 서버를 켤 때 읽지 못한·올리다 끊긴 세션 폴더는 이만큼 손대지 않았을 때만 지운다 — 같은 DB 폴더를 쓰는 다른 서버가 지금 올리거나
+# 쓰는 세션일 수 있다(upload.STALE_S 와 같은 값 — 5차 전체 리뷰 P1-03·P2-03)
+STALE_S = 6 * 3600
+BROKEN_SUFFIX = ".broken"    # 꼴이 깨진 session.json 의 폴더를 옮겨 두는 이름 — SID_RE 에 안 맞아 다시 읽지도 지우지도 않는다
 
 _START_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
                   "%Y%m%d_%H%M%S")
@@ -192,6 +197,57 @@ class CaptureError(Exception):
         self.status = status
 
 
+class RunChanged(CaptureError):
+    """화면이 고른 프레임 목록(뽑기 번호 run)이 지금 것과 다르다 — 다른 탭이 다시 뽑았다. 409 에 지금 run 을 싣는다(화면이 다시 연다)."""
+
+    def __init__(self, run: int):
+        super().__init__(409, "그사이 다른 화면에서 다시 뽑아 프레임 목록이 바뀌었습니다 — 화면을 새로 받았으니 다시 고르세요.")
+        self.run = run
+
+
+def _last_touched(d: Path) -> float:
+    """세션 폴더를 마지막으로 손댄 때 — 폴더와 그 바로 아래(session.json·영상 사본·frames·thumbs)의 수정 시각 가운데 가장 늦은 것.
+    읽지 못하면 지금(지우지 않는다 — upload._last_touched 와 같은 뜻)."""
+    try:
+        times = [d.stat().st_mtime]
+        times.extend(c.stat().st_mtime for c in d.iterdir())
+        return max(times)
+    except OSError:
+        return time.time()
+
+
+def _check_session(data) -> None:
+    """session.json 의 꼴을 본다 — 다르면 ValueError. 전에는 JSON 이기만 하면 받아, 목록(`summary`)의 `f["k"]` 가 TypeError 로 캡처 탭
+    전체를 500 으로 만들었다(5차 전체 리뷰 P3-01)."""
+    def bad(what: str):
+        raise ValueError(f"session.json 의 {what} 이(가) 잘못됐습니다")
+
+    if not isinstance(data, dict):
+        bad("맨 위")
+    if not isinstance(data.get("video", {}), dict):
+        bad("video")
+    if data.get("state", "uploading") not in STATES:
+        bad("state")
+    run = data.get("run", 0)
+    if isinstance(run, bool) or not isinstance(run, int):
+        bad("run")
+    pos = data.get("pos", 0.0)
+    if isinstance(pos, bool) or not isinstance(pos, (int, float)):
+        bad("pos")
+    if not isinstance(data.get("settings"), (dict, type(None))):
+        bad("settings")
+    for k in ("created", "error", "note", "camera", "start", "start_guess", "start_mtime"):
+        if not isinstance(data.get(k), (str, type(None))):
+            bad(k)
+    frames = data.get("frames", [])
+    if not isinstance(frames, list):
+        bad("frames")
+    for f in frames:
+        if (not isinstance(f, dict) or isinstance(f.get("i"), bool) or not isinstance(f.get("i"), int)
+                or not isinstance(f.get("k"), bool)):
+            bad("frames 의 항목")
+
+
 class Session:
     """불러온 영상 하나. 상태: uploading → ready → (queued → extracting → done | stopped | error) …
 
@@ -255,8 +311,10 @@ class Session:
 
     @classmethod
     def load(cls, root: Path, sid: str) -> "Session":
+        """session.json 을 읽는다. 없으면 FileNotFoundError, 못 읽으면 OSError, 깨졌거나 꼴이 다르면 ValueError(`_check_session`)."""
         s = cls(root, sid)
         data = json.loads((s.dir / "session.json").read_text(encoding="utf-8"))
+        _check_session(data)
         for k in cls._FIELDS:
             if k in data:
                 setattr(s, k, data[k])
@@ -317,21 +375,39 @@ class CaptureManager:
     # ----------------------------------------------------------------- 불러오기·목록
 
     def _load(self) -> None:
+        """지난번 세션을 다시 읽는다. **읽지 못한 폴더를 함부로 지우지 않는다**(5차 전체 리뷰 P1-03·P2-03 — 전에는 OSError·ValueError 면
+        무엇이든, 올리는 중(uploading)이면 언제든 통째로 지워, 권한 오류·백신이 잠깐 쥔 파일·같은 DB 폴더를 쓰는 다른 서버가 지금 올리는
+        세션까지 영상 사본과 고른 프레임째 사라졌다):
+        - session.json 이 없다(올리다 끊김) · 올리는 중으로 남았다 → `STALE_S` 넘게 손대지 않았을 때만 지운다. 최근 것은 그대로 두고 목록에
+          넣지 않는다(다른 서버의 것일 수 있다 — 다음에 켤 때 다시 본다).
+        - 그 밖에 못 읽음(권한·잠김) → 건드리지 않고 알린다.
+        - 깨졌거나 꼴이 다른 session.json → `<sid>.broken` 으로 옮겨 두고 알린다(다시 읽지도 지우지도 않는다 — 사람이 보고 지운다)."""
         if not self.root.exists():
             return
+        now = time.time()
         for d in sorted(self.root.iterdir()):
             if not d.is_dir() or not SID_RE.match(d.name):
                 continue
             try:
                 s = Session.load(self.root, d.name)
-            except (OSError, ValueError) as exc:
-                # session.json 이 없다 = 올리다 끊겼거나 쓰다 멈췄다. 이 폴더는 이 모듈이 만든 임시 사본뿐이다.
-                print(f"[캡처] 읽지 못한 세션 폴더를 지웁니다: {d.name} ({type(exc).__name__})")
-                shutil.rmtree(d, ignore_errors=True)
+            except FileNotFoundError:
+                self._sweep_stale(d, now, "session.json 이 없는")
+                continue
+            except OSError as exc:
+                print(f"[캡처] 세션 폴더를 읽지 못해 건너뜁니다(지우지 않음): {d.name} ({type(exc).__name__}: {exc})")
+                continue
+            except ValueError as exc:
+                broken = d.with_name(d.name + BROKEN_SUFFIX)
+                try:
+                    if broken.exists():
+                        raise FileExistsError(str(broken))
+                    os.rename(d, broken)
+                    print(f"[캡처] session.json 이 깨진 세션을 옮겨 두었습니다: {broken.name} ({exc}) — 필요 없으면 지우세요")
+                except OSError as err:
+                    print(f"[캡처] session.json 이 깨진 세션을 건너뜁니다: {d.name} ({exc}; 옮기지도 못함 — {err})")
                 continue
             if s.state == "uploading":
-                print(f"[캡처] 올리다 끊긴 영상을 지웁니다: {s.video.get('name') or d.name}")
-                shutil.rmtree(d, ignore_errors=True)
+                self._sweep_stale(d, now, f"올리다 끊긴 영상({s.video.get('name') or d.name})의")
                 continue
             if s.state in RUNNING:
                 s.state = "stopped"
@@ -347,6 +423,15 @@ class CaptureManager:
                           "'폴더 스캔' 으로 등록해도 됩니다")
                 s.save()
             self.sessions[s.sid] = s
+
+    @staticmethod
+    def _sweep_stale(d: Path, now: float, what: str) -> None:
+        if now - _last_touched(d) <= STALE_S:
+            print(f"[캡처] {what} 세션 폴더 {d.name} 는 최근 것이라 두었습니다 — 다른 서버가 올리는 중일 수 있습니다"
+                  f"({STALE_S // 3600}시간 지나 서버를 다시 켜면 지웁니다)")
+            return
+        print(f"[캡처] {what} 세션 폴더를 지웁니다: {d.name}")
+        shutil.rmtree(d, ignore_errors=True)
 
     def list(self) -> list[dict]:
         with self._lock:
@@ -427,7 +512,25 @@ class CaptureManager:
         return s, s.video_path
 
     def finish_upload(self, s: Session, written: int, sha1: str | None = None) -> dict:
-        """올린 사본을 OpenCV 로 열어 본다. 못 열면 지운다. sha1 은 올리면서 센 내용 지문(시각 없는 이름에 쓴다)."""
+        """올린 사본을 OpenCV 로 열어 본다. 못 열면 지운다. sha1 은 올리면서 센 내용 지문(시각 없는 이름에 쓴다).
+
+        **어떻게 멈추든 세션을 남기지 않는다** — 전에는 못 연 영상(415)만 치워, 확인하다 뜻밖의 예외(OpenCV 를 못 불러옴·디스크 오류)가
+        나면 세션이 '올리는 중' 으로 남아 화면의 닫기(force 없이)도 409 로 거절했다(5차 전체 리뷰 P2-11)."""
+        try:
+            return self._finish_upload(s, written, sha1)
+        except CaptureError:
+            raise
+        except BaseException as exc:
+            print(f"[캡처] 올린 영상을 확인하다 멈춰 세션을 치웁니다: {s.sid} ({type(exc).__name__}: {exc})")
+            try:
+                self.discard(s.sid, force=True)
+            except CaptureError:
+                pass                                 # 그사이 다른 쪽이 닫았다
+            if isinstance(exc, Exception):
+                raise CaptureError(500, f"올린 영상을 확인하지 못했습니다({type(exc).__name__}: {exc}) — 다시 올리세요.") from exc
+            raise
+
+    def _finish_upload(self, s: Session, written: int, sha1: str | None) -> dict:
         import cv2
 
         cap, _ = open_video(s.video_path, cv2)
@@ -641,13 +744,17 @@ class CaptureManager:
     # ----------------------------------------------------------------- 고르기·넣기·닫기
 
     def update(self, sid: str, *, camera: str | None = None, start: str | None = None,
-               drop: list[int] | None = None, upto: int | None = None) -> dict:
+               drop: list[int] | None = None, upto: int | None = None, run: int | None = None) -> dict:
         """화면에서 고른 것(빼기 목록·카메라·시작 시각)을 남긴다 — 다시 열면 이어진다. 확인은 넣을 때 한다.
 
         drop 은 화면이 아는 앞 `upto` 장(없으면 전부) 안에서 뺄 번호 — 뽑는 중이라 화면이 아직 못 받은 뒤쪽 프레임은
-        그대로 둔다(픽셀까지 같은 프레임은 처음부터 '빼기' 인데, 그것까지 '넣기' 로 바꾸면 안 된다)."""
+        그대로 둔다(픽셀까지 같은 프레임은 처음부터 '빼기' 인데, 그것까지 '넣기' 로 바꾸면 안 된다). run 은 그 번호가 가리키는 뽑기 —
+        지금 것과 다르면 아무것도 안 바꾸고 `RunChanged`(다른 탭이 다시 뽑은 뒤 옛 목록의 빼기가 새 프레임에 붙었다, 5차 전체 리뷰
+        P1-04). run 을 안 싣는 옛 화면·도구는 전처럼 받는다."""
         s = self.get(sid)
         with s.lock:
+            if run is not None and run != s.run:
+                raise RunChanged(s.run)
             if camera is not None:
                 s.camera = camera or None
             if start is not None:
@@ -704,10 +811,11 @@ class CaptureManager:
         known = self.known_paths()
         return [p for p in paths if _path_key(p) not in known]
 
-    def commit(self, sid: str, camera: str | None, start: str | None, keep: list[int]) -> dict:
+    def commit(self, sid: str, camera: str | None, start: str | None, keep: list[int], run: int | None = None) -> dict:
         """고른 프레임을 unlabeled/<카메라>/ 로 옮기고 스캔한다. start(영상 첫 프레임의 현지 시각)가 비면 시각 없는 이름
         (`notime_name`, 폴더 v<지문>)으로 — DB 촬영 시각은 '모름' 이 된다. camera 가 비면 이 영상용 카메라를 자동으로
-        등록한다(`_auto_camera`)."""
+        등록한다(`_auto_camera`). run 은 keep 의 번호를 고른 뽑기 — 지금 것과 다르면 `RunChanged`(다른 탭이 다시 뽑아 끝낸 뒤 옛 화면이
+        누른 넣기가 새 프레임의 같은 번호를 넣었다, 5차 전체 리뷰 P1-04 — 전에는 이 호출 안에서만 견줬다). 안 실으면 전처럼."""
         s = self.get(sid)
         with self._commit_lock:
             with s.lock:
@@ -715,6 +823,8 @@ class CaptureManager:
                     raise CaptureError(404, "이 영상은 이미 넣었거나 닫았습니다.")
                 if s.state in RUNNING or s.state == "uploading":
                     raise CaptureError(409, "뽑는 중입니다 — 끝나거나 멈춘 뒤 넣으세요.")
+                if run is not None and run != s.run:
+                    raise RunChanged(s.run)
                 frames = list(s.frames)
                 run0 = s.run             # 이 프레임 목록을 만든 뽑기 — 아래에서 그대로인지 다시 본다
             why = self.blocker()

@@ -52,13 +52,27 @@ def stop_file() -> Path:
 class StopSignal:
     """호출하면 '지금 멈춰야 하는가'를 돌려준다. trainer 의 should_stop 에 넘긴다."""
 
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(self, path: Path | None = None, *, clear_now: bool = True) -> None:
         self.path = path or stop_file()
         self.reason: str | None = None
         self._flag = False
         # 시작할 때 남아 있던 STOP 은 지난 학습의 잔재다. 그대로 두면 새 학습이
-        # 시작하자마자 멈춘다.
+        # 시작하자마자 멈춘다. **학습 버튼·CLI 는 clear_now=False 로 만들고 세트 잠금을 쥔 뒤에 `start()` 로 지운다** — 만들자마자
+        # 지우면, 잠금을 못 쥐어(FolderBusy) 시작도 못 할 둘째 학습이 첫째 학습을 멈추려고 만든 STOP 을 먼저 지웠다(2026-12-21 5차
+        # 전체 리뷰 P2-07 — 정지 파일은 프로젝트가 여럿이어도 runs/ 에 하나다).
+        self.started = False
+        if clear_now:
+            self.start()
+
+    def start(self) -> None:
+        """이 학습이 돌 자리(세트 잠금)를 쥐었다 — 지난 학습의 STOP 을 지우고, 끝날 때(`finish`) 다시 지울 자격을 얻는다."""
         self.clear()
+        self.started = True
+
+    def finish(self) -> None:
+        """끝날 때 — 시작한(`start`) 학습만 STOP 을 지운다(시작도 못 한 학습이 남의 STOP 을 지우지 않게)."""
+        if self.started:
+            self.clear()
 
     def clear(self) -> None:
         try:

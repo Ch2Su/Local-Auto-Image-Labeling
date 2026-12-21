@@ -494,3 +494,107 @@ def test_a_camera_key_with_a_trailing_newline_is_not_a_key():
     from autolabel.provenance import is_camera_key
 
     assert is_camera_key("cam-01") and not is_camera_key("cam-01" + chr(10)) and not is_camera_key("../x")
+
+
+# ---------------------------------------------------------------- 2026-12-21 5차 전체 리뷰 P2-04
+
+def other_process_edits(reg: Path, edit, *, started, keep_s: float = 0.4):
+    """다른 프로세스가 등록 파일을 고치는 흉내 — 다른 스레드가 잠금 파일을 **따로 열어** 쥐고(OS 잠금은 열기마다다 — folder_lock.py),
+    쥔 채 옛 파일을 읽은 뒤 `started` 가 서고 `keep_s` 초 지나서 고친 것을 바꿔 끼운다(그사이 이 프로세스의 쓰기가 끼면 덮인다)."""
+    import threading
+
+    from autolabel.folder_lock import hold
+
+    held = threading.Event()
+
+    def run() -> None:
+        with hold(reg.with_name(reg.name + ".lock"), "busy"):
+            old = reg.read_bytes()
+            held.set()
+            started.wait(10)
+            threading.Event().wait(keep_s)
+            reg.write_bytes(edit(old))
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    assert held.wait(10)
+    return th
+
+
+@pytest.mark.parametrize("op", ["add", "remove", "edit", "set_splits"])
+def test_a_camera_edit_waits_for_another_process_instead_of_overwriting_it(reg, op):
+    """등록 파일을 고치는 네 길(add·remove·edit·set_splits)은 프로세스 안의 잠금만 쥐어, 같은 데이터 폴더를 쓰는 서버 둘(또는 서버와
+    도구)이 같은 옛 파일을 읽고 각자 바꿔 끼워 한쪽이 더한 카메라가 사라졌다. 이제 등록 파일 옆 `.lock` 의 OS 잠금을 쥐고 다른 쪽이 끝날
+    때까지 기다린 뒤 그 결과 위에 고친다."""
+    import threading
+
+    started = threading.Event()
+    nl = "\r\n" if b"\r\n" in reg.read_bytes() else "\n"
+    extra = f"{nl}  cam-77:{nl}    kind: cctv{nl}    place: 다른 서버가 더한 곳{nl}".encode()
+    th = other_process_edits(reg, lambda old: old.rstrip(b"\r\n") + extra, started=started)
+    started.set()
+    if op == "add":
+        add_camera(reg, "cam-03", {"kind": "cctv", "place": "시험 장소 C"})
+    elif op == "remove":
+        remove_cameras(reg, ["cam-01"])
+    elif op == "edit":
+        edit_camera(reg, "cam-01", {"place": "고친 장소"})
+    else:
+        set_splits(reg, {"cam-01": "train"})
+    th.join(10)
+    cams = load_cameras(reg)
+    assert "cam-77" in cams                                   # 다른 쪽이 더한 것이 남았다
+    if op == "add":
+        assert "cam-03" in cams
+    elif op == "remove":
+        assert "cam-01" not in cams
+    elif op == "edit":
+        assert cams["cam-01"].place == "고친 장소"
+    else:
+        assert cams["cam-01"].split == "train"
+
+
+def test_a_camera_edit_gives_up_with_its_own_error_when_the_other_side_never_lets_go(reg, monkeypatch):
+    import threading
+
+    import autolabel.provenance as prov
+    from autolabel.provenance import CameraFileBusy
+
+    monkeypatch.setattr(prov, "EDIT_WAIT_S", 0.2)
+    before = reg.read_bytes()
+    release = threading.Event()
+    th = other_process_edits(reg, lambda old: old, started=release, keep_s=0)
+    try:
+        with pytest.raises(CameraFileBusy, match="고치는 중"):
+            add_camera(reg, "cam-03", {"kind": "cctv", "place": "시험 장소 C"})
+        assert reg.read_bytes() == before                     # 아무것도 쓰지 않았다
+    finally:
+        release.set()
+        th.join(10)
+    add_camera(reg, "cam-03", {"kind": "cctv", "place": "시험 장소 C"})     # 놓은 뒤에는 그대로 된다
+    assert "cam-03" in load_cameras(reg)
+
+
+def test_the_server_answers_409_while_another_process_holds_the_camera_file(cfg, store, monkeypatch):
+    """서버의 카메라 등록·고치기·지우기는 기다려도 못 쥔 등록 파일을 409 로 알린다(400 '값이 틀렸다' 가 아니다)."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    import autolabel.provenance as prov
+    from autolabel.server import create_app
+
+    cfg.cameras.parent.mkdir(parents=True, exist_ok=True)
+    cfg.cameras.write_text(SAMPLE, encoding="utf-8")
+    monkeypatch.setattr(prov, "EDIT_WAIT_S", 0.2)
+    release = threading.Event()
+    th = other_process_edits(cfg.cameras, lambda old: old, started=release, keep_s=0)
+    try:
+        with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860") as c:
+            r = c.post("/api/cameras", json={"key": "cam-03", "place": "시험 장소 C"})
+            assert r.status_code == 409 and "고치는 중" in r.json()["detail"]
+            assert c.post("/api/cameras/remove", json={"keys": ["cam-01"]}).status_code == 409
+    finally:
+        release.set()
+        th.join(10)
+    assert set(load_cameras(cfg.cameras)) == {"cam-01", "cam-02"}

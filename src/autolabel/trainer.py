@@ -170,6 +170,8 @@ def dataset_lock(cfg: Config) -> Iterator[None]:
 # 학습이 데이터셋 안에 남기는 캐시 — 지워도 다음 학습이 다시 만든다(.npy 는 Windows `cache: disk` 의 이미지 캐시로 수 GB,
 # .cache 는 Ultralytics 의 라벨 캐시). 새 세트를 옆에 만드는 동안 옛 세트의 이것까지 두면 디스크를 그만큼 더 쓴다.
 _CACHE_SUFFIXES = (".npy", ".cache")
+# Ultralytics 가 그림으로 읽는 확장자(`ultralytics.data.utils.IMG_FORMATS`, 8.4.228) — 빌린 val 판정(`_pictures`)이 센다. wsl/dataset_fingerprint.py 의 PICTURE_FORMATS 와 같게
+_PICTURE_FORMATS = frozenset({"avif", "bmp", "dng", "heic", "heif", "jp2", "jpeg", "jpg", "mpo", "png", "tif", "tiff", "webp"})
 
 
 def _drop_caches(root: Path) -> None:
@@ -359,8 +361,15 @@ def _foreign_path(root: Path) -> str | None:
     return text.replace("\\", "/").rstrip("/")
 
 
+def _is_picture(name: str) -> bool:
+    _, dot, ext = name.rpartition(".")
+    return bool(dot) and ext.lower() in _PICTURE_FORMATS
+
+
 def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str]:
-    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름."""
+    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름. **Ultralytics 가 그림으로 읽는 확장자만**
+    센다(`_PICTURE_FORMATS` — 그림이 아닌 파일 하나(`desktop.ini`)가 val 에 들면 'val 이 모두 train 에 있다' 가 거짓이 돼 빌린 val 을 못 알아봤다,
+    2026-12-21 5차 전체 리뷰 P2-02)."""
     out: set[str] = set()
     for entry in entries:
         if entry.endswith(".txt"):
@@ -372,7 +381,7 @@ def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str
         else:
             head = "" if entry in ("", ".") else entry + "/"
             out |= {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith("images/") and rel.startswith(head)}
-    return out
+    return {name for name in out if _is_picture(name)}
 
 
 def dataset_record(root: Path) -> dict:
@@ -446,7 +455,10 @@ def _ckpt_names(ckpt: Path) -> list[str] | None:
     return [str(names[k]) for k in sorted(names)] if isinstance(names, dict) else None
 
 
-def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = None) -> bool:
+BORROWED_MARK = "val_borrowed.mark"        # 이 학습의 어느 단계든 val 을 빌렸다 — 학습 폴더에 남는다(check_resume_record)
+
+
+def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = None, run_dir: Path | None = None) -> bool:
     """이어 학습 전에 — 학습을 시작할 때의 세트 기록(`then`, 학습 폴더의 `RUN_DATASET`)과 지금 쓸 세트(`now`, `dataset_record`)를
     견준다. val 을 train 에서 빌린 학습인지 돌려준다. Windows(`ensure_resume_dataset`)와 WSL(`wsl_train.train` — `now` 는 **WSL 사본을
     WSL 안에서 다시 잰 값**)이 함께 쓴다.
@@ -454,7 +466,9 @@ def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = Non
     사용자 결정(2026-12-13 후속 리뷰 P2): **클래스 이름·순서·개수가 다르면 막는다**(RuntimeError — 이어 학습은 모델의 출력 번호를 그대로
     쓰니 다른 클래스를 배운다). **그림·라벨만 다르면 경고**하고 이어 간다. 클래스를 적지 않던 기록·기록이 없는 학습은 체크포인트(`ckpt`)의
     클래스 이름과 견준다. **val 을 빌린 학습은 이어서도 빌린 학습이다** — 기록이 빌렸거나 지금 세트가 빌렸으면 참(운영 가중치 승격 —
-    `promote_if_finished`).
+    `promote_if_finished`). **한 번 빌린 이어 학습도 그 뒤 내내 빌린 학습이다**: `run_dir` 를 주면 빌렸을 때 그 폴더에 `BORROWED_MARK`
+    를 남기고, 다음 이어 학습은 그것도 본다(2026-12-21 5차 전체 리뷰 P2-01 — 첫 이어 학습이 빌린 val 로 고른 best.pt 가, 둘째 이어
+    학습의 val 이 다시 독립이라는 이유로 운영 가중치로 올라갈 수 있었다). Windows·WSL 이 함께 쓴다(WSL 은 `\\wsl.localhost` 의 학습 폴더).
     """
     names_then = then.get("names") if then else None
     if names_then is None and ckpt is not None:
@@ -478,7 +492,17 @@ def check_resume_record(then: dict | None, now: dict, *, ckpt: Path | None = Non
         print("  이 학습의 세트 기록은 옛 꼴이라(지문에 담은 것이 지금과 다르다) 내용은 견주지 않았습니다.", flush=True)
     else:
         print("  이 학습에는 세트 기록이 없어(기록을 남기기 전의 학습) 같은 세트인지 견주지 못했습니다.", flush=True)
+    mark = Path(run_dir) / BORROWED_MARK if run_dir is not None else None
     borrowed = bool(then and then.get("val_borrowed")) or bool(now.get("val_borrowed"))
+    if mark is not None:
+        if mark.exists():
+            borrowed = True
+        elif borrowed:
+            try:
+                mark.write_text("val 을 train 에서 빌린 단계가 있다 — 이 학습의 best.pt 는 운영 가중치로 저절로 올리지 않는다\n",
+                                encoding="utf-8")
+            except OSError as exc:      # 못 남겨도 이번 이어 학습은 빌린 학습으로 친다 — 다음 이어 학습이 모를 뿐이다
+                print(f"[경고] 빌린 val 표식을 남기지 못했습니다({exc}) — 다음 이어 학습은 이 단계를 모릅니다.", flush=True)
     if borrowed:
         print("  [알림] val 을 train 에서 빌린 학습입니다 — 끝까지 가도 운영 가중치가 이미 있으면 바꾸지 않습니다.", flush=True)
     return borrowed
@@ -961,6 +985,30 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
     return len(rows) - len(kept)
 
 
+def restore_results_csv(run_dir: Path, keep_through: int) -> bool:
+    """`trim_results_csv` 로 자른 뒤 이어 학습이 한 epoch 도 쓰지 못하고 멈췄으면 자르기 전(.bak)으로 되돌린다. 되돌렸으면 참.
+
+    이어 학습이 시작도 못 하고 실패하면(체크포인트를 못 연다·시작하다 오류) 잘린 기록만 남았다(2026-12-21 5차 전체 리뷰 P3-04 — 세
+    epoch 기록 가운데 하나만 남았다). keep_through 뒤의 행이 하나라도 있으면 새로 배운 기록이라 그대로 둔다. wsl/train_wsl.py 에 같은 것이 있다(고치면 둘 다).
+    """
+    csv = run_dir / "results.csv"
+    bak = csv.with_suffix(".csv.bak")
+    if not bak.exists():
+        return False
+    try:
+        rows = csv.read_text(encoding="utf-8").splitlines()[1:] if csv.exists() else []
+    except (OSError, ValueError):
+        return False
+    for row in rows:
+        try:
+            if float(row.split(",")[0]) > keep_through:
+                return False
+        except ValueError:
+            continue
+    shutil.copy2(bak, csv)
+    return True
+
+
 def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
     """중단 요청 처리와 '이어 학습용 스냅샷' 콜백을 붙인다.
 
@@ -968,22 +1016,38 @@ def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
     last.pt 에서 옵티마이저 상태를 지우고 epoch 를 -1 로 만든다. 그 전에 온전한
     사본을 resume.pt 로 남겨두어야 나중에 이어서 학습할 수 있다.
     """
-    state = {"stopped": False, "snapped": False, "snapshot": None}
+    state = {"stopped": False, "snapped": False, "snapshot": None, "finishing": False}
 
     if should_stop is not None:
-        def _check(trainer) -> None:
-            if should_stop() and not trainer.stop:
-                trainer.stop = True
-                state["stopped"] = True
-                print(
-                    "\n[중단] 요청에 따라 학습을 끊습니다. "
-                    "검증과 가중치 저장은 마칩니다.",
-                    flush=True,
-                )
+        def _stop(trainer) -> None:
+            trainer.stop = True
+            state["stopped"] = True
+            print(
+                "\n[중단] 요청에 따라 학습을 끊습니다. "
+                "검증과 가중치 저장은 마칩니다.",
+                flush=True,
+            )
+
+        def _check_batch(trainer) -> None:
+            if trainer.stop or not should_stop():
+                return
+            if trainer.epoch + 1 >= trainer.epochs:
+                # 마지막 epoch 은 남은 배치를 마친다 — 8.4.228 은 배치 끝에서 `if self.stop: break` 로 그 epoch 의 나머지를
+                # 건너뛰는데, 마지막 epoch 에서 멈춘 것은 아래 _snapshot 이 끝난 학습으로 쳐 운영 가중치로 올라갔다(2026-12-21 5차
+                # 전체 리뷰 P1-01 — 2배치 중 1배치만 배우고 올라갔다). epoch 끝(_check_epoch)에서 세운다. train_wsl.py 의 attach 와 같다
+                if not state["finishing"]:
+                    state["finishing"] = True
+                    print("\n[중단] 마지막 epoch 이라 남은 배치를 마치고 끝냅니다.", flush=True)
+                return
+            _stop(trainer)
+
+        def _check_epoch(trainer) -> None:
+            if not trainer.stop and (state["finishing"] or should_stop()):
+                _stop(trainer)
 
         # 배치 단위로 봐야 응답이 빠르다. epoch 끝에서도 한 번 더 확인한다.
-        model.add_callback("on_train_batch_end", _check)
-        model.add_callback("on_train_epoch_end", _check)
+        model.add_callback("on_train_batch_end", _check_batch)
+        model.add_callback("on_train_epoch_end", _check_epoch)
 
     def _snapshot(trainer) -> None:
         # 이 콜백은 save_model() 직후에 불린다. 즉 last.pt 가 방금 쓰였고 아직
@@ -998,7 +1062,8 @@ def attach_callbacks(model, should_stop: Callable[[], bool] | None) -> dict:
         if trainer.epoch + 1 >= trainer.epochs:
             # 끝까지 간 학습은 이어 붙일 것이 없다. **마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다** —
             # '멈춘 학습' 으로 두면 스냅샷도 없고 운영 가중치로도 안 올라가(`promote_if_finished`) 승격도 이어하기도
-            # 안 되는 학습이 됐다. train_wsl.py 의 `attach` 와 같은 규칙이다(고치면 둘 다).
+            # 안 되는 학습이 됐다. 그 epoch 은 남은 배치까지 다 돈 것이다(위 _check_batch). train_wsl.py 의 `attach` 와 같은
+            # 규칙이다(고치면 둘 다).
             state["stopped"] = False
             print("[중단] 마지막 epoch 이라 끝까지 간 학습으로 칩니다.", flush=True)
             return
@@ -1092,7 +1157,26 @@ def borrowed_note(best: Path | str, cfg: Config, promoted: bool = False) -> str:
             f"바꾸지 않았습니다.\n이 학습의 결과를 쓰려면 직접 복사하세요: {best}\n")
 
 
-def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: bool = False) -> dict:
+def model_problem(best: Path, names: list[str] | None) -> str | None:
+    """운영 가중치로 올리기 전에 — `best` 가 이 세트(`names` — 학습한 data.yaml 의 클래스 이름, 번호 순서)를 배운 검출 모델인가. 아니면
+    까닭, 맞거나 견줄 이름이 없으면(None) None (2026-12-21 5차 전체 리뷰 P1-02 — `single_cls` 로 배운 `{0: 'item'}` 이 운영 가중치가 돼
+    자동 라벨링이 쓸 클래스가 하나도 없었다. 다른 학습 설정이 클래스를 바꿔도 여기서 걸린다). 읽기는 `classmap.read_model_info` 로만."""
+    if names is None or not Path(best).exists():
+        return None
+    from .classmap import read_model_info
+
+    try:
+        info = read_model_info(best)
+    except (OSError, ValueError) as exc:
+        return f"best.pt 를 검출 가중치로 읽지 못했습니다 — {exc}"
+    got = [str(info["names"][k]) for k in sorted(info["names"])]
+    if got != [str(n) for n in names]:
+        return f"best.pt 의 클래스 {got} 가 학습한 세트의 클래스 {list(names)} 와 다릅니다"
+    return None
+
+
+def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: bool = False,
+                        names: list[str] | None = None) -> dict:
     """학습이 끝났을 때 운영 가중치를 바꿀지 정하는 **한 곳** — Windows(`_finish`)와 WSL(`wsl_train.train`)이 새 학습·이어 학습 모두
     이것을 지난다.
 
@@ -1104,17 +1188,28 @@ def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: boo
     친다)과, **운영 가중치가 아직 없을 때**다(멈춘·빌린 학습이어도 지킬 것이 없고, 안 올리면 자동 라벨링·예측 비교가
     `Config.active_weights` 의 출발 가중치(`model.base`)로 돈다).
 
-    결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best`·`val_borrowed` 를 돌려주고, 멈춘·빌린 학습이면 안내를 찍는다.
+    **`names`(학습한 세트의 클래스 이름)를 주면 best.pt 가 그 클래스를 배운 검출 모델일 때만 올린다** — 운영 가중치가 없어도(`model_problem`,
+    5차 전체 리뷰 P1-02: 이어지는 클래스가 없는 가중치는 지킬 것이 없을 때도 쓸 수 없다).
+
+    결과 dict 에 넣을 `previous_weights`·`promoted`·`run_best`·`val_borrowed`(+ 못 올린 까닭 `model_problem`)를 돌려주고, 멈춘·빌린
+    학습이면 안내를 찍는다.
     """
-    promote = (not stopped and not borrowed) or not cfg.weights.exists()
+    problem = model_problem(best, names)
+    promote = problem is None and ((not stopped and not borrowed) or not cfg.weights.exists())
     prev = promote_weights(best, cfg) if promote else None
     promoted = promote and best.exists()
-    if stopped:
+    if problem:
+        print(f"\n[경고] {problem} — 운영 가중치({cfg.weights})는 바꾸지 않았습니다. 학습 설정(train.overrides)을 확인하세요.\n"
+              f"이 학습의 결과: {best}\n", end="", flush=True)
+    elif stopped:
         print(stopped_note(best, cfg, promoted), end="", flush=True)
     elif borrowed:
         print(borrowed_note(best, cfg, promoted), end="", flush=True)
-    return {"previous_weights": str(prev) if prev else None, "promoted": promoted, "run_best": str(best),
-            "val_borrowed": bool(borrowed)}
+    out = {"previous_weights": str(prev) if prev else None, "promoted": promoted, "run_best": str(best),
+           "val_borrowed": bool(borrowed)}
+    if problem:
+        out["model_problem"] = problem
+    return out
 
 
 def clear_stale_snapshot(run_dir: Path, stopped: bool) -> bool:
@@ -1141,8 +1236,10 @@ def _finish(cfg: Config, results, state: dict, extra: dict, *, borrowed: bool = 
     """
     out = cfg.weights
     best = Path(results.save_dir) / "weights" / "best.pt"
-    promotion = promote_if_finished(best, cfg, state["stopped"], borrowed=borrowed)
+    # 끝난 학습의 옛 resume.pt 는 올리기 **전에** 치운다 — 올리다 실패하면(파일이 잠김·디스크 참) 처음 중단 때의 스냅샷이 남아, 끝까지 간
+    # 학습이 그 epoch 부터 '이어서 학습' 대상으로 떴다(2026-12-21 5차 전체 리뷰 P2-06 — 8 epoch 을 마친 학습이 3 으로 되감길 뻔했다)
     clear_stale_snapshot(Path(results.save_dir), state["stopped"])
+    promotion = promote_if_finished(best, cfg, state["stopped"], borrowed=borrowed, names=_class_names(cfg.dataset))
 
     metrics = {}
     try:
@@ -1213,6 +1310,15 @@ def train_args(cfg: Config, data_yaml: Path | str, *, epochs: int | None = None)
     if overrides.get("resume"):
         raise RuntimeError("config.yaml 의 train.overrides 에 resume 을 두지 마세요 — 학습은 매번 새로 하고, 이어하기는 "
                            "'이어하기'(labeler.py resume)로 합니다.")
+    # 이 앱의 학습과 맞지 않는 값 — 세트를 만들기 전에 멈춘다(2026-12-21 5차 전체 리뷰). single_cls 는 모든 클래스를 하나('item')로
+    # 배워 프로젝트 클래스와 이어지는 것이 없는 가중치가 운영 가중치가 됐고(P1-02), save: false 는 last.pt·best.pt·resume.pt 를
+    # 남기지 않아 정상 중단·이어하기·승격이 FileNotFoundError 로 깨졌다(P3-03). WSL 학습도 이 함수의 값을 --hyp 로 넘긴다
+    if overrides.get("single_cls"):
+        raise RuntimeError("config.yaml 의 train.overrides 에 single_cls 를 켜지 마세요 — 모든 클래스를 하나로 배워 프로젝트 "
+                           "클래스와 이어지지 않는 가중치가 됩니다.")
+    if "save" in overrides and not overrides["save"]:
+        raise RuntimeError("config.yaml 의 train.overrides 에 save: false 를 두지 마세요 — 가중치(last.pt·best.pt)를 남기지 않아 "
+                           "정상 중단·이어하기·운영 가중치 올리기를 할 수 없습니다.")
     args.update({k: v for k, v in overrides.items() if k != "resume"})
     # 데이터셋과 명시한 epoch 는 overrides 보다 앞선다 — overrides 에 data·epochs 가 적혀 있으면 이 학습의 세트·[학습] 칸의 epoch 를
     # 조용히 덮었다
@@ -1232,8 +1338,11 @@ def train(
     epochs: int | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_eta: Callable[[dict], None] | None = None,
+    on_locked: Callable[[], None] | None = None,
 ) -> dict:
     """데이터셋을 빌드하고 학습한 뒤, 최고 가중치를 models/best.pt 로 복사한다.
+
+    on_locked 는 세트 잠금(dataset_lock)을 쥔 직후에 부른다 — 정지 파일 지우기(`StopSignal.start`)를 거기서 한다(5차 전체 리뷰 P2-07).
 
     should_stop 을 주면 배치마다 호출해 True 일 때 학습을 끊는다. 스레드를 죽이는
     것이 아니라 Ultralytics 의 trainer.stop 을 세우는 방식이라, 최종 검증과 가중치
@@ -1242,6 +1351,8 @@ def train(
     cfg.check_base_weights()            # 세트를 만들기(분할을 DB 에 쓰기) 전에
     # 세트를 만들고 그것으로 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 다시 만들어 바꿔 끼우지 않게(dataset_lock)
     with dataset_lock(cfg):
+        if on_locked is not None:
+            on_locked()
         return _train_locked(cfg, store, epochs=epochs, should_stop=should_stop, on_eta=on_eta)
 
 
@@ -1250,6 +1361,7 @@ def _train_locked(cfg: Config, store: Store, *, epochs: int | None, should_stop:
     """`train` 의 본체 — 세트 잠금(dataset_lock)을 쥔 채로 부른다."""
     from ultralytics import YOLO
 
+    train_args(cfg, "-", epochs=epochs)         # 맞지 않는 학습 설정(resume·single_cls·save: false)이면 세트를 만들기 전에 멈춘다
     build = build_dataset(cfg, store)
     print(build.summary(), flush=True)
 
@@ -1301,7 +1413,7 @@ def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path, ckpt: Path |
     if data_yaml.exists():
         # 학습할 때 남긴 기록과 견준다 — 장수만 보면 그 사이 세트를 다시 만들어(WSL 학습 버튼 등) 라벨이 바뀐 것을 못 봤다(2026-12-12
         # 리뷰 04). 클래스가 다르면 막고, 그림·라벨만 다르면 경고한다(2026-12-13 후속 리뷰 P2).
-        borrowed = check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt)
+        borrowed = check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt, run_dir=run_dir)
         # 데이터셋이 그 사이에 바뀌었는지 알려준다 (막지는 않는다).
         # test 도 세야 한다 — 빼면 승인 수와 늘 test 장수만큼 어긋나 잘못 경고한다.
         built = sum(
@@ -1340,7 +1452,7 @@ def ensure_resume_dataset(cfg: Config, store: Store, run_dir: Path, ckpt: Path |
         print(f"  (승인이 아닌 이미지 {others}장도 바뀌었습니다. 새로 들어온 것이면 무관하고, "
               "승인에서 내려온 것이면 데이터셋이 그만큼 줄어듭니다.)", flush=True)
     print(build_dataset(cfg, store).summary(), flush=True)
-    return check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt)
+    return check_resume_record(_run_record(run_dir), dataset_record(cfg.dataset), ckpt=ckpt, run_dir=run_dir)
 
 
 def resume_train(
@@ -1350,8 +1462,9 @@ def resume_train(
     batch: int | None = None,
     should_stop: Callable[[], bool] | None = None,
     on_eta: Callable[[dict], None] | None = None,
+    on_locked: Callable[[], None] | None = None,
 ) -> dict:
-    """중단된 학습을 이어서 돌린다. on_eta 는 `train` 과 같다(남은 시간은 이어 붙인 뒤의 epoch 으로 다시 잰다).
+    """중단된 학습을 이어서 돌린다. on_eta·on_locked 는 `train` 과 같다(남은 시간은 이어 붙인 뒤의 epoch 으로 다시 잰다).
 
     data/dataset 이 남아 있으면 그대로 쓴다. 이어 학습은 중단 당시의 데이터셋을 써야
     배치 수·스케줄러·분할이 맞아떨어지기 때문이다. 그래서 그 사이에 검수한 라벨은
@@ -1383,8 +1496,12 @@ def resume_train(
     # 클래스가 바뀌었으면 여기서 막는다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(운영 가중치 — _finish)
     # 세트를 고르고(없으면 다시 만들고) 그것으로 이어 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 바꿔 끼우지 않게(dataset_lock)
     with dataset_lock(cfg):
+        if on_locked is not None:
+            on_locked()
         borrowed = ensure_resume_dataset(cfg, store, point.run_dir, ckpt=point.ckpt)
 
+        # 체크포인트를 먼저 연다 — 못 열면 results.csv 를 자르기 전에 멈춘다(5차 전체 리뷰 P3-04)
+        model = YOLO(str(point.ckpt))
         trimmed = trim_results_csv(point.run_dir, point.done)
         if trimmed:
             print(
@@ -1392,8 +1509,6 @@ def resume_train(
                 f"(원본은 results.csv.bak). 이어 학습이 같은 번호를 다시 쓰기 때문입니다.",
                 flush=True,
             )
-
-        model = YOLO(str(point.ckpt))
         state = attach_callbacks(model, should_stop)
         attach_eta(model, on_eta)
         # resume 에는 파일 경로를 넘겨야 한다. resume=True 로 두면 Ultralytics 가
@@ -1407,7 +1522,12 @@ def resume_train(
             args["batch"] = int(batch)
             print(f"배치 크기를 {batch} 로 바꿔 이어갑니다 (VRAM 절약).", flush=True)
 
-        results = model.train(**args)
+        try:
+            results = model.train(**args)
+        except BaseException:
+            if trimmed and restore_results_csv(point.run_dir, point.done):
+                print("이어 학습이 한 epoch 도 마치지 못해 results.csv 를 자르기 전으로 되돌렸습니다.", flush=True)
+            raise
         return _finish(
             cfg, results, state,
             {

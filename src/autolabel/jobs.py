@@ -20,6 +20,7 @@ import io
 import re
 import sys
 import threading
+import time
 import traceback
 import weakref
 from dataclasses import dataclass, field
@@ -27,6 +28,17 @@ from datetime import datetime
 from typing import Callable
 
 _MAX_LOG_LINES = 400
+
+# [중단] 을 받는 작업 — 학습·이어 학습(Windows·WSL)만 `cancel_requested` 를 본다. 다른 작업(자동 라벨링·스캔 등)은 중단을 받아도 끝까지
+# 돌아, 서버가 '받았다'(200) 하고 아무 일도 없었다(5차 전체 리뷰 P2-08) — 이제 409. 화면 `watchJob` 의 `stoppable` 과 같다
+STOPPABLE = frozenset({"train", "resume", "train_wsl", "resume_wsl"})
+
+
+def _id_base() -> int:
+    """작업·대기열 번호의 시작 — 서버를 켠 때(ms). 전에는 늘 1부터라, 서버를 다시 켠 뒤 옛 탭이 지켜보던 번호(옛 서버의 3번 작업)가 새
+    서버의 다른 작업(새 3번)을 가리켜 그 작업의 로그·끝 처리·[중단]·대기열 취소가 엉뚱한 작업에 갔다(5차 전체 리뷰 P2-09). 켤 때마다
+    앞 서버가 쓴 번호보다 커진다(한 ms 에 작업 하나 넘게 만들지 않는 한). 화면의 Number 로도 정확하다(2^53 보다 훨씬 작다)."""
+    return int(time.time() * 1000)
 
 # GPU 는 하나뿐이라 **프로젝트가 달라도** 학습·추론이 겹치면 안 된다. 넘치면 에러 없이
 # 조용히 느려지기만 한다(CLAUDE.md 함정 9). JobManager 는 프로젝트마다 따로 있으므로
@@ -234,11 +246,11 @@ class JobManager:
         _install_tees()
         self.label = label                      # GPU 를 누가 쓰는지 알릴 때 쓰는 이름
         self._jobs: dict[int, Job] = {}
-        self._next_id = 1
+        self._next_id = _id_base()              # 서버를 켤 때마다 다른 번호에서(_id_base)
         self._current: Job | None = None
         self._lock = threading.Lock()
         self._queue: list[QueuedJob] = []       # 대기열 — 머리부터 꺼낸다(모듈 머리말)
-        self._next_qid = 1
+        self._next_qid = _id_base()
         with _managers_lock:
             _managers.add(self)
 
@@ -269,7 +281,7 @@ class JobManager:
         가중치 저장까지 마치고 정상 종료된다.
         """
         job = self._jobs.get(job_id)
-        if job is None or job.status != "running":
+        if job is None or job.status != "running" or job.kind not in STOPPABLE:
             return False
         job.cancel_requested = True
         job.say("[중단 요청] 진행 중인 단계를 마치는 대로 종료합니다...")

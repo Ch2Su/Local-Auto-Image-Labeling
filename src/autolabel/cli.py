@@ -71,12 +71,13 @@ def _weights_line(info: dict) -> str:
 
 def cmd_train(args) -> int:
     cfg, store = _setup(args)
-    stop = StopSignal().install()
+    # 정지 파일은 세트 잠금을 쥔 뒤에 지운다(on_locked) — 잠금을 못 쥐는 학습이 도는 학습의 STOP 을 지우지 않게(5차 전체 리뷰 P2-07)
+    stop = StopSignal(clear_now=False).install()
     print(stop.banner() + "\n", flush=True)
     try:
-        info = run_train(cfg, store, epochs=args.epochs, should_stop=stop)
+        info = run_train(cfg, store, epochs=args.epochs, should_stop=stop, on_locked=stop.start)
     finally:
-        stop.clear()
+        stop.finish()
     # 정지 파일을 봤어도 마지막 epoch 이었으면 끝난 학습이다 — stop.reason 이 아니라 학습이 돌려준 것을 본다
     print("\n학습 중단됨 (이어하기: labeler.py resume)" if info["stopped_early"] else "\n학습 완료")
     print(f"  결과 폴더 : {info['run_dir']}")
@@ -97,12 +98,12 @@ def cmd_resume(args) -> int:
         print(point.summary())
         return 0
 
-    stop = StopSignal().install()
+    stop = StopSignal(clear_now=False).install()         # cmd_train 과 같다
     print(stop.banner() + "\n", flush=True)
     try:
-        info = run_resume(cfg, store, batch=args.batch, should_stop=stop)
+        info = run_resume(cfg, store, batch=args.batch, should_stop=stop, on_locked=stop.start)
     finally:
-        stop.clear()
+        stop.finish()
     print("\n학습 중단됨 (다시 이어하기: labeler.py resume)" if info["stopped_early"]
           else "\n학습 완료 (이어서 진행)")
     print(f"  결과 폴더 : {info['run_dir']}")

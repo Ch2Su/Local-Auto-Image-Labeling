@@ -18,6 +18,10 @@ resume.pt 를 남긴다.
 바뀐 뒤에는 '중단할 작업이 없다' 며 아무것도 멈추지 못했다(2026-09-23 수정).
 
 CLI 로 돌리는 학습이면 이 스크립트 대신 정지 파일을 쓰면 된다 (`runs/STOP`).
+
+**끝 코드** (2026-12-21 5차 전체 리뷰 P3-02 — 전에는 작업이 오류로 끝나도, 한 시간을 기다려도 안 끝나도 0 이었다):
+`0` 멈춘 학습이 정상으로 끝났다(또는 멈출 학습이 없었다) · `1` 서버에 닿지 못했다 · `2` 인자가 틀렸다 · `3` 멈춘 학습이 오류로
+끝났다 · `4` 한 시간을 기다려도 끝나지 않았다 · `5` 서버가 중단 요청을 거절했다.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ def log(msg: str) -> None:
 
 
 TRAIN_KINDS = {"train", "resume", "train_wsl", "resume_wsl"}
+OK, UNREACHABLE, USAGE, FAILED, TIMEOUT, REFUSED = 0, 1, 2, 3, 4, 5     # 끝 코드 (머리말)
 
 
 def api(path: str, method: str = "GET"):
@@ -88,8 +93,12 @@ def job_status(prefix: str, job_id: int) -> dict | None:
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
-        return 2
-    target = dt.datetime.fromisoformat(sys.argv[1])
+        return USAGE
+    try:
+        target = dt.datetime.fromisoformat(sys.argv[1])
+    except ValueError:
+        print(f"시각을 읽지 못했습니다: {sys.argv[1]!r} — 예: 2026-09-10T06:30")
+        return USAGE
     log(f"예약 중단 대기 시작 — 목표 {target:%Y-%m-%d %H:%M}")
 
     while True:
@@ -106,33 +115,46 @@ def main() -> int:
 
     found = current_job()
     if found is None:
-        log("중단할 작업이 없습니다 (서버가 없거나 학습이 이미 끝났습니다).")
-        return 1
+        log("중단할 작업을 찾지 못했습니다 (서버에 닿지 못했거나 작업이 하나도 없습니다).")
+        return UNREACHABLE if not app_prefixes() else OK
     prefix, job = found
     if job["status"] != "running" or job["kind"] not in TRAIN_KINDS:
         log(f"도는 학습이 없습니다 (가장 최근 작업: {prefix or '/'} {job['kind']} {job['status']}). "
             "아무것도 하지 않습니다.")
-        return 0
+        return OK
 
-    log(f"작업 {job['id']} ({prefix or '/'} {job['kind']}) 중단 요청 — 현재 진행: {job['progress'][:80]}")
-    api(f"{prefix}/api/jobs/{job['id']}/stop", method="POST")
+    log(f"작업 {job['id']} ({prefix or '/'} {job['kind']}) 중단 요청 — 현재 진행: {(job.get('progress') or '')[:80]}")
+    try:
+        api(f"{prefix}/api/jobs/{job['id']}/stop", method="POST")
+    except urllib.error.HTTPError as exc:            # 그사이 끝났다(409) 등 — 무엇이 거절됐는지 남긴다
+        log(f"서버가 중단 요청을 거절했습니다 — HTTP {exc.code}")
+        return REFUSED
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        log(f"중단 요청을 보내지 못했습니다 — {type(exc).__name__}: {exc}")
+        return UNREACHABLE
 
     # 진행 중이던 epoch 과 최종 검증이 끝날 때까지 기다린다.
     deadline = time.time() + 3600
+    reached = True
     while time.time() < deadline:
         time.sleep(30)
-        job = job_status(prefix, job["id"]) or job
+        got = job_status(prefix, job["id"])
+        reached = got is not None
+        job = got or job
         if job["status"] != "running":
             break
-    if job and job["status"] != "running":
+    if job["status"] != "running":
         log(f"중단 완료 — 상태 {job['status']}")
         if job.get("result"):
             log(f"결과: {json.dumps(job['result'], ensure_ascii=False)[:400]}")
         if job.get("error"):
             log(f"오류: {job['error']}")
-    else:
-        log("1시간을 기다렸으나 아직 종료되지 않았습니다. 수동으로 확인하세요.")
-    return 0
+        return FAILED if job["status"] == "error" else OK
+    if not reached:
+        log("1시간 동안 서버에 닿지 못해 학습이 끝났는지 모릅니다. 수동으로 확인하세요.")
+        return UNREACHABLE
+    log("1시간을 기다렸으나 아직 종료되지 않았습니다. 수동으로 확인하세요.")
+    return TIMEOUT
 
 
 if __name__ == "__main__":

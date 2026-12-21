@@ -15,7 +15,7 @@ from .coco_io import _image_dirs
 from .config import Config, write_classes_txt
 from .provenance import Camera, camera_key, capture_time, load_cameras
 from .store import SAME_NAME_FIX, ClassesChanged, ClassNameClash, ClassNumbering, Store, UnknownClass
-from .yolo_io import (display_size, exif_orientation, iter_images, image_size, label_candidates, label_path_for, raw_to_display,
+from .yolo_io import (checked_image_size, display_size, exif_orientation, iter_images, label_candidates, label_path_for, raw_to_display,
                       read_yolo_txt)
 
 
@@ -541,7 +541,7 @@ def ingest(cfg: Config, store: Store, *, force: bool = False,
             report.bad_labels.append(f"{img}: {unclear[img]} — 그 장을 넣지 않았습니다")
             continue
         try:
-            w, h = image_size(img)
+            w, h = checked_image_size(img)        # 픽셀까지 풀어 본다 — 뒤가 잘린 파일도 '읽지 못한 파일'(5차 전체 리뷰 P2-05)
         except Exception as exc:  # 깨진 파일은 건너뛴다
             report.unreadable.append(f"{img.name}: {exc}")
             continue
@@ -710,7 +710,7 @@ def _ingest_coco(cfg, store, known, pending, report, flush, guard, rename: bool 
         # 승인됐다(2026-12-18 2차 리뷰 P2-04 — YOLO 시드처럼 헤더를 읽는다). JSON 의 크기는 원시 크기나 EXIF 회전을 적용한 크기여야 한다
         # (좌표는 그 크기로 나눈다 — 전과 같다). DB 에는 원시 크기를 적는다(EXIF 회전 이미지의 약속)
         try:
-            raw, shown = image_size(rec.path), display_size(rec.path)
+            raw, shown = checked_image_size(rec.path), display_size(rec.path)
             orient = exif_orientation(rec.path)
         except Exception as exc:  # 깨진 파일은 건너뛴다(YOLO 시드와 같다)
             report.unreadable.append(f"{rec.path.name}: {exc}")
@@ -859,7 +859,7 @@ def _ingest_unlabeled(cfg, store, known, pending, report, flush, statuses, guard
             report.unlabeled_status[st] = report.unlabeled_status.get(st, 0) + 1
             continue
         try:
-            w, h = image_size(img)
+            w, h = checked_image_size(img)        # 시드와 같다 — 뒤가 잘린 파일은 넣지 않는다
         except Exception as exc:
             report.unreadable.append(f"{img.name}: {exc}")
             continue

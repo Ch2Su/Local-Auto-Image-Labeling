@@ -1793,3 +1793,65 @@ def test_baseline_dataset_fingerprint_reads_picture_bytes_and_labels_beside_pict
     third, _ = tb.data_split_fingerprint(data, spec, "test")
     assert len({first, second, third}) == 3
     assert tb.data_split_fingerprint(data, spec, "test")[0] == third
+
+
+class _Clock:
+    """scheduled_stop 의 time 대역 — sleep 은 시계만 앞으로 돌린다(한 시간 기다리기를 바로 끝낸다)."""
+
+    def __init__(self) -> None:
+        self.now = 1_766_300_000.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, s: float) -> None:
+        self.now += s
+
+
+@pytest.mark.parametrize("ends, stop_reply, want", [
+    ("done", None, 0),
+    ("error", None, 3),
+    ("never", None, 4),
+    ("unreachable", None, 1),
+    ("done", 409, 5),
+], ids=["done", "error", "timeout", "unreachable", "refused"])
+def test_scheduled_stop_says_how_it_ended_in_its_exit_code(tmp_path, monkeypatch, ends, stop_reply, want):
+    """2026-12-21 5차 전체 리뷰 P3-02 — 예약 중단은 멈춘 학습이 오류로 끝나도, 한 시간을 기다려도 안 끝나도 0 으로 끝나 작업 스케줄러가
+    성공으로 보였다(중단 요청이 거절되면 traceback). 이제 끝 코드가 다르다(머리말의 표)."""
+    import io
+    import urllib.error
+
+    import scheduled_stop as ss
+
+    monkeypatch.setattr(ss, "LOG", tmp_path / "scheduled_stop.log")
+    monkeypatch.setattr(ss, "time", _Clock())
+    running = {"id": 7, "kind": "train", "status": "running", "progress": "3/10"}
+    monkeypatch.setattr(ss, "current_job", lambda: ("", dict(running)))
+
+    def api(path, method="GET"):
+        if path.endswith("/stop"):
+            if stop_reply:
+                raise urllib.error.HTTPError(path, stop_reply, "Conflict", {}, io.BytesIO(b"{}"))
+            return {"ok": True}
+        raise AssertionError(path)
+
+    def status(prefix, job_id):
+        if ends == "unreachable":
+            return None
+        if ends == "never":
+            return dict(running)
+        return {**running, "status": ends, "error": "CUDA 오류" if ends == "error" else None}
+
+    monkeypatch.setattr(ss, "api", api)
+    monkeypatch.setattr(ss, "job_status", status)
+    monkeypatch.setattr(ss.sys, "argv", ["scheduled_stop.py", "2026-01-01T00:00"])       # 지난 시각 — 바로 멈춘다
+    assert ss.main() == want
+    log = (tmp_path / "scheduled_stop.log").read_text(encoding="utf-8")
+    assert "중단 요청" in log
+
+
+def test_scheduled_stop_refuses_a_time_it_cannot_read(tmp_path, monkeypatch):
+    import scheduled_stop as ss
+
+    monkeypatch.setattr(ss.sys, "argv", ["scheduled_stop.py", "내일 아침"])
+    assert ss.main() == ss.USAGE

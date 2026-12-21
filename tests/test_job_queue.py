@@ -533,3 +533,36 @@ def test_success_is_announced_and_a_watched_job_is_not_followed_twice(dequeued):
 def test_a_finished_current_job_is_announced_when_the_watcher_is_still_on_the_previous_job(dequeued):
     """그 감시는 앞 작업만 알린다 — 지우기만 하고 넘어가면 이 작업의 실패가 화면 어디에도 안 남았다(묶음 13)."""
     assert dequeued["stale"] == {"toasts": [["실패: 자동 라벨링 — 작업 4의 미라벨 — 메모리", True]], "watched": [], "seen": []}
+
+
+def test_stopping_an_auto_labeling_job_is_refused_and_it_is_not_marked(client, store, add_image, monkeypatch):
+    """2026-12-21 5차 전체 리뷰 P2-08 — [중단] 은 학습·이어 학습만 본다. 자동 라벨링 작업에 `POST /api/jobs/{id}/stop` 을 보내면 전에는
+    200 으로 받고 '중단 요청' 을 로그에 남겼지만 작업은 끝까지 돌았다(그 작업 함수는 cancel_requested 를 보지 않는다). 이제 409 이고
+    작업에 표시도 남지 않는다 — 화면 `watchJob` 의 `stoppable` 과 같은 종류(`jobs.STOPPABLE`)."""
+    monkeypatch.setattr("autolabel.server.AutoLabeler", GatedLabeler)
+    GatedLabeler.ran = []
+    GatedLabeler.gate = threading.Event()
+    wb = store.create_work_batch("scan")
+    store.set_work_batch([add_image("s0.jpg", status="unlabeled")], wb)
+    try:
+        job = client.post("/api/jobs/predict", json={"work_batch": wb}).json()
+        assert job["status"] == "running"
+        r = client.post(f"/api/jobs/{job['id']}/stop")
+        assert r.status_code == 409 and "중단할 수 없습니다" in r.json()["detail"]
+        got = client.get(f"/api/jobs/{job['id']}").json()
+        assert got["cancel_requested"] is False and not any("중단 요청" in line for line in got["log"])
+    finally:
+        GatedLabeler.gate.set()
+    assert wait_job(client, job)["status"] == "done"
+    assert client.post("/api/jobs/123456/stop").status_code == 404
+
+
+def test_the_screen_offers_stop_for_the_same_job_kinds(tmp_path):
+    """화면 `watchJob` 이 [중단] 을 보이는 종류가 서버의 `jobs.STOPPABLE` 과 같다(글자로 본다 — 고치면 둘 다)."""
+    import re
+
+    src = (WEB / "app.js").read_text(encoding="utf-8")
+    body = js_function(src, "watchJob")
+    stoppable = body[body.index("const isWsl"):body.index("stopBtn.classList")]
+    kinds = set(re.findall(r'job\.kind === "(\w+)"', stoppable))
+    assert kinds == set(jobs_mod.STOPPABLE)

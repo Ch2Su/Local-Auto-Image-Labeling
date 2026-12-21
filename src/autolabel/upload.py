@@ -5,7 +5,7 @@
 1. `begin(camera, name)` — 카메라(등록된 키, 또는 None = 이 묶음용 자동 카메라)와 배치 이름을 받아 세션을 만든다.
    세션 = `<DB 폴더>/upload/<YYYYMMDD_HHMMSS_hex4>/files/`. **여기까지는 unlabeled/ 에 아무것도 없다.**
 2. 파일마다 `reserve` → (서버가 본문을 그 경로에 쓴다) → `accept`. 이름을 다듬고(경로 떼기·Windows 가 못 쓰는 글자),
-   이미지로 열리는지 본다(`yolo_io.image_size` — 스캔과 같은 검사). 받는 형식은 `yolo_io.IMG_EXTS` 그대로다.
+   이미지로 열리는지 픽셀까지 풀어 본다(`yolo_io.checked_image_size` — 스캔과 같은 검사). 받는 형식은 `yolo_io.IMG_EXTS` 그대로다.
 3. `commit` — 내용이 이미 있는 이미지와 바이트까지 같은 파일은 옮기지 않고(스캔의 중복 검사와 같은 `dupcheck.DupIndex` —
    옮긴 뒤에 막히면 등록 안 된 사본이 unlabeled/ 에 남아 스캔할 때마다 '중복' 으로 다시 뜬다), 나머지를
    `unlabeled/<카메라>/up<세션 시각>/` 로 **옮긴 뒤** 스캔한다. 서버는 그 파일들을 작업 배치 하나로 묶는다(workbatch.py).
@@ -53,7 +53,7 @@ from PIL import Image
 from .capture import MIN_FREE, SID_RE, _rename, _rmtree, next_auto_key, taken_camera_keys
 from .dupcheck import DupIndex
 from .provenance import CameraExists, add_camera, camera_fields, check_new_camera, load_cameras, remove_cameras
-from .yolo_io import IMG_EXTS, image_size
+from .yolo_io import IMG_EXTS, checked_image_size
 
 MAX_FILES = 5000                 # 한 묶음의 최대 장수 — 폴더를 잘못 끌어다 놓은 실수로 디스크를 채우지 않게
 MAX_FILE_BYTES = 200 * 1024 ** 2  # 한 장의 최대 크기
@@ -421,7 +421,7 @@ class UploadManager:
             self.reject(s, path)
             raise UploadError(413, f"{path.name}: 한 장은 {MAX_FILE_BYTES // 1024 ** 2}MB 까지입니다.")
         try:
-            w, h = image_size(path)
+            w, h = checked_image_size(path)      # 픽셀까지 — 받다 끊겨 뒤가 잘린 그림도 거른다(5차 전체 리뷰 P2-05)
         except _UNREADABLE as exc:
             self.reject(s, path)
             raise UploadError(415, f"{path.name}: 이미지로 읽을 수 없습니다 ({type(exc).__name__}).") from None

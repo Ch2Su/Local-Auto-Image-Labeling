@@ -178,6 +178,17 @@ def image_size(path: Path) -> tuple[int, int]:
         return im.size
 
 
+def checked_image_size(path: Path) -> tuple[int, int]:
+    """`image_size` 와 같은 원시 크기 — 다만 **픽셀까지 끝까지 풀어 본다**(`load`). 헤더만 멀쩡하고 뒤가 잘린 파일(받다 끊긴 JPEG·PNG)은
+    헤더만 읽으면 크기가 나와 '읽은 그림' 으로 들어갔다가 학습 세트 만들기·자동 라벨링·크롭에서야 깨졌다(5차 전체 리뷰 P2-05).
+    새 그림을 들이는 길(스캔이 새로 넣는 장 — 시드·미라벨, 웹 이미지 올리기)만 이것을 쓴다. 잘렸으면 OSError('image file is truncated'
+    — PIL 의 `ImageFile.LOAD_TRUNCATED_IMAGES` 가 거짓일 때. 이 저장소도 Ultralytics 8.4.228 도 켜지 않는다)."""
+    with plain_image_open()(path) as im:
+        size = im.size
+        im.load()
+        return size
+
+
 _EXIF_ORIENTATION = 0x0112
 
 

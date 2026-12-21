@@ -447,3 +447,47 @@ def test_enter_in_a_field_cannot_send_what_its_disabled_button_would_not(tmp_pat
     assert out["camSaves"] == ["/api/cameras"] and out["camButtonBack"] is False
     commit = js_function(src, "capRenderCommit")                     # 넣기 단추도 그동안 꺼진다
     assert '|| (!!C.starting && C.starting === C.seq);' in commit
+
+
+def test_the_screen_sends_its_run_and_reopens_when_another_tab_re_extracted(tmp_path):
+    """2026-12-21 5차 전체 리뷰 P1-04 — 넣기·빼기 남기기는 화면이 고른 뽑기(`C.cur.run`)를 싣는다. 서버가 '그사이 다시 뽑았다'(409 +
+    `run`)로 막으면 그 영상을 다시 열어 새 프레임을 받는다(옛 번호로 고른 것은 버린다). 다른 오류는 전처럼."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const sent = [], opened = [], toasts = [];",
+        "let reply = null;",
+        "const api = (path, opts) => { sent.push([path, opts.body]); return reply(); };",
+        "const capOpen = async (sid) => { opened.push(sid); };",
+        "const toast = (m, bad) => toasts.push([m, !!bad]);",
+        "const console = { warn() {} };",
+        "const C = { cur: { sid: 'a', run: 3 }, frames: [{ i: 0, k: true }, { i: 1, k: false }], keepDirty: true, keepTimer: null };",
+        js_function(src, "capFlushKeep"),
+        js_function(src, "capRunChanged"),
+        "const tick = () => new Promise((done) => setImmediate(done));",
+        "const refused = (status, data) => () => Promise.reject(Object.assign(new Error('다시 뽑았습니다'), { status, data }));",
+        "(async () => {",
+        "  const out = {};",
+        "  reply = refused(409, { detail: '다시 뽑았습니다', run: 4 });",
+        "  capFlushKeep(); await tick(); await tick();",
+        "  out.body = sent[0][1]; out.opened = [...opened]; out.toasts = toasts.length;",
+        "  opened.length = 0; C.keepDirty = true; reply = refused(404, {});",
+        "  capFlushKeep(); await tick(); await tick();",
+        "  out.openedOn404 = opened.length;",
+        "  C.keepDirty = true; reply = refused(409, { detail: '정리 중입니다' });",          # run 이 없는 409 — 다시 열지 않는다
+        "  capFlushKeep(); await tick(); await tick();",
+        "  out.openedOnOther409 = opened.length;",
+        "  out.sameRun = capRunChanged(Object.assign(new Error('x'), { status: 409, data: { run: 3 } }), 'a');",
+        "  out.openedSameRun = opened.length;",
+        "  process.stdout.write(JSON.stringify(out));",
+        "})().catch((err) => { process.stderr.write(String((err && err.stack) || err)); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    assert out["body"] == {"drop": [1], "upto": 2, "run": 3}
+    assert out["opened"] == ["a"] and out["toasts"] == 1
+    assert out["openedOn404"] == 0 and out["openedOnOther409"] == 0
+    assert out["sameRun"] is True and out["openedSameRun"] == 0          # 이미 새 run 이면 또 열지 않는다
+    commit = js_function(src, "capCommit")
+    assert "run: C.cur.run" in commit and "capRunChanged(err, sid)" in commit

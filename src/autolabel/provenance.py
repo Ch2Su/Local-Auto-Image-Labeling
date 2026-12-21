@@ -22,6 +22,8 @@ import secrets
 import shutil
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -192,9 +194,39 @@ class CameraMissing(ValueError):
     """등록 파일에 없는 키."""
 
 
+class CameraFileBusy(ValueError):
+    """다른 프로세스(다른 검수 서버·도구)가 등록 파일을 고치는 중이라 기다려도 못 쥐었다 — 아무것도 바꾸지 않았다(서버는 409)."""
+
+
 # 등록 파일에 적는 순서 (docs/provenance.md '등록 파일' 의 예와 같다). split 은 비어도 적는다(지금 파일과 같은 꼴)
 _FIELD_ORDER = ("kind", "place", "mount", "view", "resolution", "tz", "rights", "split", "note")
-_EDIT_LOCK = threading.Lock()          # 등록 파일을 고치는 add_camera·remove_cameras 는 한 번에 하나
+_EDIT_LOCK = threading.Lock()          # 등록 파일을 고치는 add·remove·edit·set_splits 는 한 프로세스 안에서 한 번에 하나
+EDIT_WAIT_S = 10.0                     # 다른 프로세스가 등록 파일을 쥐었으면 이만큼 기다린다(projects.REGISTER_WAIT_S 와 같다)
+
+
+@contextmanager
+def _edit_lock(path: Path) -> Iterator[None]:
+    """등록 파일을 읽고-고치고-바꿔 끼우는 동안 쥔다 — 프로세스 안의 `_EDIT_LOCK` 과 등록 파일 옆 `<이름>.lock` 의 OS 파일 잠금
+    (folder_lock.hold — 잠금 파일은 남는다). 전에는 프로세스 안의 잠금뿐이라, 같은 데이터 폴더를 쓰는 서버 둘(또는 서버와 도구)이
+    같은 옛 파일을 읽고 각자 바꿔 끼워 한쪽이 더하거나 고친 카메라가 조용히 사라졌다(5차 전체 리뷰 P2-04 — 프로젝트 목록
+    `projects._register` 와 같은 일). 다른 쪽이 쥐었으면 `EDIT_WAIT_S` 까지 다시 해 보고, 그래도 못 쥐면 `CameraFileBusy`."""
+    from .folder_lock import FolderBusy, hold
+
+    lock = path.with_name(path.name + ".lock")
+    with _EDIT_LOCK, ExitStack() as stack:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + EDIT_WAIT_S
+        busy = (f"다른 프로그램(다른 검수 서버·도구)이 카메라 등록 파일 {path.name} 을 고치는 중입니다 — 아무것도 바꾸지 "
+                "않았습니다. 잠시 뒤 다시 하세요.")
+        while True:
+            try:
+                stack.enter_context(hold(lock, busy))
+                break
+            except FolderBusy:
+                if time.monotonic() >= deadline:
+                    raise CameraFileBusy(busy) from None
+                time.sleep(0.05)
+        yield
 _TOP_CAMERAS = re.compile(r"^cameras\s*:\s*(#.*)?$")
 
 
@@ -267,7 +299,7 @@ def add_camera(path: Path, key: str, attrs: dict, *, backup_dir: Path | None = N
     """
     key, written = _new_camera_fields(key, attrs)
 
-    with _EDIT_LOCK:
+    with _edit_lock(path):
         # read_text 는 CRLF 를 LF 로 바꿔 읽는다 — 바이트로 읽어야 다시 쓸 때 기존 줄끝이 그대로 남는다
         old = path.read_bytes().decode("utf-8") if path.exists() else ""
         before = load_cameras(path)                    # 깨진 파일이면 ValueError — 손대지 않는다
@@ -308,7 +340,7 @@ def remove_cameras(path: Path, keys: list[str], *, backup_dir: Path | None = Non
     keys = list(dict.fromkeys(str(k or "").strip() for k in keys))
     if not keys:
         raise ValueError("지울 카메라를 고르지 않았습니다")
-    with _EDIT_LOCK:
+    with _edit_lock(path):
         if not path.exists():
             raise CameraMissing(f"등록 파일이 없습니다: {path}")
         old = path.read_bytes().decode("utf-8")        # 줄끝·BOM 을 그대로 두려고 바이트로 (add_camera 와 같다)
@@ -471,7 +503,7 @@ def edit_camera(path: Path, key: str, values: dict, *, new_key: str | None = Non
         new_key = None
     if new_key is not None and (why := key_problem(new_key)):
         raise ValueError(why)
-    with _EDIT_LOCK:
+    with _edit_lock(path):
         if not path.exists():
             raise CameraMissing(f"등록 파일이 없습니다: {path}")
         old = path.read_bytes().decode("utf-8")        # 줄끝·BOM 을 그대로 두려고 바이트로
@@ -564,7 +596,7 @@ def set_splits(path: Path, splits: dict[str, str | None], *, backup_dir: Path | 
         if s is not None and s not in SPLITS:
             raise ValueError(f"split 은 비우거나 {'|'.join(SPLITS)} (지금 {s!r})")
         want[key] = s
-    with _EDIT_LOCK:
+    with _edit_lock(path):
         if not path.exists():
             raise CameraMissing(f"등록 파일이 없습니다: {path}")
         old = path.read_bytes().decode("utf-8")        # 줄끝·BOM 을 그대로 두려고 바이트로

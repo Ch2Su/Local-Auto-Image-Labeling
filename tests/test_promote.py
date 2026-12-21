@@ -62,7 +62,7 @@ def test_stopping_twice_never_loses_the_operating_weights(cfg, run):
     assert cfg.weights.with_name("best.prev.pt").read_bytes() == b"operating"
 
 
-def wsl(cfg, run, monkeypatch, stopped: bool, borrowed: bool = False) -> dict:
+def wsl(cfg, run, monkeypatch, stopped: bool, borrowed: bool = False, names: list[str] | None = None) -> dict:
     settings = SimpleNamespace(distro="T", python="py", project="/runs", dataset="/data", name="visible", workers=1,
                                cache="ram", stop_file=run.parent / "STOP", cmd=lambda *a: list(a),
                                unc=lambda p: run if p == "/runs/visible" else Path(p))
@@ -75,7 +75,8 @@ def wsl(cfg, run, monkeypatch, stopped: bool, borrowed: bool = False) -> dict:
                         lambda cfg, store: SimpleNamespace(summary=lambda: "요약", val_borrowed=borrowed))
     # 복사한 사본을 WSL 안에서 재는 단계 — Windows 쪽 세트(여기서는 없음)와 같은 값을 돌려준다
     monkeypatch.setattr(wsl_train, "wsl_dataset_record",
-                        lambda s, save=False: {**trainer.dataset_record(cfg.dataset), "val_borrowed": borrowed},
+                        lambda s, save=False: {**trainer.dataset_record(cfg.dataset), "val_borrowed": borrowed,
+                                               **({"names": names} if names else {})},
                         raising=False)
     monkeypatch.setattr(wsl_train, "_read_metrics", lambda run_dir: {})
     tail = f"RESULT_DIR=/runs/visible\nSTOPPED={int(stopped)}\n"
@@ -124,8 +125,25 @@ def train_wsl():
     return mod
 
 
-def stop_during(kind: str, run: Path, epoch: int, epochs: int) -> dict:
-    """epoch(0부터) 의 배치 도중에 중단을 요청하고 그 epoch 의 검증·저장 뒤(on_fit_epoch_end)까지 간 상태."""
+BATCHES = 4                                                              # 한 epoch 의 배치 수(대역)
+
+
+def ultralytics_epoch(model: FakeModel, fake, batches: int = BATCHES) -> int:
+    """Ultralytics 8.4.228 `engine/trainer.py` `_do_train` 의 한 epoch 콜백 순서 — 배치마다 `on_train_batch_end` 뒤 `if self.stop: break`
+    (배치 도중에 끊긴다), 그 뒤 `on_train_epoch_end`, 검증·저장, `on_fit_epoch_end`. 배운 배치 수를 돌려준다."""
+    done = 0
+    for _ in range(batches):
+        done += 1
+        model.fire("on_train_batch_end", fake)
+        if fake.stop:
+            break
+    model.fire("on_train_epoch_end", fake)
+    model.fire("on_fit_epoch_end", fake)
+    return done
+
+
+def stop_during(kind: str, run: Path, epoch: int, epochs: int) -> tuple[dict, int]:
+    """epoch(0부터) 의 첫 배치부터 중단을 요청한 채 그 epoch 을 돌리고 최종 검증(on_fit_epoch_end 한 번 더)까지 간 상태와 배운 배치 수."""
     model = FakeModel()
     (run / "weights" / "last.pt").write_bytes(b"last")
     (run / "weights" / "resume.pt").unlink()
@@ -137,17 +155,19 @@ def stop_during(kind: str, run: Path, epoch: int, epochs: int) -> dict:
         state = {"stopped": False, "snapped": False, "snapshot": None}
         train_wsl().attach(model, stop_file, state)
     fake = SimpleNamespace(stop=False, epoch=epoch, epochs=epochs, last=str(run / "weights" / "last.pt"))
-    model.fire("on_train_batch_end", fake)
-    assert fake.stop and state["stopped"]                                # 요청은 받았다
-    model.fire("on_fit_epoch_end", fake)
+    done = ultralytics_epoch(model, fake)
+    assert fake.stop                                                     # 요청은 받았다 — 그 epoch 이 끝나면 멈춘다
     model.fire("on_fit_epoch_end", fake)                                 # final_eval 이 한 번 더 부른다
-    return state
+    return state, done
 
 
 @pytest.mark.parametrize("kind", ["windows", "wsl"])
 def test_a_stop_in_the_last_epoch_is_a_finished_training(cfg, run, kind):
-    """마지막 epoch 에서 멈추면 이어 붙일 것이 없어 스냅샷을 안 남긴다 — '멈춘 학습' 으로 두면 승격도 이어하기도 안 됐다."""
-    state = stop_during(kind, run, epoch=99, epochs=100)
+    """마지막 epoch 에서 멈추면 이어 붙일 것이 없어 스냅샷을 안 남긴다 — '멈춘 학습' 으로 두면 승격도 이어하기도 안 됐다. **그 epoch 은
+    남은 배치까지 다 돈다**(2026-12-21 5차 전체 리뷰 P1-01 — 8.4.228 은 배치 도중에 끊어, 2배치 중 1배치만 배운 학습이 '끝난 학습' 으로
+    운영 가중치가 됐다)."""
+    state, done = stop_during(kind, run, epoch=99, epochs=100)
+    assert done == BATCHES                                               # 남은 배치를 건너뛰지 않았다
     assert state["stopped"] is False and state["snapshot"] is None
     assert not (run / "weights" / "resume.pt").exists()
     (run / "weights" / "resume.pt").write_bytes(b"from an earlier stop")
@@ -158,7 +178,8 @@ def test_a_stop_in_the_last_epoch_is_a_finished_training(cfg, run, kind):
 
 @pytest.mark.parametrize("kind", ["windows", "wsl"])
 def test_a_stop_before_the_last_epoch_is_still_a_stopped_training(cfg, run, kind):
-    state = stop_during(kind, run, epoch=49, epochs=100)
+    state, done = stop_during(kind, run, epoch=49, epochs=100)
+    assert done == 1                                                     # 마지막이 아니면 전처럼 다음 배치 경계에서 멈춘다
     assert state["stopped"] is True and (run / "weights" / "resume.pt").read_bytes() == b"last"
     out = finish(cfg, run, stopped=state["stopped"])
     assert cfg.weights.read_bytes() == b"operating" and out["promoted"] is False
@@ -211,6 +232,7 @@ def test_a_training_that_borrowed_val_keeps_the_operating_weights(cfg, store, ad
             return SimpleNamespace(save_dir=str(run), results_dict={})
 
     monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FakeYOLO))
+    monkeypatch.setattr(trainer, "model_problem", lambda best, names: None)    # best.pt 는 가짜 바이트 — 클래스 검사는 아래 따로
     out = trainer.train(cfg, store)
     assert cfg.weights.read_bytes() == b"operating" and not cfg.weights.with_name("best.prev.pt").exists()
     assert (out["promoted"], out["stopped_early"]) == (False, False)
@@ -295,3 +317,145 @@ def test_wsl_stop_request_survives_a_stop_file_it_cannot_write(cfg, run, monkeyp
     monkeypatch.setattr(wsl_train, "_stream", stream)
     out = wsl_train.train(cfg, None, SimpleNamespace(cancel_requested=False))
     assert out["stopped_early"] is True and "STOP 파일을 아직 못 만들었습니다" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- 2026-12-21 5차 전체 리뷰
+
+def checkpoint(path: Path, names: dict) -> Path:
+    """아주 작은 진짜 검출 체크포인트(가중치는 무작위) — `classmap.read_model_info` 가 읽는다(test_project_classes 와 같은 꼴)."""
+    import torch
+    from ultralytics.nn.tasks import DetectionModel
+
+    model = DetectionModel("yolo26n.yaml", nc=len(names), verbose=False)
+    model.names = dict(names)
+    torch.save({"model": model, "ema": None, "train_args": {"task": "detect"}}, path)
+    return path
+
+
+def data_yaml(cfg, names: list[str]) -> None:
+    """학습한 세트의 data.yaml — `_finish` 가 여기의 클래스 이름과 best.pt 를 견준다."""
+    import yaml
+
+    cfg.dataset.mkdir(parents=True, exist_ok=True)
+    (cfg.dataset / "data.yaml").write_text(yaml.safe_dump({"names": dict(enumerate(names))}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("override, word", [({"single_cls": True}, "single_cls"), ({"save": False}, "save: false")])
+def test_settings_that_lose_the_classes_or_the_weights_stop_before_the_set_is_built(cfg, store, override, word):
+    """P1-02·P3-03 — `single_cls` 는 모든 클래스를 하나('item')로 배워 프로젝트와 이어지는 클래스가 없는 가중치를 만들었고, `save: false` 는
+    last.pt·best.pt·resume.pt 를 남기지 않아 정상 중단·이어하기가 FileNotFoundError 로 깨졌다. 둘 다 세트를 만들기 전에 멈춘다(WSL 도
+    같은 `train_args` 를 지난다)."""
+    cfg.raw.setdefault("train", {})["overrides"] = dict(override)
+    with pytest.raises(RuntimeError, match=word):
+        trainer.train(cfg, store)
+    assert not cfg.dataset.exists()
+    with pytest.raises(RuntimeError, match=word):
+        trainer.train_args(cfg, "-")
+    cfg.raw["train"]["overrides"] = {"single_cls": False, "save": True}           # 기본값을 적은 것은 지나간다
+    assert trainer.train_args(cfg, "-")["save"] is True
+
+
+def test_a_model_that_lost_the_project_classes_is_never_promoted(cfg, run, monkeypatch, capsys):
+    """P1-02 — 학습이 끝나도 best.pt 의 클래스가 학습한 세트와 다르면(`{0: 'item'}`) 운영 가중치로 올리지 않는다. 운영 가중치가 아직 없어도
+    — 이어지는 클래스가 없는 가중치로는 자동 라벨링이 아무것도 못 한다. Windows(`_finish`)·WSL(`wsl_train.train`) 둘 다."""
+    best = run / "weights" / "best.pt"
+    checkpoint(best, {0: "item"})
+    data_yaml(cfg, ["car", "person"])
+    out = finish(cfg, run, stopped=False)
+    assert out["promoted"] is False and "item" in out["model_problem"] and cfg.weights.read_bytes() == b"operating"
+    assert "바꾸지 않았습니다" in capsys.readouterr().out
+    cfg.weights.unlink()
+    out = finish(cfg, run, stopped=False)
+    assert out["promoted"] is False and not cfg.weights.exists()
+    out = wsl(cfg, run, monkeypatch, stopped=False, names=["car", "person"])
+    assert out["promoted"] is False and not cfg.weights.exists()
+
+    checkpoint(best, {0: "car", 1: "person"})                                    # 같은 클래스면 그대로 올린다
+    out = wsl(cfg, run, monkeypatch, stopped=False, names=["car", "person"])
+    assert out["promoted"] is True and "model_problem" not in out and cfg.weights.read_bytes() == best.read_bytes()
+    cfg.weights.unlink()
+    out = finish(cfg, run, stopped=False)
+    assert out["promoted"] is True and cfg.weights.exists()
+    best.write_bytes(b"not a checkpoint")                                        # 못 읽는 best.pt 도 올리지 않는다
+    out = trainer.promote_if_finished(best, cfg, stopped=False, names=["car", "person"])
+    assert out["promoted"] is False and "읽지 못했습니다" in out["model_problem"]
+
+
+def test_a_finished_run_drops_its_old_snapshot_even_if_promotion_fails(cfg, run, monkeypatch):
+    """P2-06 — 멈췄다 이어서 끝까지 간 학습은 처음 멈출 때의 resume.pt 를 치운다. 전에는 운영 가중치를 올린 **뒤에** 치워, 올리다 실패하면
+    (파일이 잠김·디스크 참) 스냅샷이 남아 끝난 학습이 그 epoch 부터 '이어서 학습' 대상으로 떴다."""
+    def locked(best, cfg):
+        raise PermissionError("운영 가중치를 다른 프로그램이 쥐고 있다")
+
+    monkeypatch.setattr(trainer, "promote_weights", locked)
+    with pytest.raises(PermissionError):
+        finish(cfg, run, stopped=False)
+    assert not (run / "weights" / "resume.pt").exists()
+    (run / "weights" / "resume.pt").write_bytes(b"snapshot")
+    out = trainer._finish(cfg, SimpleNamespace(save_dir=str(run), results_dict={}), {"stopped": True, "snapshot": None}, {})
+    assert out["promoted"] is False and (run / "weights" / "resume.pt").exists()  # 멈춘 학습의 스냅샷은 그대로 — 이어할 수 있다
+
+
+def hold_set_lock(cfg):
+    """다른 프로세스가 세트 잠금을 쥔 흉내 — 다른 스레드가 같은 잠금 파일을 따로 열어 잠근다(OS 잠금은 열기마다다 — folder_lock.py)."""
+    import threading
+
+    from autolabel.folder_lock import hold
+
+    held, release = threading.Event(), threading.Event()
+
+    def other() -> None:
+        cfg.dataset.parent.mkdir(parents=True, exist_ok=True)
+        with hold(trainer._beside(cfg.dataset, "lock"), "busy"):
+            held.set()
+            release.wait(20)
+
+    th = threading.Thread(target=other, daemon=True)
+    th.start()
+    assert held.wait(10)
+    return release, th
+
+
+@pytest.mark.parametrize("where", ["server", "cli"])
+def test_a_training_that_cannot_start_leaves_the_stop_file_alone(cfg, store, tmp_path, monkeypatch, where):
+    """P2-07 — 정지 파일(runs/STOP)은 프로젝트가 여럿이어도 하나다. 전에는 학습 버튼·`labeler.py train` 이 시작하자마자 그것을 '지난 학습의
+    잔재' 로 지웠는데, 세트 잠금을 다른 학습이 쥐고 있어 시작도 못 하는(FolderBusy) 둘째 학습이 첫째 학습을 멈추려고 만든 STOP 을
+    먼저 지웠다. 이제 세트 잠금을 쥔 뒤에만 지운다."""
+    from autolabel import cli, stopper
+
+    stop = tmp_path / "runs" / "STOP"
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(stopper, "stop_file", lambda: stop)
+    stop.write_text("첫째 학습을 멈춰 달라", encoding="utf-8")
+    release, th = hold_set_lock(cfg)
+    try:
+        if where == "server":
+            from fastapi.testclient import TestClient
+
+            from autolabel.server import create_app
+
+            with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860") as c:
+                job = c.post("/api/jobs/train", json={}).json()
+                for _ in range(1500):
+                    got = c.get(f"/api/jobs/{job['id']}").json()
+                    if got["status"] != "running":
+                        break
+                    th.join(0.02)
+                assert got["status"] == "error" and "다른 학습" in got["error"]
+        else:
+            from autolabel.folder_lock import FolderBusy
+
+            monkeypatch.setattr(cli, "_setup", lambda args: (cfg, store))
+            monkeypatch.setattr(stopper.StopSignal, "install", lambda self: self)    # 시험 프로세스의 SIGTERM 은 건드리지 않는다
+            with pytest.raises(FolderBusy):
+                cli.cmd_train(SimpleNamespace(epochs=None))
+        assert stop.read_text(encoding="utf-8") == "첫째 학습을 멈춰 달라"        # 도는 학습이 볼 STOP 이 남았다
+    finally:
+        release.set()
+        th.join(10)
+    sig = stopper.StopSignal(clear_now=False)
+    assert stop.exists() and sig() is True                                        # 만들기만으로는 지우지 않는다
+    sig.finish()
+    assert stop.exists()                                                          # 시작하지 않은 학습은 끝날 때도 안 지운다
+    sig.start()
+    assert not stop.exists()                                                      # 잠금을 쥔 뒤(start)에 지난 학습의 잔재를 지운다

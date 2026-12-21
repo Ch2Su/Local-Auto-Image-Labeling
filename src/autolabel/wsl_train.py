@@ -300,18 +300,25 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
     읽기는 별도 스레드로 해서, 출력이 뜸한 동안에도 중단 요청을 0.5초 안에 본다.
     keep_cancel 을 주면 중단을 요청한 뒤 출력이 끝날 때까지(= 프로세스가 끝날 때까지) 약 0.5초마다 부른다
     — 막 시작한 쪽이 요청(WSL 의 STOP 파일)을 지워 버릴 수 있어서 다시 세우는 데 쓴다.
+    읽는 스레드가 예외로 멈춰도 끝 표시(None)는 넣는다 — 전에는 안 넣어 아래 고리가 프로세스가 끝난 뒤에도 영영 돌았고 작업이
+    '진행 중' 으로 남아 GPU 자리를 쥐었다(5차 전체 리뷰 P2-10). 그때는 알리고 프로세스가 끝날 때까지 중단을 받으며 기다린다.
     """
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=_ENV, creationflags=_NO_WINDOW)
     q: queue.Queue = queue.Queue()
+    failed: list[BaseException] = []
 
     def reader() -> None:
-        while True:
-            chunk = proc.stdout.read1(8192)
-            if not chunk:
-                break
-            q.put(chunk)
-        q.put(None)
+        try:
+            while True:
+                chunk = proc.stdout.read1(8192)
+                if not chunk:
+                    break
+                q.put(chunk)
+        except BaseException as exc:           # 읽기 오류 — 아래 고리가 알린다
+            failed.append(exc)
+        finally:
+            q.put(None)
 
     threading.Thread(target=reader, daemon=True).start()
     # 한글이 청크 경계에서 잘려도 깨지지 않게 증분 디코더를 쓴다.
@@ -319,6 +326,20 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
     tail = ""
     cancelled = False
     kept = 0.0
+
+    def check_cancel() -> None:
+        nonlocal cancelled, kept
+        if job is not None and job.cancel_requested and not cancelled:
+            cancelled = True
+            kept = time.monotonic()
+            if on_cancel is not None:
+                on_cancel()
+            else:
+                proc.terminate()
+        elif cancelled and keep_cancel is not None and time.monotonic() - kept >= 0.5:
+            kept = time.monotonic()
+            keep_cancel()
+
     while True:
         try:
             chunk = q.get(timeout=0.5)
@@ -331,20 +352,19 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
             sys.stdout.write(text)
             sys.stdout.flush()
             tail = (tail + text)[-20000:]
-        if job is not None and job.cancel_requested and not cancelled:
-            cancelled = True
-            kept = time.monotonic()
-            if on_cancel is not None:
-                on_cancel()
-            else:
-                proc.terminate()
-        elif cancelled and keep_cancel is not None and time.monotonic() - kept >= 0.5:
-            kept = time.monotonic()
-            keep_cancel()
+        check_cancel()
     rest = dec.decode(b"", final=True)
     if rest:
         sys.stdout.write(rest)
         tail = (tail + rest)[-20000:]
+    if failed:
+        exc = failed[0]
+        sys.stdout.write(f"\n[경고] WSL 출력을 더 읽지 못했습니다({type(exc).__name__}: {exc}) — 프로세스가 끝날 때까지 기다립니다"
+                         "(중단은 그대로 받습니다).\n")
+        sys.stdout.flush()
+        while proc.poll() is None:
+            check_cancel()
+            time.sleep(0.5)
     return proc.wait(), tail, cancelled
 
 
@@ -513,7 +533,9 @@ def _train_locked(cfg: Config, store: Store, job, s: WslSettings, resume: bool) 
         # 학습 폴더의 기록(학습을 시작할 때 train_wsl.py 가 옮겨 둔 것)과 **지금 WSL 사본**을 다시 잰 값을 견준다 — 클래스가 다르면
         # 막고, 그림·라벨만 다르면 경고한다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(2026-12-13 후속 리뷰 P2)
         print(f"\nWSL 사본({s.dataset})을 다시 재어 이 학습을 시작할 때의 기록과 견줍니다 ...", flush=True)
-        borrowed = check_resume_record(_run_record(point.run_dir), wsl_dataset_record(s), ckpt=point.ckpt)
+        now = wsl_dataset_record(s)
+        borrowed = check_resume_record(_run_record(point.run_dir), now, ckpt=point.ckpt, run_dir=point.run_dir)
+        names = now.get("names")
         args = [s.python, to_linux(SCRIPT_TRAIN), "--project", s.project,
                 "--name", point.run_dir.name, "--resume", "--workers", str(s.workers)]
     else:
@@ -530,6 +552,7 @@ def _train_locked(cfg: Config, store: Store, job, s: WslSettings, resume: bool) 
         if copy is None:
             return {"stopped_early": True, "note": "복사 중에 중단했습니다.", "where": "wsl"}
         borrowed = bool(report.val_borrowed or copy.get("val_borrowed"))
+        names = copy.get("names")
 
     def request_stop() -> None:
         print(f"\n[중단] WSL 쪽에 {s.stop_file} 를 만듭니다. "
@@ -578,7 +601,8 @@ def _train_locked(cfg: Config, store: Store, job, s: WslSettings, resume: bool) 
 
     # 사람이 멈춘 학습·val 을 train 에서 빌린 학습은 운영 가중치가 있으면 올리지 않는다 (2026-11-16·2026-12-13 사용자 결정) — 규칙은
     # trainer.promote_if_finished 한 곳
-    promotion = promote_if_finished(run_dir / "weights" / "best.pt", cfg, stopped, borrowed=borrowed)
+    # 올리기 전에 best.pt 가 이 세트의 클래스를 배운 검출 모델인지 본다(model_problem — 5차 전체 리뷰 P1-02)
+    promotion = promote_if_finished(run_dir / "weights" / "best.pt", cfg, stopped, borrowed=borrowed, names=names)
     snap = run_dir / "weights" / "resume.pt"
     _resume_cache.clear()        # 방금 체크포인트가 바뀌었다
     return {

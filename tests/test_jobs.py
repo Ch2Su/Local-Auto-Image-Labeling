@@ -42,7 +42,7 @@ def run_job(steps) -> list[str]:
                 out.write(step)         # 작업이 print 한 것과 같다 — pytest 가 테스트마다 sys.stdout 을 갈아서 직접 쓴다
         return {}
 
-    job = man.start("tidy", work)
+    job = man.start("train", work)          # 중단을 받는 종류(jobs.STOPPABLE) — 아래 cancel 이 그 안내를 남긴다
     wait(job)
     assert job.status == "done", job.error
     return list(job.log)
@@ -79,10 +79,51 @@ def test_cancel_reports_the_flag_and_refuses_finished_jobs():
         seen.append(job.cancel_requested)
         return {}
 
-    job = man.start("tidy", work)
+    job = man.start("train", work)
     wait(job)
     assert seen == [True] and man.cancel(job.id) is False and man.cancel(999) is False
     assert job.log.count(NOTICE) == 1
+
+
+def test_only_trainings_take_a_stop_request():
+    """2026-12-21 5차 전체 리뷰 P2-08 — 중단을 보는 작업은 학습·이어 학습(Windows·WSL)뿐이다. 다른 작업(자동 라벨링·정리 등)의 중단을
+    받아 '중단 요청' 을 로그에 남기고 200 으로 답하면 아무 일도 없이 끝까지 돌았다 — 이제 거절한다(서버는 409, test_server 쪽)."""
+    import autolabel.jobs as jobs_mod
+
+    assert jobs_mod.STOPPABLE == {"train", "resume", "train_wsl", "resume_wsl"}
+    man = JobManager()
+    got: list = []
+
+    def work(job) -> dict:
+        got.append((man.cancel(job.id), job.cancel_requested))
+        return {}
+
+    job = man.start("predict", work)
+    wait(job)
+    assert got == [(False, False)] and NOTICE not in job.log
+
+
+def test_job_numbers_do_not_restart_when_the_server_restarts(monkeypatch):
+    """P2-09 — 작업·대기열 번호가 서버를 켤 때마다 1 부터라, 다시 켠 뒤 옛 탭이 지켜보던 번호가 새 서버의 다른 작업을 가리켰다(로그·
+    [중단]·대기열 취소가 엉뚱한 작업에). 이제 켠 때(ms)에서 시작해 앞 서버가 쓴 번호보다 크다."""
+    import autolabel.jobs as jobs_mod
+
+    from types import SimpleNamespace
+
+    clock = iter([1_766_300_000.000, 1_766_300_000.002, 1_766_300_060.0, 1_766_300_060.0])
+    # jobs 모듈의 time 만 갈아 낀다(전역 time.time 을 갈면 다른 스레드의 시계까지 이 목록을 먹는다)
+    monkeypatch.setattr(jobs_mod, "time", SimpleNamespace(time=lambda: next(clock)))
+    old = JobManager()                                    # 앞 서버
+    first = old.start("predict", lambda j: {})
+    wait(first)
+    second = old.start("predict", lambda j: {})
+    wait(second)
+    new = JobManager()                                    # 1분 뒤 다시 켠 서버
+    fresh = new.start("predict", lambda j: {})
+    wait(fresh)
+    assert first.id >= 1_766_300_000_000 and second.id == first.id + 1
+    assert fresh.id > second.id and new.get(first.id) is None and new.get(second.id) is None
+    assert new._next_qid > old._next_qid
 
 
 def test_idle_refuses_while_a_job_runs_and_holds_new_jobs_back():

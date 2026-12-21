@@ -466,8 +466,21 @@ function capFlushKeep() {
   C.keepDirty = false;
   const drop = [];
   for (const f of C.frames) if (!f.k) drop.push(f.i);
-  api(`/api/capture/${C.cur.sid}/state`, { method: "PUT", body: { drop, upto: C.frames.length } })
-    .catch((err) => { if (err.status !== 404) console.warn("넣기/빼기를 남기지 못했습니다", err); });
+  // run — 이 빼기 목록을 고른 뽑기. 그사이 다른 탭이 다시 뽑았으면 서버가 409(run)로 막고 그 영상을 다시 연다(5차 전체 리뷰 P1-04)
+  const sid = C.cur.sid;
+  api(`/api/capture/${sid}/state`, { method: "PUT", body: { drop, upto: C.frames.length, run: C.cur.run } })
+    .catch((err) => {
+      if (capRunChanged(err, sid)) return;
+      if (err.status !== 404) console.warn("넣기/빼기를 남기지 못했습니다", err);
+    });
+}
+
+/** 넣기·빼기 남기기가 '그사이 다시 뽑았다'(409 + run)로 막혔으면 그 영상을 다시 열고 참 — 옛 번호로 고른 것은 버린다. */
+function capRunChanged(err, sid) {
+  if (!err || err.status !== 409 || !err.data || typeof err.data.run !== "number") return false;
+  toast(err.message, true);
+  if (C.cur && C.cur.sid === sid && err.data.run !== C.cur.run) capOpen(sid).catch(() => {});
+  return true;
 }
 
 /** 고친 시작 시각을 기다리지 않고 바로 남긴다(다른 영상을 열거나 보기를 떠날 때). */
@@ -513,7 +526,8 @@ async function capCommit() {
   C.committing = true;
   capRenderCommit();
   try {
-    const r = await api(`/api/capture/${sid}/commit`, { method: "POST", body: { camera: cam || null, start: start || null, keep } });
+    const r = await api(`/api/capture/${sid}/commit`,
+      { method: "POST", body: { camera: cam || null, start: start || null, keep, run: C.cur.run } });
     capShowResult(r, name);
     // 넣는 사이 다른 영상을 열었으면 그 화면은 그대로 둔다(전에는 새로 연 세션까지 비웠다)
     if (C.cur && C.cur.sid === sid) capReset();
@@ -522,7 +536,7 @@ async function capCommit() {
     // 라벨링 쪽 숫자·목록 (미라벨이 늘었다)
     try { await loadState(); await loadImageList(); } catch { /* 라벨링으로 가면 다시 받는다 */ }
   } catch (err) {
-    toast(err.message, true);
+    if (!capRunChanged(err, sid)) toast(err.message, true);
     if (err.status === 404) capGone(sid, err.message);
   } finally {
     C.committing = false;

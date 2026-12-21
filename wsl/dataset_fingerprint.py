@@ -28,6 +28,8 @@ RUN_RECORD = "dataset_fingerprint.json"     # trainer.RUN_DATASET 과 같은 이
 RECORD_VERSION = 3                          # trainer.RECORD_VERSION
 SET_DIRS = ("images", "labels", "ignore")   # trainer._SET_DIRS (ignore 는 masks.IGNORE_DIR)
 CACHE_SUFFIXES = (".npy", ".cache")         # 학습 캐시 — 학습이 만들고 지운다
+# Ultralytics 가 그림으로 읽는 확장자(`ultralytics.data.utils.IMG_FORMATS`, 8.4.228) — 빌린 val 판정(`_pictures`)이 센다. trainer._PICTURE_FORMATS 와 같게
+PICTURE_FORMATS = frozenset({"avif", "bmp", "dng", "heic", "heif", "jp2", "jpeg", "jpg", "mpo", "png", "tif", "tiff", "webp"})
 
 
 def _file_sha256(path: Path) -> str:
@@ -96,8 +98,15 @@ def _foreign_path(root: Path) -> str | None:
     return text.replace("\\", "/").rstrip("/")
 
 
+def _is_picture(name: str) -> bool:
+    _, dot, ext = name.rpartition(".")
+    return bool(dot) and ext.lower() in PICTURE_FORMATS
+
+
 def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str]:
-    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름."""
+    """그 분할이 가리키는 그림의 파일 이름 — 폴더면 그 아래의 그림, `.txt` 목록이면 적힌 이름. **Ultralytics 가 그림으로 읽는 확장자만**
+    센다(`PICTURE_FORMATS` — 그림이 아닌 파일 하나(`desktop.ini`)가 val 에 들면 'val 이 모두 train 에 있다' 가 거짓이 돼 빌린 val 을 못 알아봤다,
+    2026-12-21 5차 전체 리뷰 P2-02)."""
     out: set[str] = set()
     for entry in entries:
         if entry.endswith(".txt"):
@@ -109,7 +118,7 @@ def _pictures(root: Path, files: dict[str, Path], entries: list[str]) -> set[str
         else:
             head = "" if entry in ("", ".") else entry + "/"
             out |= {rel.rsplit("/", 1)[-1] for rel in files if rel.startswith("images/") and rel.startswith(head)}
-    return out
+    return {name for name in out if _is_picture(name)}
 
 
 def dataset_record(root: Path) -> dict:

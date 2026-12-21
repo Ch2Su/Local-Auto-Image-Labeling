@@ -53,7 +53,18 @@
     왔는지(원본 경로)는 일부러 보지 않는다 — 사본은 다시 만들 수 있고 지문이 학습 전에 어긋남을 잡으며, 프로젝트 폴더를 옮긴 뒤 막히지
     않게(2차 리뷰 P2-07, 사용자 결정 'P2-07 빼고').
   - **val 을 빌린 학습은 운영 가중치가 있으면 올리지 않는다**(`promote_if_finished(borrowed=)` — Windows·WSL 의 새 학습·이어 학습 모두,
-    이어 학습은 기록의 `val_borrowed` 를 따른다. 사용자 결정 2026-12-13).
+    이어 학습은 기록의 `val_borrowed` 를 따른다. 사용자 결정 2026-12-13). **한 번 빌렸으면 그 학습 폴더는 계속 빌린 것이다** — 이어 학습이
+    빌린 val 을 알아보면 학습 폴더에 `trainer.BORROWED_MARK`(`val_borrowed.mark`)를 남기고 `check_resume_record(run_dir=)` 가 그 뒤의 이어
+    학습마다 본다(5차 전체 리뷰 P2-01). 빌린 것인지 견주는 그림은 Ultralytics 가 읽는 형식만 센다(`trainer._PICTURE_FORMATS` ↔
+    `dataset_fingerprint.PICTURE_FORMATS` — `desktop.ini`·`Thumbs.db` 가 끼어 있다고 '다르다' 로 보지 않게, P2-02).
+  - **올리는 가중치는 프로젝트 클래스를 그대로 가져야 한다**(`trainer.model_problem` — `best.pt` 를 열어 `names` 가 세트의 클래스와
+    다르거나 못 열면 `promote_if_finished(names=)` 가 올리지 않고 `model_problem` 으로 알린다, P1-02). 클래스를 잃는 설정(`single_cls`)·
+    가중치를 안 남기는 설정(`save: false`)은 `train_args` 가 세트를 만들기 전에 막는다(P1-02·P3-03). 끝난 학습은 올리기 **전에** 옛 스냅숏을
+    치운다(`clear_stale_snapshot` — 올리기가 실패해도, P2-06).
+  - **마지막 epoch 안의 정지 파일은 그 epoch 을 끝까지 돌린다**(`attach_callbacks`·`train_wsl.attach` 의 `finishing` — 배치 사이에서 멈추면
+    끝난 학습으로 올라가는 `best.pt` 가 마지막 epoch 의 절반만 배운 가중치였다, P1-01). 그 앞 epoch 은 전처럼 배치 사이에서 멈춘다.
+  - **이어 학습이 시작도 못 하면 `results.csv` 를 되돌린다**(`restore_results_csv` — 체크포인트를 먼저 열고 그 뒤에 자르며, 학습이
+    예외로 끝나면 잘라 둔 줄을 다시 붙인다. Windows·WSL 둘 다, P3-04).
 - 학습 요약의 '분할마다 박스가 없는 클래스'(`trainer.BuildReport.class_gaps`)는 알리기만 한다(막지 않고 최소 박스 수 문턱도 없다).
 - **프로젝트마다 앱을 따로 만든다**(`server.create_multi_app`) — '현재 프로젝트' 를 서버에 하나 두고 바꾸는 방식은 쓰지 말 것(자동
   저장 때문에 탭 두 개가 엉뚱한 프로젝트에 저장한다). **GPU 작업(predict·train·resume·train_wsl·resume_wsl)은 프로젝트를 가로질러
@@ -133,6 +144,9 @@
   회전 그림**: JSON 크기가 원시 크기면 박스를 화면 좌표로 옮겨 넣고(`yolo_io.raw_to_display`), 정사각이라 어느 쪽에 그렸는지 가를 수
   없으면 넣지 않는다(P1-04). **YOLO 시드의 짝 라벨이 애매하면 넣지 않는다** — 한 라벨을 두 그림이 나눠 쓰거나(같은 이름·다른 확장자)
   `images→labels` 자리와 설정 자리에 다른 라벨이 둘 다 있으면 `bad_labels`(`ingest._unclear_seed_labels`·`yolo_io.label_candidates`, P2-02).
+- **새로 들이는 그림(스캔의 새 장·시드·웹 이미지 올리기)은 픽셀까지 풀어 본다**(`yolo_io.checked_image_size` — 헤더만 보면 뒤가 잘린
+  그림이 들어와 학습 세트 만들기·자동 라벨링에서야 깨졌다, 5차 전체 리뷰 P2-05. 한 장 30ms 남짓). 크기만 읽는 `image_size` 는 이미
+  든 장에만.
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버
@@ -171,6 +185,12 @@
   `JobManager.started_from` 의 작업으로 답한다 — id 없는 답을 내지 말 것(화면 `startJob` 은 id 가 없으면 작업 칸을 열지 않는다).
 - **작업 밖에서 작업 로그에 줄을 넣을 때는 `Job.say` 로**(그냥 붙이면 진행 표시줄의 다음 갱신이 지운다).
 - 끝난 작업은 새것부터 `jobs.KEEP_JOBS`(100) 개만 기억한다(`_forget_old` — 도는 작업·지금 작업은 남긴다, 2차 리뷰 P3-03).
+- **작업·대기열 번호는 서버를 켠 때(ms)에서 시작한다**(`jobs._id_base` — 1 부터면 다시 켠 뒤 옛 탭이 지켜보던 번호가 새 작업을 가리켰다,
+  5차 전체 리뷰 P2-09). 번호가 1 부터라고 가정하지 말 것.
+- **중단은 학습·이어 학습(`jobs.STOPPABLE` — Windows·WSL)만 받는다** — 다른 작업은 `cancel` 이 False, 서버 409(P2-08 — 받는 척만 하고
+  끝까지 돌았다). 중단을 보는 작업을 더하면 `STOPPABLE` 과 화면 `watchJob` 의 `stoppable` 을 함께.
+- **정지 파일(`runs/STOP`)은 학습이 세트 잠금을 쥔 뒤에 지운다**(`StopSignal(clear_now=False)` + `train(on_locked=stop.start)` — 잠금을
+  못 잡아 시작도 못 한 학습이 도는 학습의 정지 요청을 지웠다, P2-07). 끝날 때는 `stop.finish()` — 시작한 것만 지운다. 학습을 시작하는 새 길도.
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
 - GPU 작업이 도는 동안 예측 비교·SAM 은 CPU 로 돈다(`jobs.gpu_busy` — 시작할 때 `server.free_gpu()` 가 모든 탭의 모델을 내린다, 함정 9).
@@ -202,14 +222,21 @@
 ## 영상 캡처·카메라 — 요약 (전문 `docs/rules/capture.md`)
 
 - 영상 캡처는 **작업 큐를 쓰지 않는다**(학습 중에도 캡처). 세션 id 는 `SID_RE` 로만, 파일은 세션·번호로만 내준다.
+- **서버를 켤 때 세션 폴더를 함부로 지우지 않는다**(`capture._load` — 5차 전체 리뷰 P1-03·P2-03): 못 읽는 것(OSError)은 건드리지 않고, 깨졌거나
+  꼴이 다른 `session.json`(`_check_session`)은 `<sid>.broken` 으로 옮겨 두며, `session.json` 이 없거나 '올리는 중' 인 세션은 `STALE_S`(6시간)
+  넘게 손대지 않았을 때만 지운다. 목록에는 넣지 않는다.
+- **넣기·빼기 남기기는 화면이 고른 뽑기(`run`)를 싣는다** — 다르면 `capture.RunChanged`(409, 지금 `run`), 그림 주소의 `?r=` 이 다르면 409
+  (P1-04). run 을 안 싣는 옛 화면·도구는 전처럼. 영상 확인(`finish_upload`)이 뜻밖의 예외로 끝나도 세션을 치우고 500(P2-11).
+- **`cameras.yaml` 을 고치는 네 길은 옆 `cameras.yaml.lock` 의 OS 잠금을 쥔다**(`provenance._edit_lock` — 다른 프로세스가 쥐었으면
+  `EDIT_WAIT_S`(10초) 기다린 뒤 `CameraFileBusy`, 서버 409. 잠금 파일은 남는다, P2-04).
 - 카메라 등록·고치기·지우기는 `cameras.yaml` 을 다시 쓰지 않고 그 줄만 고친 뒤 다시 읽어 확인한다. **장소는 서버 로그·git 에 넣지 않는다**
   (화면에만 쓴다 — 테스트의 장소는 지어낸 것).
 - 카메라 키 바꾸기·몇 장 옮기기는 **DB 행이 없는 파일을 가리키는 때가 없게**(정리 뒤의 prune 이 라벨째 지운다). 몇 장 옮기기의 DB
   쓰기는 계획 때 본 분할을 같은 트랜잭션에서 다시 보고, **옮기는 장이 분할을 더해** 새 카메라가 두 분할에 걸치게 되면 아무것도 안
   바꾼다(`store.move_camera_rows(splits=)`, 3차 리뷰 P2-02 — 이미 두 분할에 걸친 카메라로 미배정 장을 옮기는 것은 계획처럼 된다, 4차
   리뷰). 라벨 파일도 카메라 폴더 밖을 가리키는 링크 너머면 옮기지 않는다(`camera_move.plan_move`). 카메라를 고른 채 기다리는
-  새 세션 종류를 만들면 `server._rename_sessions`·`upman` 두 곳에 넣을 것. `set_splits` 는 서버 API·잠금이 없다(서버에서 부르게 되면 잠금
-  둘과 `use["assigned"]` 검사를 함께).
+  새 세션 종류를 만들면 `server._rename_sessions`·`upman` 두 곳에 넣을 것. `set_splits` 는 서버 API·서버 잠금이 없다(등록 파일 잠금
+  `_edit_lock` 만 쥔다 — 서버에서 부르게 되면 서버 잠금 둘과 `use["assigned"]` 검사를 함께).
 
 ## 앱 밖에서 쓴 줄 — DB 무결성(스키마 4)
 
@@ -331,12 +358,14 @@
 | 단축키 처리기 | 단축키 전체 `KEY_SHEET` |
 | 화면 `workOpen` | 화면 `hcOpenFiltered`(같은 약속) |
 | 영상 캡처 API(`capture/…`·`state`·`jobs/predict`) | `tools/auto_capture.py` |
-| `trainer.py` 의 resume.pt 남기기·이어하기·`trim_results_csv`·`attach_callbacks` | `wsl/train_wsl.py` 의 같은 일·`trim_results_csv`·`attach`(Windows 코드를 import 하지 않는다 — 루트 함정 8) |
+| `trainer.py` 의 resume.pt 남기기·이어하기·`trim_results_csv`·`restore_results_csv`·`attach_callbacks`(마지막 epoch 의 `finishing`) | `wsl/train_wsl.py` 의 같은 일·`trim_results_csv`·`restore_results_csv`·`attach`(Windows 코드를 import 하지 않는다 — 루트 함정 8) (`test_promote`·`test_resume_dataset`) |
 | `eta.parse_mark`(`EPOCH_DONE=k/N`) | `wsl/train_wsl.py` 의 `mark_epochs` |
 | `trainer._SET_STEM`·`_DATASET_ENTRIES`(세트에 드는 이름)·`_CACHE_SUFFIXES` | `wsl/sync_guard.py` 의 `STEM`·`ENTRIES`·`CACHE_SUFFIXES` (`test_wsl_sync`) |
-| `trainer.dataset_record`·`_split_entries`·`_pictures`·`_class_names`·`RECORD_VERSION`·`RUN_DATASET` | `wsl/dataset_fingerprint.py`(WSL 사본을 잰다 — 프로젝트 코드를 import 하지 않는다)·`wsl/train_wsl.py` 의 `RUN_RECORD` (`test_resume_dataset`) |
+| `trainer.dataset_record`·`_split_entries`·`_pictures`(`_PICTURE_FORMATS`)·`_class_names`·`RECORD_VERSION`·`RUN_DATASET` | `wsl/dataset_fingerprint.py`(`PICTURE_FORMATS` — WSL 사본을 잰다, 프로젝트 코드를 import 하지 않는다)·`wsl/train_wsl.py` 의 `RUN_RECORD` (`test_resume_dataset`) |
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
+| `jobs.STOPPABLE` | 화면 `watchJob` 의 `stoppable`(`test_job_queue`) |
+| 영상 캡처의 `run`(`state`·`commit` 본문, 409 의 `run`) | 화면 `capFlushKeep`·`capCommit`·`capRunChanged`(`test_js_capture`)·`tools/auto_capture.py` |
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |
 | `jobs.from_queue`·`Job.brief`(`queued_id`·`status`·`error`) | 화면 `noteDequeued`(`test_job_queue`) |
 | 박스 저장의 409 `classes_changed`(`was`·`now`·`classes`) | 화면 `isClassChange`·`classChangeText`·`resolveConflict`(`test_js_conflict`) |

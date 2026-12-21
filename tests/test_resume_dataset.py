@@ -88,6 +88,8 @@ def fake_yolo(monkeypatch, run: Path, *, crash: bool):
             return SimpleNamespace(save_dir=str(run), results_dict={})
 
     monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FakeYOLO))
+    # best.pt 는 가짜 바이트다 — 승격 전 클래스 검사(model_problem, test_promote 가 본다)는 넘긴다
+    monkeypatch.setattr(trainer, "model_problem", lambda best, names: None)
 
 
 def record_of(run: Path) -> dict:
@@ -475,3 +477,118 @@ def test_wsl_resume_keeps_a_borrowed_val(cfg, run, monkeypatch, capsys):
     assert cfg.weights.read_bytes() == b"operating"
     assert (out["promoted"], out["val_borrowed"]) == (False, True)
     assert "빌린 학습" in capsys.readouterr().out
+
+
+# ---- 2026-12-21 5차 전체 리뷰 ------------------------------------------------------------------------------------------------------
+
+
+def test_a_resume_that_borrowed_val_keeps_the_run_borrowed_for_later_resumes(cfg, store, photos, lone, run, monkeypatch, capsys):
+    """P2-01 — 독립 val 로 시작한 학습 → 첫 이어 학습은 val 을 빌렸다(운영 가중치를 안 바꿈) → 둘째 이어 학습의 val 이 다시 독립이어도,
+    첫 이어 학습이 빌린 val 로 고른 best.pt 가 남아 있으니 운영 가중치로 올리지 않는다(전에는 시작 기록과 지금 세트만 봐서 올렸다).
+    학습 폴더의 `BORROWED_MARK` 로 이어진다 — Windows·WSL 둘 다."""
+    independent = then(val_borrowed=False)
+    (run / RUN_DATASET).write_text(json.dumps(independent), encoding="utf-8")
+    assert trainer.check_resume_record(independent, then(val_borrowed=True), run_dir=run) is True       # 첫 이어 학습 — 빌렸다
+    assert (run / trainer.BORROWED_MARK).exists()
+    assert trainer.check_resume_record(independent, then(val_borrowed=False), run_dir=run) is True      # 둘째 — 지금은 독립
+    assert trainer.check_resume_record(independent, then(val_borrowed=False)) is False                  # 폴더를 모르면 전과 같다
+
+    out, _ = wsl_resume(cfg, run, monkeypatch, then(val_borrowed=False))                              # WSL 의 둘째 이어 학습
+    assert cfg.weights.read_bytes() == b"operating" and (out["promoted"], out["val_borrowed"]) == (False, True)
+    (run / trainer.BORROWED_MARK).unlink()
+    out, _ = wsl_resume(cfg, run, monkeypatch, then(val_borrowed=True))                               # WSL 이 빌리면 표식을 남긴다
+    assert out["val_borrowed"] is True and (run / trainer.BORROWED_MARK).exists()
+    (run / trainer.BORROWED_MARK).unlink()
+
+    build_dataset(cfg, store)                                                    # Windows 이어 학습 — 지금 세트는 독립 val
+    trainer.record_run_dataset(run, {**trainer.dataset_record(cfg.dataset), "val_borrowed": False})
+    (run / trainer.BORROWED_MARK).write_text("앞 이어 학습이 빌렸다", encoding="utf-8")
+    out = resume_windows(cfg, store, run, monkeypatch)
+    assert cfg.weights.read_bytes() == b"operating" and (out["promoted"], out["val_borrowed"]) == (False, True)
+
+
+@pytest.mark.parametrize("stray", ["desktop.ini", "Thumbs.db", "notes.txt"])
+def test_a_stray_file_in_val_does_not_hide_a_borrowed_val(cfg, store, lone, stray):
+    """P2-02 — val 이 모두 train 에 있으면 빌린 val 이다. 그림이 아닌 파일 하나(탐색기가 남기는 `desktop.ini`)가 val 폴더에 들면
+    '모두 train 에 있다' 가 거짓이 돼 빌린 val 을 못 알아봤다. Ultralytics 가 그림으로 읽는 확장자만 센다 — Windows·WSL 둘 다."""
+    build_dataset(cfg, store)
+    (cfg.dataset / "images" / "val" / stray).write_text("[.ShellClassInfo]", encoding="utf-8")
+    assert trainer.dataset_record(cfg.dataset)["val_borrowed"] is True
+    assert load_script("dataset_fingerprint").dataset_record(cfg.dataset)["val_borrowed"] is True
+    shutil.copy2(next(p for p in (cfg.dataset / "images" / "val").iterdir() if p.suffix == ".jpg"),
+                 cfg.dataset / "images" / "val" / "other__0badcafe.JPG")         # train 에 없는 진짜 그림이면 빌린 것이 아니다
+    assert trainer.dataset_record(cfg.dataset)["val_borrowed"] is False
+    assert load_script("dataset_fingerprint").dataset_record(cfg.dataset)["val_borrowed"] is False
+
+
+def test_the_picture_formats_are_the_ones_ultralytics_reads():
+    from ultralytics.data.utils import IMG_FORMATS
+
+    assert trainer._PICTURE_FORMATS == set(IMG_FORMATS) == load_script("dataset_fingerprint").PICTURE_FORMATS
+
+
+def three_epochs(run: Path) -> str:
+    text = "epoch,metrics/mAP50-95(B)\n1,0.1\n2,0.2\n3,0.3\n"
+    (run / "results.csv").write_text(text, encoding="utf-8")
+    return text
+
+
+def test_a_resume_that_never_starts_keeps_the_whole_results_csv(cfg, store, photos, run, monkeypatch):
+    """P3-04 — 이어 학습은 체크포인트 뒤의 results.csv 행을 자른다(같은 번호를 다시 쓰니). 전에는 체크포인트를 열기 **전에** 잘라, 열지
+    못하거나 학습이 시작하다 멈추면 세 epoch 기록 가운데 하나만 남았다. 이제는 먼저 열고, 한 epoch 도 못 쓰고 멈추면 되돌린다."""
+    build_dataset(cfg, store)
+    trainer.record_run_dataset(run, trainer.dataset_record(cfg.dataset))
+    whole = three_epochs(run)
+    point = trainer.ResumePoint(ckpt=run / "weights" / "resume.pt", epoch=0, total_epochs=10, run_dir=run, kind="resume.pt")
+    monkeypatch.setattr(trainer, "find_resume_point", lambda cfg: point)
+
+    class Broken:
+        def __init__(self, *_a, **_k):
+            raise RuntimeError("체크포인트가 깨졌다")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=Broken))
+    with pytest.raises(RuntimeError, match="깨졌다"):
+        trainer.resume_train(cfg, store)
+    assert (run / "results.csv").read_text(encoding="utf-8") == whole
+
+    class FailsAtStart(FakeModel):
+        def __init__(self, *_a, **_k):
+            super().__init__()
+
+        def train(self, **_kw):
+            raise RuntimeError("CUDA 를 못 잡았다")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=FailsAtStart))
+    with pytest.raises(RuntimeError, match="CUDA"):
+        trainer.resume_train(cfg, store)
+    assert (run / "results.csv").read_text(encoding="utf-8") == whole
+
+    class LearnsOneEpoch(FailsAtStart):
+        def train(self, **_kw):
+            (run / "results.csv").write_text("epoch,metrics/mAP50-95(B)\n1,0.1\n2,0.25\n", encoding="utf-8")
+            raise RuntimeError("두 번째 epoch 에서 꺼졌다")
+
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=LearnsOneEpoch))
+    with pytest.raises(RuntimeError, match="꺼졌다"):
+        trainer.resume_train(cfg, store)
+    assert (run / "results.csv").read_text(encoding="utf-8").endswith("2,0.25\n")   # 새로 배운 기록은 그대로 둔다
+
+
+def test_train_wsl_opens_the_checkpoint_before_trimming_and_restores_like_windows(tmp_path):
+    """P3-04 의 WSL 쪽 — train_wsl.py 는 Windows 코드를 import 하지 않아 같은 일을 따로 한다. 체크포인트를 연 뒤에 자르고(글자로 본다),
+    되돌리기 함수는 Windows 것과 같게 움직인다."""
+    src = (ROOT / "wsl" / "train_wsl.py").read_text(encoding="utf-8")
+    resume_part = src.partition("    if args.resume:")[2].partition("    else:\n        opt = ")[0]
+    assert resume_part.index("model = YOLO(str(ckpt))") < resume_part.index("trim_results_csv(run_dir")
+    assert "restore_results_csv(run_dir, epoch + 1)" in resume_part
+    wsl_mod = load_script("train_wsl")
+    for fn in (trainer.restore_results_csv, wsl_mod.restore_results_csv):
+        run = tmp_path / fn.__module__
+        run.mkdir()
+        whole = three_epochs(run)
+        trim = trainer.trim_results_csv if fn is trainer.restore_results_csv else wsl_mod.trim_results_csv
+        assert trim(run, 1) == 2 and fn(run, 1) is True
+        assert (run / "results.csv").read_text(encoding="utf-8") == whole
+        assert trim(run, 1) == 2
+        (run / "results.csv").write_text("epoch,x\n1,0.1\n2,0.5\n", encoding="utf-8")   # 그 뒤 한 epoch 을 배웠다
+        assert fn(run, 1) is False and (run / "results.csv").read_text(encoding="utf-8").endswith("2,0.5\n")

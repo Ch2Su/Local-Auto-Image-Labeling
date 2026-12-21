@@ -195,17 +195,34 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
 
         model.add_callback("on_fit_epoch_end", _stop_at)
 
-    def _check(trainer) -> None:
-        if not trainer.stop and stop_file.exists():
-            trainer.stop = True
-            state["stopped"] = True
+    def _stop(trainer) -> None:
+        trainer.stop = True
+        state["stopped"] = True
+        if not state.get("finishing"):              # 마지막 epoch 이면 _check_batch 가 이미 알렸다
             print(f"\n[중단] {stop_file} 가 생겼습니다. 다음 배치에서 멈추고 "
                   "검증·저장합니다.", flush=True)
 
+    def _check_batch(trainer) -> None:
+        if trainer.stop or not stop_file.exists():
+            return
+        if trainer.epoch + 1 >= trainer.epochs:
+            # 마지막 epoch 은 남은 배치를 마치고 epoch 끝(_check_epoch)에서 멈춘다 — 배치 도중에 끊으면 아래 _snapshot 이 끝난
+            # 학습으로 쳐(STOPPED=0) 반쯤 배운 epoch 이 운영 가중치로 올라갔다(2026-12-21 5차 전체 리뷰 P1-01). 정지 파일은 그대로
+            # 먹는다 — 그 epoch 의 끝까지 기다릴 뿐이다. src/autolabel/trainer.py 의 attach_callbacks 와 같다(고치면 둘 다)
+            if not state.get("finishing"):
+                state["finishing"] = True
+                print(f"\n[중단] {stop_file} 가 생겼습니다. 마지막 epoch 이라 남은 배치를 마치고 끝냅니다.", flush=True)
+            return
+        _stop(trainer)
+
+    def _check_epoch(trainer) -> None:
+        if not trainer.stop and (state.get("finishing") or stop_file.exists()):
+            _stop(trainer)
+
     # 배치마다 봐야 반응이 빠르다. 진행 중이던 epoch 의 나머지는 건너뛰고 그 epoch 을
-    # 완료로 기록한다(검증·저장은 한다). 300 epoch 에서 한 epoch 일부는 무시할 만하다.
-    model.add_callback("on_train_batch_end", _check)
-    model.add_callback("on_train_epoch_end", _check)
+    # 완료로 기록한다(검증·저장은 한다). 300 epoch 에서 한 epoch 일부는 무시할 만하다. 마지막 epoch 만은 끝까지 돈다(위).
+    model.add_callback("on_train_batch_end", _check_batch)
+    model.add_callback("on_train_epoch_end", _check_epoch)
 
     def _snapshot(trainer) -> None:
         # save_model() 직후이자 final_eval() 이전 — last.pt 가 온전한 마지막 순간.
@@ -215,7 +232,8 @@ def attach(model, stop_file: Path, state: dict, stop_at: int | None = None) -> N
             return
         if trainer.epoch + 1 >= trainer.epochs:
             # 끝까지 간 학습은 이어 붙일 것이 없다. 마지막 epoch 에서 멈춘 것은 끝난 학습으로 친다 —
-            # STOPPED=1 로 두면 스냅샷도 없고 웹 UI 가 운영 가중치로도 안 올려, 승격도 이어하기도 안 되는 학습이 됐다.
+            # STOPPED=1 로 두면 스냅샷도 없고 웹 UI 가 운영 가중치로도 안 올려, 승격도 이어하기도 안 되는 학습이 됐다. 그 epoch 은
+            # 남은 배치까지 다 돈 것이다(위 _check_batch).
             # src/autolabel/trainer.py 의 attach_callbacks 와 같은 규칙이다(고치면 둘 다).
             state["stopped"] = False
             print("[중단] 마지막 epoch 이라 끝까지 간 학습으로 칩니다.", flush=True)
@@ -345,6 +363,29 @@ def trim_results_csv(run_dir: Path, keep_through: int) -> int:
     csv.write_text("\n".join([head, *kept]) + "\n", encoding="utf-8")
     return len(rows) - len(kept)
 
+def restore_results_csv(run_dir: Path, keep_through: int) -> bool:
+    """`trim_results_csv` 로 자른 뒤 이어 학습이 한 epoch 도 쓰지 못하고 멈췄으면 자르기 전(.bak)으로 되돌린다. 되돌렸으면 참.
+
+    이어 학습이 시작도 못 하고 실패하면(체크포인트를 못 연다·시작하다 오류) 잘린 기록만 남았다(2026-12-21 5차 전체 리뷰 P3-04 — 세
+    epoch 기록 가운데 하나만 남았다). keep_through 뒤의 행이 하나라도 있으면 새로 배운 기록이라 그대로 둔다. src/autolabel/trainer.py 의 것을 옮겼다(고치면 둘 다).
+    """
+    csv = run_dir / "results.csv"
+    bak = csv.with_suffix(".csv.bak")
+    if not bak.exists():
+        return False
+    try:
+        rows = csv.read_text(encoding="utf-8").splitlines()[1:] if csv.exists() else []
+    except (OSError, ValueError):
+        return False
+    for row in rows:
+        try:
+            if float(row.split(",")[0]) > keep_through:
+                return False
+        except ValueError:
+            continue
+    shutil.copy2(bak, csv)
+    return True
+
 
 # ---------------------------------------------------------------------- 메인
 
@@ -390,11 +431,11 @@ def main() -> int:
             return 1
         ckpt, epoch, total = found
         print(f"이어 학습: {ckpt}\n  {epoch+1}/{total} epoch 완료 → {epoch+2} 부터")
+        model = YOLO(str(ckpt))          # 먼저 연다 — 못 열면 results.csv 를 자르기 전에 멈춘다(5차 전체 리뷰 P3-04)
         trimmed = trim_results_csv(run_dir, epoch + 1)
         if trimmed:
             print(f"results.csv 에서 {epoch + 1} epoch 이후의 {trimmed}행을 잘라냈습니다 "
                   "(원본은 results.csv.bak). 이어 학습이 같은 번호를 다시 쓰기 때문입니다.", flush=True)
-        model = YOLO(str(ckpt))
         attach(model, stop_file, state, args.stop_at)
         mark_epochs(model)
         # 이어 학습에서 바꿀 수 있는 것은 check_resume() 허용 목록뿐이다
@@ -402,7 +443,12 @@ def main() -> int:
         kw = dict(resume=str(ckpt), device=0, workers=args.workers)
         if args.batch is not None:
             kw["batch"] = args.batch
-        results = model.train(**kw)
+        try:
+            results = model.train(**kw)
+        except BaseException:
+            if trimmed and restore_results_csv(run_dir, epoch + 1):
+                print("이어 학습이 한 epoch 도 마치지 못해 results.csv 를 자르기 전으로 되돌렸습니다.", flush=True)
+            raise
     else:
         opt = kw.get("optimizer", "auto")
         shown = {"data", "project", "name", "workers", "cache", "device", "exist_ok", "plots",

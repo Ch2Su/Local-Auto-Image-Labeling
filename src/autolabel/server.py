@@ -36,7 +36,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from .camera_move import MoveBlocked, apply_move, plan_move
 from .camera_rename import RenameBlocked, RenameStuck, apply_rename, plan_rename
-from .capture import MAX_EVERY, MAX_FRAMES, MIN_EVERY, CaptureError, CaptureManager
+from .capture import MAX_EVERY, MAX_FRAMES, MIN_EVERY, CaptureError, CaptureManager, RunChanged
 from .capture import MAX_FRAMES as CAPTURE_MAX_FRAMES
 from .capture import MIN_FREE as CAPTURE_MIN_FREE
 from .classmap import alias_conflicts, check_class_map, name_problem
@@ -53,12 +53,13 @@ from .health import heatmap as health_heatmap
 from .health import masked_out as health_masked_out
 from .health import report as health_report
 from .ingest import classes_problem, discover_classes, heal_config_classes, listed_names
+from .jobs import STOPPABLE as STOPPABLE_JOBS
 from .jobs import JobBusy, JobManager
 from .predictor import AutoLabeler, LiveDetector
 from .masks import MAX_MASKS, MAX_POINTS, to_wire
 from .masks import clean as clean_masks
-from .provenance import (SPLITS, CameraExists, CameraMissing, add_camera, camera_fields, capture_time, edit_camera,
-                         is_camera_key, load_cameras, remove_cameras, tz_text)
+from .provenance import (SPLITS, CameraExists, CameraFileBusy, CameraMissing, add_camera, camera_fields, capture_time,
+                         edit_camera, is_camera_key, load_cameras, remove_cameras, tz_text)
 from .scoring import image_uncertainty
 from .segmenter import Segmenter, SegmenterUnavailable
 from .stopper import StopSignal
@@ -360,6 +361,8 @@ class CaptureStateIn(BaseModel):
     start: str | None = Field(None, max_length=40)
     drop: list[int] | None = Field(None, max_length=CAPTURE_MAX_FRAMES)
     upto: int | None = Field(None, ge=0)
+    # drop 의 번호를 고른 뽑기(화면의 run) — 다르면 409 `run`(다른 탭이 다시 뽑았다, 5차 전체 리뷰 P1-04). 안 실으면 전처럼
+    run: int | None = None
 
 
 class CaptureCommitIn(BaseModel):
@@ -368,6 +371,7 @@ class CaptureCommitIn(BaseModel):
     # 영상 첫 프레임의 현지 시각. 비우면 시각 없는 이름으로 넣는다(촬영 시각 '모름' — capture.notime_name, 11-10 사용자 요청)
     start: str | None = Field(None, max_length=40)
     keep: list[int] = Field(max_length=CAPTURE_MAX_FRAMES)
+    run: int | None = None                  # keep 을 고른 뽑기 — CaptureStateIn.run 과 같다
 
 
 class CameraIn(BaseModel):
@@ -2127,16 +2131,18 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             # VRAM 이 모자라면 에러 없이 몇 배 느려지기만 한다(CLAUDE.md 함정 9).
             free_gpu()
             # 중단 버튼과 정지 파일(runs/STOP) 둘 다 받는다. 작업 스레드라 신호
-            # 핸들러는 못 걸지만 파일 확인은 어느 스레드에서든 된다.
-            stop = StopSignal()
+            # 핸들러는 못 걸지만 파일 확인은 어느 스레드에서든 된다. 정지 파일은 세트 잠금을 쥔 뒤에 지운다(on_locked — 잠금을 못
+            # 쥐는 둘째 학습이 도는 학습의 STOP 을 먼저 지웠다, 5차 전체 리뷰 P2-07)
+            stop = StopSignal(clear_now=False)
             try:
                 return run_train(
                     cfg, store, epochs=payload.epochs,
                     should_stop=lambda: job.cancel_requested or stop(),
                     on_eta=lambda est: setattr(job, "eta", est),     # 작업 칸의 남은 시간 (eta.py)
+                    on_locked=stop.start,
                 )
             finally:
-                stop.clear()
+                stop.finish()
 
         return _start(jobs, "train", work)
 
@@ -2147,15 +2153,16 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
         def work(job) -> dict:
             free_gpu()         # job_train 과 같은 이유
-            stop = StopSignal()
+            stop = StopSignal(clear_now=False)               # job_train 과 같다
             try:
                 return run_resume(
                     cfg, store, batch=batch,
                     should_stop=lambda: job.cancel_requested or stop(),
                     on_eta=lambda est: setattr(job, "eta", est),
+                    on_locked=stop.start,
                 )
             finally:
-                stop.clear()
+                stop.finish()
 
         return _start(jobs, "resume", work)
 
@@ -2302,8 +2309,13 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
 
     @app.post("/api/jobs/{job_id}/stop")
     def stop_job(job_id: int) -> dict:
-        if jobs.get(job_id) is None:
+        job = jobs.get(job_id)
+        if job is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
+        if job.kind not in STOPPABLE_JOBS:
+            # 중단을 보지 않는 작업 — 받았다고 하면 아무 일도 없이 끝까지 돈다(5차 전체 리뷰 P2-08)
+            what = _JOB_NAMES.get(job.kind, job.kind)
+            raise HTTPException(409, f"{what} 작업은 중단할 수 없습니다 — 학습·이어 학습만 멈출 수 있습니다.")
         ok = jobs.cancel(job_id)
         if not ok:
             raise HTTPException(409, "이미 끝난 작업입니다.")
@@ -2364,6 +2376,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     def _cap(fn, *args, **kwargs):
         try:
             return fn(*args, **kwargs)
+        except RunChanged as exc:
+            # 지금 뽑기 번호를 싣는다 — 화면이 그 영상을 다시 연다(capture.js capRunChanged)
+            return JSONResponse(status_code=409, content={"detail": str(exc), "run": exc.run})
         except CaptureError as exc:
             raise HTTPException(exc.status, str(exc)) from None
 
@@ -2375,7 +2390,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
             cam = add_camera(cfg.cameras, payload.key, payload.model_dump(exclude={"key"}),
                              backup_dir=cfg.db.parent / "backups",
                              comment=f"{datetime.now():%Y-%m-%d %H:%M} 검수 UI '영상 캡처' 에서 등록")
-        except CameraExists as exc:
+        except (CameraExists, CameraFileBusy) as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -2425,7 +2440,7 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                                dry_run=dry_run)
         except CameraMissing as exc:
             raise HTTPException(404, str(exc)) from None
-        except CameraExists as exc:
+        except (CameraExists, CameraFileBusy) as exc:
             raise HTTPException(409, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -2567,6 +2582,8 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
                 removed = remove_cameras(cfg.cameras, keys, backup_dir=cfg.db.parent / "backups")
             except CameraMissing as exc:
                 raise HTTPException(404, str(exc)) from None
+            except CameraFileBusy as exc:
+                raise HTTPException(409, str(exc)) from None
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
         capman.forget_cameras(removed)
@@ -2720,35 +2737,39 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
     @app.put("/api/capture/{sid}/state")
     def capture_state(sid: str, payload: CaptureStateIn) -> dict:
         return _cap(capman.update, sid, camera=payload.camera, start=payload.start, drop=payload.drop,
-                    upto=payload.upto)
+                    upto=payload.upto, run=payload.run)
 
     @app.post("/api/capture/{sid}/commit")
     def capture_commit(sid: str, payload: CaptureCommitIn) -> dict:
-        return _cap(capman.commit, sid, payload.camera, payload.start, payload.keep)
+        return _cap(capman.commit, sid, payload.camera, payload.start, payload.keep, run=payload.run)
 
     @app.delete("/api/capture/{sid}")
     def capture_discard(sid: str) -> dict:
         return {"ok": True, "left": _cap(capman.discard, sid)}
 
-    def _capture_file(sid: str, i: int, thumb: bool):
+    def _capture_file(sid: str, i: int, thumb: bool, r: int | None):
         s = _cap(capman.get, sid)
         with s.lock:
-            n = len(s.frames)
+            n, run = len(s.frames), s.run
+        if r is not None and r != run:
+            # 화면은 주소에 run 을 붙인다(?r=) — 다른 뽑기의 그림을 그 주소로 내주면 옛 run 의 캐시 자리에 새 그림이 한 시간 남고,
+            # 옛 화면이 새 그림을 보고 옛 번호를 고른다(5차 전체 리뷰 P1-04). 캐시하지 않는 오류로(no_cache_web)
+            raise HTTPException(409, "그사이 다시 뽑았습니다 — 화면을 새로 받으세요.")
         if not 0 <= i < n:
             raise HTTPException(404, "그런 프레임이 없습니다.")
         path = s.frame_path(i, thumb=thumb)
         if not path.exists():
             raise HTTPException(410, "프레임 파일이 없습니다 — 이미 넣었을 수 있습니다.")
-        # 화면은 주소에 run 을 붙인다(?r=) — 세션·run·번호가 같으면 내용도 같아 캐시해도 된다
+        # 세션·run·번호가 같으면 내용도 같아 캐시해도 된다
         return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/capture/{sid}/thumb/{i}")
-    def capture_thumb(sid: str, i: int):
-        return _capture_file(sid, i, True)
+    def capture_thumb(sid: str, i: int, r: int | None = None):
+        return _capture_file(sid, i, True, r)
 
     @app.get("/api/capture/{sid}/frame/{i}")
-    def capture_frame(sid: str, i: int):
-        return _capture_file(sid, i, False)
+    def capture_frame(sid: str, i: int, r: int | None = None):
+        return _capture_file(sid, i, False, r)
 
     # ------------------------------------------------------------------ 이미지 올리기 (upload.py)
     # 브라우저에서 고른 이미지를 임시 폴더에 받아 두었다가 '넣기' 때만 unlabeled/<카메라>/ 로 옮겨 스캔한다(작업 배치 하나).

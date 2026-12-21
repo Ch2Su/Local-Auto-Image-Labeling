@@ -316,3 +316,138 @@ def test_a_non_finite_extract_range_is_a_400_not_a_500(cfg, session, t_from, t_t
     with pytest.raises(CaptureError) as err:
         man.start_extract(SID, 1.0, t_from, t_to)
     assert err.value.status == 400 and "유한한" in str(err.value)
+
+
+# ---------------------------------------------------------------- 2026-12-21 5차 전체 리뷰
+
+def _age(d: Path, seconds: float) -> None:
+    """세션 폴더와 그 안을 seconds 전에 마지막으로 손댄 것처럼."""
+    import os
+    import time
+
+    then = time.time() - seconds
+    for p in [d, *d.rglob("*")]:
+        os.utime(p, (then, then))
+
+
+@pytest.mark.parametrize("what", ["no_json", "uploading"])
+def test_a_recent_half_upload_is_kept_on_restart_and_an_old_one_is_swept(cfg, session, what):
+    """P1-03·P2-03 — 서버를 켤 때 session.json 이 없거나 '올리는 중' 으로 남은 세션을 언제나 지웠다. 같은 DB 폴더를 쓰는 다른 서버가 지금
+    올리는 세션이었으면 그 영상이 받는 도중 사라졌다. 이제 `STALE_S` 넘게 손대지 않았을 때만 지우고, 최근 것은 두되 목록에는 넣지 않는다."""
+    data = json.loads((session / "session.json").read_text(encoding="utf-8"))
+    if what == "no_json":
+        (session / "session.json").unlink()
+    else:
+        (session / "session.json").write_text(json.dumps({**data, "state": "uploading", "frames": []}), encoding="utf-8")
+    man = manager(cfg)
+    assert session.exists() and SID not in man.sessions                 # 최근 것 — 지우지 않고 목록에도 없다
+    _age(session, capture.STALE_S + 60)
+    man = manager(cfg)
+    assert not session.exists() and SID not in man.sessions              # 오래된 것 — 지운다
+
+
+def test_a_session_that_cannot_be_read_right_now_is_left_alone(cfg, session, monkeypatch):
+    """P1-03 — session.json 을 지금 못 읽는다(권한·백신이 잠깐 쥠 — OSError)고 세션 폴더째 지웠다(영상 사본과 고른 프레임까지). 이제
+    건드리지 않고 알린다 — 다음에 켜면 다시 읽는다."""
+    real = Path.read_text
+
+    def locked(self, *a, **k):
+        if self.name == "session.json":
+            raise PermissionError(13, "다른 프로그램이 쥐고 있다", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    man = manager(cfg)
+    assert session.exists() and SID not in man.sessions
+    monkeypatch.setattr(Path, "read_text", real)
+    man = manager(cfg)
+    assert SID in man.sessions and man.sessions[SID].frames[0]["k"] is True
+
+
+@pytest.mark.parametrize("bad", [
+    "{not json",
+    json.dumps([1, 2]),
+    json.dumps({"state": "done", "frames": [{"i": 0}]}),                    # k 가 없다 — 목록(summary)이 TypeError 로 500 이었다
+    json.dumps({"state": "done", "frames": "frames"}),
+    json.dumps({"state": "done", "video": "clip.mp4"}),
+    json.dumps({"state": "flying"}),
+    json.dumps({"state": "done", "run": "1"}),
+], ids=["json", "list", "frame_without_k", "frames_text", "video_text", "state", "run_text"])
+def test_a_broken_session_file_is_set_aside_not_deleted_or_listed(cfg, session, bad):
+    """P1-03·P3-01 — 깨졌거나 꼴이 다른 session.json: 전에는 JSON 이 깨졌으면 폴더째 지웠고, JSON 이기만 하면 꼴을 보지 않고 받아 캡처
+    목록 전체가 500 이었다. 이제 `<sid>.broken` 으로 옮겨 두고(다시 읽지도 지우지도 않는다) 나머지 세션은 그대로 뜬다."""
+    other = session.with_name("20261116_101600_cd34")
+    import shutil
+
+    shutil.copytree(session, other)
+    (session / "session.json").write_text(bad, encoding="utf-8")
+    man = manager(cfg)
+    broken = session.with_name(SID + capture.BROKEN_SUFFIX)
+    assert not session.exists() and broken.is_dir() and (broken / "frames" / "00000.jpg").exists()
+    assert [s["sid"] for s in man.list()] == [other.name]
+    man = manager(cfg)                                                   # 다시 켜도 그 폴더는 그대로
+    assert broken.is_dir() and [s["sid"] for s in man.list()] == [other.name]
+
+
+def test_a_commit_or_keep_list_from_an_older_extraction_is_refused(cfg, session):
+    """P1-04 — 화면 A 가 1번 뽑기의 프레임으로 고르는 사이 화면 B 가 다시 뽑아 끝냈다(2번). 전에는 넣기가 이 호출 안에서만 뽑기 번호를
+    견줘, A 의 넣기가 2번 뽑기의 같은 번호 프레임을 넣었고 A 의 빼기 목록도 새 프레임에 붙었다. 이제 화면이 고른 뽑기(run)를 싣고 다르면
+    아무것도 안 바꾸고 409(`RunChanged` — 지금 run 을 싣는다). run 을 안 싣는 옛 화면·도구는 전처럼."""
+    man = manager(cfg)
+    s = man.sessions[SID]
+    s.run = 2                                                             # B 가 다시 뽑았다
+    with pytest.raises(capture.RunChanged) as err:
+        man.update(SID, drop=[0, 1], upto=4, run=1)
+    assert err.value.status == 409 and err.value.run == 2 and all(f["k"] for f in s.frames)
+    with pytest.raises(capture.RunChanged):
+        man.commit(SID, "cam-01", "2026-11-10 12:00:00", [0], run=1)
+    assert session.exists() and not (cfg.unlabeled / "cam-01").exists() and s.state == "done"
+    man.update(SID, drop=[1], upto=4, run=2)                              # 지금 뽑기면 그대로 받는다
+    assert [f["k"] for f in s.frames] == [True, False, True, True]
+    man.update(SID, drop=[0], upto=4)                                     # run 이 없으면 전처럼
+    assert [f["k"] for f in s.frames] == [False, True, True, True]
+
+
+def test_the_capture_api_sends_the_current_run_with_a_refusal(cfg, store, session):
+    """P1-04 의 서버 쪽 — `/state`·`/commit` 의 409 에 지금 run 을 싣고(화면이 그 영상을 다시 연다), 다른 뽑기의 주소(`?r=`)로 그림을
+    달라면 409(옛 run 의 캐시 자리에 새 그림이 한 시간 남지 않게)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860") as c:
+        r = c.put(f"/api/capture/{SID}/state", json={"drop": [0], "upto": 4, "run": 0})
+        assert r.status_code == 409 and r.json()["run"] == 1
+        r = c.post(f"/api/capture/{SID}/commit", json={"camera": "cam-01", "start": None, "keep": [0], "run": 0})
+        assert r.status_code == 409 and r.json()["run"] == 1 and session.exists()
+        assert c.get(f"/api/capture/{SID}/thumb/0?r=0").status_code == 409
+        r = c.get(f"/api/capture/{SID}/frame/0?r=0")
+        assert r.status_code == 409 and r.headers["cache-control"] == "no-store"
+        assert c.get(f"/api/capture/{SID}/frame/0?r=1").status_code == 200
+        assert c.get(f"/api/capture/{SID}/frame/0").status_code == 200       # r 을 안 싣는 옛 화면
+        assert c.put(f"/api/capture/{SID}/state", json={"drop": [0], "upto": 4, "run": 1}).status_code == 200
+
+
+@pytest.mark.parametrize("fail", [ModuleNotFoundError("cv2"), OSError(28, "디스크가 찼다")], ids=["no_cv2", "disk"])
+def test_a_video_check_that_fails_unexpectedly_clears_the_session(cfg, store, monkeypatch, fail):
+    """P2-11 — 올린 영상을 확인(finish_upload)하다 못 연 영상(415)이 아닌 예외가 나면 세션이 '올리는 중' 으로 남아, 화면의 닫기(force
+    없이)도 409 로 거절했고 영상 사본이 디스크에 남았다. 이제 어떻게 멈추든 세션을 치우고 500 으로 알린다."""
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from autolabel.server import create_app
+    from helpers import StreamBody, post_endpoint
+
+    def broken(self, s, written, sha1):
+        raise fail
+
+    monkeypatch.setattr(CaptureManager, "_finish_upload", broken)
+    cfg.cameras.write_text(CAMERAS, encoding="utf-8")
+    app = create_app(cfg, label="시험", bind_host="127.0.0.1")
+    fn = post_endpoint(app, "/api/capture/upload")
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(fn(StreamBody([b"x" * 60] * 2), name="clip.mp4", size=120))
+    assert err.value.status_code == 500 and "확인하지 못했습니다" in err.value.detail
+    root = cfg.db.parent / "capture"
+    assert not root.exists() or not list(root.iterdir())

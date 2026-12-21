@@ -1089,3 +1089,49 @@ def test_session_camera_keys_are_renamed_while_commits_are_held_back(client, cfg
     assert r.status_code == 200, r.text
     assert held == [True]
     assert client.post(f"/api/upload/{sid}/commit").status_code == 200      # 묶음은 새 키로 넣는다
+
+
+# ---------------------------------------------------------------- 2026-12-21 5차 전체 리뷰 P2-05
+
+def cut_picture(fmt: str, shade: int) -> tuple[bytes, bytes]:
+    """(온전한 그림, 뒤를 잘라 낸 같은 그림) — 무늬가 있어 압축된 데이터가 헤더보다 훨씬 길다."""
+    import random
+
+    rng = random.Random(shade)
+    im = Image.new("RGB", (320, 180))
+    im.putdata([(rng.randrange(256), shade, rng.randrange(256)) for _ in range(320 * 180)])
+    buf = io.BytesIO()
+    im.save(buf, fmt)
+    whole = buf.getvalue()
+    return whole, whole[: len(whole) * 3 // 5]
+
+
+@pytest.mark.parametrize("fmt, ext", [("JPEG", "jpg"), ("PNG", "png")])
+def test_a_picture_cut_off_midway_is_refused_by_upload_and_scan(client, cfg, store, fmt, ext):
+    """받다 끊겨 뒤가 잘린 그림 — 헤더는 멀쩡해 크기만 읽던 검사(`image_size`)를 지나 '읽은 그림' 으로 들어갔고, 학습 세트 만들기·자동
+    라벨링·크롭에서야 깨졌다. 이제 새로 들이는 길(웹 이미지 올리기·스캔의 새 장)은 픽셀까지 풀어 보고(`checked_image_size`) 거른다."""
+    from autolabel.ingest import ingest
+    from autolabel.yolo_io import checked_image_size, image_size
+
+    whole, cut = cut_picture(fmt, 40)
+    probe = cfg.db.parent / f"probe.{ext}"
+    probe.write_bytes(cut)
+    assert image_size(probe) == (320, 180)                       # 헤더만 보면 멀쩡하다 — 전의 검사는 지나갔다
+    with pytest.raises(OSError):
+        checked_image_size(probe)
+    probe.unlink()
+
+    sid = begin(client)
+    r = send(client, sid, f"cut.{ext}", cut)
+    assert r.status_code == 415 and "읽을 수 없습니다" in r.json()["detail"]
+    assert send(client, sid, f"whole.{ext}", whole).status_code == 200
+    assert sorted(p.name for p in (cfg.db.parent / "upload" / sid / "files").iterdir()) == [f"whole.{ext}"]
+
+    folder = cfg.unlabeled / "cam-01" / "scan"
+    folder.mkdir(parents=True)
+    (folder / f"cut.{ext}").write_bytes(cut)
+    (folder / f"whole2.{ext}").write_bytes(cut_picture(fmt, 90)[0])
+    report = ingest(cfg, store)
+    names = {row["name"] for row in images(store)}
+    assert f"whole2.{ext}" in names and f"cut.{ext}" not in names
+    assert any(u.startswith(f"cut.{ext}") for u in report.unreadable)

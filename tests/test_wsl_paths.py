@@ -156,3 +156,54 @@ def test_sync_drops_the_old_picture_cache_before_copying():
     first_copy = next(k for k, s in enumerate(lines) if s.startswith("rsync"))
     assert drop < first_copy
     assert not any(s.startswith(("if ", "elif ")) for s in lines[drop - 1:drop])          # 조건 없이 늘 지운다
+
+
+class _BrokenPipe:
+    """첫 조각은 주고 둘째 읽기에서 OSError 를 내는 출력 — 9P·파이프가 끊긴 흉내."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def read1(self, n: int) -> bytes:
+        self.reads += 1
+        if self.reads == 1:
+            return "에폭 1/3 끝\n".encode()
+        raise OSError(5, "입출력 오류")
+
+
+class _Proc:
+    def __init__(self, *_a, **_k) -> None:
+        self.stdout = _BrokenPipe()
+        self.polls = 0
+        self.terminated = False
+
+    def poll(self):
+        self.polls += 1
+        return 0 if self.polls >= 3 else None                     # 읽기가 끊긴 뒤에도 잠깐 더 돈다
+
+    def wait(self):
+        return 0
+
+    def terminate(self):
+        self.terminated = True
+
+
+def test_a_reader_that_fails_does_not_leave_the_job_running_forever(monkeypatch, capsys):
+    """2026-12-21 5차 전체 리뷰 P2-10 — WSL 출력을 읽는 스레드가 예외로 멈추면 끝 표시(None)를 넣지 않아, 고리가 프로세스가 끝난 뒤에도
+    0.5초마다 영영 돌았다(작업이 '진행 중' 으로 남아 GPU 자리를 쥠). 이제 끝 표시는 늘 넣고, 알린 뒤 프로세스가 끝날 때까지 중단을 받으며
+    기다린다."""
+    import threading
+    from types import SimpleNamespace
+
+    from autolabel import wsl_train
+
+    monkeypatch.setattr(wsl_train.subprocess, "Popen", _Proc)
+    done: list = []
+    job = SimpleNamespace(cancel_requested=False)
+    th = threading.Thread(target=lambda: done.append(wsl_train._stream(["wsl"], job)), daemon=True)
+    th.start()
+    th.join(15)
+    assert done, "읽기가 끊긴 뒤 _stream 이 끝나지 않았다"
+    code, tail, cancelled = done[0]
+    assert (code, cancelled) == (0, False) and "에폭 1/3 끝" in tail
+    assert "WSL 출력을 더 읽지 못했습니다" in capsys.readouterr().out

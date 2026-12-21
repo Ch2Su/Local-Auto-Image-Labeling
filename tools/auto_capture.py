@@ -559,7 +559,8 @@ class Job:
                 print("  세션을 닫았습니다" + (" (--dry-run)" if a.dry_run else " — 고를 프레임이 없습니다"))
             elif not a.apply:
                 kept = set(keep)
-                body = {"drop": [f["i"] for f in frames if f["i"] not in kept], "upto": len(frames)}
+                # run — 이 프레임을 뽑은 뽑기. 그사이 탭에서 다시 뽑았으면 서버가 409 로 막는다(5차 전체 리뷰 P1-04)
+                body = {"drop": [f["i"] for f in frames if f["i"] not in kept], "upto": len(frames), "run": d.get("run")}
                 if a.camera:
                     body["camera"] = a.camera
                 if a.start:
@@ -572,8 +573,8 @@ class Job:
             else:
                 camera = a.camera or d.get("camera")
                 start = a.start or d.get("start")
-                out = self.srv.api("POST", f"capture/{sid}/commit", {"camera": camera, "start": start, "keep": keep},
-                                   timeout=600)
+                out = self.srv.api("POST", f"capture/{sid}/commit",
+                                   {"camera": camera, "start": start, "keep": keep, "run": d.get("run")}, timeout=600)
                 rec["state"] = "committed"
                 rec["commit"] = {k: out.get(k) for k in ("camera", "auto", "moved", "exists", "missing", "duplicates",
                                                           "unreadable", "registered", "no_time", "dest", "scan_error")}
