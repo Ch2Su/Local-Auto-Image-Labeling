@@ -23,6 +23,11 @@
 **같은 카메라의 영상 여러 개는 `--camera` 로 묶을 것.** 카메라를 못 정하면 영상마다 자동 카메라(vid-NN)가 생기고, 분할이
 카메라째라 같은 장소의 영상이 train 과 test 로 갈릴 수 있다.
 
+**학습에서 빼 둔 카메라의 영상은 건너뛴다** — `cameras.yaml` 의 note 에 '학습에서 빼 둠' 이 적힌 카메라(새 모델 채점용, 2026-12-21
+사용자 결정). 영상을 서버에 올리기 전에 이름(`<키>_…`)·`--camera`·전에 자동 등록한 카메라(영상 지문)로 보고, 보기만·`--dry-run`·
+`--redo` 도 같다. 처리 기록에는 적지 않는다 — note 에서 그 글을 지우면 다음 실행부터 다시 본다. 이름을 바꾼 영상은 어느 카메라인지
+알 수 없어 거르지 못한다.
+
 검출은 이 프로세스가 운영 가중치(`model.weights`)로 한다 — `predict.imgsz`·`iou`·`max_det` 은 자동 라벨링과 같고, 신뢰도만
 놓칠 뻔한 객체까지 보려고 `--det-conf`(0.10)로 낮춘다. **서버에서 GPU 작업(학습·자동 라벨링)이 도는 중이면 CPU 로 돈다**
 (`/api/state` — 예측 비교 P 와 같은 규칙, `--recheck` 초마다 다시 본다). 이 프로세스의 GPU 사용은 서버의 GPU 잠금에 잡히지
@@ -63,10 +68,11 @@ import numpy as np  # noqa: E402
 
 from autolabel import autopick  # noqa: E402
 from autolabel.autopick import Cand, Det, Params  # noqa: E402
-from autolabel.capture import RUNNING, small_gray  # noqa: E402
+from autolabel.capture import RUNNING, camera_from_name, find_auto_camera, small_gray  # noqa: E402
 from autolabel.config import Config  # noqa: E402
 from autolabel.ingest import classes_problem, config_classes  # noqa: E402
 from autolabel.jobs import _GPU_KINDS  # noqa: E402
+from autolabel.provenance import HELD_OUT, is_held_out  # noqa: E402
 
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".mts", ".m2ts", ".webm", ".flv", ".wmv", ".mpg", ".mpeg",
               ".3gp"}
@@ -311,6 +317,21 @@ def find_videos(inputs: list[Path]) -> list[Path]:
     return uniq
 
 
+def held_cameras(cap: dict) -> set[str]:
+    """학습에서 빼 둔 카메라(note 에 HELD_OUT) — cap 은 `GET /api/capture` 의 답(카메라마다 `fields` 에 note 가 있다)."""
+    return {c["key"] for c in cap.get("cameras") or [] if is_held_out((c.get("fields") or {}).get("note"))}
+
+
+def held_camera_of(cap: dict, name: str, tag: str, chosen: str | None) -> str | None:
+    """이 영상이 빼 둔 카메라의 것이면 그 키 — `--camera`(chosen), 이름, 전에 자동 등록한 카메라(지문 tag) 가운데 하나라도.
+    이름은 `--camera` 로 다른 카메라를 골랐어도 본다: 여러 카메라의 영상이 든 폴더를 한 키로 넣으면 빼 둔 영상이 그 키로 들어간다."""
+    held = held_cameras(cap)
+    if not held:
+        return None
+    fields = {c["key"]: c.get("fields") or {} for c in cap.get("cameras") or []}
+    return next((k for k in (chosen, camera_from_name(name, fields), find_auto_camera(fields, tag)) if k in held), None)
+
+
 # ───────────────────────────── 영상 하나 ─────────────────────────────
 
 class Job:
@@ -326,6 +347,7 @@ class Job:
         self.limits = limits
         self.root = cfg.db.parent / "autocapture"
         self.registered = 0              # 이번 실행에서 넣어 등록된 장수 (자동 라벨링을 걸지 정한다)
+        self.held: dict[str, int] = {}   # 학습에서 빼 둔 카메라라 건너뛴 영상 수 {키: 수}
         self.seen: set[tuple] = set()    # --watch: 이 프로세스에서 이미 본 (경로, 크기, 수정 시각) — 지문을 다시 세지 않게
 
     # --- 서버 세션 ---
@@ -528,6 +550,15 @@ class Job:
         print(f"[{n}/{total}] {video.name} ({st.st_size / 1e6:,.1f}MB)")
         sid = None
         try:
+            # 빼 둔 카메라인지는 올리기 전에, 영상마다 새로 읽어 본다(--watch 는 며칠씩 돈다). 등록 파일을 못 읽으면 알 수 없으니
+            # 넣지 않는다 — 이 영상은 오류로 적고 다음에 다시 본다
+            cap = self.srv.api("GET", "capture")
+            if cap.get("camera_error"):
+                raise RuntimeError(f"카메라 등록 파일 오류 — {cap['camera_error']}")
+            if key := held_camera_of(cap, video.name, tag, a.camera):
+                self.held[key] = self.held.get(key, 0) + 1
+                print(f"  학습에서 빼 둔 카메라 {key} 의 영상 — 건너뜀")
+                return                               # 처리 기록에 적지 않는다 — note 를 고치면 다시 본다
             d = self.srv.upload(video, st.st_size, st.st_mtime_ns // 1_000_000)
             sid = d["sid"]
             rec["sid"] = sid
@@ -789,6 +820,9 @@ def main() -> int:
         return 1
     if a.camera and a.camera not in {c["key"] for c in cap.get("cameras") or []}:
         ap.error(f"--camera {a.camera}: cameras.yaml 에 없습니다 — '영상 캡처' 탭의 '＋ 새로' 로 먼저 등록하세요")
+    held = held_cameras(cap)
+    if a.camera in held:
+        ap.error(f"--camera {a.camera}: 학습에서 빼 둔 카메라입니다(비고의 '{HELD_OUT}') — 넣으려면 비고에서 그 글을 먼저 지우세요")
 
     videos = find_videos(a.inputs)
     if a.start and (a.watch or len(videos) != 1):
@@ -807,7 +841,8 @@ def main() -> int:
     unknown = [c for i, c in enumerate(classes) if i not in known]
     print(f"서버 {srv.base}{srv.prefix or ''} · 가중치 {Path(det.weights).name}({det.device}) · {mode}"
           + (f" · 클래스 가중치 {wtxt}" if wtxt else "")
-          + (f"\n  이 가중치가 모르는 클래스: {', '.join(unknown)} — 그 객체는 탐색 몫으로만 들어온다" if unknown else ""))
+          + (f"\n  이 가중치가 모르는 클래스: {', '.join(unknown)} — 그 객체는 탐색 몫으로만 들어온다" if unknown else "")
+          + (f"\n  학습에서 빼 둔 카메라 {len(held)}대 — 그 영상은 건너뜁니다: {', '.join(sorted(held))}" if held else ""))
 
     def label_if_needed() -> bool:
         """넣은 것이 있으면 자동 라벨링 작업을 건다. 걸었거나 걸 것이 없으면 True."""
@@ -831,6 +866,10 @@ def main() -> int:
             videos = settled(videos, min(a.settle, FRESH))
             for k, v in enumerate(videos, 1):
                 job.run(v, k, len(videos))
+            if job.held:
+                print(f"학습에서 빼 둔 카메라의 영상 {sum(job.held.values())}개를 건너뛰었습니다("
+                      + ", ".join(f"{k} {n}" for k, n in sorted(job.held.items()))
+                      + f") — 넣으려면 그 카메라의 비고에서 '{HELD_OUT}' 을 지우세요")
             label_if_needed()
             return 0
         print(f"폴더를 봅니다(--settle {a.settle:g}초, --poll {a.poll:g}초) — Ctrl+C 로 끝")

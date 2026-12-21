@@ -757,6 +757,16 @@ def _append_camera_text(old: str, key: str, fields: dict, comment: str | None) -
     return "".join(lines)
 
 
+# 카메라의 note 에 이 글이 있으면 학습에서 빼 둔 카메라다(새 모델 채점용 — 2026-12-21 사용자 결정). `tools/auto_capture.py` 가
+# 그 영상을 건너뛴다. 풀려면 note 에서 이 글을 지운다.
+HELD_OUT = "학습에서 빼 둠"
+
+
+def is_held_out(note: str | None) -> bool:
+    """note 에 '학습에서 빼 둠' 이 적혔는가 — 손으로 적는 칸이라 띄어쓰기는 가리지 않는다('학습에서 빼둠' 도)."""
+    return "".join(HELD_OUT.split()) in "".join(str(note or "").split())
+
+
 def is_camera_key(key: str | None) -> bool:
     return bool(key) and bool(_KEY.fullmatch(key))
 

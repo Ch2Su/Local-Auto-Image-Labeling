@@ -166,6 +166,14 @@ def find_auto_camera(fields: dict[str, dict], tag: str) -> str | None:
     return hits[0] if hits else None
 
 
+def camera_from_name(name: str, keys) -> str | None:
+    """영상 이름이 `<등록된 카메라 키>_…` 로 시작하면 그 키 (ROAD PLUS 구간 영상처럼). 여럿이면 가장 긴 것.
+    `tools/auto_capture.py` 도 영상을 올리기 전에 이것으로 본다(빼 둔 카메라인지)."""
+    stem = Path(name).stem.lower()
+    hits = [k for k in keys if stem.startswith(k + "_") or stem == k]
+    return max(hits, key=len) if hits else None
+
+
 def next_auto_key(taken) -> str:
     """vid-01, vid-02 … 의 다음 번호(가장 큰 번호 + 1, 쓰인 키는 건너뛴다). 대소문자는 가리지 않는다 —
     Windows·macOS 는 폴더 이름의 대소문자를 안 가려, 손으로 만든 `VID-03` 폴더가 있는데 `vid-03` 을 고르면 같은 폴더에 섞였다."""
@@ -585,11 +593,8 @@ class CaptureManager:
         return digest[:8]
 
     def _camera_from_name(self, name: str) -> str | None:
-        """영상 이름이 `<등록된 카메라 키>_…` 로 시작하면 그 키 (ROAD PLUS 구간 영상처럼)."""
         cams, _ = self.cameras()
-        stem = Path(name).stem.lower()
-        hits = [c["key"] for c in cams if stem.startswith(c["key"] + "_") or stem == c["key"]]
-        return max(hits, key=len) if hits else None
+        return camera_from_name(name, [c["key"] for c in cams])
 
     # ----------------------------------------------------------------- 뽑기
 

@@ -377,3 +377,4 @@
 | 박스 저장의 `size`·409 `file_changed`(`size`·`rev` — `store.FileChanged`) | 화면 `S.cur.rawSize`·`isFileChange`·`showConflict`·`resolveConflict`(다시 읽기만)·`syncCurrentAfterJob` 의 크기 견주기(`test_js_conflict`·`test_js_sync`) |
 | `store._template_row` 의 `sha`·409 `template_changed` | 화면 `bulkMaskTemplate` 의 `template_sha`(`test_js_ui_races`) |
 | `autopick.Params.gap` 기본값(20) | `tools/auto_capture.py` 의 `--gap` 기본값 |
+| `GET /api/capture` 의 `cameras[].fields.note` · `provenance.HELD_OUT`('학습에서 빼 둠') · `capture.camera_from_name` | `tools/auto_capture.py`(빼 둔 카메라의 영상 건너뛰기 — `tests/test_auto_capture_held.py`) |
