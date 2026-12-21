@@ -1112,6 +1112,8 @@ body.view-full #panel-label { display: none; }
 .cap-cam-del-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; padding: 3px 6px; font-size: 12px; }
 .cap-cam-del-list li + li { border-top: 1px solid var(--line); }
 .cap-cam-del-list label { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; cursor: pointer; }
+/* 체크박스는 줄지 않는다(12-22) — `.cap-side input` 의 min-width: 0 이 여기에도 걸려, 장소가 길어 … 로 잘리는 줄에서는 함께 눌려 작아졌다 */
+.cap-cam-del-list input { flex: none; }
 .cap-cam-del-list .k { flex: none; font-weight: 600; white-space: nowrap; }
 /* 장소(11-17) — 키만으로는 어느 카메라인지 몰라 옆에 둔다. 좁으면 장소가 줄고 키·종류(.m)는 남는다 */
 .cap-cam-del-list .p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

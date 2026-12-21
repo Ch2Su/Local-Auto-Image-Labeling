@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from helpers import WEB, run_node
@@ -99,6 +101,16 @@ def cams(tmp_path_factory) -> dict:
         "process.exit(0);",
     ])
     return run_node(node, script, tmp_path_factory.mktemp("capture_cams"))
+
+
+def test_delete_list_checkboxes_keep_their_size_next_to_a_long_place(cams):
+    """지우기 목록의 체크박스가 줄마다 크기가 달랐다(2026-12-22 사용자) — 왼쪽 칸의 입력칸 규칙(`.cap-side input` 의 min-width: 0)이
+    체크박스에도 걸려, 장소가 길어 잘리는 줄에서는 flex 가 체크박스까지 줄였다(13px → 5px). 폭은 브라우저가 정하니 여기서는 글자로만 본다."""
+    css = re.sub(r"/\*.*?\*/", "", (WEB / "style.css").read_text(encoding="utf-8"), flags=re.S)
+    rules = {sel.strip(): " ".join(body.split()) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)}
+    assert "display: flex" in rules[".cap-cam-del-list label"]                        # 줄이는 쪽 — 체크박스가 이 안의 첫 칸이다
+    assert cams["del"].count('<label><input type="checkbox"') == 6
+    assert "flex: none" in rules[".cap-cam-del-list input"]
 
 
 def test_camera_picker_shows_the_place_next_to_the_key(cams):
