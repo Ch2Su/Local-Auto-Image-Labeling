@@ -1665,6 +1665,106 @@ def test_prune_seed_json_puts_every_file_back_when_stopped_with_ctrl_c(tmp_path,
     assert not list(root.rglob("*.tmp"))
 
 
+@pytest.mark.parametrize("stuck", ["copy", "tmp"])
+def test_prune_seed_json_keeps_putting_files_back_when_one_cannot_be(tmp_path, monkeypatch, stuck):
+    """되돌리다 json 하나를 못 되돌리거나(잠긴 파일 — copy 실패) 임시 파일 하나를 못 지워도 나머지는 마저 되돌리고 치운 뒤, 손으로 고칠
+    것을 이름으로 말하고 멈춘다 — 전에는 첫 실패에서 traceback 으로 멈춰 뒤의 json 은 고친 채, `.tmp` 는 남은 채였다(2026-12-21 Gemini
+    묶음 21 P2). 그림은 작은 진짜 JPEG(색을 달리)."""
+    import json
+    import shutil
+
+    import yaml
+    from PIL import Image
+
+    import prune_seed_json as psj
+
+    root = tmp_path / "seed_coco"
+    files = []
+    for k, sub in enumerate(("a", "b", "c")):
+        d = root / sub
+        d.mkdir(parents=True)
+        for j in range(2):
+            Image.new("RGB", (16, 12), (40 * k + 10, 90 * j, 30)).save(d / f"p{j}.jpg")
+        data = {"images": [{"id": i, "file_name": f"p{i}.jpg", "width": 16, "height": 12} for i in range(3)],   # p2 는 없다
+                "annotations": [{"id": i, "image_id": i, "category_id": 1, "bbox": [1, 1, 4, 4]} for i in range(3)],
+                "categories": [{"id": 1, "name": "car"}]}
+        jf = d / "_annotations.coco.json"
+        jf.write_text(json.dumps(data), encoding="utf-8")
+        files.append(jf)
+    before = {f: f.read_bytes() for f in files}
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(yaml.safe_dump({"data": {"seed_coco": str(root)}}), encoding="utf-8")
+    real_dump, calls = psj.dump, []
+
+    def stop_on_third(data, style):                   # a·b 를 바꿔 넣고 c 를 쓰는 도중 Ctrl+C — c 의 .tmp 는 만들어졌다
+        calls.append(1)
+        if len(calls) == 3:
+            raise KeyboardInterrupt
+        return real_dump(data, style)
+
+    real_copy, real_unlink = shutil.copy2, Path.unlink
+
+    def copy2(src, dst, *a, **k):
+        if stuck == "copy" and Path(dst) == files[0]:
+            raise PermissionError(13, "다른 프로그램이 연 파일", str(dst))
+        return real_copy(src, dst, *a, **k)
+
+    def unlink(self, *a, **k):
+        if stuck == "tmp" and self.name.endswith(".tmp") and self.parent.name == "c":
+            raise PermissionError(13, "다른 프로그램이 연 파일", str(self))
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(psj, "dump", stop_on_third)
+    monkeypatch.setattr(psj.shutil, "copy2", copy2)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(sys, "argv", ["prune_seed_json.py", "--config", str(cfg), "--apply"])
+    try:
+        psj.main()
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl+C 가 되돌리기를 지나쳐 새어 나왔다")
+    except SystemExit as exc:
+        said = str(exc.code)
+    else:
+        pytest.fail("멈추지 않았다")
+    assert said.startswith("[중단] KeyboardInterrupt"), said
+    assert "손으로 고칠 것" in said, said
+    left = sorted(p.parent.name for p in root.rglob("*.tmp"))
+    if stuck == "copy":
+        assert files[1].read_bytes() == before[files[1]]                     # 뒤의 json 도 되돌렸다 — 전에는 고친 채
+        assert files[0].read_bytes() != before[files[0]] and str(files[0]) in said and "1개만 되돌렸다" in said
+        assert left == []                                                    # 임시 파일도 치웠다 — 전에는 남았다
+    else:
+        assert {f: f.read_bytes() for f in files} == before
+        assert left == ["c"] and "지우지 못한 임시 파일" in said and ".tmp" in said
+
+
+def test_baseline_hashes_pictures_without_reading_them_whole(tmp_path, monkeypatch):
+    """test 지문(`split_fingerprint`·`data_split_fingerprint`)은 그림을 조각씩 읽어 잰다 — 전에는 `read_bytes()` 로 통째로 메모리에 올렸다
+    (2026-12-21 Gemini 묶음 21 P2). 값은 통째로 잰 것과 같다 — 전에 적은 기록의 지문과 그대로 견준다."""
+    import hashlib
+
+    import yaml
+
+    import test_baseline as tb
+
+    data = _make_set(tmp_path / "set", ["car"], {"a": "0 0.5 0.5 0.1 0.1\n", "b": ""})
+    spec = yaml.safe_load(data.read_text(encoding="utf-8"))
+    items = [{"id": 1, "img": str(tmp_path / "set" / "images" / "test" / "a.jpg")},
+             {"id": 2, "img": str(tmp_path / "set" / "images" / "test" / "b.jpg")}]
+    whole = (tb.data_split_fingerprint(data, spec, "test"), tb.split_fingerprint(items))
+    real = Path.read_bytes
+
+    def no_whole_picture(self):
+        if self.suffix == ".jpg":
+            raise AssertionError(f"그림을 통째로 읽었다: {self.name}")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", no_whole_picture)
+    assert (tb.data_split_fingerprint(data, spec, "test"), tb.split_fingerprint(items)) == whole
+    pic = tmp_path / "set" / "images" / "test" / "a.jpg"
+    assert tb.file_sha256(pic) == hashlib.sha256(real(pic)).digest()
+
+
 @pytest.mark.parametrize("how", ["gone", "empty", "garbage"])
 def test_mask_images_names_a_picture_it_cannot_read(tmp_path, monkeypatch, how):
     """그림이 없거나(np.fromfile 의 OSError) 비었거나(빈 버퍼 — cv2.imdecode 가 cv2.error) 그림이 아니면 traceback 대신 그 장의 id·

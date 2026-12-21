@@ -408,7 +408,58 @@ def test_purging_a_tidied_image_also_removes_its_label_copy(cfg, store, put):
 
 def test_a_label_copy_that_cannot_be_removed_keeps_the_picture_too(cfg, store, put, monkeypatch):
     """정리된 그림의 라벨 사본을 지우지 못했다(잠긴 파일) — 전에는 그림을 먼저 지워, DB 는 되돌려 휴지통에 남는데 원본 그림만 사라졌다
-    (2026-12-20 4차 전체 리뷰 P2-07). 이제 라벨 사본을 먼저 지우니 그림·행이 함께 남고 오류로 알린다. 다시 비우면 지워진다."""
+    (2026-12-20 4차 전체 리뷰 P2-07). 이제 라벨 사본을 먼저 옆 이름으로 치우니(잠긴 파일은 이름도 못 바꾼다 — Windows 는 지우기와 같은
+    권한) 그림·행이 함께 남고 오류로 알린다. 다시 비우면 지워진다."""
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    img = Path(store.get_image(i)["path"])
+    lbl = cfg.labeled / "labels" / "cam-1" / "a.txt"
+    store.set_status(i, "trashed")
+    real = os.replace
+
+    def locked(src, dst, *a, **k):
+        if Path(src).name == "a.txt":
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(src))
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", locked)
+    report = purge_trashed(cfg, store)
+    assert report.errors and "a.jpg" in report.errors[0]
+    assert img.exists() and lbl.exists() and store.get_image(i)["status"] == "trashed"
+    monkeypatch.setattr(os, "replace", real)
+    purge_trashed(cfg, store)
+    assert not img.exists() and not lbl.exists() and store.get_image(i) is None
+
+
+def test_a_picture_that_cannot_be_removed_keeps_its_label_copy_too(cfg, store, put, monkeypatch):
+    """그림을 지우지 못했다(잠긴 그림) — 그 장은 휴지통에 그대로 남는다(DB 도 되돌린다). 전에는 라벨 사본을 먼저 **지운** 뒤라 사본만
+    사라졌다(2026-12-21 Gemini 묶음 21 P2). 이제 사본은 옆 이름으로 치워 두었다가 그림을 못 지우면 제자리로 돌린다."""
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    img = Path(store.get_image(i)["path"])
+    lbl = cfg.labeled / "labels" / "cam-1" / "a.txt"
+    body = lbl.read_bytes()
+    store.set_status(i, "trashed")
+    real = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name == "a.jpg":
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    report = purge_trashed(cfg, store)
+    assert report.errors and "a.jpg" in report.errors[0]
+    assert img.exists() and store.get_image(i)["status"] == "trashed"
+    assert lbl.read_bytes() == body                                          # 전에는 사라졌다
+    assert sorted(p.name for p in lbl.parent.iterdir()) == ["a.txt"]          # 치워 둔 이름(.purging)이 남지 않는다
+    monkeypatch.setattr(Path, "unlink", real)
+    purge_trashed(cfg, store)
+    assert not img.exists() and not lbl.exists() and store.get_image(i) is None
+
+
+def test_a_label_copy_set_aside_but_not_removed_is_reported_and_the_row_goes(cfg, store, put, monkeypatch):
+    """그림은 지웠는데 치워 둔 라벨 사본(`.purging`)을 못 지웠다 — 그 장의 행은 지운다(원본이 없다) — 남은 파일 이름을 알린다."""
     i = put("a.jpg", "approved")
     tidy_approved(cfg, store)
     img = Path(store.get_image(i)["path"])
@@ -417,14 +468,35 @@ def test_a_label_copy_that_cannot_be_removed_keeps_the_picture_too(cfg, store, p
     real = Path.unlink
 
     def locked(self, *a, **k):
-        if self.name == "a.txt":
+        if self.name.endswith(".purging"):
             raise PermissionError(13, "다른 프로그램이 쓰는 중", str(self))
         return real(self, *a, **k)
 
     monkeypatch.setattr(Path, "unlink", locked)
     report = purge_trashed(cfg, store)
-    assert report.errors and "a.jpg" in report.errors[0]
-    assert img.exists() and lbl.exists() and store.get_image(i)["status"] == "trashed"
-    monkeypatch.setattr(Path, "unlink", real)
-    purge_trashed(cfg, store)
-    assert not img.exists() and not lbl.exists() and store.get_image(i) is None
+    assert not img.exists() and store.get_image(i) is None and report.rows_deleted == 1
+    assert report.errors and "a.txt.purging" in report.errors[0] and "손으로 지우세요" in report.errors[0]
+    assert (lbl.parent / "a.txt.purging").exists() and not lbl.exists()
+
+
+def test_a_label_folder_linked_outside_the_project_is_not_followed(cfg, store, put, tmp_path):
+    """정리 라벨 폴더(`labeled/labels/<카메라>`)가 프로젝트 밖을 가리키는 링크면 휴지통 비우기가 그 너머의 같은 이름 파일을 지우지
+    않는다 — 전에는 `_tidy_label` 이 자리만 지어 `inside` 를 거치지 않았다(2026-12-21 Gemini 묶음 21 P2, 루트 규칙 '그런 새 길도
+    inside'). 그림은 프로젝트 안이니 그대로 지운다."""
+    from test_image_relpath import dir_link
+
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    img = Path(store.get_image(i)["path"])
+    labels = cfg.labeled / "labels" / "cam-1"
+    shutil.rmtree(labels)
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    (outside / "a.txt").write_text("남의 파일", encoding="utf-8")
+    dir_link(labels, outside)
+    assert (labels / "a.txt").is_file()                                      # 링크를 따라가면 같은 이름 파일이 있다
+    store.set_status(i, "trashed")
+    report = purge_trashed(cfg, store)
+    assert not report.errors and report.rows_deleted == 1 and not img.exists()
+    assert (outside / "a.txt").read_text(encoding="utf-8") == "남의 파일"      # 전에는 지워졌다
+    assert tidy._tidy_label(cfg, img) is None

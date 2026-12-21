@@ -19,6 +19,7 @@ const NP = {
   weights: "",          // 클래스를 읽은 가중치 경로(사람이 적은 그대로)
   sha: "",              // 그 파일의 지문(inspect 의 sha256) — 만들기에 실어, 읽은 뒤 바뀐 파일이면 서버가 409(3차 리뷰 P1-03)
   readSeq: 0,           // 마지막 읽기 요청 — 늦게 온 옛 응답은 버린다
+  reading: 0,           // 답을 기다리는 읽기의 readSeq(없으면 0) — 그 읽기가 아직 마지막 것일 때만 '클래스 읽기' 를 끈다(npReadBtn)
   busy: false,          // 만들기 요청 중 — 창을 닫고 다시 열어도 그대로(다시 연 창에서 두 번 만들지 않게, V7[4])
   dlg: 0,               // 이 창의 표(openModal — modalIs 로 아직 열려 있는지 본다)
 };
@@ -234,12 +235,24 @@ async function openNewProject() {
   }
 }
 
+/** '클래스 읽기' 단추 — 만드는 중이거나 마지막 읽기가 답을 기다리는 동안 끈다. 읽기가 마지막 것이 아니게 되면(만들기의 409 가 읽은
+ *  것을 버렸다 — readSeq 를 올린다) 그 읽기가 끝나기를 기다리지 않고 다시 켠다(2026-12-21 Gemini 묶음 21 P2 — 전에는 그 읽기의
+ *  finally 가 '마지막 것일 때만' 켜서, 만드는 중에 읽기를 누른 뒤 409 가 오면 단추가 창을 다시 열 때까지 꺼져 있었다). */
+function npReadBtn() {
+  const btn = $("#np-read");
+  if (btn) btn.disabled = NP.busy || (NP.reading !== 0 && NP.reading === NP.readSeq);
+}
+
 async function npRead() {
+  // 만드는 중에는 읽지 않는다 — Enter·목록 고르기는 꺼진 단추를 거치지 않는다. 읽으면 만들기가 보낸 것과 다른 클래스가 창에 남고,
+  // 만들기의 409 가 그 새 읽기를 버렸다(Gemini 묶음 21 P2)
+  if (NP.busy) return;
   const path = ($("#np-path")?.value || "").trim();
   if (!path) { toast("가중치 파일 경로를 적거나 목록에서 고르세요", true); return; }
   const seq = ++NP.readSeq;
+  NP.reading = seq;
   $("#np-info").textContent = "클래스를 읽는 중… (처음에는 몇 초 걸립니다)";
-  $("#np-read").disabled = true;
+  npReadBtn();
   try {
     const info = await rootApi("/api/projects/inspect", { method: "POST", body: { path } });
     if (seq !== NP.readSeq || !$("#np-info")) return;     // 다른 파일을 읽기 시작했거나 닫았다
@@ -260,7 +273,8 @@ async function npRead() {
     $("#np-cols").classList.add("hidden");
     npRender();
   } finally {
-    if (seq === NP.readSeq && $("#np-read")) $("#np-read").disabled = false;
+    if (NP.reading === seq) NP.reading = 0;
+    npReadBtn();
   }
 }
 
@@ -362,6 +376,7 @@ function npRender() {
   $("#np-problems").innerHTML = NP.names.length ? problems.map((p) => `<div>${esc(p)}</div>`).join("") : "";
   $("#np-create").disabled = NP.busy || !NP.names.length || !!nameWhy || plan.problems.length > 0;
   $("#np-create").textContent = NP.busy ? "만드는 중…" : "만들기";
+  npReadBtn();                                 // 만드는 동안 '클래스 읽기' 도 끈다
 }
 
 async function npCreate() {

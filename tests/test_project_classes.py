@@ -1579,6 +1579,91 @@ def test_weights_swapped_while_their_classes_are_read_are_not_fingerprinted(mult
     assert plan["sha256"] == hashlib.sha256(b"coco, but trained again").hexdigest()
 
 
+def _same_size_and_time(path: Path, data: bytes) -> None:
+    """내용만 바꾼다 — 크기와 수정 시각(ns)은 그대로(지문·클래스 캐시의 열쇠가 같다: 복사 도구가 시각을 옮긴 파일, 거친 시각의 디스크)."""
+    import os
+
+    st = path.stat()
+    assert len(data) == st.st_size
+    path.write_bytes(data)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert path.stat().st_mtime_ns == st.st_mtime_ns
+
+
+def test_weights_changed_with_the_same_size_and_time_are_not_answered_from_the_cache(multi, root, monkeypatch):
+    """크기·수정 시각이 같은 채 내용이 바뀐 가중치 — 클래스 읽기의 앞뒤 지문이 둘 다 캐시(자리·크기·시각)에서 나와 옛 지문을 그대로
+    답했고, 만들기가 새로 잰 지문과 달라 409 를 내면 화면이 다시 읽어도 같은 옛 지문을 받아 빠져나갈 길이 없었다(2026-12-21 Gemini 묶음 21
+    P2). 이제 뒤 지문은 새로 재어 다르면 409 weights_changed 와 함께 그 파일의 캐시를 버리고, 다시 읽으면 새 지문을 준다."""
+    import hashlib
+
+    from autolabel import projects
+
+    monkeypatch.setattr(projects, "_sha_cache", {})
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    first = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    assert first["sha256"] == hashlib.sha256(b"o365").hexdigest()
+    _same_size_and_time(w, b"O365")
+    r = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"})
+    assert r.status_code == 409 and r.json()["weights_changed"] is True, r.text            # 전에는 200 · 옛 지문
+    again = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    assert again["sha256"] == hashlib.sha256(b"O365").hexdigest()
+    body = {"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt", "sha256": again["sha256"],
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    assert multi.post("/api/projects", json=body).status_code == 200
+
+
+def test_a_create_refused_for_changed_weights_lets_the_next_read_see_the_new_file(multi, root, monkeypatch):
+    """만들기가 새로 잰 지문이 화면의 지문(캐시에서 나온 옛 값)과 달라 409 를 냈으면 그 파일의 캐시를 버린다 — 전에는 크기·시각이 같은
+    파일이면 다시 읽어도 캐시의 옛 지문이 나가 만들기가 계속 409 였다(Gemini 묶음 21 P2)."""
+    import hashlib
+
+    from autolabel import projects
+
+    monkeypatch.setattr(projects, "_sha_cache", {})
+    w = root / "weights" / "yolo26m-objv1-150.pt"
+    old = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()["sha256"]
+    _same_size_and_time(w, b"O365")
+    body = {"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt", "sha256": old,
+            "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]}
+    r = multi.post("/api/projects", json=body)
+    assert r.status_code == 409 and r.json()["weights_changed"] is True
+    again = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"})
+    assert again.status_code == 200 and again.json()["sha256"] == hashlib.sha256(b"O365").hexdigest(), again.text  # 전에는 옛 지문
+
+
+def test_a_model_plan_does_not_pair_cached_classes_with_a_changed_file(multi, root, monkeypatch):
+    """시작 모델 미리 보기는 클래스도 캐시한다(`read_info_cached` — 자리·크기·시각). 크기·시각이 같은 채 바뀐 파일이면 옛 클래스와 옛
+    지문이 함께 나갔다 — 바꾸기는 새로 잰 지문으로 409 를 내고 다시 읽어도 같은 답이었다(Gemini 묶음 21 P2). 이제 409 weights_changed 로
+    두 캐시를 버리고, 다시 읽으면 새 파일의 클래스·지문이다."""
+    import hashlib
+
+    from autolabel import projects
+
+    monkeypatch.setattr(projects, "_sha_cache", {})
+    monkeypatch.setattr(projects, "_info_cache", {})
+    info = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    multi.post("/api/projects", json={"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt",
+                                      "sha256": info["sha256"],
+                                      "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]})
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+
+    def by_content(path):                       # 클래스가 파일 내용을 따른다
+        p = Path(path)
+        names = {0: "person", 2: "car"} if p.read_bytes() == b"coco" else {0: "person", 2: "truck"}
+        return {"names": names, "nc": len(names), "task": "detect", "kind": "DetectionModel", "arch": ""}
+
+    monkeypatch.setattr(classmap, "read_model_info", by_content)
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()
+    assert plan["sha256"] == hashlib.sha256(b"coco").hexdigest()
+    _same_size_and_time(coco, b"COCO")
+    r = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"})
+    assert r.status_code == 409 and r.json()["weights_changed"] is True, r.text            # 전에는 200 · 옛 클래스·지문
+    plan = multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"}).json()
+    assert plan["sha256"] == hashlib.sha256(b"COCO").hexdigest()
+    assert plan["names"] == [{"id": 0, "name": "person"}, {"id": 2, "name": "truck"}]       # 새 파일의 클래스
+
+
 def test_get_model_names_the_start_model_the_way_its_read_answers(root, cfg, store, monkeypatch, tmp_path):
     """`GET /api/model` 은 지금 시작 모델을 서버가 그 파일을 적는 글로도 돌려준다(base_path) — 창이 설정의 글(base)로 그 모델을 채워
     읽을 때 답의 path·가중치 목록의 그 파일 줄·목록의 글을 다시 읽은 답의 path 와 같은 글이고, 그 답은 지금 시작 모델이다(same). 설정에

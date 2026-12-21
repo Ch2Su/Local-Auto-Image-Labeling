@@ -300,3 +300,154 @@ def test_an_export_killed_mid_swap_leaves_one_whole_result(cfg, store, tmp_path,
     assert outcomes == {2, 3}                       # 바꾸기 전에 죽으면 지난번 것, 표식을 놓은 뒤에 죽으면 이번 것
     export_yolo(cfg, store, out)                    # 그 뒤 평소 내보내기는 그대로 된다
     assert json.loads((out / "export_info.json").read_text(encoding="utf-8"))["boxes"] == _label_boxes(out) == 3
+
+
+# ------------------------------------------------- 실패한 바꾸기를 되돌리다 죽은 내보내기 (2026-12-21 Gemini 묶음 21 P1)
+# k 번째 파일 일이 한 번 **실패하고**(OSError — 다른 프로그램이 연 폴더) 되돌리기가 돌다가 그 뒤 j 번째 파일 일에서 **죽는다**. 전에는
+# 되돌리는 동안 기록이 B(지난번 것은 모두 _OLD 에 있다)로 남아, 제자리로 되돌려 둔 지난번 것을 다음 내보내기의 _recover 가 '끼우다 만
+# 새것' 으로 보고 지웠다 — 지난번 라벨을 잃었다. 이제 새것을 다 뺀 뒤 지난번 것을 되돌리기 전에 A 로 적는다.
+
+def _fail_then_kill(monkeypatch, k: int, j: int | None, watch: Path | None = None) -> dict:
+    """k 번째 파일 일은 OSError 로 한 번 실패하고, 그 뒤 j 번째 일에서 죽는다(None 이면 죽지 않고 그 뒤 일을 센다). watch 를 주면 그
+    폴더가 있을 때 한 일의 번호를 `inside` 에, 실패 뒤 그 폴더가 있을 때 한 마지막 일의 번호(실패 뒤로 센)를 `rollback` 에 적는다
+    (바꾸기 — `.export_old` 가 있는 동안 — 의 일만 실패시키고, 되돌리기 — `.export_old` 를 지우기까지 — 안에서만 죽여 보려고)."""
+    import os
+    import shutil
+
+    seen = {"n": 0, "after": 0, "failed": False, "dead": False, "inside": [], "rollback": 0}
+    real = {name: getattr(os, name) for name in ("rename", "replace", "unlink", "remove", "rmdir", "mkdir")}
+    real_rmtree = shutil.rmtree
+
+    def step(fn, *a, _quiet=False, **kw):
+        if seen["dead"]:
+            raise _Killed()
+        seen["n"] += 1
+        here = watch is not None and watch.is_dir()
+        if here:
+            seen["inside"].append(seen["n"])
+        if seen["failed"]:
+            seen["after"] += 1
+            if here:
+                seen["rollback"] = seen["after"]
+            if j is not None and seen["after"] == j:
+                seen["dead"] = True
+                raise _Killed()
+        elif seen["n"] == k:
+            seen["failed"] = True
+            if _quiet:                          # rmtree(ignore_errors=True) — 진짜처럼 실패를 삼킨다(지우지 못한 채)
+                return None
+            raise PermissionError(13, "다른 프로그램이 연 폴더")
+        return fn(*a, **kw)
+
+    for name, fn in real.items():
+        monkeypatch.setattr(os, name, lambda *a, _fn=fn, **kw: step(_fn, *a, **kw))
+    monkeypatch.setattr(shutil, "rmtree", lambda *a, **kw: step(real_rmtree, *a, _quiet=bool(kw.get("ignore_errors")), **kw))
+    return seen
+
+
+def _swap_folder(root: Path) -> tuple[Path, dict, dict]:
+    """지난번 내보내기(표식 old)와 다 만든 작업 폴더(새것 — 지난번에 없던 이름 train.txt 도)."""
+    import json
+
+    from autolabel import export
+
+    out = root / "out"
+    old = {"labels": "old labels", "classes.txt": "old classes", "data.yaml": "old yaml"}
+    new = {"labels": "new labels", "classes.txt": "new classes", "data.yaml": "new yaml", "train.txt": "new train"}
+    for base, entries in ((out, old), (out / export._WORK, new)):
+        base.mkdir(parents=True)
+        for name, text in entries.items():
+            if name == "labels":
+                (base / name).mkdir()
+                (base / name / "x.txt").write_text(text, encoding="utf-8")
+            else:
+                (base / name).write_text(text, encoding="utf-8")
+    (out / export.MARKER).write_text(json.dumps({"v": "old"}), encoding="utf-8")
+    return out, old, new
+
+
+def _swap_state(out: Path) -> tuple[str, dict]:
+    import json
+
+    from autolabel import export
+
+    marker = json.loads((out / export.MARKER).read_text(encoding="utf-8"))["v"]
+    have = {}
+    for name in export._ENTRIES:
+        p = out / name
+        if p.is_dir():
+            have[name] = (p / "x.txt").read_text(encoding="utf-8")
+        elif p.exists():
+            have[name] = p.read_text(encoding="utf-8")
+    return marker, have
+
+
+def test_a_failed_swap_killed_while_putting_the_last_one_back_keeps_it(tmp_path, monkeypatch):
+    from autolabel import export
+
+    out, old, new = _swap_folder(tmp_path / "count")
+    with monkeypatch.context() as m:                                        # 바꾸기의 파일 일 수
+        count = _fail_then_kill(m, 0, None)
+        export._swap_in(out, {"v": "new"})
+    assert _swap_state(out) == ("new", new)
+    total = count["n"]
+    assert total >= 10
+
+    runs = 0
+    for k in range(1, total + 1):
+        out, *_ = _swap_folder(tmp_path / f"k{k}")
+        with monkeypatch.context() as m:                                    # 실패 뒤 되돌리기(.export_old 를 지우기까지)의 파일 일 수
+            seen = _fail_then_kill(m, k, None, watch=out / export._OLD)
+            try:
+                export._swap_in(out, {"v": "new"})
+            except OSError:
+                refused = True
+            else:
+                refused = False                                             # 표식을 놓은 뒤의 치우기가 실패했다 — 바꾸기는 끝났다
+        if not refused:
+            assert _swap_state(out) == ("new", new), k
+            continue
+        assert _swap_state(out) == ("old", old), k                           # 다 되돌렸다
+        for j in range(1, seen["rollback"] + 1):
+            out, *_ = _swap_folder(tmp_path / f"k{k}j{j}")
+            with monkeypatch.context() as m:
+                _fail_then_kill(m, k, j)
+                with pytest.raises(_Killed):
+                    export._swap_in(out, {"v": "new"})
+            export._recover(out)                                            # 다음 내보내기가 잠금 안에서 먼저 하는 일
+            marker, have = _swap_state(out)
+            assert (marker, have) == ("old", old), (k, j, marker, have)     # 전에는 되돌려 둔 지난번 이름을 지웠다
+            assert not (out / export._SWAP).exists(), (k, j)
+            runs += 1
+    assert runs >= 10
+
+
+def test_ctrl_c_right_after_the_new_marker_is_placed_keeps_the_new_export(cfg, store, tmp_path, monkeypatch):
+    """새 표식을 놓은(os.replace) 바로 뒤의 Ctrl+C — 바꾸기는 끝났다. 전에는 except 가 되돌리기를 돌려 지난번 라벨을 제자리로 돌리고
+    기록을 지워, 표식(이번 박스 수)과 라벨(지난번)이 어긋난 채 남았다(2026-12-21 Gemini 묶음 21 P3). 이제 표식이 이 바꾸기의 것이면
+    되돌리지 않는다."""
+    import json
+    import os
+
+    from autolabel import export
+
+    a = approved(store, jpeg(cfg.unlabeled / "a.jpg", (10, 20, 30)), "train", 0)
+    out = tmp_path / "out"
+    export_yolo(cfg, store, out)                                            # 지난번 것 — 박스 1개
+    store.set_boxes(a, [box(cls=0), box(cls=2, cx=0.2)])                     # 이번 것 — 박스 2개
+    real = os.replace
+
+    def interrupted(src, dst, *a, **kw):
+        real(src, dst, *a, **kw)
+        if Path(dst).name == export.MARKER and Path(src).parent.name == export._WORK and Path(dst).parent == out:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            export_yolo(cfg, store, out)
+    info = json.loads((out / "export_info.json").read_text(encoding="utf-8"))
+    assert info["boxes"] == _label_boxes(out) == 2, (info["boxes"], _label_boxes(out))   # 전에는 표식 2 · 라벨 1
+    export_yolo(cfg, store, out)                                            # 다음 내보내기가 남은 기록·_OLD 를 치운다
+    assert not (out / ".export_old").exists() and not (out / ".export_swap.json").exists()
+    assert json.loads((out / "export_info.json").read_text(encoding="utf-8"))["boxes"] == _label_boxes(out) == 2

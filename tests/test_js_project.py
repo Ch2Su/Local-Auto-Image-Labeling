@@ -492,7 +492,7 @@ def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
         "const ELS = { '#np-path': mkEl(), '#np-info': mkEl(), '#np-read': mkEl(), '#np-cols': mkEl(), '#np-find': mkEl(),",
         "              '#np-name': mkEl(), '#np-title': mkEl(), '#np-problems': mkEl() };",
         "const $ = (sel) => ELS[sel] ?? null;",
-        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, busy: false, dlg: 1 };",
+        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, reading: 0, busy: false, dlg: 1 };",
         "const rootApi = async (url, o) => { log('api', url, o.body); if (ANSWER instanceof Error) throw ANSWER; return ANSWER; };",
         "const toast = () => {}, npRenderList = () => {}, npRender = () => {}, closeModal = () => {};",
         "const modalIs = () => true, confirm = () => true, npMB = () => '1 MB';",
@@ -503,6 +503,7 @@ def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
         "const location = { href: '' };",
         "const setTimeout = () => 0;",
         js_const_lines(app, "esc"),
+        js_function(src, "npReadBtn"),
         js_function(src, "npRead"),
         js_function(src, "npCreate"),
         "(async () => {",
@@ -514,6 +515,7 @@ def test_new_project_sends_the_fingerprint_of_the_weights_it_read(tmp_path):
         "  await npCreate();",
         "  const sent = calls.filter((c) => c[1] === '/api/projects').map((c) => c[2]);",
         "  ANSWER = new Error('읽지 못함');",
+        "  NP.busy = false;         // npCreate 의 넘어가기 타이머가 푼다(여기 setTimeout 은 돌지 않는다) — 만드는 중에는 읽지 않는다",
         "  await npRead();",
         "  console.log(JSON.stringify({ read, sent, after: NP.sha, weights: NP.weights }));",
         "})();",
@@ -542,7 +544,7 @@ def test_new_project_drops_what_it_read_when_the_weights_changed(tmp_path):
         "for (const k of ['#np-path', '#np-info', '#np-read', '#np-cols', '#np-find', '#np-name', '#np-title', '#np-problems']) {",
         "  ELS[k] = mkEl(); ELS[k].classList.owner = ELS[k]; }",
         "const $ = (sel) => ELS[sel] ?? null;",
-        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, busy: false, dlg: 1 };",
+        "const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, reading: 0, busy: false, dlg: 1 };",
         "const rootApi = async () => { if (ANSWER.status) { const e = new Error(ANSWER.detail); e.status = ANSWER.status;",
         "  e.data = ANSWER.data; throw e; } return ANSWER; };",
         "const toast = () => {}, npRenderList = () => {}, npRender = () => {}, closeModal = () => {};",
@@ -554,6 +556,7 @@ def test_new_project_drops_what_it_read_when_the_weights_changed(tmp_path):
         "const location = { href: '' };",
         "const setTimeout = () => 0;",
         js_const_lines(app, "esc"),
+        js_function(src, "npReadBtn"),
         js_function(src, "npRead"),
         js_function(src, "npCreate"),
         "const READ = { path: 'weights/m.pt', file: 'm.pt', sha256: 'ab12', names: [{ id: 2, name: 'car' }], nc: 1, size: 1 };",
@@ -582,6 +585,102 @@ def test_new_project_drops_what_it_read_when_the_weights_changed(tmp_path):
     for name in ("taken", "reopened"):                                                 # 다른 409 · 다시 연 창 — 읽은 것을 둔다
         k = got[name]
         assert (k["sha"], k["weights"], k["names"], k["busy"]) == ("ab12", "weights/m.pt", 1, False), (name, k)
+
+
+# ---- '클래스 읽기' 와 만들기 (2026-12-21 Gemini 묶음 21 P2) — 만드는 중에는 읽지 않고, 만들기의 409 가 도는 읽기를 버리면 단추를 다시 켠다
+
+NP_READ_HARNESS = r"""
+let calls = [], Q = [];
+const mkEl = () => ({ value: '', textContent: '', innerHTML: '', disabled: false,
+                      classList: { add() {}, remove() {} }, insertAdjacentHTML() {} });
+const ELS = {};
+for (const k of ['#np-path', '#np-info', '#np-read', '#np-cols', '#np-find', '#np-name', '#np-title', '#np-problems']) ELS[k] = mkEl();
+const $ = (sel) => ELS[sel] ?? null;
+const NP = { names: [], sel: new Map(), manual: [], weights: '', sha: '', readSeq: 0, reading: 0, busy: false, dlg: 1 };
+// 답은 차례로 — 약속(Promise)이면 그것을 기다린다(도는 읽기), status 가 있으면 그 오류
+const rootApi = (url, o) => { calls.push(url); const a = Q.shift();
+  if (a instanceof Promise) return a;
+  if (a && a.status) { const e = new Error(a.detail); e.status = a.status; e.data = a.data; return Promise.reject(e); }
+  return Promise.resolve(a); };
+const toast = () => {}, npRenderList = () => {}, closeModal = () => {};
+const npRender = () => npReadBtn();          // 진짜 npRender 는 끝에 npReadBtn 을 부른다(아래 테스트가 글자로 본다)
+const modalIs = () => true, confirm = () => true, npMB = () => '1 MB';
+const npPicks = () => [{ name: 'car', model: 2 }];
+const npPlan = () => ({ classes: ['car'], aliases: {}, problems: [] });
+const npProjectNameProblem = () => '';
+const npNorm = (s) => String(s).toLowerCase();
+const location = { href: '' };
+const setTimeout = () => 0;
+const READ = { path: 'weights/m.pt', file: 'm.pt', sha256: 'ab12', names: [{ id: 2, name: 'car' }], nc: 1, size: 1 };
+const NEWER = { path: 'weights/m.pt', file: 'm.pt', sha256: 'cd34', names: [{ id: 0, name: 'bus' }], nc: 1, size: 1 };
+const MOVED = { status: 409, detail: '시작 모델 파일(m.pt)이 바뀌었습니다', data: { weights_changed: true } };
+"""
+
+
+def _np_read_run(tmp_path, body: list[str]) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        NP_READ_HARNESS,
+        js_const_lines(app, "esc"),
+        js_function(src, "npReadBtn"),
+        js_function(src, "npRead"),
+        js_function(src, "npCreate"),
+        "(async () => {",
+        "  const out = {};",
+        "  ELS['#np-path'].value = 'weights/m.pt'; ELS['#np-name'].value = 'cones';",
+        *body,
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path)
+
+
+def test_new_project_does_not_read_classes_while_creating(tmp_path):
+    """만드는 중(NP.busy)에는 '클래스 읽기' 를 하지 않는다 — Enter·목록 고르기는 꺼진 단추를 거치지 않아, 전에는 만들기가 보낸 것과 다른
+    파일의 클래스가 창에 들어왔다(그리고 만들기의 409 가 그 읽기를 버렸다). 만드는 동안 단추도 꺼진다."""
+    got = _np_read_run(tmp_path, [
+        "  Q.push(READ); await npRead();",
+        "  NP.busy = true; npRender();",
+        "  out.during = { disabled: ELS['#np-read'].disabled };",
+        "  const n = calls.length, seq = NP.readSeq;",
+        "  Q.push(NEWER); await npRead();",
+        "  out.after = { calls: calls.length - n, seqMoved: NP.readSeq !== seq, sha: NP.sha,",
+        "                names: NP.names.map((x) => x.name), disabled: ELS['#np-read'].disabled };",
+    ])
+    assert got["during"] == {"disabled": True}
+    assert got["after"] == {"calls": 0, "seqMoved": False, "sha": "ab12", "names": ["car"], "disabled": True}   # 전에는 calls 1·cd34
+
+
+def test_new_project_read_button_comes_back_when_a_refused_create_drops_the_read_in_flight(tmp_path):
+    """읽기가 답을 기다리는 사이 만들기가 409 weights_changed 로 읽은 것을 버리면(readSeq 를 올린다) '클래스 읽기' 가 다시 켜진다 — 전에는
+    그 읽기의 finally 가 '마지막 읽기일 때만' 켜서, 창을 다시 열 때까지 단추가 꺼져 다시 읽을 수 없었다. 늦게 온 그 읽기의 답은 버린다."""
+    got = _np_read_run(tmp_path, [
+        "  Q.push(READ); await npRead();",
+        "  let answer; Q.push(new Promise((r) => { answer = r; }));",
+        "  const inFlight = npRead();",
+        "  out.reading = { disabled: ELS['#np-read'].disabled };",
+        "  Q.push(MOVED); await npCreate();",
+        "  out.refused = { disabled: ELS['#np-read'].disabled, names: NP.names.length, sha: NP.sha, busy: NP.busy };",
+        "  answer(NEWER); await inFlight;",
+        "  out.late = { disabled: ELS['#np-read'].disabled, names: NP.names.length, sha: NP.sha };",
+        "  Q.push(NEWER); await npRead();",
+        "  out.again = { disabled: ELS['#np-read'].disabled, sha: NP.sha };",
+    ])
+    assert got["reading"] == {"disabled": True}
+    assert got["refused"] == {"disabled": False, "names": 0, "sha": "", "busy": False}      # 전에는 disabled True
+    assert got["late"] == {"disabled": False, "names": 0, "sha": ""}                          # 옛 읽기의 답은 버렸다
+    assert got["again"] == {"disabled": False, "sha": "cd34"}
+
+
+def test_new_project_render_sets_the_read_button_too():
+    """진짜 npRender 가 끝에 npReadBtn 을 부른다 — 위 두 테스트의 대역(`npRender = () => npReadBtn()`)이 기대는 것."""
+    src = (WEB / "project.js").read_text(encoding="utf-8")
+    body = js_function(src, "npRender")
+    assert "npReadBtn();" in body and body.rindex("npReadBtn();") > body.index('$("#np-create").disabled')
 
 
 # ---- 77be829 독립 검증 (2026-12-05) — 미리 보기는 지금 고른 것의 답일 때만, 다시 읽기는 사람이 고친 줄을 다시 얹는다

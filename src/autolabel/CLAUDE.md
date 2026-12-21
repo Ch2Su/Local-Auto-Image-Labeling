@@ -105,13 +105,16 @@
   (`export._swap_in`). 같은 폴더로 겹친 내보내기는 폴더 잠금(`folder_lock.hold` — `<폴더>/.export.lock`, 그 파일은 남는다)으로 둘째가
   멈추고, 원본을 한 장도 못 쓴 그림 내보내기는 지난번 것을 바꿔 끼우지 않는다(2차 리뷰 P1-02·P2-06). 바꿔 끼우는 단계는
   `.export_swap.json` 에 적고 **새 표식(`export_info.json` — 그 바꾸기의 표 `swap`)을 os.replace 로 놓는 것이 끝이다** — 도중에 죽으면
-  다음 내보내기가 `.export_old` 를 지우기 전에 지난번 것을 되살린다(`export._recover`, 4차 전체 리뷰 P2-08). **`FolderBusy` 는 잠금을 다른 쪽이
+  다음 내보내기가 `.export_old` 를 지우기 전에 지난번 것을 되살린다(`export._recover`, 4차 전체 리뷰 P2-08). 실패한 바꾸기를 되돌릴 때는
+  끼운 새것을 다 뺀 뒤, 지난번 것을 되돌리기 **전에** 단계를 A 로 적는다(B 로 남은 채 되돌리다 죽으면 `_recover` 가 되돌려 둔 지난번 것을
+  '끼우다 만 새것' 으로 지웠다 — Gemini 묶음 21 P1). 새 표식을 놓은 뒤의 예외(Ctrl+C)는 되돌리지 않는다(바꾸기는 끝났다). **`FolderBusy` 는 잠금을 다른 쪽이
   쥔 errno(`folder_lock._CONTENDED`)뿐이다** — 잠금을 지원하지 않는 디스크 등은 까닭을 담은 `OSError`(4차 리뷰).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
   건드리지 않는 길에만. **휴지통 비우기는 확인창이 본 장만 지운다** — 화면이 `GET /api/trash` 의 (id, rev) 를 싣고(`purge_trashed(only=)`),
-  그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). 한 장은 정리 라벨 사본을 먼저, 그림을 나중에 지운다(사본을
-  못 지우면 그림도 남는다 — 4차 전체 리뷰 P2-07). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
+  그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). 한 장은 정리 라벨 사본을 옆 이름(`.purging`)으로 치우고 → 그림을
+  지우고 → 치운 사본을 지운다(사본을 못 치우면 그림도, 그림을 못 지우면 사본도 제자리에 남는다 — 4차 전체 리뷰 P2-07·Gemini 묶음 21 P2).
+  라벨 사본 자리(`tidy._tidy_label`)도 링크를 푼 자리가 그림 폴더 밖이면 건드리지 않는다(`inside`). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
   것과 지운 것을 못 가른다 — `--force` 만 지운다) 지우기 전에 DB 를 뜬다. 열어 보지 못한 것(권한 오류)은 없는 것이 아니다(`_is_gone`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그 docstring). 항목의 `domain` 도 같은
   트랜잭션으로 넣는다 — 따로 `set_domain` 을 부르지 말 것.
@@ -205,7 +208,9 @@
 - **새 프로젝트·시작 모델 바꾸기는 화면이 클래스를 읽을 때 받은 지문(`/api/projects/inspect`·`/api/model/plan` 의 `sha256`)을 싣는다** —
   지금 파일이나 복사한 사본이 다르면 `projects.WeightsChanged`(409, 아무것도 안 남김 — 3차 리뷰 P1-03). 지문을 안 싣는 옛 화면·도구는
   읽기·복사 사이의 변화만 본다. **그 지문은 클래스를 읽기 앞뒤로 잰다**(`projects.info_and_sha` — 읽는 사이 바뀌면 WeightsChanged, 4차
-  리뷰: 읽은 뒤에 재어 옛 클래스와 새 파일의 지문이 함께 나갔다). WeightsChanged 의 409 는 `server.weights_changed_reply`(`weights_changed:
+  리뷰: 읽은 뒤에 재어 옛 클래스와 새 파일의 지문이 함께 나갔다). **뒤 지문은 캐시를 거치지 않고 새로 잰다** — 지문·클래스 캐시는 (자리,
+  크기, 수정 시각)이 열쇠라 크기·시각이 같은 채 바뀐 파일을 못 가른다. 새로 잰 지문이 캐시·화면의 것과 다르면(클래스 읽기·만들기·바꾸기)
+  `projects.forget_cached` 로 그 파일의 두 캐시를 버린다(Gemini 묶음 21 P2). WeightsChanged 의 409 는 `server.weights_changed_reply`(`weights_changed:
   true` — 화면이 그 파일을 다시 읽는다, web/CLAUDE.md). 새 프로젝트 이름은 Windows 장치 이름(`projects.WIN_DEVICE` ↔ 화면
   `NP_WIN_DEVICE_RE`)을 받지 않는다. 만든 뒤 앱을 띄우지 못하면 만든 것을 지우지 않고 그렇다고 500 으로 말하며 그 이름은 겹침 검사에
   남긴다(`project_create`). 만든 프로젝트 목록(`data/projects_added.yaml`)은 옆 `.lock` 을 쥐고 읽고 더하고 쓴다(`projects._register`

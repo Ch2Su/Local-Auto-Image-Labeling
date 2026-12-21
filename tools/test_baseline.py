@@ -90,12 +90,19 @@ def custom_key(db: Path, like: str | None, not_like: str | None) -> str:
     return "custom#" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
 
 
+def file_sha256(path: Path) -> bytes:
+    """파일의 sha256 — 조각씩 읽는다(2026-12-21 Gemini 묶음 21 P2: 전에는 그림을 통째로 메모리에 올렸다). 값은 통째로 잰 것과 같아
+    전에 적은 지문과 그대로 견준다. 못 읽으면 OSError."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").digest()
+
+
 def split_fingerprint(items: list[dict]) -> str:
     """`build_split` 이 뽑은 그 분할(이미지 id·그림·라벨·채점에서 뺄 자리 그림)의 지문 — 임시 조건 기록은 고른 이미지와 그 정답이
     같을 때만 견준다(2026-12-20 4차 전체 리뷰 P2-10 — 같은 조건이라도 그새 승인·분할·박스가 바뀌면 다른 test 다)."""
     def digest(path: Path) -> bytes:
         try:
-            return hashlib.sha256(path.read_bytes()).digest()
+            return file_sha256(path)
         except OSError:
             return b"<none>"
 
@@ -411,7 +418,7 @@ def data_split_fingerprint(data: Path, spec: dict, split: str) -> tuple[str, int
         swapped = text[:cut] + "/labels/" + text[cut + len("/images/"):] if cut >= 0 else text
         label = Path(swapped.rsplit(".", 1)[0] + ".txt")          # Ultralytics img2label_paths 와 같다
         try:
-            body = hashlib.sha256(pic.read_bytes()).hexdigest()
+            body = file_sha256(pic).hex()
         except OSError:
             body = "<none>"
         try:

@@ -184,13 +184,29 @@ def main() -> int:
         else:
             stopped = exc
     if not ok:
+        # 하나를 못 되돌려도 나머지는 마저 되돌리고 임시 파일도 치운다 — 전에는 첫 실패(잠긴 json)에서 traceback 으로 멈춰 뒤의 json 은
+        # 고친 채, 임시 파일은 남은 채였고 어느 것이 그런지 말하지 않았다(2026-12-21 Gemini 묶음 21 P2)
+        stuck = []
         for jf, rel in done:
-            shutil.copy2(backup_dir / rel, jf)
+            try:
+                shutil.copy2(backup_dir / rel, jf)
+            except OSError as exc:
+                stuck.append(f"  {jf} ← {backup_dir / rel} ({exc})")
+        left = []
         for tmp in tmps:
-            tmp.unlink(missing_ok=True)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                left.append(f"  {tmp} ({exc})")
+        why = (f"[중단] {type(stopped).__name__}" if stopped is not None
+               else "[실패] 다시 읽은 결과가 전과 달랐다")
+        if stuck or left:
+            sys.exit(f"{why} — 바꾼 json {len(done)}개 가운데 {len(done) - len(stuck)}개만 되돌렸다. 아래를 손으로 고칠 것:\n"
+                     + ("되돌리지 못한 json(떠 둔 원본을 그 자리에 복사):\n" + "\n".join(stuck) + "\n" if stuck else "")
+                     + ("지우지 못한 임시 파일:\n" + "\n".join(left) if left else ""))
         if stopped is not None:
-            sys.exit(f"[중단] {type(stopped).__name__} — 바꾼 json {len(done)}개를 떠 둔 원본으로 되돌렸다")
-        sys.exit("[실패] 다시 읽은 결과가 전과 달라 떠 둔 원본으로 되돌렸다")
+            sys.exit(f"{why} — 바꾼 json {len(done)}개를 떠 둔 원본으로 되돌렸다")
+        sys.exit(f"{why} — 떠 둔 원본으로 되돌렸다")
     print(f"고쳤다: 파일이 있는 이미지 {len(after)}장과 박스는 전과 같고, 빠진 항목 {len(missing_before)} → 0.")
     print(f"뺀 목록: {backup_dir / 'removed.tsv'}")
     return 0

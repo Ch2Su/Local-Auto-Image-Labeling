@@ -57,7 +57,10 @@ rm -f "$DST/dataset_fingerprint.json"
 # 상관없이(disk·ram·false 모두) 그것을 읽고, 아래 rsync 는 .npy 를 빼고 맞추니(--exclude 는 --delete 로도 안 지운다) 옛 캐시가 남는다.
 # 그러면 그림을 바꿔도(가릴 영역을 지움 — 원본 수정 시각은 옛 캐시보다 이를 수 있다) 지문은 같고 학습은 옛 픽셀을 읽었다(2026-12-20
 # 4차 전체 리뷰 P1-05). 지우는 것은 사본의 images/ 안 .npy 뿐이다 — cache: disk 면 학습이 다시 만든다.
-find "$DST/images" -type f -name '*.npy' -delete 2>/dev/null || true
+# 못 지우면(권한·잠김) find 가 그 파일을 알리고 set -e 로 여기서 멈춘다 — 전에는 오류를 버려(2>/dev/null || true) 옛 캐시가 남은 채
+# 복사·학습이 이어졌다(2026-12-21 Gemini 묶음 21 P2). 첫 복사에서는 images/ 가 아직 없어 먼저 만든다.
+mkdir -p "$DST/images"
+find "$DST/images" -type f -name '*.npy' -delete
 for sub in images labels; do
   mkdir -p "$DST/$sub"
   rsync -a --delete ${CHECK:+"$CHECK"} --info=progress2 --exclude='*.npy' --exclude='*.cache' \

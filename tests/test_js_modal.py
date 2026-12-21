@@ -68,7 +68,7 @@ APP_LINES = ("esc",)
 APP_PARTS = ("openModal", "closeModal", "openSamePlace", "openAudit", "renderBatches")
 PROJECT_CONSTS = ("NP_NAME_MAX", "NP_PROJECT_RE", "NP_PROJECT_MAX", "NP_RESERVED", "NP_WIN_DEVICE_RE", "NP_STRIP_RE", "npMB")
 PROJECT_LINES = ("NP", "MC")
-PROJECT_PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan", "npPicks", "npRender",
+PROJECT_PARTS = ("npStrip", "npNorm", "npNameProblem", "npProjectNameProblem", "npPlan", "npPicks", "npReadBtn", "npRender",
                  "npCreate", "openNewProject", "mcPicks", "mcBody", "mcRenderFoot", "mcApply", "openModelChange",
                  "mcRenderCur", "mcRefresh", "mcReadChosen", "mcListChange", "mcListInput")
 

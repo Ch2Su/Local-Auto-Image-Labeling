@@ -467,6 +467,7 @@ def create_project(*, name: str, title: str, weights: str, picks: list[dict], te
         except OSError as exc:
             raise ValueError(f"시작 모델({src.name})을 읽지 못했습니다({exc})") from exc
         if expect_sha256 and sha != expect_sha256:
+            forget_cached(src)                  # 화면이 받은 지문이 캐시의 옛 값일 수 있다 — 다시 읽으면 새로 잰다
             raise WeightsChanged(weights_changed_text(src))
         # 없는 파일·검출 모델이 아님 → FileNotFoundError·ValueError. 시험은 classmap.read_model_info 를 가짜로 바꾼다
         info = (read_info or _classmap.read_model_info)(src)
@@ -624,7 +625,25 @@ def sha256_cached(src: Path) -> str:
             while len(_sha_cache) >= 8 and key not in _sha_cache:
                 _sha_cache.pop(next(iter(_sha_cache)))
             _sha_cache[key] = hit
+            # 지문을 새로 쟀다 — 남은 클래스 캐시가 같은 내용에서 읽은 것인지 모른다(지문 캐시가 먼저 밀려났을 수 있다). 버리면 다음
+            # 읽기가 이 지문의 파일에서 다시 읽는다(Gemini 묶음 21 P2 — 옛 클래스가 새 지문과 함께 나가지 않게)
+            for stale in [k for k in _info_cache if k[1] == key[0]]:
+                del _info_cache[stale]
     return hit
+
+
+def forget_cached(src: Path) -> None:
+    """그 파일의 캐시한 지문·클래스를 버린다 — 새로 잰 해시가 캐시와 다르면 부른다(2026-12-21 Gemini 묶음 21 P2: 크기·수정 시각이
+    같은 채 바뀐 파일은 캐시가 옛 지문·클래스를 계속 내, 만들기·바꾸기가 409 를 내고 화면이 다시 읽어도 같은 옛 지문을 받았다)."""
+    try:
+        name = os.path.normcase(str(src.resolve()))
+    except (OSError, RuntimeError):
+        return
+    with _info_lock:
+        for key in [k for k in _sha_cache if k[0] == name]:
+            del _sha_cache[key]
+        for key in [k for k in _info_cache if k[1] == name]:
+            del _info_cache[key]
 
 
 def _sha_or_none(src: Path) -> str | None:
@@ -644,13 +663,19 @@ def weights_moving_text(path: Path) -> str:
 def info_and_sha(src: Path, read: Callable[[Path], dict], *, strict: bool) -> tuple[dict, str | None]:
     """체크포인트의 정보(클래스)와 그 파일의 지문을 함께 — 지문을 읽기 **앞뒤로** 재어 다르면(읽는 사이 파일이 바뀌었다) WeightsChanged
     (4차 리뷰: 전에는 클래스를 읽은 뒤에 잰 지문이라, 그사이 바뀐 파일의 지문이 옛 클래스와 함께 나가 만들기·바꾸기의 지문 견주기를
-    그대로 지나갔다). strict 면 못 읽는 지문은 예외(OSError — 클래스 읽기), 아니면 None(미리 보기 — `_sha_or_none`). 앞뒤 지문은
-    캐시(자리·크기·수정 시각)라 파일이 그대로면 한 번만 잰다."""
-    sha = sha256_cached if strict else _sha_or_none
-    before = sha(src)
+    그대로 지나갔다). strict 면 못 읽는 지문은 예외(OSError — 클래스 읽기), 아니면 None(미리 보기 — `_sha_or_none`). 앞 지문은
+    캐시(자리·크기·수정 시각)이고 **뒤 지문은 새로 잰다** — 크기·수정 시각이 같은 채 바뀐 파일은 캐시로는 앞뒤가 같아 옛 지문이
+    나갔다(2026-12-21 Gemini 묶음 21 P2). 다르면 그 파일의 캐시를 버리고 WeightsChanged — 다시 읽으면 새로 잰다."""
+    before = sha256_cached(src) if strict else _sha_or_none(src)
     info = read(src)
-    after = sha(src)
+    try:
+        after: str | None = _sha256(src)
+    except OSError:
+        if strict:
+            raise
+        after = None
     if before != after:
+        forget_cached(src)
         raise WeightsChanged(weights_moving_text(src))
     return info, after
 
@@ -1028,6 +1053,7 @@ def change_model(cfg: Config, store, *, weights: str, picks: list[dict], drop_al
         # 화면이 클래스를 읽은 그 파일인가 — picks 의 모델 번호는 그 파일의 것이다(3차 리뷰 P1-03). 위 plan 은 캐시(크기·시각)로 읽었을
         # 수 있지만 이 해시는 새로 쟀다 — 바뀐 파일이면 크기·시각이 같아도 여기서 멈춘다. 지문을 안 싣는 옛 화면은 전처럼
         if expect_sha256 and sha != expect_sha256:
+            forget_cached(src)                  # 위 plan·화면의 지문이 캐시의 옛 값일 수 있다 — 다시 읽으면 새로 잰다
             raise WeightsChanged(weights_changed_text(src))
         base, dest = plan["base"], None
         if base is None:

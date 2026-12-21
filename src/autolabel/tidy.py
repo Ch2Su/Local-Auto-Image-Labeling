@@ -108,12 +108,16 @@ class PurgeReport:
 
 
 def _tidy_label(cfg: Config, img: Path) -> Path | None:
-    """정리된 그림(`labeled/images/<카메라>/x.jpg`)의 라벨 사본 자리(`labeled/labels/<카메라>/x.txt`). 정리된 그림이 아니면 None."""
+    """정리된 그림(`labeled/images/<카메라>/x.jpg`)의 라벨 사본 자리(`labeled/labels/<카메라>/x.txt`). 정리된 그림이 아니면 None.
+
+    그 자리가 링크를 풀면 그림 폴더(`Config.image_roots`) 밖이면 None — `labels/<카메라>` 가 밖을 가리키는 링크면 휴지통 비우기가 밖의
+    파일을 지웠다(2026-12-21 Gemini 묶음 21 P2, 루트 규칙 '그런 새 길도 inside')."""
     try:
         rel = Path(img).resolve().relative_to((cfg.labeled / "images").resolve())
     except (ValueError, OSError):
         return None
-    return (cfg.labeled / "labels" / rel).with_suffix(".txt")
+    lbl = (cfg.labeled / "labels" / rel).with_suffix(".txt")
+    return lbl if inside(lbl, cfg.image_roots()) else None
 
 
 def purge_trashed(
@@ -164,16 +168,29 @@ def purge_trashed(
             if not delete_files:
                 return
             # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
-            # 영영 막혔다. **그림보다 먼저** 지운다: 전에는 그림을 지운 뒤 라벨 지우기가 실패하면(잠긴 파일) DB 는 되돌려 휴지통에
-            # 남는데 원본 그림만 사라졌다(2026-12-20 4차 전체 리뷰 P2-07). 라벨 사본은 DB 에서 다시 만드는 것이라(tidy) 먼저 잃어도 된다
+            # 영영 막혔다. 순서: 라벨 사본을 옆 이름으로 **치워 두고** → 그림을 지우고 → 치운 사본을 지운다. 그림을 못 지우면 사본을
+            # 제자리로 돌린다 — 그 장은 휴지통에 그대로 남는다(DB 도 되돌린다). 전에는 그림을 먼저 지워 라벨이 잠겼으면 원본만 사라졌고
+            # (4차 전체 리뷰 P2-07), 그 뒤로는 라벨을 먼저 지워 그림이 잠겼으면 라벨 사본만 사라졌다(2026-12-21 Gemini 묶음 21 P2)
             lbl = _tidy_label(cfg, src)
-            if lbl is not None:
-                lbl.unlink(missing_ok=True)
-            if src.exists():
-                src.unlink()
-                did["file"] = True
-            else:
-                did["gone"] = True
+            held = None
+            if lbl is not None and (lbl.exists() or lbl.is_symlink()):
+                held = lbl.with_name(lbl.name + ".purging")
+                os.replace(lbl, held)                   # 못 치우면(잠김) OSError — 아무것도 안 지웠다
+            try:
+                if src.exists():
+                    src.unlink()
+                    did["file"] = True
+                else:
+                    did["gone"] = True
+            except BaseException:
+                if held is not None:
+                    os.replace(held, lbl)
+                raise
+            if held is not None:
+                try:
+                    held.unlink()
+                except OSError as exc:                  # 그림은 지웠다 — 행도 지워야 하니 알리기만 한다
+                    report.errors.append(f"{held.name}: 라벨 사본을 지우지 못했습니다({exc}) — 손으로 지우세요")
 
         try:
             want = None if only is None else only[int(row["id"])]

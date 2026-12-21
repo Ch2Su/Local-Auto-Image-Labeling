@@ -231,19 +231,33 @@ def _swap_in(out_dir: Path, info: dict) -> None:
     swap_id = secrets.token_hex(8)
     _write_marker(work, {**info, "swap": swap_id})
     old.mkdir()
-    done: list[tuple[Path, Path]] = []
+    moved_old: list[tuple[Path, Path]] = []      # 지난번 것 → _OLD
+    moved_new: list[tuple[Path, Path]] = []      # 새것 → 제자리
+    in_b = False
     try:
         _set_phase(out_dir, "A", swap_id)
-        for src_dir, dst_dir in ((out_dir, old), (work, out_dir)):
-            for name in _ENTRIES:
-                if (src_dir / name).exists():
-                    (src_dir / name).rename(dst_dir / name)
-                    done.append((src_dir / name, dst_dir / name))
-            if src_dir == out_dir:
-                _set_phase(out_dir, "B", swap_id)
+        for name in _ENTRIES:
+            if (out_dir / name).exists():
+                (out_dir / name).rename(old / name)
+                moved_old.append((out_dir / name, old / name))
+        _set_phase(out_dir, "B", swap_id)
+        in_b = True
+        for name in _ENTRIES:
+            if (work / name).exists():
+                (work / name).rename(out_dir / name)
+                moved_new.append((work / name, out_dir / name))
         os.replace(work / MARKER, out_dir / MARKER)
     except BaseException:
-        for was, now in reversed(done):
+        if _marker_swap(out_dir) == swap_id:
+            raise                                # 새 표식이 놓였다 — 바꾸기는 끝났다(그 직후의 Ctrl+C). 되돌리면 표식과 라벨이 어긋난다
+        for was, now in reversed(moved_new):     # 끼운 새것을 먼저 빼고
+            now.rename(was)
+        if in_b:
+            # 제자리에 새것이 하나도 없다 — 지난번 것을 되돌리기 **전에** A 로 적는다(2026-12-21 Gemini 묶음 21 P1: B 로 남은 채
+            # 되돌리다 멈추면 다음 내보내기의 _recover 가 제자리에 되돌려 둔 지난번 것을 '끼우다 만 새것' 으로 보고 지웠다). A 를 못
+            # 적으면 여기서 멈춘다 — B 로 남아도 제자리에 아무것도 없어 _recover 가 _OLD 에서 모두 되살린다
+            _set_phase(out_dir, "A", swap_id)
+        for was, now in reversed(moved_old):
             now.rename(was)
         old.rmdir()
         (out_dir / _SWAP).unlink(missing_ok=True)     # 다 되돌렸다 — 되돌리다 멈추면 기록이 남아 다음 내보내기가 마저 되살린다
@@ -254,6 +268,15 @@ def _swap_in(out_dir: Path, info: dict) -> None:
         pass                                     # 남아도 다음 내보내기가 표식의 표로 '끝난 바꾸기' 로 알아본다
     shutil.rmtree(old, ignore_errors=True)       # 못 지운 것은 다음 내보내기가 치운다
     shutil.rmtree(work, ignore_errors=True)
+
+
+def _marker_swap(out_dir: Path) -> str | None:
+    """지금 표식이 적은 바꾸기 표(`swap`) — 없거나 못 읽으면 None."""
+    try:
+        got = json.loads((out_dir / MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return got.get("swap") if isinstance(got, dict) else None
 
 
 def _write_marker(out_dir: Path, info: dict) -> None:

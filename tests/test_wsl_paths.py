@@ -158,6 +158,19 @@ def test_sync_drops_the_old_picture_cache_before_copying():
     assert not any(s.startswith(("if ", "elif ")) for s in lines[drop - 1:drop])          # 조건 없이 늘 지운다
 
 
+def test_sync_stops_when_the_old_picture_cache_cannot_be_removed():
+    """옛 그림 캐시(.npy)를 못 지우면(권한·잠김) 복사·학습으로 넘어가지 않고 멈춘다 — `set -e` 가 find 의 실패를 받게 오류를 버리지
+    않는다. 전에는 `2>/dev/null || true` 로 삼켜 옛 캐시가 남은 채 학습이 옛 픽셀을 읽었다(2026-12-21 Gemini 묶음 21 P2). 첫 복사에서는
+    images/ 가 아직 없으니 먼저 만든다(없는 폴더의 find 도 실패다). .sh 는 돌리지 않고 글자로 본다(tests/CLAUDE.md)."""
+    lines = [s.strip() for s in (WSL / "sync_dataset.sh").read_text(encoding="utf-8").splitlines()
+             if s.strip() and not s.strip().startswith("#")]
+    assert "set -euo pipefail" in lines
+    drop = next(k for k, s in enumerate(lines) if s.startswith('find "$DST/images"') and "-name '*.npy' -delete" in s)
+    assert "2>/dev/null" not in lines[drop] and "||" not in lines[drop], lines[drop]
+    made = next(k for k, s in enumerate(lines) if s == 'mkdir -p "$DST/images"')
+    assert made < drop
+
+
 class _BrokenPipe:
     """첫 조각은 주고 둘째 읽기에서 OSError 를 내는 출력 — 9P·파이프가 끊긴 흉내."""
 

@@ -1886,14 +1886,17 @@ async function resolveConflict() {
       + "서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)"
     : "서버의 것을 다시 읽을까요? 지금 화면에 그린 것은 버려집니다.\n(취소하면 그린 것을 화면에 둔 채 저장하지 않습니다)";
   if (confirm(reloadAsk)) {
+    const heldClasses = S.dirtyClasses;   // 고칠 때 본 클래스 목록 — 다시 읽지 못하면 그린 것과 함께 되살린다
     S.conflict = null;
     S.dirty = false;          // 다시 읽기 전의 저장(saveBeforeLeaving)이 그린 것을 보내지 않게
     S.dirtyClasses = null;
     try {
       await loadImage(c.id);
     } catch (err) {
-      // 받지 못했다 — 그린 것은 아직 화면에 있다. 충돌 상태로 되돌려 다시 고를 수 있게(전에는 표시만 남고 누름이 먹지 않았다)
-      if (S.cur && S.cur.id === c.id) { S.conflict = c; S.dirty = true; showConflictLabel(); }
+      // 받지 못했다 — 그린 것은 아직 화면에 있다. 충돌 상태로 되돌려 다시 고를 수 있게(전에는 표시만 남고 누름이 먹지 않았다).
+      // 붙잡아 둔 옛 클래스 목록도 되살린다 — 안 그러면 다음 '덮기' 가 그린 번호를 새 목록의 이름으로 보내 서버가 클래스 충돌을
+      // 묻지 못했다(2026-12-21 Gemini 묶음 21 P2)
+      if (S.cur && S.cur.id === c.id) { S.conflict = c; S.dirty = true; S.dirtyClasses = heldClasses; showConflictLabel(); }
       toast(`다시 읽지 못했습니다: ${err.message}`, true);
     }
   }

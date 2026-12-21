@@ -593,3 +593,76 @@ def test_a_cropped_picture_offers_only_a_reload(cropped):
     assert len(f["asked"]) == 1 and "다시 읽을까요" in f["asked"][0] and "덮어씁니다" not in f["asked"][0]
     assert f["puts"] == 1 and f["saved"] == [0.5] and f["conflict"] is False and f["dirty"] is False   # 덮지 않았다 — 다시 읽었다
     assert f["loaded"] == [7]
+
+
+# ------------------------------------------------- 다시 읽지 못한 뒤의 덮기 — 붙잡아 둔 옛 클래스 목록 (2026-12-21 Gemini 묶음 21 P2)
+# 1번(bus)으로 그린 채 저장을 기다리는 사이 다른 탭이 1번을 bicycle 로 바꿨고(이 탭은 옛 목록을 S.dirtyClasses 에 붙잡았다), 또 다른
+# 탭이 이 이미지를 먼저 저장해 이 탭의 저장은 편집 버전 충돌(409 conflict)이다. '다시 읽기' 를 골랐는데 받지 못해 충돌로 돌아왔다. 전에는
+# 다시 읽기 전에 비운 S.dirtyClasses 를 되살리지 않아, 이어서 고른 '덮기' 가 그린 번호를 새 이름({1: bicycle})으로 실어 서버의 클래스
+# 검사를 지나 bus 로 그린 박스가 bicycle 로 저장됐다. 이제 옛 이름({1: bus})을 실어 409 classes_changed 로 묻는다.
+
+
+@pytest.fixture(scope="module")
+def reload_failed_held(tmp_path_factory) -> dict:
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const box = (cls) => ({ cls, cx: 0.5, cy: 0.5, w: 0.2, h: 0.2, conf: null, origin: 'human' });",
+        "const server = { rev: 4, names: ['person', 'bus', 'car'], boxes: [], bodies: [] };",
+        "const api = async (path, opts) => {",
+        "  server.bodies.push(JSON.parse(JSON.stringify(opts.body)));",
+        "  if (opts.body.rev !== undefined && opts.body.rev !== server.rev) {",
+        "    const e = new Error('충돌'); e.status = 409; e.data = { detail: '충돌', conflict: true, rev: server.rev }; throw e; }",
+        "  const sent = opts.body.class_names || {};",
+        "  const bad = Object.keys(sent).map(Number).filter((i) => server.names[i] !== sent[i]);",
+        "  if (bad.length) { const e = new Error('클래스 목록이 바뀜'); e.status = 409;",
+        "    e.data = { detail: e.message, classes_changed: { indexes: bad, was: Object.fromEntries(bad.map((i) => [i, sent[i]])),",
+        "      now: Object.fromEntries(bad.map((i) => [i, server.names[i]])) }, classes: server.names }; throw e; }",
+        "  server.boxes = opts.body.boxes; server.rev += 1;",
+        "  return { ok: true, n_boxes: opts.body.boxes.length, n_history: 1, rev: server.rev, uncertainty: 0 };",
+        "};",
+        "const els = {};",
+        "const $ = (q) => (els[q] = els[q] || { textContent: '', className: '', title: '' });",
+        "const setTimeout = () => 1, clearTimeout = () => {};",
+        "let answers = [];",
+        "const toast = () => {}, confirm = () => answers.shift();",
+        "const showSaved = () => {}, setHistCount = () => {}, loadHistory = () => {}, maskToBody = (m) => m, setRowBoxes = () => {};",
+        "const draw = () => {}, renderBoxList = () => {};",
+        "const loadImage = async () => { throw new Error('네트워크'); };          // 다시 읽기가 늘 실패한다",
+        "const loadState = async () => { const old = S.classes; S.classes = server.names.slice(); dropGoneClasses(old); };",
+        "let S = { cur: { id: 7, rev: 3 }, boxes: [], masks: [], masksTouched: false, dirty: false, dirtyClasses: null, rev: 0,",
+        "  saving: null, conflict: null, histOpen: false, classes: ['person', 'bus', 'car'], filterClasses: new Set(), listAt: null,",
+        "  curClass: 1 };",
+        *(js_function(app, name) for name in HELD_PARTS),
+        "(async () => {",
+        "  const out = {};",
+        "  S.boxes.push(box(1)); markDirty();                                  // 1번(bus)으로 그렸다",
+        "  server.names = ['person', 'bicycle', 'car']; await loadState();      // 그새 1번이 bicycle 로 바뀌었다",
+        "  out.held = S.dirtyClasses;",
+        "  await saveBoxes();                                                   // 편집 버전 충돌(서버는 4, 이 탭은 3)",
+        "  out.refused = { conflict: S.conflict, dirty: S.dirty };",
+        "  answers = [false, true]; await resolveConflict();                   // 덮지 않고 다시 읽기 — 받지 못했다",
+        "  out.after_reload = { conflict: S.conflict, dirty: S.dirty, held: S.dirtyClasses };",
+        "  answers = [true]; await resolveConflict();                          // 이번에는 덮는다",
+        "  out.sent = server.bodies.slice(-1)[0].class_names;",
+        "  out.saved = server.boxes.length;",
+        "  out.end = { dirty: S.dirty, classes_conflict: !!(S.conflict && S.conflict.classes) };",
+        "  console.log(JSON.stringify(out));",
+        "})().catch((err) => { console.error((err && err.stack) || err); process.exit(1); });",
+    ])
+    return run_node(node, script, tmp_path_factory.mktemp("reload_failed_held"))
+
+
+def test_a_failed_reload_keeps_the_class_names_the_drawing_was_made_with(reload_failed_held):
+    r = reload_failed_held
+    assert r["held"] == ["person", "bus", "car"]
+    assert r["refused"] == {"conflict": {"id": 7, "rev": 4}, "dirty": True}
+    assert r["after_reload"] == {"conflict": {"id": 7, "rev": 4}, "dirty": True, "held": ["person", "bus", "car"]}   # 전에는 held None
+
+
+def test_overwriting_after_a_failed_reload_still_asks_about_the_renamed_class(reload_failed_held):
+    r = reload_failed_held
+    assert r["sent"] == {"1": "bus"}                                   # 전에는 {"1": "bicycle"} — 검사를 지나 bicycle 로 저장됐다
+    assert r["saved"] == 0 and r["end"] == {"dirty": True, "classes_conflict": True}
