@@ -479,6 +479,47 @@ def test_a_label_copy_set_aside_but_not_removed_is_reported_and_the_row_goes(cfg
     assert (lbl.parent / "a.txt.purging").exists() and not lbl.exists()
 
 
+def died_after_setting_the_copy_aside(cfg, store, put) -> tuple[int, Path, Path]:
+    """휴지통을 비우다 라벨 사본을 옆 이름(`.purging`)으로 치운 직후 서버가 죽은 자리 — 행은 아직 휴지통에 있다(지우기는 맨 끝이다)."""
+    i = put("a.jpg", "approved")
+    tidy_approved(cfg, store)
+    lbl = cfg.labeled / "labels" / "cam-1" / "a.txt"
+    store.set_status(i, "trashed")
+    os.replace(lbl, lbl.with_name("a.txt.purging"))
+    return i, Path(store.get_image(i)["path"]), lbl
+
+
+@pytest.mark.parametrize("picture_left", [True, False], ids=["그림을 지우기 전", "그림을 지운 뒤"])
+def test_emptying_again_after_a_crash_leaves_no_set_aside_copy(cfg, store, put, picture_left):
+    """2026-12-24 전체 리뷰 — 비우다 죽은 뒤 다시 비우면 `.txt` 만 찾아서, 치워 둔 사본(`.purging`)을 모른 채 성공이라고 했다. 행이 사라져
+    다시 지울 길도 없고, 남은 파일 때문에 그 카메라를 지울 수 없었다(409). 이제 치워 둔 것을 이어받아 함께 지운다."""
+    i, img, lbl = died_after_setting_the_copy_aside(cfg, store, put)
+    if not picture_left:
+        img.unlink()
+    report = purge_trashed(cfg, store)
+    assert report.errors == [] and report.rows_deleted == 1 and store.get_image(i) is None
+    assert (report.files_deleted, report.already_gone) == ((1, 0) if picture_left else (0, 1))
+    assert not img.exists() and list(lbl.parent.iterdir()) == []
+
+
+def test_a_copy_left_aside_goes_back_when_the_picture_still_cannot_be_removed(cfg, store, put, monkeypatch):
+    """이어받은 사본도 그림을 못 지우면 제자리(`.txt`)로 돌아간다 — 그 장은 휴지통에 그대로 남는다."""
+    i, img, lbl = died_after_setting_the_copy_aside(cfg, store, put)
+    real = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name == "a.jpg":
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(self))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    report = purge_trashed(cfg, store)
+    assert report.errors and img.exists() and store.get_image(i)["status"] == "trashed"
+    assert sorted(p.name for p in lbl.parent.iterdir()) == ["a.txt"]
+    monkeypatch.setattr(Path, "unlink", real)
+    assert purge_trashed(cfg, store).rows_deleted == 1 and list(lbl.parent.iterdir()) == []
+
+
 def test_a_label_folder_linked_outside_the_project_is_not_followed(cfg, store, put, tmp_path):
     """정리 라벨 폴더(`labeled/labels/<카메라>`)가 프로젝트 밖을 가리키는 링크면 휴지통 비우기가 그 너머의 같은 이름 파일을 지우지
     않는다 — 전에는 `_tidy_label` 이 자리만 지어 `inside` 를 거치지 않았다(2026-12-21 Gemini 묶음 21 P2, 루트 규칙 '그런 새 길도

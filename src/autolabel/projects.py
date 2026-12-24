@@ -665,19 +665,26 @@ def info_and_sha(src: Path, read: Callable[[Path], dict], *, strict: bool) -> tu
     (4차 리뷰: 전에는 클래스를 읽은 뒤에 잰 지문이라, 그사이 바뀐 파일의 지문이 옛 클래스와 함께 나가 만들기·바꾸기의 지문 견주기를
     그대로 지나갔다). strict 면 못 읽는 지문은 예외(OSError — 클래스 읽기), 아니면 None(미리 보기 — `_sha_or_none`). 앞 지문은
     캐시(자리·크기·수정 시각)이고 **뒤 지문은 새로 잰다** — 크기·수정 시각이 같은 채 바뀐 파일은 캐시로는 앞뒤가 같아 옛 지문이
-    나갔다(2026-12-21 Gemini 묶음 21 P2). 다르면 그 파일의 캐시를 버리고 WeightsChanged — 다시 읽으면 새로 잰다."""
-    before = sha256_cached(src) if strict else _sha_or_none(src)
-    info = read(src)
-    try:
-        after: str | None = _sha256(src)
-    except OSError:
-        if strict:
-            raise
-        after = None
-    if before != after:
+    나갔다(2026-12-21 Gemini 묶음 21 P2). 다르면 그 파일의 캐시를 버리고 WeightsChanged — 다시 읽으면 새로 잰다.
+
+    **못 읽은 것은 바뀐 것이 아니다**(strict 가 아닐 때, 2026-12-24 전체 리뷰): 뒤 지문을 못 재면(백신·복사가 잠깐 쥔 파일) 캐시의 클래스와 앞
+    지문으로 답한다 — 전에는 None 과 견주어 '바뀌었습니다' 로 막고 캐시까지 버려, 바뀌지 않은 파일의 미리 보기가 409, 그다음엔 500 이었다.
+    앞 지문만 못 쟀으면 캐시한 클래스가 지금 파일의 것인지 모르니 캐시를 버리고 한 번 더 읽는다."""
+    for again in (True, False):
+        before = sha256_cached(src) if strict else _sha_or_none(src)
+        info = read(src)
+        try:
+            after = _sha256(src)
+        except OSError:
+            if strict:
+                raise
+            return info, before
+        if before == after:
+            return info, after
         forget_cached(src)
-        raise WeightsChanged(weights_moving_text(src))
-    return info, after
+        if before is not None or not again:
+            break
+    raise WeightsChanged(weights_moving_text(src))
 
 
 def current_classes(cfg: Config, store) -> list[str]:

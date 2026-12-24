@@ -182,11 +182,19 @@ def checked_image_size(path: Path) -> tuple[int, int]:
     """`image_size` 와 같은 원시 크기 — 다만 **픽셀까지 끝까지 풀어 본다**(`load`). 헤더만 멀쩡하고 뒤가 잘린 파일(받다 끊긴 JPEG·PNG)은
     헤더만 읽으면 크기가 나와 '읽은 그림' 으로 들어갔다가 학습 세트 만들기·자동 라벨링·크롭에서야 깨졌다(5차 전체 리뷰 P2-05).
     새 그림을 들이는 길(스캔이 새로 넣는 장 — 시드·미라벨, 웹 이미지 올리기)만 이것을 쓴다. 잘렸으면 OSError('image file is truncated'
-    — PIL 의 `ImageFile.LOAD_TRUNCATED_IMAGES` 가 거짓일 때. 이 저장소도 Ultralytics 8.4.228 도 켜지 않는다)."""
-    with plain_image_open()(path) as im:
-        size = im.size
-        im.load()
-        return size
+    — PIL 의 `ImageFile.LOAD_TRUNCATED_IMAGES` 가 거짓일 때. 이 저장소도 Ultralytics 8.4.228 도 켜지 않는다).
+
+    **푸는 쪽이 다른 예외를 내도 OSError 로 바꿔 낸다** (2026-12-24 전체 리뷰) — 데이터가 깨진 AVIF 는 Pillow 가 RuntimeError 를 내는데(13.0.0 에서
+    재 보니 다른 형식은 OSError·SyntaxError 였다), 부르는 쪽의 '못 읽는 그림' 목록에 없어 웹 올리기가 500 을 내고 화면이 그 묶음을 통째로 버렸다."""
+    try:
+        with plain_image_open()(path) as im:
+            size = im.size
+            im.load()
+            return size
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        raise
+    except Exception as exc:
+        raise OSError(f"그림 데이터를 풀지 못했습니다 ({type(exc).__name__}: {exc})") from exc
 
 
 _EXIF_ORIENTATION = 0x0112

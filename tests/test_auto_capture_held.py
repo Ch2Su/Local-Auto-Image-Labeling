@@ -83,7 +83,7 @@ def capture_run(cfg, store, tmp_path, monkeypatch):
             monkeypatch.setattr(sys, "argv", ["auto_capture.py", str(videos), *options])
             return ac.main(), list(sent)
 
-        run.put, run.on_upload = put, None
+        run.put, run.on_upload, run.sent, run.client = put, None, sent, client
         monkeypatch.setattr(ac.Config, "load", lambda path=None: cfg)
         monkeypatch.setattr(ac.Server, "connect", lambda self, project: None)
         monkeypatch.setattr(ac.Server, "api", api)
@@ -142,6 +142,25 @@ def test_clearing_the_note_lets_the_next_run_take_the_video(cfg, capture_run):
     assert capture_run("--apply") == (0, [HELD])
 
 
+def test_the_note_written_in_the_camera_form_holds_the_camera_out(capture_run):
+    """README 와 도구의 안내가 말하는 길 — 영상 캡처 탭의 카메라 창에서 비고에 적고 지운다(2026-12-24 전체 리뷰: 그 칸이 화면에 없었다. 화면이 보내는
+    것은 `test_js_capture`). 비고를 싣지 않은 고치기는 적힌 글을 지우지 않는다."""
+    def edit(**body):
+        r = capture_run.client.put("/api/cameras/cam-2", json=body)
+        assert r.status_code == 200, r.text
+        return r.json()["changed"]
+
+    capture_run.put(PLAIN)
+    assert edit(note="학습에서 빼 둠") == ["note"]
+    assert edit(place="시험 장소 D") == ["place"]
+    r = capture_run.client.post("/api/cameras", json={"key": "cam-3", "place": "시험 장소 E", "note": "학습에서 빼 둠"})
+    assert r.status_code == 200, r.text
+    capture_run.put("cam-3_20261124_150000.mp4")
+    assert capture_run("--apply") == (0, [])
+    assert edit(note="") == ["note"]
+    assert capture_run("--apply") == (0, [PLAIN])
+
+
 def test_a_camera_held_out_while_running_is_skipped_from_the_next_video(cfg, capture_run):
     """--watch 는 며칠씩 돈다 — 시작할 때 읽은 목록이 아니라 영상마다 새로 읽는다."""
     from autolabel.provenance import edit_camera
@@ -153,15 +172,78 @@ def test_a_camera_held_out_while_running_is_skipped_from_the_next_video(cfg, cap
     assert capture_run("--apply") == (0, [first])
 
 
-def test_a_camera_file_broken_while_running_uploads_nothing_more(cfg, capture_run, capsys):
-    """등록 파일을 못 읽으면 빼 둔 카메라인지 알 수 없다 — 넣지 않고 오류로 적어 다음에 다시 본다."""
-    first, second = "cam-10_20261124_150000.mp4", "cam-2_20261124_150000.mp4"
-    capture_run.put(first)
-    capture_run.put(second)
-    capture_run.on_upload = lambda name: cfg.cameras.write_text("cameras: [", encoding="utf-8")
-    assert capture_run("--apply") == (0, [first])
-    assert "카메라 등록 파일 오류" in capsys.readouterr().out
-    assert {r["name"]: r["state"] for r in records(cfg)} == {first: "error", second: "error"}
+def _break(cfg, how: str) -> None:
+    """등록 파일로 빼 둔 카메라를 가려낼 수 없게 만든다. 못 읽는 꼴(half)만이 아니다 — 비었거나(empty·head) 없으면(gone) 서버는 오류 없이
+    카메라 0대라고 답한다(편집기가 파일을 비운 뒤 쓰는 순간, 파일이 잠깐 빠진 때)."""
+    if how == "gone":
+        cfg.cameras.unlink()
+    else:
+        cfg.cameras.write_text({"half": "cameras: [", "empty": "", "head": "cameras:\n"}[how], encoding="utf-8")
+
+
+BROKEN = pytest.mark.parametrize("how", ["half", "empty", "head", "gone"])
+
+
+@BROKEN
+def test_a_camera_file_broken_while_running_uploads_nothing_more(cfg, capture_run, capsys, how):
+    """등록 파일로 빼 둔 카메라인지 알 수 없으면 올리지 않는다. 영상 탓이 아니니 오류로 적지도 않는다 — 고친 뒤 다시 돌리면 받는다."""
+    capture_run.put(NEAR)
+    capture_run.put(PLAIN)
+    capture_run.on_upload = lambda name: _break(cfg, how)
+    assert capture_run("--apply") == (0, [NEAR])
+    out = capsys.readouterr().out
+    assert "올리지 않고 미룹니다" in out and "카메라 등록 파일 때문에 영상 1개를 미뤘습니다" in out
+    assert {r["name"]: r["state"] for r in records(cfg)} == {NEAR: "error"}      # 415 로 거절된 첫 영상만
+    cfg.cameras.write_text(CAMERAS, encoding="utf-8")
+    capture_run.on_upload = None
+    assert capture_run("--apply") == (0, [NEAR, PLAIN])
+
+
+@BROKEN
+def test_a_broken_camera_file_stops_before_any_video(cfg, store, add_image, capture_run, how):
+    """켤 때 이미 그렇다 — DB 이미지가 카메라를 쓰고 있으면 카메라 0대는 '원래 없는 새 프로젝트' 가 아니다."""
+    add_image("a.jpg", camera="cam-1")
+    capture_run.put(HELD)
+    _break(cfg, how)
+    assert capture_run("--apply") == (1, [])
+    assert records(cfg) == []
+
+
+@pytest.mark.parametrize("how", ["empty", "gone"])
+def test_a_new_project_without_any_camera_still_works(cfg, capture_run, how):
+    """카메라를 한 번도 등록하지 않은 프로젝트 — 넣을 때 자동 카메라가 생긴다(전과 같다)."""
+    capture_run.put("clip.mp4")
+    _break(cfg, how)
+    assert capture_run("--apply") == (0, ["clip.mp4"])
+
+
+@BROKEN
+def test_watch_takes_the_video_once_the_camera_file_is_repaired(cfg, capture_run, capsys, monkeypatch, how):
+    """--watch 중에 등록 파일이 잠깐 깨져 있었다 — 고친 다음 차례에 받는다. 전에는 그때 차례가 온 영상을 '이미 본 것'·오류로 적어, 고친
+    뒤에도(--watch 를 다시 켜도) 다시 보지 않았다. 깨져 있는 동안 같은 말을 되풀이하거나 큰 영상의 지문을 다시 세지도 않는다."""
+    import auto_capture as ac
+
+    capture_run.put(PLAIN)
+    polls, hashed = [], []
+    real = ac.sha1_of
+    monkeypatch.setattr(ac, "sha1_of", lambda path: hashed.append(path.name) or real(path))
+
+    def sleep(seconds):                               # 폴더를 한 번 볼 때마다 — 처음 보는 영상은 두 번째부터 '다 쓴 파일' 이다
+        polls.append(seconds)
+        if len(polls) == 1:
+            _break(cfg, how)
+        elif len(polls) == 4:                         # 두·세·네 번째 확인은 깨진 파일로 지나갔다
+            assert capture_run.sent == []
+            cfg.cameras.write_text(CAMERAS, encoding="utf-8")
+        elif len(polls) == 7:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(ac.time, "sleep", sleep)
+    assert capture_run("--watch", "--settle", "0", "--poll", "0.01") == (130, [PLAIN])       # 고친 뒤 한 번만
+    out = capsys.readouterr().out
+    assert out.count("올리지 않고 미룹니다") == 1 and hashed == [PLAIN]
+    assert out.count(PLAIN) == 2                      # 미룰 때 한 번, 받을 때 한 번
+    assert [r["name"] for r in records(cfg)] == [PLAIN]
 
 
 @pytest.mark.parametrize("note, held", [

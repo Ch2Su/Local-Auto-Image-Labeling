@@ -219,4 +219,76 @@ def test_a_reader_that_fails_does_not_leave_the_job_running_forever(monkeypatch,
     assert done, "읽기가 끊긴 뒤 _stream 이 끝나지 않았다"
     code, tail, cancelled = done[0]
     assert (code, cancelled) == (0, False) and "에폭 1/3 끝" in tail
-    assert "WSL 출력을 더 읽지 못했습니다" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert said.count("[경고] WSL 출력을 읽지 못하고 있습니다(OSError") == 1 and "중단은 그대로" not in said
+
+
+class _Flaky:
+    """진짜 파이프를 감싸 정해 둔 차례의 읽기만 OSError 로 어긋내는 출력."""
+
+    def __init__(self, pipe, bad: set[int]) -> None:
+        self.pipe, self.bad, self.reads = pipe, bad, 0
+
+    def read1(self, n: int) -> bytes:
+        self.reads += 1
+        if self.reads in self.bad:
+            raise OSError(1450, "시스템 자원이 모자랍니다")
+        return self.pipe.read1(n)
+
+
+def _run_flaky(monkeypatch, child: str, bad: set[int], *, stop=None) -> tuple:
+    """파이썬 자식을 진짜로 띄워 `_stream` 으로 읽는다 — 20초 안에 끝나지 않으면 (None, …). stop 을 주면 바로 중단을 요청하고, 요청을 받을 때
+    그 파일을 만든다(WSL 쪽 정지 파일)."""
+    import subprocess
+    import threading
+    from types import SimpleNamespace
+
+    from autolabel import wsl_train
+
+    real, started = subprocess.Popen, []
+
+    def popen(cmd, **kw):
+        proc = real(cmd, **kw)
+        proc.stdout = _Flaky(proc.stdout, bad)
+        started.append(proc)
+        return proc
+
+    job, done = SimpleNamespace(cancel_requested=stop is not None), []
+    on_cancel = (lambda: stop.write_text("stop", encoding="utf-8")) if stop is not None else None
+    with monkeypatch.context() as m:
+        m.setattr(wsl_train.subprocess, "Popen", popen)
+        m.setattr(wsl_train, "READ_WAIT_S", 0.02, raising=False)
+        th = threading.Thread(target=lambda: done.append(wsl_train._stream([sys.executable, "-c", child], job, on_cancel=on_cancel)),
+                              daemon=True)
+        th.start()
+        try:
+            th.join(20)
+            return done[0] if done else (None, "", False)
+        finally:
+            for proc in started:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+# 파이프 하나에 다 못 들어가는 출력(1MB 남짓) — 읽는 쪽이 그만두면 자식은 print 에서 막힌다
+CHATTY = "for i in range(5000): print('x' * 200, flush=True)\nprint('RESULT_DIR=/runs/train', flush=True)\n"
+
+
+def test_a_failed_read_loses_neither_the_rest_of_the_output_nor_the_result(monkeypatch, capsys):
+    """2026-12-24 전체 리뷰 — 읽기가 한 번 어긋나면 읽는 스레드가 그만두어, 출력이 많은 학습은 print 에서 막힌 채 작업이 '도는 중' 으로 남고
+    출력이 적은 학습은 끝나도 RESULT_DIR 을 못 읽어 실패로 적혔다. 이제 다시 읽는다 — 잠깐 어긋난 것은 알리지도 않는다."""
+    for child in ("print('RESULT_DIR=/runs/train', flush=True)\n", CHATTY):
+        code, tail, cancelled = _run_flaky(monkeypatch, child, {1, 2, 4})
+        assert (code, cancelled) == (0, False) and tail.rstrip().endswith("RESULT_DIR=/runs/train")
+    out = capsys.readouterr().out
+    assert out.count("x" * 200) == 5000 and "[경고]" not in out
+
+
+def test_a_stop_reaches_a_run_whose_output_could_not_be_read_for_a_while(tmp_path, monkeypatch, capsys):
+    """출력이 밀려 막힌 학습은 정지 파일을 보지 못한다 — 다시 읽히면 본다. 오래 어긋나면 그렇다고 알린다(전에는 '중단은 그대로 받습니다')."""
+    stop = tmp_path / "STOP"
+    child = ("import os\nfor i in range(5000): print('x' * 200, flush=True)\n"          # 여기서 막힌다 — 정지 파일은 그 뒤에야 본다
+             f"print('STOPPED=' + str(int(os.path.exists({str(stop)!r}))), flush=True)\n")
+    code, tail, cancelled = _run_flaky(monkeypatch, child, set(range(2, 40)), stop=stop)
+    assert (code, cancelled) == (0, True) and tail.rstrip().endswith("STOPPED=1")
+    assert capsys.readouterr().out.count("[경고] WSL 출력을 읽지 못하고 있습니다") == 1

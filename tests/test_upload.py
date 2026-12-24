@@ -1135,3 +1135,40 @@ def test_a_picture_cut_off_midway_is_refused_by_upload_and_scan(client, cfg, sto
     names = {row["name"] for row in images(store)}
     assert f"whole2.{ext}" in names and f"cut.{ext}" not in names
     assert any(u.startswith(f"cut.{ext}") for u in report.unreadable)
+
+
+# ---------------------------------------------------------------- 2026-12-24 전체 리뷰
+
+def damaged_avif() -> bytes:
+    """헤더는 멀쩡하고(16×16) 그림 데이터가 전부 0 인 AVIF — Pillow 는 열 때는 크기를 주고, 풀 때 OSError 가 아니라 RuntimeError 를 낸다
+    (풀 줄 모르는 Pillow 면 열 때부터 '못 알아보는 그림' 이다 — 어느 쪽이든 못 읽는 그림이다)."""
+    import base64
+
+    head = ("AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcG"
+            "l0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAASAAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABq"
+            "aXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAABAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAAB"
+            "dpcG1hAAAAAAAAAAEAAQQBAoMEAAAAUG1kYXQ=")
+    return base64.b64decode(head) + bytes(72)
+
+
+def test_one_damaged_avif_does_not_throw_the_whole_upload_away(client, cfg, store):
+    """데이터가 깨진 AVIF 한 장 — Pillow 의 RuntimeError 가 '못 읽는 그림' 목록에 없어 500 이 나갔고, 화면(work.js)은 500 이면 그 묶음을
+    버려 이미 올린 사진까지 사라졌다. 이제 그 장만 415 로 거르고 묶음은 그대로 넣는다. 폴더 스캔도 '읽지 못한 파일' 로 적는다."""
+    from autolabel.ingest import ingest
+
+    bad = damaged_avif()
+    sid = begin(client)
+    assert send(client, sid, "a.jpg", jpeg(10)).status_code == 200
+    r = send(client, sid, "bad.avif", bad)
+    assert r.status_code == 415 and "bad.avif: 이미지로 읽을 수 없습니다" in r.json()["detail"]
+    assert send(client, sid, "b.jpg", jpeg(90)).status_code == 200
+    r = client.post(f"/api/upload/{sid}/commit")
+    assert r.status_code == 200, r.text
+    assert sorted(row["name"] for row in images(store)) == ["a.jpg", "b.jpg"]
+
+    folder = cfg.unlabeled / "cam-01" / "scan"
+    folder.mkdir(parents=True)
+    (folder / "bad2.avif").write_bytes(bad)
+    report = ingest(cfg, store)
+    assert any(u.startswith("bad2.avif") for u in report.unreadable)
+    assert "bad2.avif" not in {row["name"] for row in images(store)}

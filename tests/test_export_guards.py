@@ -422,6 +422,48 @@ def test_a_failed_swap_killed_while_putting_the_last_one_back_keeps_it(tmp_path,
     assert runs >= 10
 
 
+def test_a_recovery_that_dies_halfway_is_finished_by_the_next_one(tmp_path, monkeypatch):
+    """2026-12-24 전체 리뷰 — 바꾸다 죽은 내보내기를 되살리다(`_recover`) 또 멈추면(다른 프로그램이 연 폴더·강제 종료) 기록이 B 로 남아, 그다음
+    내보내기가 되돌려 둔 지난번 것을 '끼우다 만 새것' 으로 보고 지웠다(위의 `_swap_in` 되돌리기와 같은 실수). 바꾸기를 k 번째, 되살리기를
+    j 번째 파일 일에서 죽이는 모든 짝에서, 그다음 되살리기가 끊기지 않은 되살리기와 같은 한 벌로 돌려놓는지 본다."""
+    from autolabel import export
+
+    def killed(name: str, k: int) -> Path:
+        out, *_ = _swap_folder(tmp_path / name)
+        with monkeypatch.context() as m:
+            _kill_at(m, k)
+            with pytest.raises(_Killed):
+                export._swap_in(out, {"v": "new"})
+        return out
+
+    out, old, new = _swap_folder(tmp_path / "count")
+    with monkeypatch.context() as m:
+        count = _kill_at(m, None)
+        export._swap_in(out, {"v": "new"})
+    assert count["n"] >= 10
+
+    outcomes, tried = set(), 0
+    for k in range(1, count["n"] + 1):
+        out = killed(f"k{k}", k)
+        with monkeypatch.context() as m:                                    # 끊기지 않은 되살리기 — 결과와 파일 일 수
+            steps = _kill_at(m, None)
+            export._recover(out)
+        whole = _swap_state(out)
+        assert whole in (("old", old), ("new", new)), (k, whole)
+        outcomes.add(whole[0])
+        for j in range(1, steps["n"] + 1):
+            out = killed(f"k{k}j{j}", k)
+            with monkeypatch.context() as m:
+                _kill_at(m, j)
+                with pytest.raises(_Killed):
+                    export._recover(out)
+            export._recover(out)
+            assert _swap_state(out) == whole, (k, j)                        # 전에는 되돌려 둔 이름이 사라졌다
+            assert not (out / export._SWAP).exists(), (k, j)
+            tried += 1
+    assert outcomes == {"old", "new"} and tried >= 20
+
+
 def test_ctrl_c_right_after_the_new_marker_is_placed_keeps_the_new_export(cfg, store, tmp_path, monkeypatch):
     """새 표식을 놓은(os.replace) 바로 뒤의 Ctrl+C — 바꾸기는 끝났다. 전에는 except 가 되돌리기를 돌려 지난번 라벨을 제자리로 돌리고
     기록을 지워, 표식(이번 박스 수)과 라벨(지난번)이 어긋난 채 남았다(2026-12-21 Gemini 묶음 21 P3). 이제 표식이 이 바꾸기의 것이면

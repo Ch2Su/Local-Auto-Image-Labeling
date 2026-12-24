@@ -1926,7 +1926,7 @@ def test_scheduled_stop_says_how_it_ended_in_its_exit_code(tmp_path, monkeypatch
     monkeypatch.setattr(ss, "LOG", tmp_path / "scheduled_stop.log")
     monkeypatch.setattr(ss, "time", _Clock())
     running = {"id": 7, "kind": "train", "status": "running", "progress": "3/10"}
-    monkeypatch.setattr(ss, "current_job", lambda: ("", dict(running)))
+    monkeypatch.setattr(ss, "current_job", lambda: (("", dict(running)), []))
 
     def api(path, method="GET"):
         if path.endswith("/stop"):
@@ -1948,6 +1948,75 @@ def test_scheduled_stop_says_how_it_ended_in_its_exit_code(tmp_path, monkeypatch
     assert ss.main() == want
     log = (tmp_path / "scheduled_stop.log").read_text(encoding="utf-8")
     assert "중단 요청" in log
+
+
+class _Tabs:
+    """프로젝트 탭 서버 흉내 — states 는 프로젝트마다 차례로 돌려줄 답(작업 사전·None·예외, 마지막 것은 되풀이)."""
+
+    def __init__(self, states: dict[str, list] | None) -> None:
+        self.states, self.stops, self.asked = states, [], 0
+
+    def api(self, path: str, method: str = "GET"):
+        import urllib.error
+
+        if path == "/api/projects":
+            if self.states is None:
+                raise urllib.error.URLError("연결을 거부했습니다")
+            return {"projects": [{"base": f"/p/{n}/"} for n in self.states]}
+        name = path.split("/")[2]
+        if path.endswith("/stop"):
+            self.stops.append(path)
+            self.states[name] = [{"id": 7, "kind": "train", "status": "done"}]
+            return {"ok": True}
+        self.asked += 1
+        queue = self.states[name]
+        got = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(got, Exception):
+            raise got
+        return got if "/api/jobs/" in path else {"job": got}
+
+
+def _http_500():
+    import io
+    import urllib.error
+
+    return urllib.error.HTTPError("/p/a/api/state", 500, "Internal Server Error", {}, io.BytesIO(b"{}"))
+
+
+TRAINING = {"id": 7, "kind": "train", "status": "running", "progress": "3/10"}
+SCANNED = {"id": 3, "kind": "scan", "status": "done"}
+
+
+@pytest.mark.parametrize("states, want, stopped, said", [
+    ({"a": [_http_500()]}, 1, 0, "/p/a (HTTP Error 500"),                          # 전에는 0
+    ({"a": [TimeoutError("timed out")]}, 1, 0, "/p/a (timed out)"),                # 전에는 0
+    ({"a": [_http_500()], "b": [SCANNED]}, 1, 0, "가장 최근 작업: /p/b scan done"),    # 전에는 '도는 학습이 없습니다' 라고 적고 0
+    ({"a": [_http_500(), TimeoutError("timed out"), TRAINING]}, 0, 1, "중단 완료"),  # 잠깐이면 다시 봐서 멈춘다
+    ({"a": [_http_500()], "b": [TRAINING]}, 0, 1, "중단 완료"),                     # 도는 학습을 찾았으면 못 읽은 곳은 상관없다
+    ({"a": [SCANNED], "b": [None]}, 0, 0, "도는 학습이 없습니다"),
+    ({"a": [None]}, 0, 0, "작업이 하나도 없습니다"),
+    (None, 1, 0, "http://127.0.0.1:7860"),                                          # 서버가 없다
+], ids=["500", "timeout", "500-with-an-idle-project", "recovers", "found-elsewhere", "idle", "no-job", "no-server"])
+def test_scheduled_stop_does_not_report_success_when_it_could_not_look(tmp_path, monkeypatch, states, want, stopped, said):
+    """2026-12-24 전체 리뷰 — 서버는 답하는데 학습 중인 프로젝트의 상태만 500·시간 초과면, 예약 중단이 그 오류를 버리고 '할 일이 없었다' 로 보아
+    학습을 멈추지 못한 채 0(정상)으로 끝났다. 이제 못 읽은 곳이 있으면 몇 번 다시 보고, 그래도 못 읽으면 어디인지 적고 1 이다."""
+    import copy
+
+    import scheduled_stop as ss
+
+    clock = _Clock()
+    tabs = _Tabs(None if states is None else {k: [v if isinstance(v, Exception) else copy.deepcopy(v) for v in xs] for k, xs in states.items()})
+    monkeypatch.setattr(ss, "LOG", tmp_path / "scheduled_stop.log")
+    monkeypatch.setattr(ss, "time", clock)
+    monkeypatch.setattr(ss, "api", tabs.api)
+    monkeypatch.setattr(ss.sys, "argv", ["scheduled_stop.py", "2026-01-01T00:00"])
+    began = clock.now
+    assert ss.main() == want
+    assert len(tabs.stops) == stopped and said in (tmp_path / "scheduled_stop.log").read_text(encoding="utf-8")
+    if want == ss.UNREACHABLE:
+        assert clock.now - began == sum(ss.RETRY_S)          # 바로 포기하지 않는다
+    elif not stopped:
+        assert clock.now == began                            # 다 읽었으면 기다리지 않는다
 
 
 def test_scheduled_stop_refuses_a_time_it_cannot_read(tmp_path, monkeypatch):

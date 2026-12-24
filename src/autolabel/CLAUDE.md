@@ -27,7 +27,7 @@
 - 학습 세트는 옆 폴더(`<dataset>.building`)에 만든 뒤 바꿔 끼운다(`trainer.build_dataset` — 만드는 동안 디스크를 두 벌만큼 쓴다).
   옆에 남은 `.building`·`.old` 는 멈춘 지난번 것이고 다음 만들기가 치운다.
   - **세트를 만들거나 그것으로 학습하는 동안은 세트 옆 `<이름>.lock` 의 OS 파일 잠금을 쥔다**(`trainer.dataset_lock` — `build_dataset`·
-    `train`(만들기부터 학습 끝까지)·`resume_train`(세트 고르기부터)·WSL(`wsl_train.train` — 만들기·복사부터 WSL 학습 끝까지, 이어 학습은
+    `train`(만들기부터 학습 끝까지)·`resume_train`(체크포인트 찾기부터)·WSL(`wsl_train.train` — 만들기·복사부터 WSL 학습 끝까지, 이어 학습은
     체크포인트 고르기부터 — 3차 리뷰 P2-04)). 다른 프로세스(명령줄·둘째 서버)가 쥐었으면
     아무것도 지우기 전에 `FolderBusy`. 같은 스레드는 다시 쥐지 않고 지나간다(train → build_dataset). `jobs._claim_gpu` 는 한 프로세스 안의
     잠금이라 이것을 대신하지 못한다(Gemini 2차 리뷰). 잠금 파일은 남는다(folder_lock.py). **세트를 쓰는 새 길도 이 잠금 안에서.**
@@ -60,7 +60,9 @@
   - **올리는 가중치는 프로젝트 클래스를 그대로 가져야 한다**(`trainer.model_problem` — `best.pt` 를 열어 `names` 가 세트의 클래스와
     다르거나 못 열면 `promote_if_finished(names=)` 가 올리지 않고 `model_problem` 으로 알린다, P1-02). 클래스를 잃는 설정(`single_cls`)·
     가중치를 안 남기는 설정(`save: false`)은 `train_args` 가 세트를 만들기 전에 막는다(P1-02·P3-03). 끝난 학습은 올리기 **전에** 옛 스냅숏을
-    치운다(`clear_stale_snapshot` — 올리기가 실패해도, P2-06).
+    치운다(`clear_stale_snapshot` — 올리기가 실패해도, P2-06). **못 치워도 올리기는 한다** — Windows 에서는 다른 곳이 열고 있는 파일을
+    지울 수 없어, 잠깐씩 다시 해 보고 올린 뒤 한 번 더 하며 그래도 안 되면 경고만 한다(끝난 학습이 실패로 끝나지 않게). 올리지 않은
+    까닭(`model_problem`)은 화면이 오류 모양으로 말한다(`jobEndNote`).
   - **마지막 epoch 안의 정지 파일은 그 epoch 을 끝까지 돌린다**(`attach_callbacks`·`train_wsl.attach` 의 `finishing` — 배치 사이에서 멈추면
     끝난 학습으로 올라가는 `best.pt` 가 마지막 epoch 의 절반만 배운 가중치였다, P1-01). 그 앞 epoch 은 전처럼 배치 사이에서 멈춘다.
   - **이어 학습이 시작도 못 하면 `results.csv` 를 되돌린다**(`restore_results_csv` — 체크포인트를 먼저 열고 그 뒤에 자르며, 학습이
@@ -107,13 +109,15 @@
   `.export_swap.json` 에 적고 **새 표식(`export_info.json` — 그 바꾸기의 표 `swap`)을 os.replace 로 놓는 것이 끝이다** — 도중에 죽으면
   다음 내보내기가 `.export_old` 를 지우기 전에 지난번 것을 되살린다(`export._recover`, 4차 전체 리뷰 P2-08). 실패한 바꾸기를 되돌릴 때는
   끼운 새것을 다 뺀 뒤, 지난번 것을 되돌리기 **전에** 단계를 A 로 적는다(B 로 남은 채 되돌리다 죽으면 `_recover` 가 되돌려 둔 지난번 것을
-  '끼우다 만 새것' 으로 지웠다 — Gemini 묶음 21 P1). 새 표식을 놓은 뒤의 예외(Ctrl+C)는 되돌리지 않는다(바꾸기는 끝났다). **`FolderBusy` 는 잠금을 다른 쪽이
+  '끼우다 만 새것' 으로 지웠다 — Gemini 묶음 21 P1). `_recover` 자신도 새것을 다 뺀 뒤 되돌리기 전에 A 로 적는다(되살리다 또 멈춰도 다음이
+  이어 되살린다). 새 표식을 놓은 뒤의 예외(Ctrl+C)는 되돌리지 않는다(바꾸기는 끝났다). **`FolderBusy` 는 잠금을 다른 쪽이
   쥔 errno(`folder_lock._CONTENDED`)뿐이다** — 잠금을 지원하지 않는 디스크 등은 까닭을 담은 `OSError`(4차 리뷰).
 - **목록을 읽어 두고 파일을 지우거나 옮기는 작업은 한 장마다 쓰기 잠금(`BEGIN IMMEDIATE`) 안에서 다시 확인하고 파일 일·DB 일을 함께
   한다**(`store.purge_row`·`move_row`·`delete_missing`, `tests/test_tidy.py`) — 새 작업도. 행만 id 로 지우는 `delete_images` 는 파일을
   건드리지 않는 길에만. **휴지통 비우기는 확인창이 본 장만 지운다** — 화면이 `GET /api/trash` 의 (id, rev) 를 싣고(`purge_trashed(only=)`),
   그 뒤 들어오거나 바뀐 장은 남긴다(`newer`·`kept`, 2차 리뷰 P1-01). 한 장은 정리 라벨 사본을 옆 이름(`.purging`)으로 치우고 → 그림을
   지우고 → 치운 사본을 지운다(사본을 못 치우면 그림도, 그림을 못 지우면 사본도 제자리에 남는다 — 4차 전체 리뷰 P2-07·Gemini 묶음 21 P2).
+  치워 둔 채 서버가 죽었으면 다시 비울 때 그 `.purging` 을 이어받는다(남으면 그 카메라를 지울 수 없다).
   라벨 사본 자리(`tidy._tidy_label`)도 링크를 푼 자리가 그림 폴더 밖이면 건드리지 않는다(`inside`). CLI `purge --yes` 는 지금 휴지통 전부다. **'파일 없음' 으로 행을 지우는 길(`tidy.prune_missing`)은 폴더째 안 보이는 행을 남기고**(드라이브·폴더가 빠진
   것과 지운 것을 못 가른다 — `--force` 만 지운다) 지우기 전에 DB 를 뜬다. 열어 보지 못한 것(권한 오류)은 없는 것이 아니다(`_is_gone`).
 - **미라벨 폴더에 그림을 먼저 쓰고 넣는 도구는 `store.ingest_batch(adopt=True)` 로**(그 docstring). 항목의 `domain` 도 같은
@@ -148,8 +152,8 @@
   없으면 넣지 않는다(P1-04). **YOLO 시드의 짝 라벨이 애매하면 넣지 않는다** — 한 라벨을 두 그림이 나눠 쓰거나(같은 이름·다른 확장자)
   `images→labels` 자리와 설정 자리에 다른 라벨이 둘 다 있으면 `bad_labels`(`ingest._unclear_seed_labels`·`yolo_io.label_candidates`, P2-02).
 - **새로 들이는 그림(스캔의 새 장·시드·웹 이미지 올리기)은 픽셀까지 풀어 본다**(`yolo_io.checked_image_size` — 헤더만 보면 뒤가 잘린
-  그림이 들어와 학습 세트 만들기·자동 라벨링에서야 깨졌다, 5차 전체 리뷰 P2-05. 한 장 30ms 남짓). 크기만 읽는 `image_size` 는 이미
-  든 장에만.
+  그림이 들어와 학습 세트 만들기·자동 라벨링에서야 깨졌다, 5차 전체 리뷰 P2-05. 한 장 30ms 남짓). 푸는 쪽이 낸 뜻밖의 예외(깨진 AVIF 의
+  RuntimeError)는 OSError 로 바꿔 낸다 — 부르는 쪽의 '못 읽는 그림' 에 걸리게. 크기만 읽는 `image_size` 는 이미 든 장에만.
 - 이미지를 밖에서 편집해 확장자·크기가 바뀌면 조용히 어긋난다 — **`labeler.py check`**, 크기만 바뀌었으면 `--fix-size`(박스 값은 그대로).
 
 ## 그림 파일·서버
@@ -194,6 +198,10 @@
   끝까지 돌았다). 중단을 보는 작업을 더하면 `STOPPABLE` 과 화면 `watchJob` 의 `stoppable` 을 함께.
 - **정지 파일(`runs/STOP`)은 학습이 세트 잠금을 쥔 뒤에 지운다**(`StopSignal(clear_now=False)` + `train(on_locked=stop.start)` — 잠금을
   못 잡아 시작도 못 한 학습이 도는 학습의 정지 요청을 지웠다, P2-07). 끝날 때는 `stop.finish()` — 시작한 것만 지운다. 학습을 시작하는 새 길도.
+  **쥐자마자 지운다** — 이어 학습은 ultralytics 를 불러 오고 체크포인트를 찾기 전에(그 몇 초 뒤에 지우면 그사이 사람이 만든 정지 파일까지
+  지우고 학습을 계속한다).
+- **WSL 의 출력은 읽기가 어긋나도 프로세스가 사는 동안 계속 읽는다**(`wsl_train._stream`) — 그만 읽으면 파이프가 차서 학습이 print 에서 막히고
+  정지 파일도 못 본다. **파이프를 닫지 말 것**(학습이 죽는다 — `tests/test_wsl_paths.py`).
 - SAM·예측 비교 모델은 모든 탭이 한 잠금이다(`segmenter._SAM_LOCK`·`predictor._LIVE_LOCK`) — `_load` 안에서 다른 탭 것은 `_unload`
   로 내린다. **거기서 `release()` 를 부르면 같은 잠금을 다시 잡아 멈춘다.**
 - GPU 작업이 도는 동안 예측 비교·SAM 은 CPU 로 돈다(`jobs.gpu_busy` — 시작할 때 `server.free_gpu()` 가 모든 탭의 모델을 내린다, 함정 9).
@@ -210,7 +218,8 @@
   읽기·복사 사이의 변화만 본다. **그 지문은 클래스를 읽기 앞뒤로 잰다**(`projects.info_and_sha` — 읽는 사이 바뀌면 WeightsChanged, 4차
   리뷰: 읽은 뒤에 재어 옛 클래스와 새 파일의 지문이 함께 나갔다). **뒤 지문은 캐시를 거치지 않고 새로 잰다** — 지문·클래스 캐시는 (자리,
   크기, 수정 시각)이 열쇠라 크기·시각이 같은 채 바뀐 파일을 못 가른다. 새로 잰 지문이 캐시·화면의 것과 다르면(클래스 읽기·만들기·바꾸기)
-  `projects.forget_cached` 로 그 파일의 두 캐시를 버린다(Gemini 묶음 21 P2). WeightsChanged 의 409 는 `server.weights_changed_reply`(`weights_changed:
+  `projects.forget_cached` 로 그 파일의 두 캐시를 버린다(Gemini 묶음 21 P2). **못 읽은 것은 바뀐 것이 아니다** — 미리 보기(`strict=False`)는 뒤
+  지문을 못 재면 캐시의 클래스와 앞 지문으로 답하고, 앞 지문만 못 쟀으면 캐시를 버리고 한 번 더 읽는다. WeightsChanged 의 409 는 `server.weights_changed_reply`(`weights_changed:
   true` — 화면이 그 파일을 다시 읽는다, web/CLAUDE.md). 새 프로젝트 이름은 Windows 장치 이름(`projects.WIN_DEVICE` ↔ 화면
   `NP_WIN_DEVICE_RE`)을 받지 않는다. 만든 뒤 앱을 띄우지 못하면 만든 것을 지우지 않고 그렇다고 500 으로 말하며 그 이름은 겹침 검사에
   남긴다(`project_create`). 만든 프로젝트 목록(`data/projects_added.yaml`)은 옆 `.lock` 을 쥐고 읽고 더하고 쓴다(`projects._register`
@@ -230,8 +239,10 @@
 - **서버를 켤 때 세션 폴더를 함부로 지우지 않는다**(`capture._load` — 5차 전체 리뷰 P1-03·P2-03): 못 읽는 것(OSError)은 건드리지 않고, 깨졌거나
   꼴이 다른 `session.json`(`_check_session`)은 `<sid>.broken` 으로 옮겨 두며, `session.json` 이 없거나 '올리는 중' 인 세션은 `STALE_S`(6시간)
   넘게 손대지 않았을 때만 지운다. 목록에는 넣지 않는다.
+- **세션을 뽑거나 넣거나 닫는 동안은 옆 `<sid>.lock` 의 OS 잠금을 쥔다**(`capture.Session.claim`·`claimed`) — 같은 데이터 폴더로 켠 둘째 서버는
+  잠긴 세션을 '멈춤' 으로 되살리지도 목록에 넣지도 않고, 뽑기·넣기·닫기는 409 다. **세션의 파일을 지우거나 옮기는 새 길도 이 잠금 안에서.**
 - **넣기·빼기 남기기는 화면이 고른 뽑기(`run`)를 싣는다** — 다르면 `capture.RunChanged`(409, 지금 `run`), 그림 주소의 `?r=` 이 다르면 409
-  (P1-04). run 을 안 싣는 옛 화면·도구는 전처럼. 영상 확인(`finish_upload`)이 뜻밖의 예외로 끝나도 세션을 치우고 500(P2-11).
+  (P1-04). 닫기도 받는다(`DELETE …?run=` — 자동 고르기 도구가 사람이 다시 뽑은 세션을 닫지 않게). run 을 안 싣는 옛 화면·도구는 전처럼. 영상 확인(`finish_upload`)이 뜻밖의 예외로 끝나도 세션을 치우고 500(P2-11).
 - **`cameras.yaml` 을 고치는 네 길은 옆 `cameras.yaml.lock` 의 OS 잠금을 쥔다**(`provenance._edit_lock` — 다른 프로세스가 쥐었으면
   `EDIT_WAIT_S`(10초) 기다린 뒤 `CameraFileBusy`, 서버 409. 잠금 파일은 남는다, P2-04).
 - 카메라 등록·고치기·지우기는 `cameras.yaml` 을 다시 쓰지 않고 그 줄만 고친 뒤 다시 읽어 확인한다. **장소는 서버 로그·git 에 넣지 않는다**
@@ -370,7 +381,9 @@
 | `masks.IGNORE_DIR`·`masks.DROP` | `wsl/eval_test.py` 의 `IGNORE_DIR`·`IGNORE_COVER` |
 | `server._JOB_NAMES` | 화면 `watchJob` 의 작업 이름 표 |
 | `jobs.STOPPABLE` | 화면 `watchJob` 의 `stoppable`(`test_job_queue`) |
-| 영상 캡처의 `run`(`state`·`commit` 본문, 409 의 `run`) | 화면 `capFlushKeep`·`capCommit`·`capRunChanged`(`test_js_capture`)·`tools/auto_capture.py` |
+| 영상 캡처의 `run`(`state`·`commit` 본문, 닫기의 `?run=`, 409 의 `run`) | 화면 `capFlushKeep`·`capCommit`·`capRunChanged`(`test_js_capture`)·`tools/auto_capture.py` 의 넣기·빼기·`_close`(`test_auto_capture_tab`) |
+| `trainer.promote_if_finished` 의 답(`promoted`·`model_problem`·`val_borrowed`)·`stopped_early` | 화면 `jobEndNote`(`test_js_jobs`) |
+| 카메라 등록·고치기 본문의 `note` 한도(300자) | 화면 `#cc-note` 의 `maxlength`(`test_js_capture`) |
 | `POST /api/jobs/predict {work_batch}` 의 답(`queued`·`already`)·`QueuedJob.to_dict`·`Job.to_dict` 의 `work_batch` | 화면 `queuedNote`·`noteQueue`·`workQueueInfo`(`test_job_queue`) |
 | `jobs.from_queue`·`Job.brief`(`queued_id`·`status`·`error`) | 화면 `noteDequeued`(`test_job_queue`) |
 | 박스 저장의 409 `classes_changed`(`was`·`now`·`classes`) | 화면 `isClassChange`·`classChangeText`·`resolveConflict`(`test_js_conflict`) |

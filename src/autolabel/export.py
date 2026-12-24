@@ -216,6 +216,9 @@ def _recover(out_dir: Path) -> None:
                     shutil.rmtree(gone)
                 elif gone.exists() or gone.is_symlink():
                     gone.unlink()
+            # 새것을 다 뺐다 — 되돌리기 **전에** A 로 적는다(_swap_in 과 같다). B 로 둔 채 되돌리다 또 멈추면, 그다음 내보내기가 여기서
+            # 되돌려 둔 지난번 것을 '끼우다 만 새것' 으로 보고 지웠다(2026-12-24 전체 리뷰)
+            _set_phase(out_dir, "A", swap_id)
         for name in _ENTRIES:
             if (old / name).exists() and not (out_dir / name).exists():
                 (old / name).rename(out_dir / name)

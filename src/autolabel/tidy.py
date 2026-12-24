@@ -170,12 +170,18 @@ def purge_trashed(
             # 정리(tidy)가 옆에 써 둔 라벨 사본도 지운다 — 남으면 카메라 폴더에 파일이 있는 것으로 보여 카메라 지우기·키 다시 쓰기가
             # 영영 막혔다. 순서: 라벨 사본을 옆 이름으로 **치워 두고** → 그림을 지우고 → 치운 사본을 지운다. 그림을 못 지우면 사본을
             # 제자리로 돌린다 — 그 장은 휴지통에 그대로 남는다(DB 도 되돌린다). 전에는 그림을 먼저 지워 라벨이 잠겼으면 원본만 사라졌고
-            # (4차 전체 리뷰 P2-07), 그 뒤로는 라벨을 먼저 지워 그림이 잠겼으면 라벨 사본만 사라졌다(2026-12-21 Gemini 묶음 21 P2)
+            # (4차 전체 리뷰 P2-07), 그 뒤로는 라벨을 먼저 지워 그림이 잠겼으면 라벨 사본만 사라졌다(2026-12-21 Gemini 묶음 21 P2).
+            # 치워 둔 채 서버가 죽었으면 사본은 옆 이름으로만 남아 있다 — 다시 비울 때 그것을 치워 둔 사본으로 이어받는다(2026-12-24 전체
+            # 리뷰: `.txt` 만 찾아 성공이라고 하고 남겨, 그 카메라를 지울 수 없었다). 행은 끝에 지우니 죽은 뒤에는 늘 다시 비운다
             lbl = _tidy_label(cfg, src)
             held = None
-            if lbl is not None and (lbl.exists() or lbl.is_symlink()):
-                held = lbl.with_name(lbl.name + ".purging")
-                os.replace(lbl, held)                   # 못 치우면(잠김) OSError — 아무것도 안 지웠다
+            if lbl is not None:
+                aside = lbl.with_name(lbl.name + ".purging")
+                if lbl.exists() or lbl.is_symlink():
+                    os.replace(lbl, aside)              # 못 치우면(잠김) OSError — 아무것도 안 지웠다
+                    held = aside
+                elif aside.exists() or aside.is_symlink():
+                    held = aside
             try:
                 if src.exists():
                     src.unlink()

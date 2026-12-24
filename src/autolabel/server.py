@@ -2744,8 +2744,9 @@ def create_app(cfg: Config, *, label: str = "이 프로젝트", bind_host: str |
         return _cap(capman.commit, sid, payload.camera, payload.start, payload.keep, run=payload.run)
 
     @app.delete("/api/capture/{sid}")
-    def capture_discard(sid: str) -> dict:
-        return {"ok": True, "left": _cap(capman.discard, sid)}
+    def capture_discard(sid: str, run: int | None = None) -> dict:
+        """run 을 실으면 지금 뽑기가 그것일 때만 닫는다 — 그사이 다시 뽑았으면 아무것도 지우지 않고 409(`run`). tools/auto_capture.py 가 싣는다."""
+        return _cap(lambda: {"ok": True, "left": capman.discard(sid, run=run)})
 
     def _capture_file(sid: str, i: int, thumb: bool, r: int | None):
         s = _cap(capman.get, sid)

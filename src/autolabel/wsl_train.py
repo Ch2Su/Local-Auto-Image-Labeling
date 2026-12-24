@@ -273,6 +273,7 @@ def find_resume(cfg: Config) -> ResumePoint | None:
 _RESULT = re.compile(r"^RESULT_DIR=(.+?)\s*$", re.M)
 _STOPPED = re.compile(r"^STOPPED=(\d)\s*$", re.M)
 _RECORD = re.compile(r"^DATASET_RECORD=(.+?)\s*$", re.M)
+READ_TRIES, READ_WAIT_S = 5, 0.5     # 출력 읽기가 잇달아 이만큼 어긋나면 알린다(끝난 프로세스면 그만 읽는다) · 다시 읽기 전에 쉬는 시간 (_stream)
 
 
 def wsl_dataset_record(s: WslSettings, save: bool = False) -> dict:
@@ -300,23 +301,35 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
     읽기는 별도 스레드로 해서, 출력이 뜸한 동안에도 중단 요청을 0.5초 안에 본다.
     keep_cancel 을 주면 중단을 요청한 뒤 출력이 끝날 때까지(= 프로세스가 끝날 때까지) 약 0.5초마다 부른다
     — 막 시작한 쪽이 요청(WSL 의 STOP 파일)을 지워 버릴 수 있어서 다시 세우는 데 쓴다.
-    읽는 스레드가 예외로 멈춰도 끝 표시(None)는 넣는다 — 전에는 안 넣어 아래 고리가 프로세스가 끝난 뒤에도 영영 돌았고 작업이
-    '진행 중' 으로 남아 GPU 자리를 쥐었다(5차 전체 리뷰 P2-10). 그때는 알리고 프로세스가 끝날 때까지 중단을 받으며 기다린다.
+    **읽기가 어긋나도 프로세스가 사는 동안은 계속 다시 읽는다** — 여기서 그만두면 파이프를 비우는 곳이 없어, 출력이 많은 학습은 print 에서
+    막혀 정지 파일을 볼 차례도 오지 않았고 끝난 학습도 RESULT_DIR 을 못 읽어 실패로 적혔다(2026-12-24 전체 리뷰). 잇달아 어긋나면
+    알린다. 파이프를 닫으면 학습이 죽으니 닫지 않는다. 어떻게 끝나든 끝 표시(None)는 넣는다 — 안 넣으면 아래 고리가 프로세스가 끝난
+    뒤에도 영영 돌아 작업이 '진행 중' 으로 남는다(5차 전체 리뷰 P2-10).
     """
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             env=_ENV, creationflags=_NO_WINDOW)
     q: queue.Queue = queue.Queue()
-    failed: list[BaseException] = []
 
     def reader() -> None:
+        bad = after = 0                        # 잇달아 어긋난 읽기 — 모두 / 프로세스가 끝난 뒤의 것
         try:
             while True:
-                chunk = proc.stdout.read1(8192)
+                try:
+                    chunk = proc.stdout.read1(8192)
+                except Exception as exc:
+                    bad += 1
+                    if bad == READ_TRIES:
+                        q.put(exc)             # 잠깐이 아니다 — 아래 고리가 알린다
+                    if proc.poll() is not None:
+                        after += 1
+                        if after >= READ_TRIES:
+                            break
+                    time.sleep(READ_WAIT_S)
+                    continue
+                bad = after = 0
                 if not chunk:
                     break
                 q.put(chunk)
-        except BaseException as exc:           # 읽기 오류 — 아래 고리가 알린다
-            failed.append(exc)
         finally:
             q.put(None)
 
@@ -347,7 +360,11 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
             chunk = b""
         if chunk is None:
             break
-        if chunk:
+        if isinstance(chunk, Exception):
+            sys.stdout.write(f"\n[경고] WSL 출력을 읽지 못하고 있습니다({type(chunk).__name__}: {chunk}) — 프로세스가 도는 동안 계속 다시 "
+                             "읽습니다. 출력이 밀리면 WSL 쪽이 멈춰 서서, 다시 읽힐 때까지 중단 요청도 듣지 못합니다.\n")
+            sys.stdout.flush()
+        elif chunk:
             text = dec.decode(chunk)
             sys.stdout.write(text)
             sys.stdout.flush()
@@ -357,14 +374,6 @@ def _stream(cmd: list[str], job, on_cancel=None, keep_cancel=None) -> tuple[int,
     if rest:
         sys.stdout.write(rest)
         tail = (tail + rest)[-20000:]
-    if failed:
-        exc = failed[0]
-        sys.stdout.write(f"\n[경고] WSL 출력을 더 읽지 못했습니다({type(exc).__name__}: {exc}) — 프로세스가 끝날 때까지 기다립니다"
-                         "(중단은 그대로 받습니다).\n")
-        sys.stdout.flush()
-        while proc.poll() is None:
-            check_cancel()
-            time.sleep(0.5)
     return proc.wait(), tail, cancelled
 
 

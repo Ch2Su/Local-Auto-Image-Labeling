@@ -29,10 +29,12 @@ const C = {
   startPending: null, // 아직 서버에 안 남긴 시작 시각 {sid, start}
   camMode: "add",     // 카메라 칸: "add" '＋ 새로' / "edit" '고치기…' (같은 칸을 함께 쓴다)
   camEditDirty: false,// 고치기 칸을 손댔나 — 손댄 뒤로는 새로 받은 목록으로 다시 채우지 않는다
+  camNote: "",        // 고치기 칸에 채운 비고 — 이것과 다를 때만 보낸다
   hintHtml: "",       // 시작 시각 안내 — 바뀔 때만 다시 쓴다(뽑는 동안 0.7초마다 그리면 누르던 버튼이 사라진다)
   xhr: null,          // 올리는 중인 요청
   committing: false,
   starting: 0,        // 답을 기다리는 '캡처 시작' 요청의 순번(C.seq) — 0 이면 없다(capRun)
+  startReq: null,     // 그 요청 {sid, keep} — 시작하지 못하면 부를 넣기·빼기 남기기(capFlushKeep)
   shown: false,       // 이 보기가 떠 있나
   pv: -1,             // 크게 보는 프레임 (-1 = 닫힘)
   size: 220,
@@ -397,7 +399,9 @@ async function capRun() {
   if (!est.ok) { toast(est.text, true); return; }
   if (C.frames.length && !confirm(`다시 뽑으면 지금 뽑은 ${C.frames.length}장과 넣기/빼기 고른 것이 지워집니다. 계속할까요?`)) return;
   const sid = C.cur.sid, seq = ++C.seq;
+  const req = { sid, keep: null };     // keep — 답을 기다리는 사이 남기려던 넣기·빼기(capFlushKeep)
   C.starting = seq;
+  C.startReq = req;
   capRenderExtract();
   capRenderCommit();              // 넣기 단추도 시작의 답을 기다리는 동안 꺼진다
   try {
@@ -420,7 +424,9 @@ async function capRun() {
     capStartPoll();
   } catch (err) {
     toast(err.message, true);
+    if (req.keep) req.keep();          // 시작하지 못했다 — 지난 뽑기가 그대로니 고른 것을 이제 남긴다
   } finally {
+    if (C.startReq === req) C.startReq = null;
     if (C.starting === seq) { C.starting = 0; capRenderExtract(); capRenderCommit(); }
   }
 }
@@ -459,7 +465,10 @@ function capSetKeep(idxs, val) {
   C.keepTimer = setTimeout(capFlushKeep, 600);
 }
 
-/** 고른 것을 서버에 남긴다 — 다시 열면 이어진다. 실패해도 넣을 때 고른 번호를 그대로 보내므로 알리기만 한다. */
+/** 고른 것을 서버에 남긴다 — 다시 열면 이어진다. 실패해도 넣을 때 고른 번호를 그대로 보내므로 알리기만 한다.
+ *  **그 영상의 '캡처 시작' 이 답을 기다리는 동안은 보내지 않는다**(`C.startReq` — capRun). 뽑기가 시작되면 지난 뽑기에서 고른 것이라 버리고,
+ *  시작하지 못했을 때만 보낸다. 전에는 고른 지 0.6초 안에 시작하면 이 요청이 옛 run 으로 뒤따라가, 혼자 쓰는데도 '그사이 다시 뽑아…' 가
+ *  뜨고 영상이 다시 열렸다(2026-12-24 전체 리뷰). 기다리는 사이 다른 영상을 열어도(capOpen 이 먼저 부른다) 같다. */
 function capFlushKeep() {
   clearTimeout(C.keepTimer);
   if (!C.keepDirty || !C.cur) return;
@@ -467,12 +476,14 @@ function capFlushKeep() {
   const drop = [];
   for (const f of C.frames) if (!f.k) drop.push(f.i);
   // run — 이 빼기 목록을 고른 뽑기. 그사이 다른 탭이 다시 뽑았으면 서버가 409(run)로 막고 그 영상을 다시 연다(5차 전체 리뷰 P1-04)
-  const sid = C.cur.sid;
-  api(`/api/capture/${sid}/state`, { method: "PUT", body: { drop, upto: C.frames.length, run: C.cur.run } })
+  const sid = C.cur.sid, body = { drop, upto: C.frames.length, run: C.cur.run };
+  const send = () => api(`/api/capture/${sid}/state`, { method: "PUT", body })
     .catch((err) => {
       if (capRunChanged(err, sid)) return;
       if (err.status !== 404) console.warn("넣기/빼기를 남기지 못했습니다", err);
     });
+  if (C.startReq && C.startReq.sid === sid) C.startReq.keep = send;
+  else send();
 }
 
 /** 넣기·빼기 남기기가 '그사이 다시 뽑았다'(409 + run)로 막혔으면 그 영상을 다시 열고 참 — 옛 번호로 고른 것은 버린다. */
@@ -1015,7 +1026,7 @@ function capKeySeries(cams = C.cameras) {
 
 /** 등록·고치기 칸을 처음 값으로 (고치던 카메라의 값이 새 카메라에 남지 않게). */
 function capCamFormReset() {
-  for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-rights", "#cc-res"]) $(id).value = "";
+  for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-rights", "#cc-res", "#cc-note"]) $(id).value = "";
   $("#cc-split").value = "";
   $("#cc-kind").value = "cctv";
   $("#cc-mount").value = "unknown";
@@ -1075,6 +1086,8 @@ function capCamEditFill(key) {
   $("#cc-res").value = f.resolution || "";
   $("#cc-rights").value = f.rights || "";
   $("#cc-tz").value = f.tz || c.tz || "+09:00";
+  $("#cc-note").value = f.note || "";
+  C.camNote = $("#cc-note").value;       // 채운 그대로 — 손댔을 때만 보낸다(capCamEditSave)
   const files = c.files || [];
   const used = (c.db || 0) > 0 || files.length > 0;
   $("#cc-key").disabled = false;
@@ -1129,6 +1142,8 @@ async function capCamEditSave() {
     resolution: val("#cc-res"), rights: val("#cc-rights"), tz: val("#cc-tz"),
   };
   if (!$("#cc-split").disabled) body.split = $("#cc-split").value;
+  // 비고는 고쳤을 때만 — 손으로 적은 긴 글(서버 한도 300자)·여러 줄 글이 다른 칸을 고칠 때 막히거나 한 줄로 바뀌지 않게
+  if (val("#cc-note") !== C.camNote.trim()) body.note = val("#cc-note");
   const newKey = val("#cc-key");
   if (!$("#cc-key").disabled && newKey !== target) {
     const why = camKeyProblem(newKey, C.cameras);
@@ -1163,7 +1178,7 @@ async function capCamEditSave() {
     if (!r.changed || !r.changed.length) { toast("바뀐 것이 없습니다"); return; }
     capCamFormClose();
     const names = { kind: "종류", place: "장소", mount: "설치", split: "분할", tz: "시간대", view: "화면", resolution: "해상도",
-      rights: "권리", note: "메모", key: "키" };
+      rights: "권리", note: "비고", key: "키" };
     const rn = r.rename;
     toast(`카메라 ${r.key} 를 고쳤습니다 — ${r.changed.map((n) => names[n] || n).join("·")}`
       + (rn ? ` (파일 ${rn.files}개·DB 이미지 ${rn.db_camera}장도 새 키로)` : "")
@@ -1203,7 +1218,7 @@ async function capCamSave() {
   const body = {
     key, place: val("#cc-place"), kind: $("#cc-kind").value, mount: $("#cc-mount").value,
     split: $("#cc-split").value || null, view: val("#cc-view") || null, resolution: val("#cc-res") || null,
-    rights: val("#cc-rights") || null, tz: val("#cc-tz") || null,
+    rights: val("#cc-rights") || null, tz: val("#cc-tz") || null, note: val("#cc-note") || null,
   };
   const why = camKeyProblem(key, C.cameras);
   if (why) { toast(`키 '${key}' — ${why} (예: hw-10)`, true); $("#cc-key").focus(); return; }
@@ -1227,7 +1242,7 @@ async function capCamSave() {
     capRenderCommit();
     capCamFormClose();
     // 다음 등록에 앞 카메라의 값이 모르는 새 남지 않게 처음 값으로 (계열 번호를 누르면 그 계열 것을 다시 채운다)
-    for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-rights", "#cc-res"]) $(id).value = "";
+    for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-rights", "#cc-res", "#cc-note"]) $(id).value = "";
     $("#cc-split").value = "";
     $("#cc-kind").value = "cctv";
     $("#cc-mount").value = "unknown";
@@ -1468,7 +1483,7 @@ $("#cd-save").onclick = (e) => { e.currentTarget.blur(); capCamDelSave(); };
 $("#cd-cancel").onclick = () => capCamDelClose();
 $("#cc-save").onclick = (e) => { e.currentTarget.blur(); capCamSave(); };
 $("#cc-key").addEventListener("input", capCamHint);
-for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-res", "#cc-rights", "#cc-tz"]) {
+for (const id of ["#cc-key", "#cc-place", "#cc-view", "#cc-res", "#cc-rights", "#cc-tz", "#cc-note"]) {
   $(id).addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;          // 한글 조합 중의 Enter
     if (e.key === "Enter") { e.preventDefault(); capCamSave(); }

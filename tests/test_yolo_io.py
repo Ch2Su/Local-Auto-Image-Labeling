@@ -7,7 +7,7 @@ import math
 import pytest
 from PIL import Image
 
-from autolabel.yolo_io import Box, _row_to_box, display_size, image_size, read_yolo_txt, write_yolo_txt
+from autolabel.yolo_io import Box, _row_to_box, checked_image_size, display_size, image_size, read_yolo_txt, write_yolo_txt
 
 
 def test_row_shapes():
@@ -432,3 +432,38 @@ def test_two_different_labels_for_one_picture_are_not_picked_silently(cfg, store
     assert scanned(store) == {"b.jpg": ("approved", [1])}
     (msg,) = report.bad_labels
     assert "a.jpg" in msg and str(root / "labels" / "a.txt") in msg and str(other / "a.txt") in msg
+
+
+@pytest.mark.parametrize("raised, seen", [
+    (RuntimeError("Failed to decode frame 0"), OSError), (EOFError("failed to decode next frame"), OSError),
+    (OSError("image file is truncated"), OSError), (SyntaxError("broken PNG file"), SyntaxError), (ValueError("bad size"), ValueError),
+    (Image.DecompressionBombError("too big"), Image.DecompressionBombError),
+], ids=lambda v: type(v).__name__ if isinstance(v, Exception) else v.__name__)
+@pytest.mark.parametrize("where", ["open", "load"])
+def test_whatever_a_decoder_raises_comes_out_as_an_unreadable_picture(tmp_path, monkeypatch, where, raised, seen):
+    """2026-12-24 전체 리뷰 — 새 그림을 들이는 검사(`checked_image_size`)는 픽셀까지 푼다. 그림을 푸는 코드가 내는 예외는 형식마다
+    다르다(깨진 AVIF 는 RuntimeError) — 부르는 쪽이 '못 읽는 그림' 으로 아는 것(OSError·SyntaxError·ValueError·너무 큰 그림)은 그대로,
+    그 밖은 까닭을 담은 OSError 로 낸다."""
+    from autolabel import yolo_io
+
+    class Picture:
+        size = (16, 9)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def load(self):
+            raise raised
+
+    def opened(path):
+        if where == "open":
+            raise raised
+        return Picture()
+
+    monkeypatch.setattr(yolo_io, "plain_image_open", lambda: opened)
+    with pytest.raises(seen) as got:
+        checked_image_size(tmp_path / "a.avif")
+    assert str(raised) in str(got.value) and (got.value is raised or got.value.__cause__ is raised)

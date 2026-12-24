@@ -396,6 +396,76 @@ def test_a_finished_run_drops_its_old_snapshot_even_if_promotion_fails(cfg, run,
     assert out["promoted"] is False and (run / "weights" / "resume.pt").exists()  # 멈춘 학습의 스냅샷은 그대로 — 이어할 수 있다
 
 
+def snapshot_locked(monkeypatch, times: float) -> list[Path]:
+    """다른 프로그램이 resume.pt 를 열고 있어 지울 수 없는 흉내 — 앞의 `times` 번. 진짜 잠금은 Windows 에서만 지우기를 막는다."""
+    real, tried = Path.unlink, []
+
+    def unlink(self, missing_ok=False):
+        if self.name == "resume.pt":
+            tried.append(self)
+            if len(tried) <= times:
+                raise PermissionError(32, "다른 프로세스가 파일을 사용 중이기 때문에 프로세스가 액세스 할 수 없습니다", str(self))
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(trainer.time, "sleep", lambda s: None)
+    return tried
+
+
+@pytest.mark.parametrize("times", [1, 4, float("inf")], ids=["잠깐", "올리는 동안", "끝까지"])
+def test_a_locked_snapshot_does_not_keep_a_finished_run_from_being_promoted(cfg, run, monkeypatch, capsys, times):
+    """2026-12-24 전체 리뷰 — 멈췄다 이어서 끝까지 간 학습이 끝나는 순간 다른 곳이 resume.pt 를 열고 있으면(이어 할 학습을 찾는 화면·백신),
+    Windows 는 그 파일을 못 지우게 막는다. 그 오류가 학습을 '실패' 로 만들어, 끝까지 배운 결과가 운영 가중치로 올라가지 못했다. 이제 잠깐
+    다시 해 보고, 그래도 안 되면 올린 뒤에 한 번 더, 끝내 못 지우면 알리기만 한다."""
+    snapshot_locked(monkeypatch, times)
+    out = finish(cfg, run, stopped=False)
+    assert out["promoted"] is True and cfg.weights.read_bytes() == b"this run"
+    left, said = (run / "weights" / "resume.pt").exists(), capsys.readouterr().out
+    if times == float("inf"):
+        assert left and said.count("스냅샷을 지우지 못했습니다") == 1 and str(run / "weights" / "resume.pt") in said
+    else:
+        assert not left and "[경고]" not in said
+
+
+def test_a_stopped_run_never_touches_its_snapshot(cfg, run, monkeypatch):
+    tried = snapshot_locked(monkeypatch, float("inf"))
+    assert finish(cfg, run, stopped=True)["promoted"] is False
+    assert tried == [] and (run / "weights" / "resume.pt").exists()
+
+
+def test_a_stop_file_made_right_after_the_resume_banner_is_seen(cfg, store, tmp_path, monkeypatch):
+    """2026-12-24 전체 리뷰 — `labeler.py resume` 은 '멈추려면 runs/STOP 을 만드세요' 를 찍고 나서 이어 할 체크포인트를 찾는다(ultralytics
+    불러오기까지 몇 초). 지난 학습의 STOP 을 그 **뒤에** 치워, 안내를 보고 바로 만든 것까지 지우고 학습을 계속했다. 이제 잠금을 쥐자마자
+    치우고 그다음에 찾는다 — 찾는 동안 만든 것은 남아 학습이 멈춘다."""
+    from autolabel import cli, stopper
+
+    stop = tmp_path / "runs" / "STOP"
+    stop.parent.mkdir(parents=True, exist_ok=True)
+    stop.write_text("지난 학습의 잔재", encoding="utf-8")
+    monkeypatch.setattr(stopper, "stop_file", lambda: stop)
+    monkeypatch.setattr(stopper.StopSignal, "install", lambda self: self)
+    monkeypatch.setattr(cli, "_setup", lambda args: (cfg, store))
+    seen: list = []
+
+    def slow_search(cfg):
+        seen.append(stop.exists())                      # 지난 학습의 것은 이미 치웠다
+        stop.write_text("이번 학습을 멈춰 달라", encoding="utf-8")
+        return trainer.ResumePoint(ckpt=tmp_path / "resume.pt", epoch=4, total_epochs=10, run_dir=tmp_path, kind="resume.pt")
+
+    class Resumed(Exception):
+        pass
+
+    def start(cfg, store, run_dir, ckpt=None):          # 여기서부터가 학습이다 — 정지 신호가 살아 있는지만 본다
+        seen.append(stop.read_text(encoding="utf-8") if stop.exists() else None)
+        raise Resumed
+
+    monkeypatch.setattr(trainer, "find_resume_point", slow_search)
+    monkeypatch.setattr(trainer, "ensure_resume_dataset", start)
+    with pytest.raises(Resumed):
+        cli.cmd_resume(SimpleNamespace(check=False, batch=None))
+    assert seen == [False, "이번 학습을 멈춰 달라"]
+
+
 def hold_set_lock(cfg):
     """다른 프로세스가 세트 잠금을 쥔 흉내 — 다른 스레드가 같은 잠금 파일을 따로 열어 잠근다(OS 잠금은 열기마다다 — folder_lock.py)."""
     import threading

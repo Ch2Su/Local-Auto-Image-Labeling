@@ -26,7 +26,11 @@
 **학습에서 빼 둔 카메라의 영상은 건너뛴다** — `cameras.yaml` 의 note 에 '학습에서 빼 둠' 이 적힌 카메라(새 모델 채점용, 2026-12-21
 사용자 결정). 영상을 서버에 올리기 전에 이름(`<키>_…`)·`--camera`·전에 자동 등록한 카메라(영상 지문)로 보고, 보기만·`--dry-run`·
 `--redo` 도 같다. 처리 기록에는 적지 않는다 — note 에서 그 글을 지우면 다음 실행부터 다시 본다. 이름을 바꾼 영상은 어느 카메라인지
-알 수 없어 거르지 못한다.
+알 수 없어 거르지 못한다. **등록 파일로 알 수 없으면**(못 읽음, 카메라가 있던 프로젝트인데 비었거나 없음) 올리지 않고 미룬다 — 이것도
+기록하지 않아, 고친 뒤 다시 돌리면(`--watch` 는 다음 차례에) 다시 본다.
+
+**탭과 함께 써도 된다** — 이 도구가 검출하는 사이 탭에서 같은 영상을 다시 뽑으면 그 세션은 사람의 것으로 보고 손대지 않는다(고른 것을
+보내지도 닫지도 않는다. 뽑기 번호 `run` 이 다르면 서버가 409 로 막는다) — 그 영상은 오류로 적고 다음으로 넘어간다.
 
 검출은 이 프로세스가 운영 가중치(`model.weights`)로 한다 — `predict.imgsz`·`iou`·`max_det` 은 자동 라벨링과 같고, 신뢰도만
 놓칠 뻔한 객체까지 보려고 `--det-conf`(0.10)로 낮춘다. **서버에서 GPU 작업(학습·자동 라벨링)이 도는 중이면 CPU 로 돈다**
@@ -332,6 +336,18 @@ def held_camera_of(cap: dict, name: str, tag: str, chosen: str | None) -> str | 
     return next((k for k in (chosen, camera_from_name(name, fields), find_auto_camera(fields, tag)) if k in held), None)
 
 
+def registry_problem(srv: Server, cap: dict, had: bool = False) -> str | None:
+    """등록 파일(cameras.yaml)로 빼 둔 카메라를 가려낼 수 없으면 그 까닭, 가려낼 수 있으면 None. 못 읽을 때(camera_error)만이 아니다 —
+    파일이 잠깐 없거나 편집기가 비운 때 서버는 오류 없이 카메라 0대라고 답해, 빼 둔 카메라의 영상이 자동 카메라로 들어갔다. 그래서 카메라가
+    있던 프로젝트(had — 이 실행에서 본 적이 있다, 또는 DB 이미지가 카메라를 쓴다)인데 목록이 비었으면 알 수 없는 것으로 본다. 카메라가 원래
+    없는 새 프로젝트는 그대로 간다."""
+    if cap.get("camera_error"):
+        return f"카메라 등록 파일 오류 — {cap['camera_error']}"
+    if cap.get("cameras") or not (had or srv.api("GET", "cameras").get("cameras")):
+        return None
+    return "카메라 등록 파일(cameras.yaml)이 없거나 비어 있습니다 — 카메라가 있던 프로젝트라, 학습에서 빼 둔 카메라의 영상인지 알 수 없습니다"
+
+
 # ───────────────────────────── 영상 하나 ─────────────────────────────
 
 class Job:
@@ -349,21 +365,43 @@ class Job:
         self.registered = 0              # 이번 실행에서 넣어 등록된 장수 (자동 라벨링을 걸지 정한다)
         self.held: dict[str, int] = {}   # 학습에서 빼 둔 카메라라 건너뛴 영상 수 {키: 수}
         self.seen: set[tuple] = set()    # --watch: 이 프로세스에서 이미 본 (경로, 크기, 수정 시각) — 지문을 다시 세지 않게
+        self.had_cameras = False         # 등록된 카메라를 본 적이 있다 — 그 뒤에 목록이 비면 파일이 잘못된 것이다(registry_problem)
+        self.waiting: dict[tuple, str] = {}   # 등록 파일 때문에 미뤄 둔 영상 {seen 의 열쇠: 지문} — 다시 볼 때 또 세거나 알리지 않게
 
     # --- 서버 세션 ---
-    def _wait_extract(self, sid: str) -> dict:
+    def _wait_extract(self, sid: str, run: int | None) -> dict:
+        def get(since: int) -> dict:
+            d = self.srv.api("GET", f"capture/{sid}?since={since}")
+            if run is not None and d.get("run") != run:
+                raise RuntimeError("그사이 '영상 캡처' 탭에서 이 영상을 다시 뽑았습니다")
+            return d
+
         last = 0.0
         while True:
-            d = self.srv.api("GET", f"capture/{sid}?since=1000000000")
+            d = get(1_000_000_000)
             if d["state"] not in RUNNING:
                 print(" " * 70, end="\r")
-                return self.srv.api("GET", f"capture/{sid}?since=0")
+                return get(0)
             if time.monotonic() - last > 2:
                 dur = d.get("duration")
                 pos = f"{d.get('pos') or 0:.0f}/{dur:.0f}초" if dur else f"{d.get('pos') or 0:.0f}초"
                 print(f"  뽑는 중 {d['n']}장 ({pos})", end="\r", flush=True)
                 last = time.monotonic()
             time.sleep(1.0)
+
+    def _close(self, sid: str, run: int | None) -> bool:
+        """이 도구가 연 세션을 닫는다(영상 사본·프레임이 지워진다) — **이 도구가 뽑은 그대로(run)일 때만**. 그사이 탭에서 다시 뽑았거나 넣는
+        중이면 서버가 409 로 막고, 사람이 고르던 것이니 그대로 두고 알린다. 닫았으면(이미 닫혀 있어도) True."""
+        try:
+            self.srv.api("DELETE", f"capture/{sid}" + ("" if run is None else f"?run={run}"))
+        except ApiError as exc:
+            if exc.status == 404:
+                return True
+            if exc.status != 409:
+                raise
+            print(f"  세션 {sid} 은 닫지 않았습니다(그사이 탭에서 다시 뽑았거나 넣는 중) — '영상 캡처' 탭에 그대로 있습니다")
+            return False
+        return True
 
     def _every(self, duration: float | None) -> float:
         every = self.a.every
@@ -532,8 +570,10 @@ class Job:
                 print(f"[{n}/{total}] {video.name} — 이미 처리함({rec0.get('state')}, {rec0.get('at')}) — 건너뜀 "
                       "(--redo 로 다시)")
             return
+        sha1 = self.waiting.get(stat_key)
+        late = sha1 is not None                      # 등록 파일 때문에 미뤄 둔 영상을 다시 본다 — 지문은 셌고 알렸다
         try:
-            sha1 = sha1_of(video)
+            sha1 = sha1 or sha1_of(video)
         except OSError as exc:                       # 위에서 본 뒤 사라졌다 — 다시 나타나면(크기·시각이 같아도) 다시 본다
             self.seen.discard(stat_key)
             print(f"[{n}/{total}] {video.name} — 읽지 못해 건너뜀({exc})")
@@ -547,27 +587,36 @@ class Job:
         rec = {"at": datetime.now().isoformat(timespec="seconds"), "path": str(video), "name": video.name,
                "size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha1": sha1,
                "mode": "dry-run" if a.dry_run else ("apply" if a.apply else "propose")}
-        print(f"[{n}/{total}] {video.name} ({st.st_size / 1e6:,.1f}MB)")
-        sid = None
+        head = f"[{n}/{total}] {video.name} ({st.st_size / 1e6:,.1f}MB)"
+        if not late:
+            print(head)
+        sid = run = None                             # run — 이 도구가 뽑은 뽑기 번호(다르면 그사이 탭에서 다시 뽑은 것이다)
         try:
-            # 빼 둔 카메라인지는 올리기 전에, 영상마다 새로 읽어 본다(--watch 는 며칠씩 돈다). 등록 파일을 못 읽으면 알 수 없으니
-            # 넣지 않는다 — 이 영상은 오류로 적고 다음에 다시 본다
+            # 빼 둔 카메라인지는 올리기 전에, 영상마다 새로 읽어 본다(--watch 는 며칠씩 돈다). 등록 파일로 알 수 없으면 올리지 않는다 —
+            # 영상 탓이 아니니 기록하지 않고 미룬다(오류로 적으면 --watch 가 파일을 고친 뒤에도 그 영상을 다시 보지 않는다)
             cap = self.srv.api("GET", "capture")
-            if cap.get("camera_error"):
-                raise RuntimeError(f"카메라 등록 파일 오류 — {cap['camera_error']}")
+            if why := registry_problem(self.srv, cap, self.had_cameras):
+                self.seen.discard(stat_key)
+                self.waiting[stat_key] = sha1
+                if not late:
+                    print(f"  ! {why} — 올리지 않고 미룹니다(고치면 다시 봅니다)")
+                return
+            self.had_cameras = self.had_cameras or bool(cap.get("cameras"))
+            if self.waiting.pop(stat_key, None):
+                print(head)
             if key := held_camera_of(cap, video.name, tag, a.camera):
                 self.held[key] = self.held.get(key, 0) + 1
                 print(f"  학습에서 빼 둔 카메라 {key} 의 영상 — 건너뜀")
                 return                               # 처리 기록에 적지 않는다 — note 를 고치면 다시 본다
             d = self.srv.upload(video, st.st_size, st.st_mtime_ns // 1_000_000)
-            sid = d["sid"]
+            sid, run = d["sid"], d.get("run")
             rec["sid"] = sid
             v = d.get("video") or {}
             every = self._every(v.get("duration"))
             dur = f"{v['duration']:.0f}초" if v.get("duration") else "길이 모름"
             print(f"  세션 {sid} · {v.get('width')}x{v.get('height')} · {dur} · {every:g}초마다 후보")
-            self.srv.api("POST", f"capture/{sid}/extract", {"every": every})
-            d = self._wait_extract(sid)
+            run = self.srv.api("POST", f"capture/{sid}/extract", {"every": every}).get("run")
+            d = self._wait_extract(sid, run)
             if d["state"] == "error" or not d["frames"]:
                 raise RuntimeError(d.get("error") or d.get("note") or "뽑은 프레임이 없습니다")
             if d.get("note"):
@@ -585,13 +634,16 @@ class Job:
                 print(f"  대조 시트: {sheet}")
             keep = [p.i for p in res.picks]
             if a.dry_run or not keep:
-                self.srv.api("DELETE", f"capture/{sid}")
-                rec["state"] = "dry-run" if a.dry_run else "empty"
-                print("  세션을 닫았습니다" + (" (--dry-run)" if a.dry_run else " — 고를 프레임이 없습니다"))
+                closed = self._close(sid, run)
+                rec["state"] = "dry-run" if a.dry_run else "empty" if closed else "error"
+                if closed:
+                    print("  세션을 닫았습니다" + (" (--dry-run)" if a.dry_run else " — 고를 프레임이 없습니다"))
+                elif not a.dry_run:                  # 검출하는 사이 프레임이 바뀌었을 수 있다 — '고를 것 없음'(다시 안 봄)으로 적지 않는다
+                    rec["error"] = "검출하는 사이 탭에서 다시 뽑았거나 넣는 중 — 고를 프레임이 없는지 알 수 없음"
             elif not a.apply:
                 kept = set(keep)
                 # run — 이 프레임을 뽑은 뽑기. 그사이 탭에서 다시 뽑았으면 서버가 409 로 막는다(5차 전체 리뷰 P1-04)
-                body = {"drop": [f["i"] for f in frames if f["i"] not in kept], "upto": len(frames), "run": d.get("run")}
+                body = {"drop": [f["i"] for f in frames if f["i"] not in kept], "upto": len(frames), "run": run}
                 if a.camera:
                     body["camera"] = a.camera
                 if a.start:
@@ -605,7 +657,7 @@ class Job:
                 camera = a.camera or d.get("camera")
                 start = a.start or d.get("start")
                 out = self.srv.api("POST", f"capture/{sid}/commit",
-                                   {"camera": camera, "start": start, "keep": keep, "run": d.get("run")}, timeout=600)
+                                   {"camera": camera, "start": start, "keep": keep, "run": run}, timeout=600)
                 rec["state"] = "committed"
                 rec["commit"] = {k: out.get(k) for k in ("camera", "auto", "moved", "exists", "missing", "duplicates",
                                                           "unreadable", "registered", "no_time", "dest", "scan_error")}
@@ -632,7 +684,7 @@ class Job:
             print(f"  ! {rec['error']}")
             if sid:
                 try:
-                    self.srv.api("DELETE", f"capture/{sid}")
+                    self._close(sid, run)            # 그사이 탭에서 다시 뽑은 세션이면 닫지 않는다
                 except (ApiError, ServerDown):
                     print(f"  ! 세션 {sid} 을 닫지 못했습니다 — 탭에서 닫으세요")
         self.manifest.add(rec)
@@ -815,8 +867,8 @@ def main() -> int:
             ap.error(f"--weight {item}: '{k}' 는 프로젝트 클래스가 아닙니다 ({', '.join(classes)})")
         weights[classes.index(k)] = float(v)
     cap = srv.api("GET", "capture")
-    if cap.get("camera_error"):
-        print(f"카메라 등록 파일 오류 — {cap['camera_error']}")
+    if why := registry_problem(srv, cap):
+        print(why)
         return 1
     if a.camera and a.camera not in {c["key"] for c in cap.get("cameras") or []}:
         ap.error(f"--camera {a.camera}: cameras.yaml 에 없습니다 — '영상 캡처' 탭의 '＋ 새로' 로 먼저 등록하세요")
@@ -835,6 +887,7 @@ def main() -> int:
     det.ensure()                     # 가중치·클래스 대응을 영상을 올리기 전에 확인한다
     manifest = Manifest(cfg.db.parent / "autocapture" / "videos.jsonl")
     job = Job(a, cfg, srv, det, manifest, classes, weights, cap.get("limits") or {})
+    job.had_cameras = bool(cap.get("cameras"))
     wtxt = ", ".join(f"{c} {w:.2g}" for c, w in zip(classes, weights) if abs(w - 1) > 1e-9)
     mode = "보기만(--dry-run)" if a.dry_run else ("넣기(--apply)" if a.apply else "탭에 표시만")
     known = sorted(set(det.cmap.values()))
@@ -870,6 +923,8 @@ def main() -> int:
                 print(f"학습에서 빼 둔 카메라의 영상 {sum(job.held.values())}개를 건너뛰었습니다("
                       + ", ".join(f"{k} {n}" for k, n in sorted(job.held.items()))
                       + f") — 넣으려면 그 카메라의 비고에서 '{HELD_OUT}' 을 지우세요")
+            if job.waiting:
+                print(f"카메라 등록 파일 때문에 영상 {len(job.waiting)}개를 미뤘습니다 — cameras.yaml 을 고친 뒤 다시 돌리세요")
             label_if_needed()
             return 0
         print(f"폴더를 봅니다(--settle {a.settle:g}초, --poll {a.poll:g}초) — Ctrl+C 로 끝")

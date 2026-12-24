@@ -5576,6 +5576,24 @@ function jobEtaText(job) {
   return job && job.status === "running" && job.eta && job.eta.text ? `· ${job.eta.text}` : "";
 }
 
+/** 끝난 작업의 알림 — { text, err(오류 모양), status(작업 칸에 남길 글, 없으면 '완료'·'실패' 그대로) }. 학습은 운영 가중치를 바꿨는지까지
+ *  말한다. **못 올린 까닭(`model_problem` — best.pt 를 못 읽거나 클래스가 다르다, trainer.promote_if_finished)을 맨 먼저 본다** — 전에는
+ *  '완료' 로만 떠, 새 모델인 줄 알고 옛 가중치로 자동 라벨링을 돌릴 수 있었다(2026-12-24 전체 리뷰). */
+function jobEndNote(job) {
+  if (job.status !== "done") return { text: `실패: ${job.error}`, err: true };
+  const name = jobTitle(job), r = job.result || {};
+  const how = r.stopped_early ? "중단됨" : "완료";
+  if (r.promoted === false && r.model_problem) {
+    return { text: `${name} ${how} — 운영 가중치는 바꾸지 않았습니다. ${r.model_problem}`, err: true, status: `${how} — 운영 가중치는 그대로` };
+  }
+  if (r.stopped_early) {
+    return { text: `${name} ${how} — ${r.promoted ? "운영 가중치가 없어 이 결과를 올렸습니다" : "운영 가중치는 그대로입니다"}`, err: false };
+  }
+  // val 을 train 에서 빌린 학습은 끝까지 가도 운영 가중치가 있으면 올리지 않는다(trainer.promote_if_finished — 2026-12-13)
+  const borrowedKept = r.val_borrowed && r.promoted === false;
+  return { text: `${name} ${how}${borrowedKept ? " — val 을 train 에서 빌린 학습이라 운영 가중치는 그대로입니다" : ""}`, err: false };
+}
+
 /** 작업 칸 감시를 멈춘다 — 핸들을 비워야 loadState 가 다른 탭·CLI 가 시작한 다음 작업을 따라간다(전에는
  *  clearInterval 만 해 첫 작업 뒤로 `!S.jobPoll` 이 늘 거짓이었고, 자동 라벨링 중 승인 전 재확인(S.jobKind)도 꺼졌다). */
 function stopJobPoll() {
@@ -5632,16 +5650,12 @@ function watchJob(id) {
       if (ended) return;      // 앞 tick 의 응답이 늦어 둘이 겹쳤다 — 끝 처리는 한 번만
       ended = true;
       $("#job-stop").classList.add("hidden");
-      const early = job.result && job.result.stopped_early;
-      // val 을 train 에서 빌린 학습은 끝까지 가도 운영 가중치가 있으면 올리지 않는다(trainer.promote_if_finished — 2026-12-13)
-      const borrowedKept = job.result && job.result.val_borrowed && job.result.promoted === false;
-      toast(
-        job.status === "done"
-          ? `${$("#job-kind").textContent} ${!early ? (borrowedKept ? "완료 — val 을 train 에서 빌린 학습이라 운영 가중치는 그대로입니다" : "완료")
-            : job.result.promoted ? "중단됨 — 운영 가중치가 없어 이 결과를 올렸습니다" : "중단됨 — 운영 가중치는 그대로입니다"}`
-          : `실패: ${job.error}`,
-        job.status === "error"
-      );
+      const note = jobEndNote(job);
+      if (note.status) {                       // 알림은 몇 초 뒤 사라진다 — 긴 학습이 끝날 때 자리에 없었어도 작업 칸에서 보이게
+        $("#job-status").textContent = note.status;
+        $("#job-status").className = "error";
+      }
+      toast(note.text, note.err);
       try {
         await loadState();
         refreshResumeButton();

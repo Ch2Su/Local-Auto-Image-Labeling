@@ -461,6 +461,146 @@ def test_enter_in_a_field_cannot_send_what_its_disabled_button_would_not(tmp_pat
     assert '|| (!!C.starting && C.starting === C.seq);' in commit
 
 
+def test_the_camera_form_shows_the_note_and_sends_it_only_when_it_was_changed(tmp_path):
+    """2026-12-24 전체 리뷰 — README 와 `tools/auto_capture.py` 의 안내는 카메라 고치기의 '비고' 에 '학습에서 빼 둠' 을 적으라는데 화면에 그 칸이
+    없었다(서버는 받는다). 이제 적혀 있던 글을 보여 주고(자동 카메라의 영상 지문을 모른 채 덮지 않게), 고쳤을 때만 보낸다 — 손으로 적은 긴
+    글·여러 줄 글이 장소만 고칠 때 422 로 막히거나 한 줄로 바뀌지 않게."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "const sent = [], toasts = [];",
+        "const api = async (path, opts) => { sent.push([opts.method, path, opts.body]); return { key: 'cam-1', changed: ['note'] }; };",
+        # 진짜 <input> 처럼 줄바꿈을 떼어 낸다
+        "const mk = () => { let v = ''; return { get value() { return v; }, set value(x) { v = String(x).replace(/[\\r\\n]/g, ''); },",
+        "  disabled: false, textContent: '', focus() {}, classList: { add() {}, remove() {}, toggle() {} } }; };",
+        "const els = {}; const $ = (q) => (els[q] = els[q] || mk());",
+        "const toast = (m) => toasts.push(String(m)), confirm = () => true, S = { cur: null, filterCamera: null };",
+        "const camKeyProblem = () => null, camNewSeries = () => null, capCamHint = () => {}, capCamFormClose = () => {};",
+        "const capRenderCameras = () => {}, capRenderCommit = () => {}, capLoadList = async () => {}, loadState = async () => {};",
+        "const LONG = '첫 줄\\n' + '가'.repeat(400);",
+        "const C = { cur: null, camMode: 'edit', camEditDirty: false, camNote: '', cameras: [",
+        "  { key: 'cam-1', kind: 'cctv', place: '가', fields: { kind: 'cctv', place: '가', note: '받은 날 11-24' } },",
+        "  { key: 'cam-2', kind: 'cctv', place: '나', fields: { kind: 'cctv', place: '나', note: LONG } },",
+        "  { key: 'cam-3', kind: 'cctv', place: '다', fields: { kind: 'cctv', place: '다' } } ] };",
+        *(js_function(src, name) for name in ("capCamFormReset", "capCamEditFill", "capCamEditSave", "capCamSave")),
+        "const save = async (key, change) => { $('#cc-target').value = key; capCamEditFill(key); const shown = $('#cc-note').value;",
+        "  change(); sent.length = 0; await capCamSave(); return { shown, body: sent[0][2], has: 'note' in sent[0][2] }; };",
+        "(async () => {",
+        "  const out = {};",
+        "  out.untouched = await save('cam-1', () => {});",
+        "  out.changed = await save('cam-1', () => { $('#cc-note').value += ' · 학습에서 빼 둠'; });",
+        "  out.said = toasts.pop();",
+        "  out.cleared = await save('cam-1', () => { $('#cc-note').value = ''; });",
+        "  out.long = await save('cam-2', () => { $('#cc-place').value = '나 새 이름'; });",
+        "  out.blank = await save('cam-3', () => { $('#cc-note').value = '   '; });",
+        # 고치던 글이 새 카메라에 남지 않는다(capCamFormOpen 이 부른다)
+        "  capCamEditFill('cam-1'); capCamFormReset(); out.reset = $('#cc-note').value; C.camMode = 'add';",
+        "  const add = async (note) => { $('#cc-key').value = 'cam-9'; $('#cc-place').value = '라'; $('#cc-note').value = note;",
+        "    sent.length = 0; await capCamSave(); return { sent: sent[0], left: $('#cc-note').value }; };",
+        "  out.added = await add('학습에서 빼 둠'); out.addedBlank = await add('');",
+        "  process.stdout.write(JSON.stringify(out));",
+        "})().catch((err) => { process.stderr.write(String((err && err.stack) || err)); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    assert out["untouched"]["shown"] == "받은 날 11-24" and not out["untouched"]["has"]
+    assert out["changed"]["body"]["note"] == "받은 날 11-24 · 학습에서 빼 둠" and "비고" in out["said"]
+    assert out["cleared"]["body"]["note"] == ""
+    assert out["long"]["shown"].startswith("첫 줄가") and not out["long"]["has"]
+    assert out["long"]["body"]["place"] == "나 새 이름"
+    assert out["blank"]["shown"] == "" and not out["blank"]["has"]
+    assert out["reset"] == ""
+    method, path, body = out["added"]["sent"]
+    assert (method, path, body["note"], out["added"]["left"]) == ("POST", "/api/cameras", "학습에서 빼 둠", "")
+    assert out["addedBlank"]["sent"][2]["note"] is None
+
+    # 칸은 카메라 창 안에 있고, 길이 한도는 서버의 것과 같다. 다른 칸처럼 Enter 로 저장한다
+    from autolabel.server import CameraEditIn, CameraIn
+
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    form = html[html.index('<div id="cap-cam-form"'):html.index('<div id="cap-cam-del-form"')]
+    limit = int(re.search(r'<span>비고</span><input id="cc-note"[^>]* maxlength="(\d+)"', form).group(1))
+    for model in (CameraIn, CameraEditIn):
+        assert [m.max_length for m in model.model_fields["note"].metadata if hasattr(m, "max_length")] == [limit]
+    keys = src[:src.index('if (e.key === "Enter") { e.preventDefault(); capCamSave(); }')].rsplit("for (const id of [", 1)[1]
+    assert '"#cc-note"' in keys.split("]", 1)[0]
+
+
+def test_picks_made_just_before_a_start_do_not_chase_the_new_extraction(tmp_path):
+    """2026-12-24 전체 리뷰 — 넣기·빼기는 0.6초 뒤에 저장한다. 그 안에 '캡처 시작' 을 누르면 저장 요청이 옛 run 으로 뒤따라가, 탭 하나만 쓰는데도
+    '그사이 다른 화면에서 다시 뽑아…'(409)가 뜨고 영상이 다시 열리며 방금 쓴 간격도 기억되지 않았다. 이제 그 영상의 시작이 답을 기다리는
+    동안은 보내지 않고, 시작하지 못했을 때만 보낸다(지난 뽑기가 그대로다) — 기다리는 사이 다른 영상을 열어도 같다."""
+    node = find_node()
+    if node is None:
+        pytest.skip("node 가 없어 화면(JS) 쪽을 돌릴 수 없습니다")
+    src = (WEB / "capture.js").read_text(encoding="utf-8")
+    script = "\n".join([
+        "let sent = [], toasts = [], waiting = [], stored = {}, timers = [];",
+        "const api = (path, opts = {}) => { const s = { what: `${opts.method || 'GET'} ${path}`, body: opts.body };",
+        "  sent.push(s); return new Promise((ok, no) => waiting.push({ what: s.what, ok, no })); };",
+        "const answer = (what, how, value) => { const i = waiting.findIndex((w) => w.what === what); waiting.splice(i, 1)[0][how](value); };",
+        "const setTimeout = (fn) => timers.push(fn), clearTimeout = (id) => { if (id) timers[id - 1] = null; };",
+        "const fire = () => { const now = timers; timers = []; for (const fn of now) if (fn) fn(); };",
+        "const els = {}; const $ = (q) => (els[q] = els[q] || { value: '', classList: { add() {}, remove() {}, toggle() {} } });",
+        "const toast = (m) => toasts.push(String(m)), confirm = () => true;",
+        "const localStorage = { setItem(k, v) { stored[k] = v; }, getItem() { return null; } };",
+        "const BASE = '';",
+        "const capEstimate = () => ({ ok: true, text: '', every: 2, from: 0, to: null });",
+        "const capRenderExtract = () => {}, capRenderCommit = () => {}, capRenderAll = () => {}, capRenderCount = () => {}, capSyncCell = () => {};",
+        "const capClosePreview = () => {}, capStartPoll = () => {}, capStopPoll = () => {}, capFlushStart = () => {}, capClock = String, capGone = () => {};",
+        js_const_lines(src, "CAP_RUNNING"),
+        js_const_lines(src, "CAP_EVERY_KEY"),
+        js_const_lines(src, "CAP_CUR_KEY"),
+        "let C;",
+        "const fresh = () => { sent = []; toasts = []; waiting = []; stored = {}; timers = [];",
+        "  C = { cur: { sid: 'a', state: 'done', run: 3, start: '', camera: '' }, seq: 0, committing: false, starting: 0, startReq: null,",
+        "        frames: [{ i: 0, k: true }, { i: 1, k: true }], cells: [], keepTimer: null, keepDirty: false }; };",
+        *(js_function(src, name) for name in ("capRunning", "capRun", "capSetKeep", "capFlushKeep", "capRunChanged", "capOpen")),
+        "const tick = async () => { for (let i = 0; i < 4; i++) await new Promise((done) => setImmediate(done)); };",
+        "const START = 'POST /api/capture/a/extract', KEEP = 'PUT /api/capture/a/state';",
+        "const started = { sid: 'a', state: 'extracting', run: 4, frames: [] };",
+        "(async () => {",
+        "  const out = {}, names = () => sent.map((s) => s.what);",
+        "  // 늘 하던 대로 — 시작하지 않으면 0.6초 뒤 바로 보낸다",
+        "  fresh(); capSetKeep([1], false); fire(); await tick();",
+        "  out.plain = { sent: names(), body: sent[0].body };",
+        "  // 빼고 바로 시작 — 기다리는 사이 저장할 때가 됐다",
+        "  fresh(); capSetKeep([1], false); capRun(); await tick(); fire(); await tick();",
+        "  out.while_waiting = names();",
+        "  answer(START, 'ok', { ...started }); await tick();",
+        "  out.started = { sent: names(), toasts: [...toasts], run: C.cur.run, every: stored.captureEvery, dirty: C.keepDirty, req: C.startReq };",
+        "  // 시작하지 못했다 — 지난 뽑기가 그대로니 고른 것을 남긴다",
+        "  fresh(); capSetKeep([1], false); capRun(); await tick(); fire(); await tick();",
+        "  answer(START, 'no', new Error('디스크가 찼습니다')); await tick();",
+        "  out.failed = { sent: names(), body: (sent[1] || {}).body, toasts: [...toasts] };",
+        "  // 시작에 실패한 뒤 저장할 때가 됐다 — 한 번만 보낸다",
+        "  fresh(); capSetKeep([1], false); capRun(); await tick(); answer(START, 'no', new Error('x')); await tick(); fire(); await tick();",
+        "  out.failed_before_the_timer = names();",
+        "  // 기다리는 사이 다른 영상을 열었다",
+        "  for (const how of ['ok', 'no']) {",
+        "    fresh(); capSetKeep([1], false); capRun(); await tick(); capOpen('b'); await tick();",
+        "    answer('GET /api/capture/b?since=0', 'ok', { sid: 'b', state: 'done', run: 1, frames: [{ i: 0, k: true }] }); await tick(); fire(); await tick();",
+        "    const before = names();",
+        "    answer(START, how, how === 'ok' ? { ...started } : new Error('x')); await tick();",
+        "    out['moved_' + how] = { before, after: names().slice(before.length), body: (sent[2] || {}).body, cur: C.cur.sid, dirty: C.keepDirty };",
+        "  }",
+        "  process.stdout.write(JSON.stringify(out));",
+        "})().catch((err) => { process.stderr.write(String((err && err.stack) || err)); process.exit(1); });",
+    ])
+    out = run_node(node, script, tmp_path)
+    start, keep = "POST /api/capture/a/extract", "PUT /api/capture/a/state"
+    picks = {"drop": [1], "upto": 2, "run": 3}
+    assert out["plain"] == {"sent": [keep], "body": picks}
+    assert out["while_waiting"] == [start]
+    assert out["started"] == {"sent": [start], "toasts": [], "run": 4, "every": "2", "dirty": False, "req": None}
+    assert out["failed"] == {"sent": [start, keep], "body": picks, "toasts": ["디스크가 찼습니다"]}
+    assert out["failed_before_the_timer"] == [start, keep]
+    opened = [start, "GET /api/capture/b?since=0"]
+    assert out["moved_ok"] == {"before": opened, "after": [], "cur": "b", "dirty": False}
+    assert out["moved_no"] == {"before": opened, "after": [keep], "body": picks, "cur": "b", "dirty": False}
+
+
 def test_the_screen_sends_its_run_and_reopens_when_another_tab_re_extracted(tmp_path):
     """2026-12-21 5차 전체 리뷰 P1-04 — 넣기·빼기 남기기는 화면이 고른 뽑기(`C.cur.run`)를 싣는다. 서버가 '그사이 다시 뽑았다'(409 +
     `run`)로 막으면 그 영상을 다시 열어 새 프레임을 받는다(옛 번호로 고른 것은 버린다). 다른 오류는 전처럼."""

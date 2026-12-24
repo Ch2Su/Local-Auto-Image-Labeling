@@ -19,6 +19,7 @@ import sys
 import os
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -1212,20 +1213,33 @@ def promote_if_finished(best: Path, cfg: Config, stopped: bool, *, borrowed: boo
     return out
 
 
-def clear_stale_snapshot(run_dir: Path, stopped: bool) -> bool:
+def clear_stale_snapshot(run_dir: Path, stopped: bool, *, warn: bool = True) -> bool:
     """사람이 멈춘 게 아니면(= 끝까지 갔거나 조기 종료) 남은 resume.pt 를 치운다.
 
     중단 → 이어하기 → 완주 순서면, 처음 중단 때 만든 resume.pt 가 그대로 남는다.
     그 파일은 여전히 '이어 학습 가능'으로 판정되므로(옵티마이저가 살아 있다) UI 에
     '이어서 학습' 이 떠서, 누르면 끝난 학습을 되돌려 epoch 을 버리게 된다.
+
+    **못 치워도 멈추지 않고 알리기만 한다** (2026-12-24 전체 리뷰). Windows 에서는 다른 곳이 열고 있는 파일을 지울 수 없는데(이어 할 학습을
+    찾는 화면이 체크포인트를 읽는 0.1~0.3초, 백신·백업), 그 오류가 끝까지 간 학습을 '실패' 로 만들어 운영 가중치로 올리지 못했다.
+    잠깐씩 다시 해 보고, 부르는 쪽(`_finish`)이 올린 뒤에 한 번 더 부른다(그래서 앞의 것은 warn=False — 뒤에서 지웠으면 알릴 것이 없다).
     """
     if stopped:
         return False
     snap = Path(run_dir) / "weights" / "resume.pt"
-    if snap.exists():
-        snap.unlink()
-        return True
-    return False
+    for wait in (0.1, 0.2, 0.4, None):
+        try:
+            snap.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            if wait is None:
+                if warn:
+                    print(f"[경고] 끝난 학습의 이어 학습용 스냅샷을 지우지 못했습니다({exc}) — 이 학습이 '이어서 학습' 대상으로 뜨면 누르지 "
+                          f"말고 이 파일을 지우세요: {snap}", flush=True)
+                return False
+            time.sleep(wait)
 
 
 def _finish(cfg: Config, results, state: dict, extra: dict, *, borrowed: bool = False) -> dict:
@@ -1238,8 +1252,11 @@ def _finish(cfg: Config, results, state: dict, extra: dict, *, borrowed: bool = 
     best = Path(results.save_dir) / "weights" / "best.pt"
     # 끝난 학습의 옛 resume.pt 는 올리기 **전에** 치운다 — 올리다 실패하면(파일이 잠김·디스크 참) 처음 중단 때의 스냅샷이 남아, 끝까지 간
     # 학습이 그 epoch 부터 '이어서 학습' 대상으로 떴다(2026-12-21 5차 전체 리뷰 P2-06 — 8 epoch 을 마친 학습이 3 으로 되감길 뻔했다)
-    clear_stale_snapshot(Path(results.save_dir), state["stopped"])
-    promotion = promote_if_finished(best, cfg, state["stopped"], borrowed=borrowed, names=_class_names(cfg.dataset))
+    clear_stale_snapshot(Path(results.save_dir), state["stopped"], warn=False)
+    try:
+        promotion = promote_if_finished(best, cfg, state["stopped"], borrowed=borrowed, names=_class_names(cfg.dataset))
+    finally:
+        clear_stale_snapshot(Path(results.save_dir), state["stopped"])      # 앞에서 잠겨 못 치웠으면 한 번 더(치웠으면 아무 일도 없다)
 
     metrics = {}
     try:
@@ -1480,24 +1497,27 @@ def resume_train(
     유효 배치가 크게 흔들리지 않는다. Windows 에서 VRAM 이 모자라 공유 메모리(시스템
     RAM)로 페이징되기 시작하면 에러 없이 몇 배 느려지는데, 그때 쓰는 탈출구다.
     """
-    from ultralytics import YOLO
-
-    point = find_resume_point(cfg)
-    if point is None:
-        raise RuntimeError(
-            "이어서 학습할 체크포인트가 없습니다.\n"
-            "  - 정상 종료·중단으로 끝난 last.pt 와 best.pt 는 최종 검증 단계에서 "
-            "옵티마이저 상태가 제거되어 이어 학습에 쓸 수 없습니다.\n"
-            "  - 이 기능을 넣기 전에 중단한 학습이라면 resume.pt 스냅샷이 없습니다. "
-            "runs/*/weights/epochN.pt (save_period 로 저장됨) 도 없다면 새로 학습하세요."
-        )
-
-    print(point.summary(), flush=True)
-    # 클래스가 바뀌었으면 여기서 막는다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(운영 가중치 — _finish)
-    # 세트를 고르고(없으면 다시 만들고) 그것으로 이어 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 바꿔 끼우지 않게(dataset_lock)
+    # 체크포인트를 찾고, 세트를 고르고(없으면 다시 만들고), 그것으로 이어 학습하는 동안 잠근다 — 다른 프로세스가 그 사이 세트를 바꿔
+    # 끼우지 않게(dataset_lock)
     with dataset_lock(cfg):
+        # 지난 학습의 정지 파일은 여기서 바로 치운다 — ultralytics 를 불러 오고 체크포인트를 찾는 데 몇 초 걸려, 그 뒤에 치우면 '멈추려면
+        # runs/STOP' 안내를 보고 그사이 만든 것까지 지우고 학습을 계속했다(2026-12-24 전체 리뷰)
         if on_locked is not None:
             on_locked()
+        from ultralytics import YOLO
+
+        point = find_resume_point(cfg)
+        if point is None:
+            raise RuntimeError(
+                "이어서 학습할 체크포인트가 없습니다.\n"
+                "  - 정상 종료·중단으로 끝난 last.pt 와 best.pt 는 최종 검증 단계에서 "
+                "옵티마이저 상태가 제거되어 이어 학습에 쓸 수 없습니다.\n"
+                "  - 이 기능을 넣기 전에 중단한 학습이라면 resume.pt 스냅샷이 없습니다. "
+                "runs/*/weights/epochN.pt (save_period 로 저장됨) 도 없다면 새로 학습하세요."
+            )
+
+        print(point.summary(), flush=True)
+        # 클래스가 바뀌었으면 여기서 막는다. val 을 빌려 시작한 학습은 이어서도 빌린 학습이다(운영 가중치 — _finish)
         borrowed = ensure_resume_dataset(cfg, store, point.run_dir, ckpt=point.ckpt)
 
         # 체크포인트를 먼저 연다 — 못 열면 results.csv 를 자르기 전에 멈춘다(5차 전체 리뷰 P3-04)

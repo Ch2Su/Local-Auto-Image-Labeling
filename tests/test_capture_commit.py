@@ -428,6 +428,142 @@ def test_the_capture_api_sends_the_current_run_with_a_refusal(cfg, store, sessio
         assert c.put(f"/api/capture/{SID}/state", json={"drop": [0], "upto": 4, "run": 1}).status_code == 200
 
 
+# ---------------------------------------------------------------- 2026-12-24 전체 리뷰
+
+def test_closing_with_an_older_run_is_refused_and_deletes_nothing(cfg, store, session):
+    """`tools/auto_capture.py` 가 검출하는 사이 탭에서 다시 뽑은 세션을 그 도구가 닫아 프레임·고른 것이 사라졌다. 닫기에 뽑기 번호를 실으면
+    그 뽑기일 때만 닫는다. 안 실으면 전처럼 닫는다(화면의 닫기)."""
+    from fastapi.testclient import TestClient
+
+    from autolabel.server import create_app
+
+    with TestClient(create_app(cfg, label="시험", bind_host="127.0.0.1"), base_url="http://127.0.0.1:7860") as c:
+        r = c.delete(f"/api/capture/{SID}?run=0")
+        assert r.status_code == 409 and r.json()["run"] == 1
+        assert len(list((session / "frames").iterdir())) == 4
+        assert c.get(f"/api/capture/{SID}").json()["state"] == "done"         # 닫는 중으로 적히지도 않았다 — 계속 쓸 수 있다
+        assert c.put(f"/api/capture/{SID}/state", json={"drop": [0], "upto": 4, "run": 1}).status_code == 200
+        assert c.delete(f"/api/capture/{SID}?run=1").json() == {"ok": True, "left": None}
+        assert not session.exists() and c.delete(f"/api/capture/{SID}?run=1").status_code == 404
+
+
+def test_closing_without_a_run_works_as_before(cfg, session):
+    man = manager(cfg)
+    assert man.discard(SID) is None and not session.exists() and SID not in man.sessions
+
+
+@pytest.fixture
+def extracting(cfg, session, monkeypatch):
+    """뽑는 중인 서버 하나 — start() 로 시작하면 finish() 를 부를 때까지 영상을 읽고 있다."""
+    import threading
+
+    inside, go = threading.Event(), threading.Event()
+
+    def slow(self, s):
+        s.frame_path(0).write_bytes(b"new frame")
+        inside.set()
+        while not (go.wait(0.01) or s.stop.is_set()):
+            pass
+        with s.lock:
+            s.frames = [{"i": 0, "t": 0.0, "c": None, "s": None, "k": True}]
+            s.state = "stopped" if s.stop.is_set() else "done"
+
+    class Server:
+        def __init__(self):
+            self.man = manager(cfg)
+
+        def start(self):
+            self.man.start_extract(SID, 1.0)
+            assert inside.wait(20)
+            return self
+
+        def finish(self):
+            go.set()
+            self.man.sessions[SID].thread.join(20)
+            assert not self.man.sessions[SID].thread.is_alive()
+
+    monkeypatch.setattr(CaptureManager, "_extract_frames", slow)
+    yield Server
+    go.set()
+
+
+def test_a_second_server_leaves_a_video_another_server_is_extracting(cfg, session, extracting):
+    """같은 데이터 폴더로 서버를 하나 더 켰다 — 전에는 첫 서버가 뽑는 중인 영상을 '멈춤' 으로 고쳐 쓰고 목록에 넣어, 거기서 닫거나 넣으면
+    첫 서버가 뽑던 프레임과 영상 사본이 지워졌다. 이제 그대로 두고, 첫 서버가 끝낸 뒤에야 목록에 보인다."""
+    first = extracting().start()
+    before = (session / "session.json").read_bytes()
+    second = manager(cfg)
+    assert second.list() == [] and (session / "session.json").read_bytes() == before
+    with pytest.raises(capture.CaptureError) as err:
+        second.discard(SID)
+    assert err.value.status == 404 and (session / "frames" / "00000.jpg").read_bytes() == b"new frame"
+    first.finish()
+    assert [(s["sid"], s["state"], s["n"]) for s in second.list()] == [(SID, "done", 1)]
+    assert [(s["sid"], s["state"], s["n"]) for s in first.man.list()] == [(SID, "done", 1)]
+
+
+def test_a_video_both_servers_know_is_refused_while_one_of_them_extracts(cfg, session, extracting):
+    """쉬고 있을 때 두 서버가 다 읽은 영상 — 한쪽이 다시 뽑는 동안 다른 쪽의 닫기·넣기·다시 뽑기는 409 이고 아무것도 안 바꾼다."""
+    first, second = extracting(), manager(cfg)
+    first.start()
+    before = (session / "session.json").read_bytes()
+    for what in (lambda: second.discard(SID), lambda: second.start_extract(SID, 1.0),
+                 lambda: second.commit(SID, "cam-01", "2026-11-10 12:00:00", [0])):
+        with pytest.raises(capture.CaptureError) as err:
+            what()
+        assert err.value.status == 409 and "다른 검수 서버" in str(err.value)
+    assert (session / "session.json").read_bytes() == before and not cfg.unlabeled.exists()
+    assert [p.name for p in (session / "frames").iterdir()] == ["00000.jpg"] and second.sessions[SID].state == "done"
+    first.finish()
+    assert second.discard(SID) is None                                    # 끝난 뒤에는 닫는다 — 잠금 파일도 남지 않는다
+    assert list(session.parent.iterdir()) == []
+
+
+def test_the_server_that_extracts_can_still_close_its_own_video(cfg, session, extracting):
+    """잠금은 서버 사이의 것이다 — 제가 뽑는 중인 영상을 닫는 것은 전과 같다(뽑기를 멈추고 기다린 뒤 폴더째 지운다)."""
+    first = extracting().start()
+    assert first.man.discard(SID) is None
+    assert list(session.parent.iterdir()) == [] and first.man.list() == []
+
+
+@pytest.mark.parametrize("state, note", [("queued", "뽑기가 멈췄습니다"), ("extracting", "뽑기가 멈췄습니다"),
+                                         ("committing", "넣는 도중 서버가 꺼졌습니다")])
+def test_a_session_left_by_a_dead_server_is_still_recovered(cfg, session, state, note):
+    """그 서버가 죽었으면 잠금도 풀려 있다 — 전처럼 '멈춤' 으로 되살린다. 잠금 파일이 남아 있어도 같다."""
+    data = json.loads((session / "session.json").read_text(encoding="utf-8"))
+    (session / "session.json").write_text(json.dumps({**data, "state": state}), encoding="utf-8")
+    session.with_name(SID + capture.LOCK_SUFFIX).touch()
+    [s] = manager(cfg).list()
+    assert s["state"] == "stopped"
+    saved = json.loads((session / "session.json").read_text(encoding="utf-8"))
+    assert saved["state"] == "stopped" and note in saved["note"]
+
+
+def test_a_disk_without_file_locks_still_captures(cfg, session, extracting, monkeypatch, capsys):
+    """파일 잠금을 지원하지 않는 디스크 — 잠금 없이 전처럼 한다(알리기만)."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def unsupported(lock, busy):
+        raise OSError(38, "잠금을 지원하지 않는다")
+        yield
+
+    monkeypatch.setattr(capture, "hold", unsupported)
+    first = extracting().start()
+    first.finish()
+    assert first.man.sessions[SID].state == "done" and "잠금 없이" in capsys.readouterr().out
+    assert first.man.discard(SID) is None and not session.exists()
+
+
+def test_a_lock_file_left_without_its_session_is_cleared_on_start(cfg, session):
+    left = session.with_name("20261116_090000_ffff" + capture.LOCK_SUFFIX)
+    mine, other = session.with_name(SID + capture.LOCK_SUFFIX), session.parent / "note.lock"
+    for p in (left, mine, other):
+        p.touch()
+    manager(cfg)
+    assert not left.exists() and mine.exists() and other.exists()        # 세션이 있는 것·모르는 이름은 그대로
+
+
 @pytest.mark.parametrize("fail", [ModuleNotFoundError("cv2"), OSError(28, "디스크가 찼다")], ids=["no_cv2", "disk"])
 def test_a_video_check_that_fails_unexpectedly_clears_the_session(cfg, store, monkeypatch, fail):
     """P2-11 — 올린 영상을 확인(finish_upload)하다 못 연 영상(415)이 아닌 예외가 나면 세션이 '올리는 중' 으로 남아, 화면의 닫기(force

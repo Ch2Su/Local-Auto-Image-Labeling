@@ -534,7 +534,7 @@
             <select id="cap-camera"></select>
             <span class="cap-cam-acts">
               <button id="cap-cam-new" class="btn btn-sm" title="새 카메라를 data/visible/cameras.yaml 에 등록합니다(이 PC 에만 있는 파일 — git 에 넣지 않습니다)">＋ 새로</button>
-              <button id="cap-cam-edit" class="btn btn-sm" title="등록된 카메라의 키·장소·종류·설치·분할·화면·해상도·권리·시간대를 고칩니다 — cameras.yaml 의 그 카메라 줄만 바뀝니다. 이미지가 있는 카메라의 키를 바꾸면 폴더·파일 이름·DB 도 함께 바꿉니다">고치기…</button>
+              <button id="cap-cam-edit" class="btn btn-sm" title="등록된 카메라의 키·장소·종류·설치·분할·화면·해상도·권리·시간대·비고를 고칩니다 — cameras.yaml 의 그 카메라 줄만 바뀝니다. 이미지가 있는 카메라의 키를 바꾸면 폴더·파일 이름·DB 도 함께 바꿉니다">고치기…</button>
               <button id="cap-cam-del" class="btn btn-sm" title="등록된 카메라를 골라 cameras.yaml 에서 뺍니다 — DB 나 카메라 폴더에 이미지가 남아 있는 카메라는 지울 수 없습니다">지우기…</button>
             </span></span></div>
         <!-- 새 카메라 등록 (provenance.add_camera): cameras.yaml 끝에 글자로 덧붙인다(주석·다른 카메라 그대로).
@@ -574,6 +574,7 @@
           <label class="cap-field"><span>해상도</span><input id="cc-res" placeholder="예: 1920x1080" maxlength="40" autocomplete="off"></label>
           <label class="cap-field"><span>권리</span><input id="cc-rights" placeholder="권리자·라이선스·사용 조건" maxlength="200" autocomplete="off"></label>
           <label class="cap-field" title="이 카메라 시각의 시간대 — UTC 와의 차이. +09:00 꼴이나 KST·JST·UTC·GMT·UTC+9 로 적으면 +09:00 꼴로 저장합니다. 국내 CCTV 는 +09:00(기본). 뜻이 여럿인 약어(CST·IST 등)는 오프셋으로"><span>시간대</span><input id="cc-tz" value="+09:00" placeholder="+09:00 · KST · UTC" maxlength="20" autocomplete="off"></label>
+          <label class="cap-field" title="이 카메라에 남길 말. '학습에서 빼 둠' 이라고 적으면 tools/auto_capture.py 가 이 카메라의 영상을 건너뜁니다(이 탭에서 손으로 넣는 것은 막지 않습니다). 이미 적힌 글(자동 카메라의 '영상 지문 …')은 지우지 말고 뒤에 덧붙이세요"><span>비고</span><input id="cc-note" placeholder="예: 학습에서 빼 둠" maxlength="300" autocomplete="off"></label>
           <div class="cap-line">
             <button id="cc-save" class="btn btn-primary btn-sm">등록</button>
             <button id="cc-cancel" class="linkbtn">취소</button>

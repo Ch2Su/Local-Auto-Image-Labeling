@@ -29,7 +29,9 @@
 - 같은 이름의 파일이 이미 있으면 덮지 않고 건너뛴다 — 같은 영상을 두 번 넣어도 그대로다(extract_frames 와 같다).
 - 프레임마다 직전 프레임과 바뀐 픽셀 비율(extract_frames `--min-change` 와 같은 값)을 남기고, 앞의 프레임과 **픽셀까지
   같은** 프레임(멈춘 화면 — 웹 CCTV 에서 흔하다)은 처음부터 '빼기' 로 둔다. 넣어도 scan 의 중복 검사가 막는다.
-- 서버를 다시 켜도 세션은 `session.json` 으로 이어진다(뽑던 것은 '멈춤', 올리다 끊긴 것은 지운다).
+- 서버를 다시 켜도 세션은 `session.json` 으로 이어진다(뽑던 것은 '멈춤', 올리다 끊긴 것은 `STALE_S` 넘게 손대지 않았으면 지운다 — `_load`).
+  **같은 데이터 폴더로 서버를 하나 더 켜도 그 서버가 뽑거나 넣는 중인 세션은 건드리지 않는다** — 뽑기·넣기·닫기 동안 세션 폴더 옆
+  `<세션>.lock` 을 잠그고(`Session.claim`), 잠긴 세션은 되살리지도 목록에 넣지도 않는다(그 서버가 끝내거나 꺼지면 다음 목록부터 보인다).
 - **카메라를 고르지 않고 넣으면 이 영상용 카메라를 자동으로 등록한다**(2026-11-11 사용자 요청 — 출처를 모르는 영상). 키는
   다음 번호 `vid-NN`, 장소 '모름 — 영상 <이름>', note 에 영상 지문(`auto_note`). 같은 영상을 다시 넣으면 그 note 로 찾아 같은
   카메라에 넣는다(키를 바꿔도 따라간다). 카메라를 아예 비우지 않는 것은 분할이 카메라째라서다 — 출처 없이 넣으면 한 영상의
@@ -48,10 +50,12 @@ import secrets
 import shutil
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .folder_lock import FolderBusy, hold
 from .provenance import CameraExists, _from_name, add_camera, camera_fields, load_cameras, remove_cameras, tz_text
 
 SID_RE = re.compile(r"^\d{8}_\d{6}_[0-9a-f]{4}$")
@@ -69,6 +73,7 @@ STATES = ("uploading", "ready", "queued", "extracting", "done", "stopped", "erro
 # 쓰는 세션일 수 있다(upload.STALE_S 와 같은 값 — 5차 전체 리뷰 P1-03·P2-03)
 STALE_S = 6 * 3600
 BROKEN_SUFFIX = ".broken"    # 꼴이 깨진 session.json 의 폴더를 옮겨 두는 이름 — SID_RE 에 안 맞아 다시 읽지도 지우지도 않는다
+LOCK_SUFFIX = ".lock"        # 세션을 쓰는 동안 잠그는 파일(Session.claim) — 열린 파일이 든 폴더는 Windows 가 못 지워 폴더 옆에 둔다
 
 _START_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f",
                   "%Y%m%d_%H%M%S")
@@ -283,6 +288,54 @@ class Session:
         self.start_guess: str | None = None
         self.start_mtime: str | None = None
         self._saved_at = 0.0
+        self._claims = 0                 # 이 서버가 이 세션을 쓰는 중인 수(claim) — 0 이 아닌 동안 세션 잠금을 쥔다
+        self._held = None
+
+    # --- 쓰는 중이라는 표시 (같은 데이터 폴더를 쓰는 다른 서버에게) ---
+    @property
+    def lock_path(self) -> Path:
+        return self.dir.with_name(self.sid + LOCK_SUFFIX)
+
+    def claim(self) -> None:
+        """이 서버가 이 세션을 쓰는 중(뽑기·넣기·닫기)이라고 `<세션>.lock` 을 잠근다(folder_lock — 서버가 죽으면 저절로 풀린다). 다른 서버가
+        쥐었으면 409 이고 아무것도 안 바꾼다. 이 서버 안에서는 겹쳐 쥔다(뽑는 중에 닫기 등 — 수를 센다). 잠금을 지원하지 않는 디스크면 알리고
+        잠금 없이 간다. 쥔 만큼 `release` 를 부를 것."""
+        with self.lock:
+            if not self._claims:
+                held = hold(self.lock_path, self.sid)
+                try:
+                    held.__enter__()
+                except FolderBusy:
+                    raise CaptureError(409, "같은 데이터 폴더를 쓰는 다른 검수 서버가 이 영상을 뽑거나 넣는 중입니다 — 그 서버에서 "
+                                            "끝난 뒤 하세요.") from None
+                except OSError as exc:
+                    print(f"[캡처] {self.sid}: 세션을 잠그지 못해 잠금 없이 합니다 — {exc}")
+                    held = None
+                self._held = held
+            self._claims += 1
+
+    def release(self) -> None:
+        """claim 을 하나 놓는다. 닫은 세션이면 잠금 파일도 치운다(그 번호는 다시 쓰지 않는다)."""
+        with self.lock:
+            self._claims -= 1
+            if self._claims:
+                return
+            held, self._held = self._held, None
+            if held is not None:
+                held.__exit__(None, None, None)
+            if self.deleted:
+                try:
+                    self.lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass                 # 다른 서버가 마침 열어 보는 중 — 빈 파일 하나가 남을 뿐이다
+
+    @contextmanager
+    def claimed(self) -> Iterator[None]:
+        self.claim()
+        try:
+            yield
+        finally:
+            self.release()
 
     # --- 파일 ---
     @property
@@ -317,15 +370,18 @@ class Session:
                 print(f"[캡처] {self.sid}: session.json 을 쓰지 못했습니다 — {exc}")
             self._saved_at = time.monotonic()
 
+    def read(self) -> None:
+        """session.json 을 읽어 채운다. 없으면 FileNotFoundError, 못 읽으면 OSError, 깨졌거나 꼴이 다르면 ValueError(`_check_session`)."""
+        data = json.loads((self.dir / "session.json").read_text(encoding="utf-8"))
+        _check_session(data)
+        for k in self._FIELDS:
+            if k in data:
+                setattr(self, k, data[k])
+
     @classmethod
     def load(cls, root: Path, sid: str) -> "Session":
-        """session.json 을 읽는다. 없으면 FileNotFoundError, 못 읽으면 OSError, 깨졌거나 꼴이 다르면 ValueError(`_check_session`)."""
         s = cls(root, sid)
-        data = json.loads((s.dir / "session.json").read_text(encoding="utf-8"))
-        _check_session(data)
-        for k in cls._FIELDS:
-            if k in data:
-                setattr(s, k, data[k])
+        s.read()
         return s
 
     # --- 화면에 보내는 꼴 ---
@@ -375,6 +431,8 @@ class CaptureManager:
         self.used_cameras = used_cameras
         self.reserved_keys = reserved_keys
         self.sessions: dict[str, Session] = {}
+        self._elsewhere: set[str] = set()        # 다른 서버가 뽑거나 넣는 중이라 목록에 넣지 않은 세션 (_look_again 이 다시 본다)
+        self._again_lock = threading.Lock()
         self._lock = threading.Lock()            # sessions 사전
         self._extract_lock = threading.Lock()    # 한 번에 한 영상만 뽑는다
         self._commit_lock = threading.Lock()     # 넣기는 한 번에 하나
@@ -389,48 +447,81 @@ class CaptureManager:
         - session.json 이 없다(올리다 끊김) · 올리는 중으로 남았다 → `STALE_S` 넘게 손대지 않았을 때만 지운다. 최근 것은 그대로 두고 목록에
           넣지 않는다(다른 서버의 것일 수 있다 — 다음에 켤 때 다시 본다).
         - 그 밖에 못 읽음(권한·잠김) → 건드리지 않고 알린다.
-        - 깨졌거나 꼴이 다른 session.json → `<sid>.broken` 으로 옮겨 두고 알린다(다시 읽지도 지우지도 않는다 — 사람이 보고 지운다)."""
+        - 깨졌거나 꼴이 다른 session.json → `<sid>.broken` 으로 옮겨 두고 알린다(다시 읽지도 지우지도 않는다 — 사람이 보고 지운다).
+        - 뽑는 중·넣는 중으로 남았다 → 그 서버가 죽은 것이면 '멈춤' 으로 되살린다. **살아 있으면(세션 잠금을 쥐고 있다 — `Session.claim`)
+          건드리지 않고 목록에도 넣지 않는다**(전에는 살아 있는 서버의 것도 '멈춤' 으로 고쳐 써, 여기서 닫거나 넣으면 그 서버가 뽑던 프레임과
+          영상 사본이 지워졌다 — 2026-12-24 전체 리뷰)."""
         if not self.root.exists():
             return
-        now = time.time()
         for d in sorted(self.root.iterdir()):
-            if not d.is_dir() or not SID_RE.match(d.name):
-                continue
-            try:
-                s = Session.load(self.root, d.name)
-            except FileNotFoundError:
-                self._sweep_stale(d, now, "session.json 이 없는")
-                continue
-            except OSError as exc:
-                print(f"[캡처] 세션 폴더를 읽지 못해 건너뜁니다(지우지 않음): {d.name} ({type(exc).__name__}: {exc})")
-                continue
-            except ValueError as exc:
-                broken = d.with_name(d.name + BROKEN_SUFFIX)
+            if d.is_dir() and SID_RE.match(d.name):
+                self._load_one(d)
+            elif d.suffix == LOCK_SUFFIX and SID_RE.match(d.stem) and not d.with_suffix("").exists():
                 try:
-                    if broken.exists():
-                        raise FileExistsError(str(broken))
-                    os.rename(d, broken)
-                    print(f"[캡처] session.json 이 깨진 세션을 옮겨 두었습니다: {broken.name} ({exc}) — 필요 없으면 지우세요")
-                except OSError as err:
-                    print(f"[캡처] session.json 이 깨진 세션을 건너뜁니다: {d.name} ({exc}; 옮기지도 못함 — {err})")
-                continue
-            if s.state == "uploading":
-                self._sweep_stale(d, now, f"올리다 끊긴 영상({s.video.get('name') or d.name})의")
-                continue
-            if s.state in RUNNING:
-                s.state = "stopped"
-                s.note = "서버가 다시 켜져 뽑기가 멈췄습니다 — 이어 뽑으려면 다시 캡처하세요"
-                s.save()
-            elif s.state == "committing":
-                s.state = "stopped"
-                # 다시 넣으면 남은 프레임을 옮기고, 앞에서 옮기기만 한 프레임도 같은 작업 배치로 등록한다(commit 의 stranded,
-                # 2026-11-25 — 전에는 '폴더 스캔 으로 등록하고 남은 것만 다시 넣으라' 고 했다: 전부 옮긴 뒤 꺼진 넣기는
-                # 다시 넣어도 스캔하지 않았다)
-                s.note = ("넣는 도중 서버가 꺼졌습니다 — 이미 옮긴 프레임은 unlabeled 에 있습니다. 같은 프레임을 골라 다시 "
-                          "넣으면 남은 것만 옮기고(같은 이름은 덮지 않습니다) 옮겨 둔 것까지 함께 등록합니다. "
-                          "'폴더 스캔' 으로 등록해도 됩니다")
-                s.save()
+                    d.unlink()               # 세션 폴더는 지웠고 잠금 파일을 치우기 전에 꺼졌다
+                except OSError:
+                    pass                     # 다른 서버가 지금 닫는 중이다 — 그 서버가 치운다
+
+    def _load_one(self, d: Path, *, again: bool = False) -> None:
+        now = time.time()
+        try:
+            s = Session.load(self.root, d.name)
+            if s.state in RUNNING or s.state == "committing":
+                with s.claimed():            # 그 서버가 살아 있으면 여기서 멈춘다(CaptureError)
+                    s.read()                 # 잠금을 쥔 뒤 다시 읽는다 — 먼저 읽은 것은 그 서버가 끝내기 전의 것일 수 있다
+                    self._cut_short(s)
+        except CaptureError:
+            self._elsewhere.add(d.name)
+            if not again:
+                print(f"[캡처] 세션 {d.name} 은 다른 검수 서버가 뽑거나 넣는 중이라 그대로 두었습니다(목록에 넣지 않음) — 그 서버의 "
+                      "화면에서 보세요")
+            return
+        except FileNotFoundError:
+            self._sweep_stale(d, now, "session.json 이 없는")
+            return
+        except OSError as exc:
+            print(f"[캡처] 세션 폴더를 읽지 못해 건너뜁니다(지우지 않음): {d.name} ({type(exc).__name__}: {exc})")
+            return
+        except ValueError as exc:
+            broken = d.with_name(d.name + BROKEN_SUFFIX)
+            try:
+                if broken.exists():
+                    raise FileExistsError(str(broken))
+                os.rename(d, broken)
+                print(f"[캡처] session.json 이 깨진 세션을 옮겨 두었습니다: {broken.name} ({exc}) — 필요 없으면 지우세요")
+            except OSError as err:
+                print(f"[캡처] session.json 이 깨진 세션을 건너뜁니다: {d.name} ({exc}; 옮기지도 못함 — {err})")
+            return
+        if s.state == "uploading":
+            self._sweep_stale(d, now, f"올리다 끊긴 영상({s.video.get('name') or d.name})의")
+            return
+        with self._lock:
             self.sessions[s.sid] = s
+
+    @staticmethod
+    def _cut_short(s: Session) -> None:
+        """뽑거나 넣다 만 채 남은 세션을 '멈춤' 으로 — 세션 잠금을 쥔 채 부른다(그 서버가 죽은 것을 안다)."""
+        if s.state in RUNNING:
+            s.note = "서버가 다시 켜져 뽑기가 멈췄습니다 — 이어 뽑으려면 다시 캡처하세요"
+        elif s.state == "committing":
+            # 다시 넣으면 남은 프레임을 옮기고, 앞에서 옮기기만 한 프레임도 같은 작업 배치로 등록한다(commit 의 stranded,
+            # 2026-11-25 — 전에는 '폴더 스캔 으로 등록하고 남은 것만 다시 넣으라' 고 했다: 전부 옮긴 뒤 꺼진 넣기는
+            # 다시 넣어도 스캔하지 않았다)
+            s.note = ("넣는 도중 서버가 꺼졌습니다 — 이미 옮긴 프레임은 unlabeled 에 있습니다. 같은 프레임을 골라 다시 "
+                      "넣으면 남은 것만 옮기고(같은 이름은 덮지 않습니다) 옮겨 둔 것까지 함께 등록합니다. "
+                      "'폴더 스캔' 으로 등록해도 됩니다")
+        else:
+            return                           # 그 서버가 그사이 끝냈다
+        s.state = "stopped"
+        s.save()
+
+    def _look_again(self) -> None:
+        """다른 서버가 쓰는 중이라 목록에 넣지 않은 세션을 다시 본다 — 그 서버가 끝냈거나 꺼졌으면 이제 여기서도 다룬다."""
+        with self._again_lock:
+            for sid in sorted(self._elsewhere):
+                self._elsewhere.discard(sid)
+                if (self.root / sid).is_dir():
+                    self._load_one(self.root / sid, again=True)      # 아직 쓰는 중이면 다시 적어 둔다
 
     @staticmethod
     def _sweep_stale(d: Path, now: float, what: str) -> None:
@@ -442,6 +533,7 @@ class CaptureManager:
         shutil.rmtree(d, ignore_errors=True)
 
     def list(self) -> list[dict]:
+        self._look_again()
         with self._lock:
             items = list(self.sessions.values())
         return [s.summary() for s in sorted(items, key=lambda s: s.created, reverse=True)]
@@ -631,20 +723,25 @@ class CaptureManager:
                 raise CaptureError(409, "넣는 중입니다.")
             if s.state in RUNNING:
                 raise CaptureError(409, "이미 뽑는 중입니다 — 멈춘 뒤 다시 하세요.")
-            # 앞 run 의 스레드가 아직 잠금을 기다리는 중일 수는 있다 — 깨어나면 run 이 달라 아무것도 안 하고 끝난다.
-            # 파일을 만지는 'extracting' 은 위에서 막았다(그 상태를 벗어날 때는 영상도 이미 닫았다).
-            for sub in ("frames", "thumbs"):
-                shutil.rmtree(s.dir / sub, ignore_errors=True)
-                (s.dir / sub).mkdir(exist_ok=True)
-            s.frames = []
-            s.run += 1
-            s.settings = {"every": every, "t_from": t_from, "t_to": t_to}
-            s.state, s.error, s.note, s.pos = "queued", None, None, t_from
-            s.stop.clear()
-            run = s.run
-            s.thread = threading.Thread(target=self._extract, args=(s, run), name=f"capture-{sid}", daemon=True)
-        s.save()
-        s.thread.start()
+            # 뽑는 동안 세션 잠금을 쥔다(_extract 가 끝나며 놓는다) — 다른 서버가 이 세션을 쓰는 중이면 여기서 409 (프레임을 지우기 전에)
+            s.claim()
+            try:
+                # 앞 run 의 스레드가 아직 잠금을 기다리는 중일 수는 있다 — 깨어나면 run 이 달라 아무것도 안 하고 끝난다.
+                # 파일을 만지는 'extracting' 은 위에서 막았다(그 상태를 벗어날 때는 영상도 이미 닫았다).
+                for sub in ("frames", "thumbs"):
+                    shutil.rmtree(s.dir / sub, ignore_errors=True)
+                    (s.dir / sub).mkdir(exist_ok=True)
+                s.frames = []
+                s.run += 1
+                s.settings = {"every": every, "t_from": t_from, "t_to": t_to}
+                s.state, s.error, s.note, s.pos = "queued", None, None, t_from
+                s.stop.clear()
+                s.thread = threading.Thread(target=self._extract, args=(s, s.run), name=f"capture-{sid}", daemon=True)
+                s.save()
+                s.thread.start()
+            except BaseException:
+                s.release()
+                raise
         return s.detail()
 
     def stop_extract(self, sid: str) -> dict:
@@ -659,6 +756,12 @@ class CaptureManager:
         return s.detail()
 
     def _extract(self, s: Session, run: int) -> None:
+        try:
+            self._extract_run(s, run)
+        finally:
+            s.release()                      # start_extract 이 쥔 세션 잠금
+
+    def _extract_run(self, s: Session, run: int) -> None:
         with self._extract_lock:
             with s.lock:
                 if s.deleted or s.run != run or s.state != "queued":
@@ -822,7 +925,7 @@ class CaptureManager:
         등록한다(`_auto_camera`). run 은 keep 의 번호를 고른 뽑기 — 지금 것과 다르면 `RunChanged`(다른 탭이 다시 뽑아 끝낸 뒤 옛 화면이
         누른 넣기가 새 프레임의 같은 번호를 넣었다, 5차 전체 리뷰 P1-04 — 전에는 이 호출 안에서만 견줬다). 안 실으면 전처럼."""
         s = self.get(sid)
-        with self._commit_lock:
+        with self._commit_lock, s.claimed():     # 세션 잠금 — 다른 서버가 이 세션을 쓰는 중이면 409
             with s.lock:
                 if s.deleted:            # 잠금을 기다리는 사이 다른 화면이 넣었거나 닫았다
                     raise CaptureError(404, "이 영상은 이미 넣었거나 닫았습니다.")
@@ -964,27 +1067,33 @@ class CaptureManager:
                 out["left"] = left
             return out
 
-    def discard(self, sid: str, *, force: bool = False) -> str | None:
+    def discard(self, sid: str, *, force: bool = False, run: int | None = None) -> str | None:
         """세션을 닫고 폴더(영상 사본·프레임)를 지운다. 다 못 지웠으면 그 이유를 돌려준다.
+
+        run 은 닫는 쪽이 아는 뽑기 — 지금 것과 다르면 아무것도 지우지 않고 `RunChanged`(`tools/auto_capture.py` 가 검출하는 사이 탭에서 다시
+        뽑아 고르던 세션을 그 도구가 통째로 지웠다, 2026-12-24 전체 리뷰). 안 실으면 전처럼 닫는다(화면의 닫기 — 사람이 확인창에서 고른 것).
 
         닫는다는 표시(deleted)는 **처음 잠금 안에서** 단다 — 2026-12-09(Gemini 리뷰 묶음 15) 전에는 뽑던 스레드를 기다린(최대 15초)
         뒤에야 달아서, 그사이 뽑기가 멈춰 상태가 stopped 가 되면 다른 화면의 넣기·다시 뽑기가 지나가 프레임을 옮기거나 새로 뽑는
         도중에 아래의 폴더 지우기가 돌았다. 넣기(`commit`)·다시 뽑기(`start_extract`)는 deleted 를 잠금 안에서 보고 404 로 멈춘다."""
         s = self.get(sid)
-        with s.lock:
-            if not force and s.state in ("uploading", "committing"):
-                raise CaptureError(409, "올리는 중입니다 — 올리기를 취소하세요." if s.state == "uploading"
-                                   else "넣는 중입니다.")
-            s.stop.set()
-            s.deleted = True             # 여기서부터 넣기·다시 뽑기는 404 — 뽑던 스레드도 이것을 보고 멈춘다
-            th = s.thread if s.state == "extracting" else None
-        if th is not None and th.is_alive() and th is not threading.current_thread():
-            # 뽑던 스레드가 영상·파일을 놓을 때까지 (Windows 는 열린 파일을 못 지운다). 잠금을 기다리기만 하던 스레드는
-            # 파일을 만지지 않으니 기다리지 않는다 — 깨어나면 deleted 를 보고 끝난다.
-            th.join(timeout=15)
-        with self._lock:
-            self.sessions.pop(sid, None)
-        errors = _rmtree(s.dir)
+        with s.claimed():                # 다른 서버가 뽑거나 넣는 중이면 409 — 그 서버의 프레임·영상 사본을 지우지 않는다
+            with s.lock:
+                if run is not None and run != s.run:
+                    raise RunChanged(s.run)
+                if not force and s.state in ("uploading", "committing"):
+                    raise CaptureError(409, "올리는 중입니다 — 올리기를 취소하세요." if s.state == "uploading"
+                                       else "넣는 중입니다.")
+                s.stop.set()
+                s.deleted = True         # 여기서부터 넣기·다시 뽑기는 404 — 뽑던 스레드도 이것을 보고 멈춘다
+                th = s.thread if s.state == "extracting" else None
+            if th is not None and th.is_alive() and th is not threading.current_thread():
+                # 뽑던 스레드가 영상·파일을 놓을 때까지 (Windows 는 열린 파일을 못 지운다). 잠금을 기다리기만 하던 스레드는
+                # 파일을 만지지 않으니 기다리지 않는다 — 깨어나면 deleted 를 보고 끝난다.
+                th.join(timeout=15)
+            with self._lock:
+                self.sessions.pop(sid, None)
+            errors = _rmtree(s.dir)
         if errors:
             return f"임시 폴더를 다 지우지 못했습니다({len(errors)}개 — {s.dir}): {errors[0]}"
         return None

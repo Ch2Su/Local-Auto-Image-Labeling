@@ -1664,6 +1664,83 @@ def test_a_model_plan_does_not_pair_cached_classes_with_a_changed_file(multi, ro
     assert plan["names"] == [{"id": 0, "name": "person"}, {"id": 2, "name": "truck"}]       # 새 파일의 클래스
 
 
+def test_a_start_model_locked_for_a_moment_is_not_a_changed_one(multi, root, monkeypatch):
+    """2026-12-24 전체 리뷰 — 클래스를 이미 읽은 시작 모델을 다른 프로그램(백신·복사)이 잠깐 쥐면, 새로 재는 뒤 지문이 None 이 되어 미리 보기가
+    '읽는 사이 바뀌었습니다'(409)로 막았다. 캐시까지 버려 그다음은 글 없는 500 이었다. 못 읽은 것은 바뀐 것이 아니다 — 읽어 둔 클래스와 그
+    지문으로 계속 보이고, 바꾸기는 제 해시에서 '읽지 못했습니다' 로 멈춘다(아무것도 안 바꾼다)."""
+    import hashlib
+
+    from autolabel import projects
+
+    monkeypatch.setattr(projects, "_sha_cache", {})
+    monkeypatch.setattr(projects, "_info_cache", {})
+    info = multi.post("/api/projects/inspect", json={"path": "weights/yolo26m-objv1-150.pt"}).json()
+    multi.post("/api/projects", json={"name": "cones", "title": "", "weights": "weights/yolo26m-objv1-150.pt",
+                                      "sha256": info["sha256"],
+                                      "classes": [{"name": "person", "model": 0}, {"name": "cone", "model": 2}]})
+    coco = root / "weights" / "yolo26n.pt"
+    coco.write_bytes(b"coco")
+    locked: list[bool] = []
+
+    def unless_locked(fn):
+        def call(path):
+            if locked and Path(path).name == coco.name:
+                raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+            return fn(path)
+        return call
+
+    monkeypatch.setattr(projects, "_sha256", unless_locked(projects._sha256))
+    monkeypatch.setattr(classmap, "read_model_info", unless_locked(fake_reader({"yolo26m-objv1-150.pt": O365, coco.name: COCO})))
+
+    def ask():
+        return multi.post("/p/cones/api/model/plan", json={"weights": "weights/yolo26n.pt"})
+
+    first = ask().json()
+    assert first["sha256"] == hashlib.sha256(b"coco").hexdigest()
+    locked.append(True)
+    for _ in range(2):                                      # 전에는 409, 그다음 500
+        r = ask()
+        assert r.status_code == 200 and r.json() == first, r.text
+    r = multi.put("/p/cones/api/model", json={"weights": "weights/yolo26n.pt", "picks": first["picks"], "sha256": first["sha256"]})
+    assert r.status_code == 500 and "읽지 못했습니다" in r.json()["detail"] and "아무것도 바꾸지 않았습니다" in r.json()["detail"], r.text
+    locked.clear()
+    assert ask().json() == first
+
+
+def test_classes_read_before_the_fingerprint_could_be_taken_are_read_again(root, monkeypatch):
+    """앞 지문만 못 쟀다(잠깐 잠겼다 풀렸다) — 그때 캐시에서 나온 클래스가 지금 파일의 것인지 알 수 없다(크기·시각이 같은 채 바뀌었을 수
+    있다). 새 지문에 옛 클래스를 짝지어 내지 않고, 바뀌었다고 막지도 않고, 캐시를 버리고 한 번 더 읽는다."""
+    import hashlib
+
+    from autolabel import projects
+
+    monkeypatch.setattr(projects, "_sha_cache", {})
+    monkeypatch.setattr(projects, "_info_cache", {})
+    w = root / "weights" / "a.pt"
+    w.write_bytes(b"one!")
+
+    def by_content(path):
+        return {"names": {0: Path(path).read_bytes().decode()}}
+
+    def read(path):
+        return projects.read_info_cached(Path(path), by_content)
+
+    assert read(w)["names"] == {0: "one!"}                   # 클래스만 캐시에 있다(지문은 밀려났다)
+    _same_size_and_time(w, b"two!")
+    assert read(w)["names"] == {0: "one!"}                   # 캐시의 열쇠가 같아 옛 클래스가 나온다
+    real, first = projects._sha256, [True]
+
+    def sha(path):
+        if first:
+            first.pop()
+            raise PermissionError(13, "다른 프로그램이 쓰는 중", str(path))
+        return real(path)
+
+    monkeypatch.setattr(projects, "_sha256", sha)
+    info, got = projects.info_and_sha(w, read, strict=False)
+    assert (info["names"], got) == ({0: "two!"}, hashlib.sha256(b"two!").hexdigest())
+
+
 def test_get_model_names_the_start_model_the_way_its_read_answers(root, cfg, store, monkeypatch, tmp_path):
     """`GET /api/model` 은 지금 시작 모델을 서버가 그 파일을 적는 글로도 돌려준다(base_path) — 창이 설정의 글(base)로 그 모델을 채워
     읽을 때 답의 path·가중치 목록의 그 파일 줄·목록의 글을 다시 읽은 답의 path 와 같은 글이고, 그 답은 지금 시작 모델이다(same). 설정에
